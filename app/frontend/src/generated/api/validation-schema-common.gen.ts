@@ -97,3 +97,57 @@ export const zAiModel = z.object({
 export const zAgentModelsResponse = z.object({
     items: z.array(zAiModel)
 });
+
+export const zShippingDimensionUnit = z.enum(['cm', 'in']);
+
+export const zShippingDutiesPayer = z.enum(['sender', 'recipient']);
+
+export const zShippingCustomsDeclaration = z.object({
+    countryOfManufacture: z.string(),
+    declaredCurrency: z.string(),
+    declaredValue: z.number(),
+    description: z.string(),
+    dutiesPayer: zShippingDutiesPayer,
+    netWeightKg: z.number(),
+    quantity: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zShippingEnvironment = z.enum(['sandbox', 'production']);
+
+export const zShippingFeeBreakdown = z.object({
+    amount: z.string().nullish(),
+    currency: z.string().nullish(),
+    label: z.string()
+});
+
+export const zShippingQuoteOption = z.object({
+    billedWeight: z.string().nullish(),
+    billedWeightUnit: z.string().nullish(),
+    carrierName: z.string(),
+    currency: z.string().nullish(),
+    deliveryDate: z.string().nullish(),
+    isSandbox: z.boolean(),
+    providerId: z.string(),
+    rateKind: z.string(),
+    serviceCode: z.string().nullish(),
+    serviceName: z.string(),
+    surcharges: z.array(zShippingFeeBreakdown),
+    totalAmount: z.string().nullish(),
+    transitDays: z.string().nullish()
+});
+
+export const zShippingCarrierQuoteOutcome = z.object({
+    carrierName: z.string(),
+    durationMs: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    error: z.string().nullish(),
+    providerId: z.string(),
+    quotes: z.array(zShippingQuoteOption),
+    success: z.boolean(),
+    warning: z.string().nullish()
+});
+
+export const zShippingRateQuoteResponse = z.object({
+    carriers: z.array(zShippingCarrierQuoteOutcome)
+});
+
+export const zShippingWeightUnit = z.enum(['kg', 'lb']);

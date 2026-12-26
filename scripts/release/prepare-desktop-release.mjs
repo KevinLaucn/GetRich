@@ -3,23 +3,15 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { requireChangelogNotes } from './changelog-notes.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const version = readFileSync(join(root, 'VERSION'), 'utf8').trim();
 const bundleDir = process.argv[2] ?? join(root, 'target/release/bundle/nsis');
 const outDir = process.argv[3] ?? bundleDir;
 
-export function extractChangelogNotes(changelogText, targetVersion) {
-  const escaped = targetVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const headingRe = new RegExp(`^## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|$)`, 'm');
-  const match = changelogText.match(headingRe);
-  if (match && match[1].trim()) return match[1].trim();
-  const unreleased = changelogText.match(/^## \[Unreleased\][^\n]*\n([\s\S]*?)(?=^## \[|$)/m);
-  return unreleased?.[1]?.trim() ?? `GetRich v${targetVersion}`;
-}
-
 const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
-const notes = extractChangelogNotes(changelog, version);
+const notes = requireChangelogNotes(changelog, version);
 let releaseNotes = notes;
 if (existsSync(bundleDir)) {
   const dir = join(root, 'dist/licenses');
@@ -54,7 +46,7 @@ if (existsSync(bundleDir)) {
   );
   const sums = [
     ...files.map((name) => [name, bundleDir]),
-    ...['CLIENT-SOURCE.txt', 'CLIENT-LICENSES.txt'].map((name) => [name, outDir]),
+    ...['CLIENT-SOURCE.txt', 'CLIENT-LICENSES.txt', 'RELEASE_NOTES.md'].map((name) => [name, outDir]),
   ]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, dir]) => {

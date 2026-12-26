@@ -1,5 +1,9 @@
 import { lazy, Suspense, useSyncExternalStore, type ComponentType, type Dispatch, type SetStateAction } from 'react';
 import { WorkspaceRouteBoundary } from '@/components/common/WorkspaceRouteBoundary';
+import { useToolsSettings } from '@/features/tools/useToolsSettings';
+import { Button } from '@/components/ui/button';
+import { navigateTo } from '@/lib/browser-navigation';
+import { workspaceSettingsPath } from '@/config/page-paths';
 import { Spinner } from '@/components/ui/spinner';
 import type { WorkspaceRoute } from '@/config/navigation';
 import type { AccountMailPreferencesState, LocalProfile, WorkspaceRecord } from '@/app/App';
@@ -32,6 +36,22 @@ export interface WorkspacePageProps {
   open: (record: WorkspaceRecord) => void;
 }
 
+const ToolsPage = lazy(() => import('@/features/tools/ToolsPage'));
+function GuardedToolsPage({profile}: WorkspacePageProps) {
+  const live = normalizeDataSource(profile?.dataSource) === 'live';
+  const query = useToolsSettings(live);
+  if (live && query.eligible && query.isPending && !query.isError) return <div className="m-4 flex items-center gap-2 text-muted-foreground" role="status"><Spinner />正在读取功能设置…</div>;
+  if (live && query.eligible && query.data?.effectiveEnabled && !query.isError) return <ToolsPage />;
+  return <div className="workspace-content-width p-4 space-y-3" data-content-width="settings">
+    <h1>工具</h1>
+    <p className="text-muted-foreground">{query.isError ? '暂时无法读取功能配置。' : '当前没有启用的工具。'}</p>
+    <div className="flex gap-2">
+      {query.isError && <Button variant="outline" onClick={()=>void query.refetch()}>重试</Button>}
+      <Button variant="outline" onClick={()=>navigateTo(workspaceSettingsPath('features'))}>前往功能管理</Button>
+    </div>
+  </div>;
+}
+
 const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
   home: lazy(() => import('./dashboard/HomePage').then(({ HomePage }) => ({ default: HomePage }))),
   quotes: lazy(() =>
@@ -45,6 +65,7 @@ const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
   ),
   mail: lazy(() => import('./mail/MailPage').then(({ MailPage }) => ({ default: MailPage }))),
   chat: lazy(() => import('./chat/ChatPage').then(({ ChatPage }) => ({ default: ChatPage }))),
+  tools: GuardedToolsPage,
   vault: lazy(() => import('./vault/VaultPage').then(({ VaultPage }) => ({ default: VaultPage }))),
   settings: lazy(() =>
     import('./settings/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })),

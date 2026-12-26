@@ -1940,9 +1940,22 @@ export type ShippingCarrierQuoteOutcome = {
     providerId: string;
     quotes: Array<ShippingQuoteOption>;
     success: boolean;
+    warning?: string | null;
+};
+
+export type ShippingCustomsDeclaration = {
+    countryOfManufacture: string;
+    declaredCurrency: string;
+    declaredValue: number;
+    description: string;
+    dutiesPayer: ShippingDutiesPayer;
+    netWeightKg: number;
+    quantity: number;
 };
 
 export type ShippingDimensionUnit = 'cm' | 'in';
+
+export type ShippingDutiesPayer = 'sender' | 'recipient';
 
 export type ShippingEnvironment = 'sandbox' | 'production';
 
@@ -1953,6 +1966,8 @@ export type ShippingFeeBreakdown = {
 };
 
 export type ShippingQuoteOption = {
+    billedWeight?: string | null;
+    billedWeightUnit?: string | null;
     carrierName: string;
     currency?: string | null;
     deliveryDate?: string | null;
@@ -1967,6 +1982,7 @@ export type ShippingQuoteOption = {
 };
 
 export type ShippingRateQuoteRequest = {
+    customsDeclaration?: null | ShippingCustomsDeclaration;
     destinationCity?: string | null;
     destinationCountry: string;
     destinationPostalCode?: string | null;
@@ -1977,6 +1993,7 @@ export type ShippingRateQuoteRequest = {
     originCity?: string | null;
     originCountry?: string | null;
     originPostalCode?: string | null;
+    originStateProvince?: string | null;
     providers?: Array<string> | null;
     shipDate?: string | null;
     weight: number;
@@ -1991,6 +2008,28 @@ export type ShippingRateQuoteResponse = {
 export type ShippingTestResponse = {
     message?: string | null;
     state: string;
+};
+
+export type ShippingToolProvider = {
+    carrierName: string;
+    environment: ShippingEnvironment;
+    providerId: string;
+};
+
+export type ShippingToolQuoteRequest = {
+    customsDeclaration?: null | ShippingCustomsDeclaration;
+    destinationCity?: string | null;
+    destinationCountry: string;
+    destinationPostalCode?: string | null;
+    destinationStateProvince?: string | null;
+    dimensionUnit?: null | ShippingDimensionUnit;
+    height?: number | null;
+    length?: number | null;
+    providers?: Array<string> | null;
+    shipDate?: string | null;
+    weight: number;
+    weightUnit?: null | ShippingWeightUnit;
+    width?: number | null;
 };
 
 export type ShippingWeightUnit = 'kg' | 'lb';
@@ -2215,6 +2254,28 @@ export type TaskSummaryResponse = {
     overdueCount: number;
     total: number;
     waitingCount: number;
+};
+
+export type ToolsSettingsResponse = {
+    available: boolean;
+    availableProviders: Array<ShippingToolProvider>;
+    canManage: boolean;
+    effectiveEnabled: boolean;
+    enabled: boolean;
+    originCity?: string | null;
+    originCountry?: string | null;
+    originPostalCode?: string | null;
+    originStateProvince?: string | null;
+    revision?: string | null;
+};
+
+export type ToolsSettingsUpdateRequest = {
+    enabled: boolean;
+    originCity?: string | null;
+    originCountry?: string | null;
+    originPostalCode?: string | null;
+    originStateProvince?: string | null;
+    revision?: string | null;
 };
 
 export type UpdateTaskRequest = {
@@ -4610,6 +4671,10 @@ export type ShippingQuoteRatesErrors = {
      */
     403: ApiErrorResponse;
     /**
+     * Workspace quotation concurrency limit reached
+     */
+    429: ApiErrorResponse;
+    /**
      * Storage unavailable
      */
     503: ApiErrorResponse;
@@ -5813,6 +5878,125 @@ export type TasksUpdateStatusResponses = {
 };
 
 export type TasksUpdateStatusResponse = TasksUpdateStatusResponses[keyof TasksUpdateStatusResponses];
+
+export type ToolsSettingsGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/tools/settings';
+};
+
+export type ToolsSettingsGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Request not allowed
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type ToolsSettingsGetError = ToolsSettingsGetErrors[keyof ToolsSettingsGetErrors];
+
+export type ToolsSettingsGetResponses = {
+    /**
+     * Workspace tool settings and current carrier availability
+     */
+    200: ToolsSettingsResponse;
+};
+
+export type ToolsSettingsGetResponse = ToolsSettingsGetResponses[keyof ToolsSettingsGetResponses];
+
+export type ToolsSettingsUpdateData = {
+    body: ToolsSettingsUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/tools/settings';
+};
+
+export type ToolsSettingsUpdateErrors = {
+    /**
+     * Invalid origin or configuration
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed or no available carrier
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type ToolsSettingsUpdateError = ToolsSettingsUpdateErrors[keyof ToolsSettingsUpdateErrors];
+
+export type ToolsSettingsUpdateResponses = {
+    /**
+     * Updated workspace settings
+     */
+    200: ToolsSettingsResponse;
+};
+
+export type ToolsSettingsUpdateResponse = ToolsSettingsUpdateResponses[keyof ToolsSettingsUpdateResponses];
+
+export type ShippingToolQuoteRatesData = {
+    body: ShippingToolQuoteRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/tools/shipping-rates';
+};
+
+export type ShippingToolQuoteRatesErrors = {
+    /**
+     * Invalid parcel or destination parameters
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin session required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Shipping tool disabled or no eligible provider
+     */
+    409: ApiErrorResponse;
+    /**
+     * Workspace quotation concurrency limit reached
+     */
+    429: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type ShippingToolQuoteRatesError = ShippingToolQuoteRatesErrors[keyof ShippingToolQuoteRatesErrors];
+
+export type ShippingToolQuoteRatesResponses = {
+    /**
+     * Per-carrier live rates with independent outcomes
+     */
+    200: ShippingRateQuoteResponse;
+};
+
+export type ShippingToolQuoteRatesResponse = ShippingToolQuoteRatesResponses[keyof ShippingToolQuoteRatesResponses];
 
 export type GetGmailIntegrationData = {
     body?: never;

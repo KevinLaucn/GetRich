@@ -10,7 +10,7 @@ import {
   readFrankfurterConfig, setIntegrationEnabled, updateFrankfurterConfig,
 } from '../../app/frontend/src/services/integrations/connection-state.ts';
 import { mapZernioStatus } from '../../app/frontend/src/services/integrations/zernio.ts';
-import { resetPersistentCacheScopeForTests, setActiveCacheScope } from '../../app/frontend/src/lib/query-client.ts';
+import { appQueryClient, getMemoryCacheScope, toolsSettingsKey, invalidateToolsSettings, resetPersistentCacheScopeForTests, setActiveCacheScope } from '../../app/frontend/src/lib/query-client.ts';
 
 function persistentStoreFixture(t) {
   const storage = globalThis.localStorage;
@@ -165,6 +165,45 @@ test('a rejected service toggle does not roll back a different successful servic
   assert.deepEqual(integrationStatuses.getSnapshot().lifecycle.data.integrations, [google, updatedMedusa]);
 });
 
+test('shipping integration toggle invalidates current tools settings without touching other account scope', async (t) => {
+  persistentStoreFixture(t);
+  integrationStatuses.reset();
+  t.after(() => { integrationStatuses.reset(); appQueryClient.clear(); });
+  const activeKey = toolsSettingsKey(getMemoryCacheScope());
+  const unrelatedKey = toolsSettingsKey('unrelated-server-and-owner');
+  appQueryClient.setQueryData(activeKey, {effectiveEnabled:true});
+  appQueryClient.setQueryData(unrelatedKey, {effectiveEnabled:true});
+  const summary = {
+    providerId: 'fedex', enabled: true, configured: true, health: 'healthy', runtimeState: 'active',
+    capabilities: {canAuthorize:false, canConfigure:true, canHealthCheck:true, canSync:false, canToggle:true, canWebhook:false},
+  };
+  integrationStatuses.set('lifecycle', {integrations:[summary]});
+  const disabled = {...summary, enabled:false, health:'disabled', runtimeState:'paused'};
+  t.mock.method(globalThis,'fetch',request => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith('/fedex/enabled')) return Promise.resolve(Response.json({integration:disabled}));
+    if (path.endsWith('/lifecycle')) return Promise.resolve(Response.json({integrations:[disabled]}));
+    throw new Error('Unexpected integration request');
+  });
+  await setIntegrationEnabled('fedex',false);
+  assert.equal(appQueryClient.getQueryState(activeKey)?.isInvalidated,true);
+  assert.equal(appQueryClient.getQueryState(unrelatedKey)?.isInvalidated,false);
+});
+
+test('tools invalidation fences even an initial settings read with no cached result', async (t) => {
+  persistentStoreFixture(t);
+  t.after(() => appQueryClient.clear());
+  const key = toolsSettingsKey(getMemoryCacheScope());
+  let release;
+  const prior = appQueryClient.fetchQuery({queryKey:key, queryFn:()=>new Promise(resolve=>{release=resolve;})});
+  const cancelled = assert.rejects(prior);
+  await invalidateToolsSettings();
+  release({effectiveEnabled:true});
+  await cancelled;
+  assert.equal(appQueryClient.getQueryData(key),undefined);
+  const latest = await appQueryClient.fetchQuery({queryKey:key,queryFn:async()=>({effectiveEnabled:false})});
+  assert.equal(latest.effectiveEnabled,false);
+});
 test('integration directory contains each service once, including Gmail', () => {
   const all = listIntegrationCatalog();
   assert.equal(all.length, 16);

@@ -3,7 +3,7 @@ import { ExternalLink } from 'lucide-react';
 import { Frame, FrameFooter, FramePanel } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
 import type { IntegrationConnectionStatus } from '@/services/integrations/connection-state';
-import { IntegrationBrand } from './IntegrationBrand';
+import { IntegrationBrand } from '@/components/common/IntegrationBrand';
 
 export interface IntegrationCardApp {
   id: string;

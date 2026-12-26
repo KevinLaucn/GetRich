@@ -1,6 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Calculator, CircleAlert, CircleCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
+import { CountryCombobox, isIsoCountryCode } from '@/components/common/CountryCombobox';
+import { shippingAddressFields, type ShippingAddressField } from '@/components/common/shipping-address-model';
+import { ShippingCustomsFields } from '@/components/common/ShippingCustomsFields';
+import { emptyCustomsDeclaration, hasCrossBorderCustoms, parseCustomsDeclaration } from '@/components/common/shipping-customs-model';
+import { getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
@@ -115,28 +120,64 @@ export function ShippingRateTrialButton({
   const [open, setOpen] = useState(false);
   const [originCountry, setOriginCountry] = useState('CN');
   const [originPostalCode, setOriginPostalCode] = useState('518000');
+  const [originCity, setOriginCity] = useState('');
+  const [originStateProvince, setOriginStateProvince] = useState('');
   const [destinationCountry, setDestinationCountry] = useState('US');
   const [destinationPostalCode, setDestinationPostalCode] = useState('90001');
+  const [destinationCity, setDestinationCity] = useState('');
+  const [destinationStateProvince, setDestinationStateProvince] = useState('');
   const [weight, setWeight] = useState('1.5');
   const [weightUnit, setWeightUnit] = useState<ShippingWeightUnit>('kg');
   const [length, setLength] = useState('25');
   const [width, setWidth] = useState('20');
   const [height, setHeight] = useState('10');
   const [dimensionUnit, setDimensionUnit] = useState<ShippingDimensionUnit>('cm');
+  const [customs, setCustoms] = useState(emptyCustomsDeclaration);
+  const [customsOpen, setCustomsOpen] = useState(false);
+  const [originMore, setOriginMore] = useState(false);
+  const [destinationMore, setDestinationMore] = useState(false);
+  const originFields = shippingAddressFields(originCountry);
+  const destinationFields = shippingAddressFields(destinationCountry);
+  const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope, getMemoryCacheScope);
+  const showCustoms = hasCrossBorderCustoms(
+    originCountry,
+    destinationCountry,
+    providerId === 'fedex' ? [providerId] : [],
+  );
+  useEffect(() => {
+    setCustoms(emptyCustomsDeclaration());
+    setCustomsOpen(false);
+    setOpen(false);
+  }, [scope, providerId]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [outcomes, setOutcomes] = useState<ShippingCarrierQuoteOutcome[] | null>(null);
   const quoteSeqRef = useRef(0);
+  const quoteAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     quoteSeqRef.current += 1;
     setOutcomes(null);
     setError('');
+    setBusy(false);
+    return () => {
+      quoteSeqRef.current += 1;
+      quoteAbortRef.current?.abort();
+      quoteAbortRef.current = null;
+    };
   }, [
+    open,
+    providerId,
+    scope,
+    customs,
     originCountry,
     originPostalCode,
+    originCity,
+    originStateProvince,
     destinationCountry,
     destinationPostalCode,
+    destinationCity,
+    destinationStateProvince,
     weight,
     weightUnit,
     length,
@@ -151,10 +192,32 @@ export function ShippingRateTrialButton({
       setError('请输入有效的包裹重量（大于 0）。');
       return;
     }
-    if (destinationCountry.trim().length !== 2) {
-      setError('请输入 2 位 ISO 目的国代码（例如 US、GB、DE）。');
+    if (!isIsoCountryCode(originCountry) || !isIsoCountryCode(destinationCountry)) {
+      setError('请选择有效的始发和目的国家或地区。');
       return;
     }
+    const dimensions = [length, width, height].map((value) => value.trim());
+    if (
+      dimensions.some(Boolean) &&
+      !dimensions.every(
+        (value) =>
+          value && Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) <= 10000,
+      )
+    ) {
+      setError('请输入完整且有效的长、宽、高，或全部留空。');
+      return;
+    }
+    const customsResult = showCustoms
+      ? parseCustomsDeclaration(customs, parsedWeight, weightUnit)
+      : {};
+    if (customsResult.error) {
+      setError(customsResult.error);
+      setCustomsOpen(true);
+      return;
+    }
+    if (quoteAbortRef.current) return;
+    const controller = new AbortController();
+    quoteAbortRef.current = controller;
     const seq = ++quoteSeqRef.current;
     setBusy(true);
     setError('');
@@ -164,23 +227,31 @@ export function ShippingRateTrialButton({
         const n = Number(raw);
         return Number.isFinite(n) && n > 0 ? n : undefined;
       };
-      const res = await shippingIntegrationsApi.quoteRates({
-        originCountry: originCountry.trim().toUpperCase() || 'CN',
-        originPostalCode: originPostalCode.trim() || undefined,
-        destinationCountry: destinationCountry.trim().toUpperCase(),
-        destinationPostalCode: destinationPostalCode.trim() || undefined,
-        weight: parsedWeight,
-        weightUnit,
-        length: parseDim(length),
-        width: parseDim(width),
-        height: parseDim(height),
-        dimensionUnit,
-        providers: providerId ? [providerId] : undefined,
-      });
-      if (seq !== quoteSeqRef.current) return;
+      const res = await shippingIntegrationsApi.quoteRates(
+        {
+          originCountry,
+          originPostalCode: originPostalCode.trim() || undefined,
+          originCity: originCity.trim() || undefined,
+          originStateProvince: originStateProvince.trim().toUpperCase() || undefined,
+          destinationCountry,
+          destinationPostalCode: destinationPostalCode.trim() || undefined,
+          destinationCity: destinationCity.trim() || undefined,
+          destinationStateProvince: destinationStateProvince.trim().toUpperCase() || undefined,
+          weight: parsedWeight,
+          weightUnit,
+          length: parseDim(length),
+          width: parseDim(width),
+          height: parseDim(height),
+          dimensionUnit,
+          ...(customsResult.declaration ? { customsDeclaration: customsResult.declaration } : {}),
+          providers: providerId ? [providerId] : undefined,
+        },
+        controller.signal,
+      );
+      if (seq !== quoteSeqRef.current || controller.signal.aborted) return;
       setOutcomes(res.carriers);
     } catch (err) {
-      if (seq !== quoteSeqRef.current) return;
+      if (seq !== quoteSeqRef.current || controller.signal.aborted) return;
       const code = (err as ApiContractError)?.code ?? '';
       setError(
         code === 'invalid_request'
@@ -188,10 +259,42 @@ export function ShippingRateTrialButton({
           : '运费试算请求失败，请稍后重试。',
       );
     } finally {
-      if (seq === quoteSeqRef.current) setBusy(false);
+      if (quoteAbortRef.current === controller) {
+        quoteAbortRef.current = null;
+        setBusy(false);
+      }
     }
   }
 
+  function renderAddressField(direction: 'origin' | 'dest', field: ShippingAddressField) {
+    const origin = direction === 'origin';
+    const prefix = origin ? '始发' : '目的';
+    const maps = origin
+      ? {
+          postal: { value: originPostalCode, set: setOriginPostalCode },
+          city: { value: originCity, set: setOriginCity },
+          state: { value: originStateProvince, set: setOriginStateProvince },
+        }
+      : {
+          postal: { value: destinationPostalCode, set: setDestinationPostalCode },
+          city: { value: destinationCity, set: setDestinationCity },
+          state: { value: destinationStateProvince, set: setDestinationStateProvince },
+        };
+    const label = prefix + { postal: '邮编', city: '城市', state: '州/省代码' }[field];
+    const id = `ship-${direction}-${field}`;
+    return (
+      <div key={field} className="grid min-w-0 gap-1">
+        <label htmlFor={id} className="text-xs font-medium">
+          {label}
+        </label>
+        <Input
+          id={id}
+          value={maps[field].value}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => maps[field].set(e.target.value)}
+        />
+      </div>
+    );
+  }
   return (
     <>
       <Button
@@ -230,49 +333,72 @@ export function ShippingRateTrialButton({
                 <FrameTitle>包裹与路线参数</FrameTitle>
               </FrameHeader>
               <FramePanel className="grid gap-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="grid gap-1">
-                    <label htmlFor="ship-origin-country" className="text-xs font-medium">
-                      始发国 (ISO 2)
-                    </label>
-                    <Input
-                      id="ship-origin-country"
-                      value={originCountry}
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setOriginCountry(e.target.value)}
-                    />
-                  </div>
-                  <div className="grid gap-1">
-                    <label htmlFor="ship-origin-postal" className="text-xs font-medium">
-                      始发邮编
-                    </label>
-                    <Input
-                      id="ship-origin-postal"
-                      value={originPostalCode}
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setOriginPostalCode(e.target.value)}
-                    />
-                  </div>
-                  <div className="grid gap-1">
-                    <label htmlFor="ship-dest-country" className="text-xs font-medium">
-                      目的国 (ISO 2)
-                    </label>
-                    <Input
-                      id="ship-dest-country"
-                      value={destinationCountry}
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDestinationCountry(e.target.value)}
-                    />
-                  </div>
-                  <div className="grid gap-1">
-                    <label htmlFor="ship-dest-postal" className="text-xs font-medium">
-                      目的邮编
-                    </label>
-                    <Input
-                      id="ship-dest-postal"
-                      value={destinationPostalCode}
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDestinationPostalCode(e.target.value)}
-                    />
-                  </div>
-                </div>
-
+                {(['origin', 'dest'] as const).map((direction) => {
+                  const origin = direction === 'origin';
+                  const country = origin ? originCountry : destinationCountry;
+                  const fields = origin ? originFields : destinationFields;
+                  const more = origin ? originMore : destinationMore;
+                  const setMore = origin ? setOriginMore : setDestinationMore;
+                  return (
+                    <div key={direction} className="grid gap-2">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="grid min-w-0 gap-1">
+                          <label
+                            htmlFor={`ship-${direction}-country`}
+                            className="text-xs font-medium"
+                          >
+                            {origin ? '始发' : '目的'}国家/地区
+                          </label>
+                          <CountryCombobox
+                            id={`ship-${direction}-country`}
+                            value={country}
+                            onValueChange={(value) => {
+                              if (value === country) return;
+                              setMore(false);
+                              setCustoms(emptyCustomsDeclaration());
+                              if (origin) {
+                                setOriginCountry(value);
+                                setOriginPostalCode('');
+                                setOriginCity('');
+                                setOriginStateProvince('');
+                              } else {
+                                setDestinationCountry(value);
+                                setDestinationPostalCode('');
+                                setDestinationCity('');
+                                setDestinationStateProvince('');
+                              }
+                            }}
+                          />
+                        </div>
+                        {fields.primary.map((field) => renderAddressField(direction, field))}
+                      </div>
+                      {fields.additional.length > 0 && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          type="button"
+                          className="justify-self-start"
+                          aria-expanded={more}
+                          onClick={() => setMore(!more)}
+                        >
+                          {more ? '收起' : '更多'}
+                          {origin ? '始发' : '目的'}地址字段
+                        </Button>
+                      )}
+                      {more && (
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          {fields.additional.map((field) => renderAddressField(direction, field))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {providerId !== 'yuntu' && (
+                  <p className="text-xs text-muted-foreground">
+                    美国、加拿大等路线可以仅填写邮编；州/省代码按需填写。香港、阿联酋的 FedEx / UPS
+                    需要城市，没有邮编可留空。
+                  </p>
+                )}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="grid gap-1">
                     <label htmlFor="ship-weight" className="text-xs font-medium">
@@ -283,7 +409,9 @@ export function ShippingRateTrialButton({
                         id="ship-weight"
                         className="min-w-0 flex-1"
                         value={weight}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setWeight(e.target.value)}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          setWeight(e.target.value)
+                        }
                       />
                       <Select
                         value={weightUnit}
@@ -304,9 +432,30 @@ export function ShippingRateTrialButton({
                   <div className="grid gap-1">
                     <label className="text-xs font-medium">尺寸 (长 × 宽 × 高)</label>
                     <div className="grid grid-cols-4 gap-1.5">
-                      <Input aria-label="长" className="min-w-0" value={length} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setLength(e.target.value)} />
-                      <Input aria-label="宽" className="min-w-0" value={width} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setWidth(e.target.value)} />
-                      <Input aria-label="高" className="min-w-0" value={height} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setHeight(e.target.value)} />
+                      <Input
+                        aria-label="长"
+                        className="min-w-0"
+                        value={length}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          setLength(e.target.value)
+                        }
+                      />
+                      <Input
+                        aria-label="宽"
+                        className="min-w-0"
+                        value={width}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          setWidth(e.target.value)
+                        }
+                      />
+                      <Input
+                        aria-label="高"
+                        className="min-w-0"
+                        value={height}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          setHeight(e.target.value)
+                        }
+                      />
                       <Select
                         value={dimensionUnit}
                         onValueChange={(val: string | null) => {
@@ -324,6 +473,32 @@ export function ShippingRateTrialButton({
                     </div>
                   </div>
                 </div>
+                {showCustoms && (
+                  <div className="grid gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="justify-self-start"
+                      aria-expanded={customsOpen}
+                      onClick={() => setCustomsOpen(!customsOpen)}
+                    >
+                      更多条件：跨境货品申报（仅询价）
+                    </Button>
+                    {customsOpen ? (
+                      <ShippingCustomsFields
+                        idPrefix="trial-customs"
+                        otherCarriersAvailable={false}
+                        value={customs}
+                        onChange={setCustoms}
+                      />
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        FedEx 跨境报价需要真实货品申报。
+                      </p>
+                    )}
+                  </div>
+                )}
               </FramePanel>
             </Frame>
 
@@ -338,7 +513,9 @@ export function ShippingRateTrialButton({
               <div className="grid gap-3">
                 {outcomes.length === 0 ? (
                   <Alert variant="info">
-                    <AlertDescription>暂无已启用的物流承运商，请先配置并启用对应服务。</AlertDescription>
+                    <AlertDescription>
+                      暂无已启用的物流承运商，请先配置并启用对应服务。
+                    </AlertDescription>
                   </Alert>
                 ) : (
                   outcomes.map((carrier) => (
@@ -350,6 +527,9 @@ export function ShippingRateTrialButton({
                         </Badge>
                       </FrameHeader>
                       <FramePanel className="grid gap-2">
+                        {carrier.warning && (
+                          <p className="text-xs text-muted-foreground">{carrier.warning}</p>
+                        )}
                         {!carrier.success ? (
                           <p className="text-sm text-destructive">{carrier.error ?? '请求失败'}</p>
                         ) : (
@@ -358,26 +538,43 @@ export function ShippingRateTrialButton({
                               key={`${quote.serviceCode ?? quote.serviceName}-${idx}`}
                               className="flex flex-col gap-1 border-b border-border/60 pb-2 last:border-b-0 last:pb-0"
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex min-w-0 flex-wrap items-center gap-2">
                                   <span className="text-sm font-medium">{quote.serviceName}</span>
-                                  <Badge variant="outline">{rateKindLabels[quote.rateKind] ?? quote.rateKind}</Badge>
+                                  <Badge variant="outline">
+                                    {rateKindLabels[quote.rateKind] ?? rateKindLabels.unknown}
+                                  </Badge>
                                   {quote.isSandbox ? <Badge variant="secondary">沙盒</Badge> : null}
                                 </div>
                                 <span className="text-sm font-semibold tabular-nums">
                                   {quote.totalAmount
-                                    ? `${quote.currency ?? ''} ${quote.totalAmount}`.trim()
+                                    ? `${quote.totalAmount} ${quote.currency || '（币种未提供）'}`
                                     : '未返回金额'}
                                 </span>
                               </div>
                               <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                                {quote.transitDays ? <span>参考时效：{quote.transitDays} 天</span> : null}
-                                {quote.deliveryDate ? <span>预计送达：{quote.deliveryDate}</span> : null}
+                                {quote.transitDays ? (
+                                  <span>
+                                    参考时效：{quote.transitDays}
+                                    {Number.isFinite(Number(quote.transitDays)) ? ' 天' : ''}
+                                  </span>
+                                ) : null}
+                                {quote.billedWeight != null ? (
+                                  <span>
+                                    计费重量：{quote.billedWeight} {quote.billedWeightUnit || ''}
+                                  </span>
+                                ) : null}
+                                {quote.deliveryDate ? (
+                                  <span>预计送达：{quote.deliveryDate}</span>
+                                ) : null}
                                 {quote.surcharges.length > 0 ? (
                                   <span>
                                     明细：
                                     {quote.surcharges
-                                      .map((s) => `${s.label} ${s.amount ? `${s.currency ?? ''} ${s.amount}`.trim() : '—'}`)
+                                      .map(
+                                        (s) =>
+                                          `${s.label} ${s.amount ? `${s.currency ?? ''} ${s.amount}`.trim() : '—'}`,
+                                      )
                                       .join(' / ')}
                                   </span>
                                 ) : null}

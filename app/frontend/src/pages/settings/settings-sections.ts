@@ -17,6 +17,7 @@ import {
   UserRound,
   UsersRound,
   Webhook,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import { isDesktopRuntime } from '../../lib/platform/index.ts';
@@ -82,6 +83,7 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
   {
     title: '工作区',
     sections: [
+      { id: 'features', name: '功能管理', icon: Wrench, keywords: '工具 运费查询 功能 开启 关闭 实验性 物流 FedEx UPS 云途 发货地' },
       {
         id: 'crm',
         name: 'CRM',

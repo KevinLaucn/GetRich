@@ -56,6 +56,14 @@ pub enum IntegrationSettingsError {
 }
 
 type VaultwardenPublicRow = (Uuid, String, bool, Option<String>, Option<String>, bool);
+type WorkspaceShippingToolRow = (
+    Uuid,
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// Connection write inputs must travel together; never format this struct as
 /// Debug because it may contain a plaintext master password.
@@ -69,7 +77,72 @@ pub struct VaultwardenWrite<'a> {
     pub master_password: Option<&'a str>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceShippingToolSettings {
+    pub revision: Option<Uuid>,
+    pub enabled: bool,
+    pub origin_country: Option<String>,
+    pub origin_postal_code: Option<String>,
+    pub origin_city: Option<String>,
+    pub origin_state_province: Option<String>,
+}
+
 impl IntegrationSettingsStore {
+    // Integration connections currently belong to the authenticated studio workspace.
+    // Never accept a workspace override from HTTP clients.
+    pub async fn read_shipping_tool(
+        &self,
+    ) -> Result<WorkspaceShippingToolSettings, IntegrationSettingsError> {
+        let row: Option<WorkspaceShippingToolRow> = sqlx::query_as(
+            "SELECT t.revision,t.enabled,t.origin_country,t.origin_postal_code,t.origin_city,t.origin_state_province
+            FROM facai.workspace_shipping_tool t JOIN facai.workspaces w ON w.id=t.workspace_id WHERE w.slug='studio'"
+        ).fetch_optional(&self.pool).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
+        Ok(row
+            .map(
+                |(
+                    revision,
+                    enabled,
+                    origin_country,
+                    origin_postal_code,
+                    origin_city,
+                    origin_state_province,
+                )| {
+                    WorkspaceShippingToolSettings {
+                        revision: Some(revision),
+                        enabled,
+                        origin_country,
+                        origin_postal_code,
+                        origin_city,
+                        origin_state_province,
+                    }
+                },
+            )
+            .unwrap_or_default())
+    }
+
+    pub async fn write_shipping_tool(
+        &self,
+        settings: &WorkspaceShippingToolSettings,
+    ) -> Result<Option<Uuid>, IntegrationSettingsError> {
+        // Same CAS mechanism as integration credentials, with no plaintext secrets.
+        let query = if let Some(revision) = settings.revision {
+            sqlx::query_scalar::<_, Uuid>("UPDATE facai.workspace_shipping_tool t SET
+                revision=gen_random_uuid(),enabled=$1,origin_country=$2,origin_postal_code=$3,origin_city=$4,origin_state_province=$5
+                FROM facai.workspaces w WHERE w.id=t.workspace_id AND w.slug='studio' AND t.revision=$6
+                RETURNING t.revision")
+                .bind(settings.enabled).bind(&settings.origin_country).bind(&settings.origin_postal_code).bind(&settings.origin_city).bind(&settings.origin_state_province).bind(revision)
+        } else {
+            sqlx::query_scalar::<_, Uuid>("INSERT INTO facai.workspace_shipping_tool(workspace_id,enabled,origin_country,origin_postal_code,origin_city,origin_state_province)
+                SELECT id,$1,$2,$3,$4,$5 FROM facai.workspaces WHERE slug='studio'
+                ON CONFLICT (workspace_id) DO NOTHING RETURNING revision")
+                .bind(settings.enabled).bind(&settings.origin_country).bind(&settings.origin_postal_code).bind(&settings.origin_city).bind(&settings.origin_state_province)
+        };
+        query
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| IntegrationSettingsError::Unavailable)
+    }
+
     pub fn new(pool: PgPool, crypto: CredentialCrypto) -> Self {
         Self { pool, crypto }
     }

@@ -160,9 +160,10 @@ function LeafNavItem({
 export function NavMain({
   active,
   vaultEnabled = false,
+  toolsEnabled = false,
   onActiveChange,
 }) {
-  const items = onActiveChange ? availableRailItems(vaultEnabled) : NAV_MAIN
+  const items = onActiveChange ? availableRailItems(vaultEnabled, toolsEnabled) : NAV_MAIN
 
   return (
     <SidebarGroup className="group-data-[collapsible=icon]:px-1.5">

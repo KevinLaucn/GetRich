@@ -171,6 +171,11 @@ pub fn build_openapi_router(
             .routes(routes!(shipping_integrations::test_yuntu))
             .routes(routes!(shipping_integrations::quote_shipping_rates))
             .routes(routes!(
+                shipping_integrations::get_tools_settings,
+                shipping_integrations::update_tools_settings
+            ))
+            .routes(routes!(shipping_integrations::quote_shipping_tool_rates))
+            .routes(routes!(
                 social_inbox::get_configuration,
                 social_inbox::put_configuration
             ))

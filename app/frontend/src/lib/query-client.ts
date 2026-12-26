@@ -210,6 +210,16 @@ function notifyCacheScope(): void {
   for (const listener of cacheScopeListeners) listener();
 }
 
+export const toolsSettingsKey = (scope: string) => ['account', 'tools-settings', scope] as const;
+
+export async function invalidateToolsSettings(scope = getMemoryCacheScope()) {
+  const queryKey = toolsSettingsKey(scope);
+  // Even an initial read with no cached data can predate the integration write.
+  // Cancel it explicitly; invalidateQueries alone can reuse that initial request.
+  await appQueryClient.cancelQueries({ queryKey, exact: true });
+  return appQueryClient.invalidateQueries({ queryKey, exact: true });
+}
+
 export function getMemoryCacheScope(): string {
   return JSON.stringify([getActiveCacheScopeKey(), cacheSessionGeneration]);
 }

@@ -11,6 +11,7 @@ import { AppSidebar } from "./app-sidebar"
 export function AppShell({
   active = "home",
   vaultEnabled = false,
+  toolsEnabled = false,
   onActiveChange,
   children,
   assistant,
@@ -36,6 +37,7 @@ export function AppShell({
       <AppSidebar
         active={railItem}
         vaultEnabled={vaultEnabled}
+          toolsEnabled={toolsEnabled}
         onActiveChange={setRailItem}
         onSearch={onSearch}
         onSettings={onSettings}

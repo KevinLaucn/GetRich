@@ -107,3 +107,13 @@ test('workspace routes and legacy canonical redirects are bounded to /app', () =
     assert.equal(workspaceRedirectPath(path), null);
   }
 });
+
+
+test('tools path and feature management settings have canonical distinct paths', () => {
+  assert.equal(workspacePaths.tools, '/app/tools');
+  assert.equal(isAppPagePath('/app/tools'), true);
+  assert.equal(workspaceRouteKey('/app/tools'), 'tools');
+  assert.equal(workspaceRedirectPath('/tools'), '/app/tools');
+  assert.equal(settingsSectionFromPath('/app/settings/features'), 'features');
+  assert.ok(filterSettingsGroups('运费查询').flatMap(({sections}) => sections).some(section => section.id === 'features'));
+});

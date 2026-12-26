@@ -3,9 +3,10 @@ use super::integration_settings::{
     changed, invalid, mask_secret_hint, normal_text, require_admin, unavailable,
     verify_expected_revision,
 };
-use super::json_ok;
+use super::{json_error, json_error_retry_after, json_ok};
 use crate::integration_settings::{
-    SavedFedExSettings, SavedUpsSettings, SavedYunTuSettings, valid_ident, valid_key,
+    IntegrationAdministration, SavedFedExSettings, SavedUpsSettings, SavedYunTuSettings,
+    valid_ident, valid_key,
 };
 use crate::state::AppState;
 use axum::{
@@ -18,16 +19,18 @@ use chrono::Utc;
 use getrich_core::contracts::{
     ApiErrorResponse, FedExConfigurationResponse, FedExTestRequest, FedExUpdateRequest,
     IntegrationCapabilities, IntegrationLifecycleSummary, ShippingCarrierQuoteOutcome,
-    ShippingDimensionUnit, ShippingEnvironment, ShippingFeeBreakdown, ShippingQuoteOption,
-    ShippingRateQuoteRequest, ShippingRateQuoteResponse, ShippingTestResponse, ShippingWeightUnit,
-    UpsConfigurationResponse, UpsTestRequest, UpsUpdateRequest, YunTuConfigurationResponse,
-    YunTuTestRequest, YunTuUpdateRequest,
+    ShippingCustomsDeclaration, ShippingDimensionUnit, ShippingEnvironment, ShippingFeeBreakdown,
+    ShippingQuoteOption, ShippingRateQuoteRequest, ShippingRateQuoteResponse, ShippingTestResponse,
+    ShippingToolProvider, ShippingToolQuoteRequest, ShippingWeightUnit, ToolsSettingsResponse,
+    ToolsSettingsUpdateRequest, UpsConfigurationResponse, UpsTestRequest, UpsUpdateRequest,
+    YunTuConfigurationResponse, YunTuTestRequest, YunTuUpdateRequest,
 };
-use getrich_db::integration_settings::Provider;
+use getrich_db::integration_settings::{Provider, WorkspaceShippingToolSettings};
 use getrich_integrations::shipping::{
     CarrierQuoteResult, DimensionUnit, FedExCredentials, RateQueryInput, ShippingEnvMode,
     UpsCredentials, WeightUnit, YunTuCredentials, fetch_fedex_token, fetch_ups_token,
     fetch_yuntu_token, query_fedex_rates, query_ups_rates, query_yuntu_rates,
+    validate_fedex_location, validate_ups_address,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -913,6 +916,7 @@ fn map_carrier_outcome(res: CarrierQuoteResult) -> ShippingCarrierQuoteOutcome {
         carrier_name: res.carrier_name.to_owned(),
         success: res.success,
         error: res.error,
+        warning: res.warning,
         duration_ms: res.duration_ms,
         quotes: res
             .quotes
@@ -926,6 +930,8 @@ fn map_carrier_outcome(res: CarrierQuoteResult) -> ShippingCarrierQuoteOutcome {
                 total_amount: q.total_amount,
                 currency: q.currency,
                 transit_days: q.transit_days,
+                billed_weight: q.billed_weight,
+                billed_weight_unit: q.billed_weight_unit,
                 delivery_date: q.delivery_date,
                 surcharges: q
                     .surcharges
@@ -952,6 +958,7 @@ fn map_carrier_outcome(res: CarrierQuoteResult) -> ShippingCarrierQuoteOutcome {
         (status = 400, description = "Invalid parcel or destination parameters", body = ApiErrorResponse),
         (status = 401, description = "Login required", body = ApiErrorResponse),
         (status = 403, description = "Same-origin session required", body = ApiErrorResponse),
+        (status = 429, description = "Workspace quotation concurrency limit reached", body = ApiErrorResponse),
         (status = 503, description = "Storage unavailable", body = ApiErrorResponse)
     )
 )]
@@ -972,28 +979,37 @@ pub async fn quote_shipping_rates(
         return invalid();
     };
 
-    let dest_country = req.destination_country.trim().to_ascii_uppercase();
-    if dest_country.len() != 2 || !dest_country.bytes().all(|b| b.is_ascii_alphabetic()) {
+    let Some(dest_country) = country_code(&req.destination_country) else {
+        return invalid();
+    };
+    let Some(origin_country) = country_code(
+        req.origin_country
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("CN"),
+    ) else {
+        return invalid();
+    };
+    if !valid_parcel(req.weight, [req.length, req.width, req.height]) {
         return invalid();
     }
-    let origin_country = req
-        .origin_country
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("CN")
-        .to_ascii_uppercase();
-    if origin_country.len() != 2 || !origin_country.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return invalid();
-    }
-    if !req.weight.is_finite() || req.weight <= 0.0 || req.weight > 10_000.0 {
-        return invalid();
-    }
+    let ship_date = match validated_ship_date(req.ship_date) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+
+    let customs_declaration =
+        match validated_customs_declaration(req.customs_declaration, req.weight, req.weight_unit) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
 
     let input = RateQueryInput {
         origin_country,
         origin_postal_code: normal_text(req.origin_postal_code),
         origin_city: normal_text(req.origin_city),
+        origin_state_province: normal_text(req.origin_state_province),
         destination_country: dest_country,
         destination_postal_code: normal_text(req.destination_postal_code),
         destination_city: normal_text(req.destination_city),
@@ -1003,42 +1019,53 @@ pub async fn quote_shipping_rates(
             ShippingWeightUnit::Kg => WeightUnit::Kg,
             ShippingWeightUnit::Lb => WeightUnit::Lb,
         },
-        length: req.length.filter(|v| v.is_finite() && *v > 0.0),
-        width: req.width.filter(|v| v.is_finite() && *v > 0.0),
-        height: req.height.filter(|v| v.is_finite() && *v > 0.0),
+        length: req.length,
+        width: req.width,
+        height: req.height,
         dimension_unit: match req.dimension_unit.unwrap_or(ShippingDimensionUnit::Cm) {
             ShippingDimensionUnit::Cm => DimensionUnit::Cm,
             ShippingDimensionUnit::In => DimensionUnit::In,
         },
-        ship_date: normal_text(req.ship_date),
+        ship_date,
+        customs_declaration,
     };
 
-    let requested_filter: Option<Vec<String>> = req.providers.map(|list| {
+    let rows = match ShippingCarrierRows::load(admin).await {
+        Ok(rows) => rows,
+        Err(e) => return e,
+    };
+    quote_carriers(&state, admin, input, req.providers, rows, false).await
+}
+
+async fn quote_carriers(
+    state: &AppState,
+    admin: &IntegrationAdministration,
+    input: RateQueryInput,
+    providers: Option<Vec<String>>,
+    rows: ShippingCarrierRows,
+    strict_tool_address: bool,
+) -> Response {
+    // An admitted quote may finish after an integration has been disabled.
+    // No provider lock is held during network I/O; new requests repeat the
+    // feature/configuration gate and cannot queue an unbounded backlog.
+    let Ok(_permit) = admin.shipping_quote_slots.try_acquire() else {
+        return json_error_retry_after(StatusCode::TOO_MANY_REQUESTS, "shipping_quote_busy", 2);
+    };
+    let requested_filter = providers.map(|list| {
         list.into_iter()
             .map(|p| p.trim().to_ascii_lowercase())
-            .collect()
+            .collect::<Vec<_>>()
     });
     let wants = |id: &str| {
         requested_filter
             .as_ref()
             .is_none_or(|list| list.iter().any(|item| item == id))
     };
-
-    let (fedex_row, ups_row, yuntu_row) = tokio::join!(
-        admin.store.read::<SavedFedExSettings>(Provider::FedEx),
-        admin.store.read::<SavedUpsSettings>(Provider::Ups),
-        admin.store.read::<SavedYunTuSettings>(Provider::YunTu),
-    );
-    let Ok(fedex_row) = fedex_row else {
-        return unavailable();
-    };
-    let Ok(ups_row) = ups_row else {
-        return unavailable();
-    };
-    let Ok(yuntu_row) = yuntu_row else {
-        return unavailable();
-    };
-
+    let ShippingCarrierRows {
+        fedex: fedex_row,
+        ups: ups_row,
+        yuntu: yuntu_row,
+    } = rows;
     let mut carriers = Vec::new();
     let explicit = requested_filter.is_some();
 
@@ -1048,6 +1075,11 @@ pub async fn quote_shipping_rates(
         }
         match fedex_row {
             Some((_, cfg)) if cfg.enabled => {
+                if strict_tool_address
+                    && let Some(outcome) = tool_address_error("fedex", "FedEx", &input)
+                {
+                    return Some(outcome);
+                }
                 let creds = FedExCredentials {
                     env: to_env_mode(cfg.environment),
                     api_key: cfg.api_key,
@@ -1071,6 +1103,7 @@ pub async fn quote_shipping_rates(
                 success: false,
                 error: Some("FedEx 集成已停用，已在服务端拦截请求。".to_owned()),
                 duration_ms: 0,
+                warning: None,
                 quotes: Vec::new(),
             }),
             None if explicit => Some(ShippingCarrierQuoteOutcome {
@@ -1079,6 +1112,7 @@ pub async fn quote_shipping_rates(
                 success: false,
                 error: Some("FedEx 尚未配置凭据。".to_owned()),
                 duration_ms: 0,
+                warning: None,
                 quotes: Vec::new(),
             }),
             _ => None,
@@ -1091,6 +1125,11 @@ pub async fn quote_shipping_rates(
         }
         match ups_row {
             Some((_, cfg)) if cfg.enabled => {
+                if strict_tool_address
+                    && let Some(outcome) = tool_address_error("ups", "UPS", &input)
+                {
+                    return Some(outcome);
+                }
                 let creds = UpsCredentials {
                     env: to_env_mode(cfg.environment),
                     client_id: cfg.client_id,
@@ -1114,6 +1153,7 @@ pub async fn quote_shipping_rates(
                 success: false,
                 error: Some("UPS 集成已停用，已在服务端拦截请求。".to_owned()),
                 duration_ms: 0,
+                warning: None,
                 quotes: Vec::new(),
             }),
             None if explicit => Some(ShippingCarrierQuoteOutcome {
@@ -1122,6 +1162,7 @@ pub async fn quote_shipping_rates(
                 success: false,
                 error: Some("UPS 尚未配置凭据。".to_owned()),
                 duration_ms: 0,
+                warning: None,
                 quotes: Vec::new(),
             }),
             _ => None,
@@ -1134,6 +1175,11 @@ pub async fn quote_shipping_rates(
         }
         match yuntu_row {
             Some((_, cfg)) if cfg.enabled => {
+                if strict_tool_address
+                    && let Some(outcome) = tool_address_error("yuntu", "YunTu", &input)
+                {
+                    return Some(outcome);
+                }
                 let creds = YunTuCredentials {
                     env: to_env_mode(cfg.environment),
                     app_id: cfg.app_id,
@@ -1158,6 +1204,7 @@ pub async fn quote_shipping_rates(
                 success: false,
                 error: Some("云途 (YunTu) 集成已停用，已在服务端拦截请求。".to_owned()),
                 duration_ms: 0,
+                warning: None,
                 quotes: Vec::new(),
             }),
             None if explicit => Some(ShippingCarrierQuoteOutcome {
@@ -1166,6 +1213,7 @@ pub async fn quote_shipping_rates(
                 success: false,
                 error: Some("云途 (YunTu) 尚未配置凭据。".to_owned()),
                 duration_ms: 0,
+                warning: None,
                 quotes: Vec::new(),
             }),
             _ => None,
@@ -1184,4 +1232,556 @@ pub async fn quote_shipping_rates(
     }
 
     json_ok(StatusCode::OK, &ShippingRateQuoteResponse { carriers })
+}
+
+// Fixed current studio workspace, shared with integration credentials. Reads
+// and quotes never acquire a write lock or start any background work.
+struct ShippingCarrierRows {
+    fedex: Option<(Uuid, SavedFedExSettings)>,
+    ups: Option<(Uuid, SavedUpsSettings)>,
+    yuntu: Option<(Uuid, SavedYunTuSettings)>,
+}
+
+impl ShippingCarrierRows {
+    async fn load(admin: &IntegrationAdministration) -> Result<Self, Response> {
+        let (fedex, ups, yuntu) = tokio::join!(
+            admin.store.read::<SavedFedExSettings>(Provider::FedEx),
+            admin.store.read::<SavedUpsSettings>(Provider::Ups),
+            admin.store.read::<SavedYunTuSettings>(Provider::YunTu),
+        );
+        Ok(Self {
+            fedex: fedex.map_err(|_| unavailable())?,
+            ups: ups.map_err(|_| unavailable())?,
+            yuntu: yuntu.map_err(|_| unavailable())?,
+        })
+    }
+
+    fn available(&self) -> Vec<ShippingToolProvider> {
+        let mut providers = Vec::new();
+        let mut add = |id: &str, name: &str, environment| {
+            providers.push(ShippingToolProvider {
+                provider_id: id.to_owned(),
+                carrier_name: name.to_owned(),
+                environment,
+            })
+        };
+        if let Some((_, cfg)) = &self.fedex
+            && cfg.enabled
+            && valid_ident(&cfg.account_number)
+            && valid_key(&cfg.api_key)
+            && valid_key(&cfg.secret_key)
+        {
+            add("fedex", "FedEx", cfg.environment);
+        }
+        if let Some((_, cfg)) = &self.ups
+            && cfg.enabled
+            && valid_ident(&cfg.account_number)
+            && valid_key(&cfg.client_id)
+            && cfg.client_id.len() <= 256
+            && valid_key(&cfg.client_secret)
+        {
+            add("ups", "UPS", cfg.environment);
+        }
+        if let Some((_, cfg)) = &self.yuntu
+            && cfg.enabled
+            && valid_ident(&cfg.app_id)
+            && valid_key(&cfg.app_secret)
+        {
+            add("yuntu", "YunTu", cfg.environment);
+        }
+        providers
+    }
+}
+
+// ISO 3166-1 alpha-2 assigned codes; no fabricated countries or UI-only guard.
+fn country_code(value: &str) -> Option<String> {
+    const CODES: &str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW";
+    let code = value.trim().to_ascii_uppercase();
+    CODES
+        .split_ascii_whitespace()
+        .any(|item| item == code)
+        .then_some(code)
+}
+
+fn tool_disabled() -> Response {
+    json_error(StatusCode::CONFLICT, "shipping_tool_unavailable")
+}
+
+fn tool_origin_unavailable() -> Response {
+    json_error(StatusCode::CONFLICT, "shipping_tool_origin_unavailable")
+}
+
+fn has_compatible_origin(
+    saved: &WorkspaceShippingToolSettings,
+    providers: &[ShippingToolProvider],
+) -> bool {
+    let Some(country) = saved.origin_country.as_deref().and_then(country_code) else {
+        return false;
+    };
+    providers.iter().any(|provider| {
+        tool_origin_error(
+            &provider.provider_id,
+            &country,
+            saved.origin_postal_code.as_deref(),
+            saved.origin_city.as_deref(),
+            saved.origin_state_province.as_deref(),
+        )
+        .is_none()
+    })
+}
+
+fn settings_public(
+    saved: WorkspaceShippingToolSettings,
+    available_providers: Vec<ShippingToolProvider>,
+    can_manage: bool,
+) -> ToolsSettingsResponse {
+    let available = !available_providers.is_empty();
+    let effective_enabled =
+        saved.enabled && available && has_compatible_origin(&saved, &available_providers);
+    ToolsSettingsResponse {
+        enabled: saved.enabled,
+        available,
+        effective_enabled,
+        can_manage,
+        origin_country: saved.origin_country,
+        origin_postal_code: saved.origin_postal_code,
+        origin_city: saved.origin_city,
+        origin_state_province: saved.origin_state_province,
+        revision: saved.revision.map(|r| r.to_string()),
+        available_providers,
+    }
+}
+
+#[utoipa::path(get, path = "/api/account/tools/settings", operation_id = "toolsSettingsGet",
+    responses(
+        (status = 200, description = "Workspace tool settings and current carrier availability", body = ToolsSettingsResponse),
+        (status = 401, description = "Login required", body = ApiErrorResponse),
+        (status = 403, description = "Request not allowed", body = ApiErrorResponse),
+        (status = 503, description = "Storage unavailable", body = ApiErrorResponse)
+    )
+)]
+pub async fn get_tools_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        Ok(result) => result,
+        Err(e) => return e,
+    };
+    let can_manage = state
+        .sessions
+        .as_ref()
+        .is_some_and(|sessions| sessions.is_super_admin(&session.email));
+    let Some(admin) = state.integrations.as_ref() else {
+        return unavailable();
+    };
+    let Ok(saved) = admin.store.read_shipping_tool().await else {
+        return unavailable();
+    };
+    let rows = match ShippingCarrierRows::load(admin).await {
+        Ok(rows) => rows,
+        Err(e) => return e,
+    };
+    json_ok(
+        StatusCode::OK,
+        &settings_public(saved, rows.available(), can_manage),
+    )
+}
+
+fn optional_text(value: Option<String>, limit: usize) -> Result<Option<String>, Response> {
+    let value = normal_text(value);
+    if value
+        .as_ref()
+        .is_some_and(|s| s.chars().count() > limit || s.chars().any(char::is_control))
+    {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+
+#[utoipa::path(patch, path = "/api/account/tools/settings", operation_id = "toolsSettingsUpdate",
+    request_body = ToolsSettingsUpdateRequest,
+    responses(
+        (status = 200, description = "Updated workspace settings", body = ToolsSettingsResponse),
+        (status = 400, description = "Invalid origin or configuration", body = ApiErrorResponse),
+        (status = 401, description = "Login required", body = ApiErrorResponse),
+        (status = 403, description = "Same-origin administrator required", body = ApiErrorResponse),
+        (status = 409, description = "Configuration changed or no available carrier", body = ApiErrorResponse),
+        (status = 503, description = "Storage unavailable", body = ApiErrorResponse)
+    )
+)]
+pub async fn update_tools_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let Ok(req) = parse_json_body::<ToolsSettingsUpdateRequest>(&headers, &body, MAX_CONFIG_BYTES)
+    else {
+        return invalid();
+    };
+    let Ok(current) = admin.store.read_shipping_tool().await else {
+        return unavailable();
+    };
+    let origin_country = match normal_text(req.origin_country.unwrap_or(current.origin_country)) {
+        Some(raw) => match country_code(&raw) {
+            Some(current) => Some(current),
+            None => return invalid(),
+        },
+        None => None,
+    };
+    if req.enabled && origin_country.is_none() {
+        return invalid();
+    }
+    let origin_postal_code = match optional_text(
+        req.origin_postal_code.unwrap_or(current.origin_postal_code),
+        32,
+    ) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let origin_city = match optional_text(req.origin_city.unwrap_or(current.origin_city), 128) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let origin_state_province = match optional_text(
+        req.origin_state_province
+            .unwrap_or(current.origin_state_province),
+        128,
+    ) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let revision = match verify_expected_revision(&req.revision, current.revision) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let rows = match ShippingCarrierRows::load(admin).await {
+        Ok(rows) => rows,
+        Err(e) => return e,
+    };
+    let available = rows.available();
+    if req.enabled && available.is_empty() {
+        return tool_disabled();
+    }
+    let mut saved = WorkspaceShippingToolSettings {
+        enabled: req.enabled,
+        origin_country,
+        origin_postal_code,
+        origin_city,
+        origin_state_province,
+        revision,
+    };
+    if saved.enabled && !has_compatible_origin(&saved, &available) {
+        return tool_origin_unavailable();
+    }
+    saved.revision = match admin.store.write_shipping_tool(&saved).await {
+        Ok(Some(revision)) => Some(revision),
+        Ok(None) => return changed(),
+        Err(_) => return unavailable(),
+    };
+    json_ok(StatusCode::OK, &settings_public(saved, available, true))
+}
+
+// Both the tool and the integration trial use the same parcel rules. A partial
+// or invalid dimension must not silently become a weight-only quote.
+fn valid_parcel(weight: f64, dimensions: [Option<f64>; 3]) -> bool {
+    weight.is_finite()
+        && weight > 0.0
+        && weight <= 10_000.0
+        && (dimensions.iter().all(Option::is_none)
+            || dimensions
+                .iter()
+                .all(|v| v.is_some_and(|x| x.is_finite() && x > 0.0 && x <= 10_000.0)))
+}
+
+fn validated_ship_date(value: Option<String>) -> Result<Option<String>, Response> {
+    let value = optional_text(value, 10)?;
+    if let Some(date) = value.as_ref() {
+        let parsed = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| invalid())?;
+        if parsed.format("%Y-%m-%d").to_string() != *date {
+            return Err(invalid());
+        }
+    }
+    Ok(value)
+}
+
+// ISO 4217 List One, published 2026-09-17 by SIX (maintenance agency);
+// legal tender currencies, excluding testing/precious-metal/fund
+// codes. Provider-specific currency restrictions remain authoritative.
+const DECLARED_CURRENCIES: &str = "AED AFN ALL AMD AOA ARS AUD AWG AZN BAM BBD BDT BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VED VES VND VUV WST XAF XCD XCG XOF XPF YER ZAR ZMW ZWG";
+
+fn validated_customs_declaration(
+    declaration: Option<ShippingCustomsDeclaration>,
+    gross: f64,
+    unit: Option<ShippingWeightUnit>,
+) -> Result<Option<ShippingCustomsDeclaration>, Response> {
+    let Some(mut declaration) = declaration else {
+        return Ok(None);
+    };
+    let Some(description) = optional_text(Some(declaration.description), 450)? else {
+        return Err(invalid());
+    };
+    declaration.description = description;
+    declaration.country_of_manufacture =
+        country_code(&declaration.country_of_manufacture).ok_or_else(invalid)?;
+    declaration.declared_currency = declaration.declared_currency.trim().to_ascii_uppercase();
+    let gross_kg = match unit.unwrap_or(ShippingWeightUnit::Kg) {
+        ShippingWeightUnit::Kg => gross,
+        ShippingWeightUnit::Lb => gross * 0.45359237,
+    };
+    if declaration.quantity == 0
+        || declaration.quantity > 1_000_000
+        || !declaration.net_weight_kg.is_finite()
+        || declaration.net_weight_kg <= 0.0
+        || declaration.net_weight_kg > gross_kg + 1e-9
+        || !declaration.declared_value.is_finite()
+        || declaration.declared_value <= 0.0
+        || declaration.declared_value > 1_000_000_000.0
+        || declaration.declared_value / f64::from(declaration.quantity) <= 0.0
+        || !DECLARED_CURRENCIES
+            .split_ascii_whitespace()
+            .any(|code| code == declaration.declared_currency)
+    {
+        return Err(invalid());
+    }
+    Ok(Some(declaration))
+}
+
+fn validate_tool_quote(
+    req: ShippingToolQuoteRequest,
+    saved: WorkspaceShippingToolSettings,
+) -> Result<(RateQueryInput, Option<Vec<String>>), Response> {
+    let dest_country = country_code(&req.destination_country).ok_or_else(invalid)?;
+    let origin_country = saved
+        .origin_country
+        .as_deref()
+        .and_then(country_code)
+        .ok_or_else(tool_disabled)?;
+    if !valid_parcel(req.weight, [req.length, req.width, req.height]) {
+        return Err(invalid());
+    }
+    let ship_date = validated_ship_date(req.ship_date)?;
+    let providers = req
+        .providers
+        .map(|providers| {
+            let mut normalized: Vec<String> = providers
+                .into_iter()
+                .map(|v| v.trim().to_ascii_lowercase())
+                .collect();
+            if normalized.is_empty()
+                || normalized
+                    .iter()
+                    .any(|v| !matches!(v.as_str(), "fedex" | "ups" | "yuntu"))
+            {
+                return Err(invalid());
+            }
+            normalized.sort();
+            normalized.dedup();
+            Ok(normalized)
+        })
+        .transpose()?;
+    let customs_declaration =
+        validated_customs_declaration(req.customs_declaration, req.weight, req.weight_unit)?;
+    let input = RateQueryInput {
+        origin_country,
+        origin_postal_code: saved.origin_postal_code,
+        origin_city: saved.origin_city,
+        origin_state_province: saved.origin_state_province,
+        destination_country: dest_country,
+        destination_postal_code: optional_text(req.destination_postal_code, 32)?,
+        destination_city: optional_text(req.destination_city, 128)?,
+        destination_state_province: optional_text(req.destination_state_province, 128)?,
+        weight: req.weight,
+        weight_unit: match req.weight_unit.unwrap_or(ShippingWeightUnit::Kg) {
+            ShippingWeightUnit::Kg => WeightUnit::Kg,
+            ShippingWeightUnit::Lb => WeightUnit::Lb,
+        },
+        length: req.length,
+        width: req.width,
+        height: req.height,
+        dimension_unit: match req.dimension_unit.unwrap_or(ShippingDimensionUnit::Cm) {
+            ShippingDimensionUnit::Cm => DimensionUnit::Cm,
+            ShippingDimensionUnit::In => DimensionUnit::In,
+        },
+        ship_date,
+        customs_declaration,
+    };
+    Ok((input, providers))
+}
+
+#[utoipa::path(post, path = "/api/account/tools/shipping-rates", operation_id = "shippingToolQuoteRates",
+    request_body = ShippingToolQuoteRequest,
+    responses(
+        (status = 200, description = "Per-carrier live rates with independent outcomes", body = ShippingRateQuoteResponse),
+        (status = 400, description = "Invalid parcel or destination parameters", body = ApiErrorResponse),
+        (status = 401, description = "Login required", body = ApiErrorResponse),
+        (status = 403, description = "Same-origin session required", body = ApiErrorResponse),
+        (status = 409, description = "Shipping tool disabled or no eligible provider", body = ApiErrorResponse),
+        (status = 429, description = "Workspace quotation concurrency limit reached", body = ApiErrorResponse),
+        (status = 503, description = "Storage unavailable", body = ApiErrorResponse)
+    )
+)]
+pub async fn quote_shipping_tool_rates(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    if let Err(e) = require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        return e;
+    }
+    let Some(admin) = state.integrations.as_ref() else {
+        return unavailable();
+    };
+    let Ok(req) = parse_json_body::<ShippingToolQuoteRequest>(&headers, &body, MAX_QUOTE_REQ_BYTES)
+    else {
+        return invalid();
+    };
+    let Ok(saved) = admin.store.read_shipping_tool().await else {
+        return unavailable();
+    };
+    if !saved.enabled {
+        return tool_disabled();
+    }
+    let rows = match ShippingCarrierRows::load(admin).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let eligible = rows.available();
+    if eligible.is_empty() {
+        return tool_disabled();
+    }
+    if !has_compatible_origin(&saved, &eligible) {
+        return tool_origin_unavailable();
+    }
+    let (input, providers) = match validate_tool_quote(req, saved) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    // Dispatch from the same checked credential snapshot. Explicitly requesting
+    // unavailable or disabled credentials must never make an external request.
+    let mut rows = rows;
+    if !eligible.iter().any(|item| item.provider_id == "fedex") {
+        rows.fedex = None;
+    }
+    if !eligible.iter().any(|item| item.provider_id == "ups") {
+        rows.ups = None;
+    }
+    if !eligible.iter().any(|item| item.provider_id == "yuntu") {
+        rows.yuntu = None;
+    }
+    quote_carriers(&state, admin, input, providers, rows, true).await
+}
+
+// Validate only known-required address fields here rather than inventing
+// defaults. Providers retain authority over destination-specific validation.
+// Shared between enablement, effective capability and every tool quote.
+const POSTAL_MARKETS: &[&str] = &[
+    "CN", "US", "CA", "PR", "GB", "AU", "DE", "FR", "IT", "ES", "JP", "KR", "NL", "SG", "NZ",
+];
+
+fn tool_origin_error(
+    provider: &str,
+    country: &str,
+    postal: Option<&str>,
+    city: Option<&str>,
+    province: Option<&str>,
+) -> Option<&'static str> {
+    if provider == "yuntu" && country != "CN" {
+        Some("云途现有报价接口仅支持中国发货。")
+    } else if provider != "yuntu" && POSTAL_MARKETS.contains(&country) && postal.is_none() {
+        Some("请在工具设置中填写发货邮编。")
+    } else {
+        match provider {
+            "fedex" => validate_fedex_location(postal, city, province).err(),
+            "ups" => validate_ups_address(country, postal, city, province).err(),
+            _ => None,
+        }
+    }
+}
+
+fn tool_address_error(
+    provider: &str,
+    name: &str,
+    input: &RateQueryInput,
+) -> Option<ShippingCarrierQuoteOutcome> {
+    let message = if let Some(error) = tool_origin_error(
+        provider,
+        &input.origin_country,
+        input.origin_postal_code.as_deref(),
+        input.origin_city.as_deref(),
+        input.origin_state_province.as_deref(),
+    ) {
+        error
+    } else if POSTAL_MARKETS.contains(&input.destination_country.as_str())
+        && input.destination_postal_code.is_none()
+    {
+        "请填写收货邮编。"
+    } else if provider == "fedex" {
+        validate_fedex_location(
+            input.destination_postal_code.as_deref(),
+            input.destination_city.as_deref(),
+            input.destination_state_province.as_deref(),
+        )
+        .err()?
+    } else if provider == "ups" {
+        validate_ups_address(
+            &input.destination_country,
+            input.destination_postal_code.as_deref(),
+            input.destination_city.as_deref(),
+            input.destination_state_province.as_deref(),
+        )
+        .err()?
+    } else {
+        return None;
+    };
+    Some(ShippingCarrierQuoteOutcome {
+        provider_id: provider.to_owned(),
+        carrier_name: name.to_owned(),
+        success: false,
+        error: Some(message.to_owned()),
+        warning: None,
+        duration_ms: 0,
+        quotes: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod shipping_tool_address_tests {
+    use super::*;
+
+    #[test]
+    fn tool_origin_gate_uses_carrier_specific_real_address_contracts() {
+        assert!(tool_origin_error("ups", "HK", None, None, None).is_some());
+        assert!(tool_origin_error("ups", "HK", None, Some("Hong Kong"), None).is_none());
+        assert!(tool_origin_error("ups", "US", Some("90210-1234"), None, Some("CA")).is_none());
+        assert!(
+            tool_origin_error("ups", "CA", Some("V6B 1A1"), None, Some("British Columbia"))
+                .is_some()
+        );
+        assert!(tool_origin_error("fedex", "US", Some("90001"), None, None).is_none());
+        assert!(tool_origin_error("ups", "CA", Some("M5V 3L9"), None, None).is_none());
+        assert!(tool_origin_error("fedex", "AE", None, None, None).is_some());
+        assert!(tool_origin_error("fedex", "AE", None, Some("Dubai"), None).is_none());
+        assert!(tool_origin_error("fedex", "PR", Some("00901"), None, Some("PR")).is_none());
+        assert!(tool_origin_error("yuntu", "CN", None, None, None).is_none());
+        assert!(tool_origin_error("yuntu", "US", Some("90210"), None, Some("CA")).is_some());
+    }
+
+    #[test]
+    fn both_quote_entrypoints_reject_partial_or_out_of_bounds_parcels() {
+        assert!(valid_parcel(1.0, [None; 3]));
+        assert!(valid_parcel(1.0, [Some(20.0), Some(10.0), Some(2.0)]));
+        assert!(!valid_parcel(1.0, [Some(20.0), None, None]));
+        assert!(!valid_parcel(
+            1.0,
+            [Some(20.0), Some(f64::INFINITY), Some(2.0)]
+        ));
+    }
 }

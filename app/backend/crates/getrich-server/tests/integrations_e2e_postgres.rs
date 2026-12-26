@@ -84,6 +84,9 @@ struct MockCounters {
     ups_missing_amount: AtomicBool,
     ups_rate_calls: AtomicUsize,
     fedex_oauth_calls: AtomicUsize,
+    fedex_last_quote: Mutex<Option<Value>>,
+    fedex_quote_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    fedex_blocked_quotes: AtomicUsize,
     etsy_refresh_calls: AtomicUsize,
     etsy_refresh_rate_limited: AtomicBool,
     medusa_store_calls: AtomicUsize,
@@ -290,8 +293,18 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         )
         .route(
             "/rate/v1/rates/quotes",
-            post(|| async move {
-                Json(json!({
+            post({
+                let mc = Arc::clone(&mc);
+                move |Json(body): Json<Value>| {
+                    let mc = Arc::clone(&mc);
+                    async move {
+                        *mc.fedex_last_quote.lock().await = Some(body);
+                        let barrier = mc.fedex_quote_barrier.lock().await.clone();
+                        if let Some(barrier) = barrier {
+                            mc.fedex_blocked_quotes.fetch_add(1, Ordering::SeqCst);
+                            barrier.wait().await;
+                        }
+                        Json(json!({
                     "output": {
                         "rateReplyDetails": [{
                             "serviceType": "INTERNATIONAL_PRIORITY",
@@ -309,6 +322,8 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
                         }]
                     }
                 }))
+                    }
+                }
             }),
         )
         // UPS
@@ -1253,6 +1268,67 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         medusa_calls + 1
     );
 
+    // Workspace tool stays disabled until both explicit origin and integration exist.
+    let settings_path = "/api/account/tools/settings";
+    let quote_path = "/api/account/tools/shipping-rates";
+    // Explicit test declaration (hypothetical printed cards), not a production preset.
+    let declaration = json!({
+        "description":"Printed paper cards","countryOfManufacture":"CN","quantity":2,
+        "netWeightKg":1.0,"declaredValue":20.0,"declaredCurrency":"USD","dutiesPayer":"sender"
+    });
+    let quote_body = json!({"destinationCountry":"US","destinationPostalCode":"90001","destinationCity":"Los Angeles","destinationStateProvince":"CA","weight":1.2,"customsDeclaration":declaration});
+
+    let (st, _, default_tools) = req_json(&app, "GET", settings_path, cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(default_tools["available"], false);
+    assert_eq!(default_tools["enabled"], false);
+    assert!(default_tools["originCountry"].is_null());
+    assert_eq!(
+        req_json(&app, "GET", settings_path, None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req_json(
+            &app,
+            "PATCH",
+            settings_path,
+            None,
+            Some(json!({"enabled":false}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req_json(&app, "POST", quote_path, None, Some(quote_body.clone()))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        req_json(&app, "POST", quote_path, cookie, Some(quote_body.clone()))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        req_json(
+            &app,
+            "PATCH",
+            settings_path,
+            cookie,
+            Some(json!({"enabled":true,"originCountry":"CN"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (st, _, origin_saved) = req_json(&app, "PATCH", settings_path, cookie, Some(json!({"enabled":false,"originCountry":"cn","originPostalCode":"518000","originCity":"Shenzhen","originStateProvince":"GD"}))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(origin_saved["originCountry"], "CN");
+    assert_eq!(origin_saved["originPostalCode"], "518000");
+    assert_eq!(origin_saved["originStateProvince"], "GD");
+
     // 5. Shipping (FedEx, UPS, YunTu)
     let (st, _, _) = req_json(
         &app,
@@ -1282,6 +1358,230 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
+    let (st, _, tools) = req_json(&app, "GET", settings_path, cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(tools["available"], true);
+    assert_eq!(tools["effectiveEnabled"], false);
+    assert_eq!(tools["availableProviders"].as_array().unwrap().len(), 3);
+    let (st, _, _) = req_json(
+        &app,
+        "PATCH",
+        settings_path,
+        cookie,
+        Some(json!({"enabled":true,"originCountry":"ZZ","revision":origin_saved["revision"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, enabled) = req_json(
+        &app,
+        "PATCH",
+        settings_path,
+        cookie,
+        Some(json!({"enabled":true,"revision":origin_saved["revision"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(enabled["effectiveEnabled"], true);
+    assert_eq!(enabled["originPostalCode"], "518000");
+    assert_eq!(
+        req_json(
+            &app,
+            "PATCH",
+            settings_path,
+            cookie,
+            Some(json!({"enabled":false,"revision":origin_saved["revision"]}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let mut forged_origin = quote_body.clone();
+    forged_origin["originCountry"] = json!("GB");
+    assert_eq!(
+        req_json(&app, "POST", quote_path, cookie, Some(forged_origin))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut invalid_dims = quote_body.clone();
+    invalid_dims["length"] = json!(5);
+    assert_eq!(
+        req_json(&app, "POST", quote_path, cookie, Some(invalid_dims))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut invalid_dest = quote_body.clone();
+    invalid_dest["destinationCountry"] = json!("ZZ");
+    assert_eq!(
+        req_json(&app, "POST", quote_path, cookie, Some(invalid_dest))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Missing customs is a carrier-specific failure instead of blocking UPS
+    // or YunTu. FedEx must not even make an upstream quote request.
+    let fedex_before = counters.fedex_last_quote.lock().await.clone();
+    let mut no_customs = quote_body.clone();
+    no_customs
+        .as_object_mut()
+        .unwrap()
+        .remove("customsDeclaration");
+    let (st, _, partial) = req_json(&app, "POST", quote_path, cookie, Some(no_customs)).await;
+    assert_eq!(st, StatusCode::OK);
+    let partial_carriers = partial["carriers"].as_array().unwrap();
+    let blocked = partial_carriers
+        .iter()
+        .find(|c| c["providerId"] == "fedex")
+        .unwrap();
+    assert_eq!(blocked["success"], false);
+    assert!(blocked["error"].as_str().unwrap().contains("清关资料"));
+    assert!(
+        partial_carriers
+            .iter()
+            .any(|c| c["providerId"] == "ups" && c["success"] == true)
+    );
+    assert!(
+        partial_carriers
+            .iter()
+            .any(|c| c["providerId"] == "yuntu" && c["success"] == true)
+    );
+    assert_eq!(*counters.fedex_last_quote.lock().await, fedex_before);
+
+    // Forged or invalid declaration is rejected before providers are called.
+    for (key, value) in [
+        ("netWeightKg", json!(1.3)),
+        ("quantity", json!(0)),
+        ("declaredValue", json!(0)),
+        ("declaredCurrency", json!("ZZZ")),
+        ("countryOfManufacture", json!("ZZ")),
+    ] {
+        let mut bad = quote_body.clone();
+        bad["customsDeclaration"][key] = value;
+        assert_eq!(
+            req_json(&app, "POST", quote_path, cookie, Some(bad))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let (st, _, tool_rates) =
+        req_json(&app, "POST", quote_path, cookie, Some(quote_body.clone())).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(tool_rates["carriers"].as_array().unwrap().len(), 3);
+    let fedex_payload = counters
+        .fedex_last_quote
+        .lock()
+        .await
+        .clone()
+        .expect("live FedEx mock received tool quote");
+    let shipper = &fedex_payload["requestedShipment"]["shipper"]["address"];
+    assert_eq!(shipper["countryCode"], "CN");
+    assert_eq!(shipper["postalCode"], "518000");
+    assert_eq!(shipper["city"], "Shenzhen");
+    assert_eq!(shipper["stateOrProvinceCode"], "GD");
+    let customs = &fedex_payload["requestedShipment"]["customsClearanceDetail"];
+    assert_eq!(customs["documentContent"], "NON_DOCUMENTS");
+    assert_eq!(customs["dutiesPayment"]["paymentType"], "SENDER");
+    assert_eq!(customs["customsValue"]["amount"], 20.0);
+    assert_eq!(customs["customsValue"]["currency"], "USD");
+    assert_eq!(customs["commodities"][0]["countryOfManufacture"], "CN");
+    assert_eq!(
+        customs["commodities"][0]["description"],
+        "Printed paper cards"
+    );
+    assert_eq!(customs["commodities"][0]["weight"]["value"], 1.0);
+    assert_eq!(customs["commodities"][0]["unitPrice"]["amount"], 10.0);
+
+    assert!(
+        tool_rates["carriers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["success"] == true)
+    );
+
+    // HK and AE live rating require an explicit blank FedEx postalCode, not a made-up code.
+    let mut hk_quote = quote_body.clone();
+    hk_quote["destinationCountry"] = json!("HK");
+    hk_quote["destinationPostalCode"] = Value::Null;
+    hk_quote["destinationCity"] = json!("Hong Kong");
+    hk_quote["destinationStateProvince"] = Value::Null;
+    hk_quote["providers"] = json!(["fedex"]);
+    let (st, _, hk_outcome) = req_json(&app, "POST", quote_path, cookie, Some(hk_quote)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hk_outcome["carriers"][0]["success"], true);
+    let request = counters.fedex_last_quote.lock().await.clone().unwrap();
+    assert_eq!(
+        request["requestedShipment"]["recipient"]["address"]["postalCode"],
+        ""
+    );
+    assert_eq!(
+        request["requestedShipment"]["recipient"]["address"]["city"],
+        "Hong Kong"
+    );
+
+    // Two quote slots are shared by the new tool and the old trial endpoint.
+    // Hold both upstream requests at a deterministic barrier, verify a third
+    // fails immediately with 429 and is never sent to the provider.
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
+    *counters.fedex_quote_barrier.lock().await = Some(barrier.clone());
+    let a_app = app.clone();
+    let a_cookie = session_cookie.clone();
+    let a_req = json!({"destinationCountry":"US","destinationPostalCode":"90001","destinationStateProvince":"CA","weight":1.0,"providers":["fedex"],"customsDeclaration":declaration});
+    let a = tokio::spawn(async move {
+        req_json(&a_app, "POST", quote_path, Some(&a_cookie), Some(a_req))
+            .await
+            .0
+    });
+    let b_app = app.clone();
+    let b_cookie = session_cookie.clone();
+    let b_declaration = declaration.clone();
+    let b = tokio::spawn(async move {
+        req_json(
+            &b_app,
+            "POST",
+            "/api/account/integrations/shipping/rates",
+            Some(&b_cookie),
+            Some(json!({
+                "originCountry":"CN","originPostalCode":"528000","destinationCountry":"US","destinationPostalCode":"90001","weight":1.0,"providers":["fedex"],"customsDeclaration":b_declaration
+            })),
+        )
+        .await
+        .0
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while counters.fedex_blocked_quotes.load(Ordering::SeqCst) != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both independent quote slots reached mock");
+    let (st, headers, busy) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        req_json(&app, "POST", quote_path, cookie, Some(quote_body.clone())),
+    )
+    .await
+    .expect("busy quote rejected without waiting");
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(busy["error"], "shipping_quote_busy");
+    assert_eq!(headers[header::RETRY_AFTER], "2");
+    assert_eq!(counters.fedex_blocked_quotes.load(Ordering::SeqCst), 2);
+    *counters.fedex_quote_barrier.lock().await = None;
+    barrier.wait().await;
+    assert_eq!(a.await.unwrap(), StatusCode::OK);
+    assert_eq!(b.await.unwrap(), StatusCode::OK);
+    // Quote permit releases even on request completion; remaining tests use
+    // both handlers normally after the forced burst.
+
+    // The integration trial shares strict parcel validation with the new tool.
+    let ups_calls_before_invalid = counters.ups_rate_calls.load(Ordering::SeqCst);
+    assert_eq!(req_json(&app,"POST","/api/account/integrations/shipping/rates",cookie,Some(json!({"originCountry":"CN","originPostalCode":"518000","destinationCountry":"US","destinationPostalCode":"90001","weight":1.2,"length":20,"providers":["ups"]}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        counters.ups_rate_calls.load(Ordering::SeqCst),
+        ups_calls_before_invalid
+    );
+
     // Partial failure / missing amount (must NOT write 0) + RMB -> CNY
     counters.ups_missing_amount.store(true, Ordering::SeqCst);
     let (st, _, rates_res) = req_json(
@@ -1291,6 +1591,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         cookie,
         Some(json!({
             "originCountry": "CN",
+            "originPostalCode": "518000",
             "destinationCountry": "US",
             "destinationPostalCode": "90001",
             "weight": 1.2,
@@ -1302,6 +1603,10 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     let carriers = rates_res["carriers"].as_array().unwrap();
     assert_eq!(carriers.len(), 3);
     let ups_q = carriers.iter().find(|c| c["providerId"] == "ups").unwrap();
+    assert_eq!(
+        ups_q["success"], false,
+        "unpriceable UPS response must not report success"
+    );
     assert!(
         ups_q["quotes"][0]["totalAmount"].is_null(),
         "missing amount must stay null, never 0"
@@ -1312,18 +1617,24 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         .unwrap();
     assert_eq!(yuntu_q["quotes"][0]["currency"], "CNY");
     assert_eq!(yuntu_q["quotes"][0]["totalAmount"], "97.50");
+    assert!(
+        yuntu_q["warning"]
+            .as_str()
+            .is_some_and(|v| v.contains("始发"))
+    );
 
     // FedEx token cache reused across second call
     let oauth_before = counters.fedex_oauth_calls.load(Ordering::SeqCst);
-    let (st, _, _) = req_json(
+    let (st, _, reuse) = req_json(
         &app,
         "POST",
         "/api/account/integrations/shipping/rates",
         cookie,
-        Some(json!({"originCountry": "CN", "destinationCountry": "US", "weight": 1.0, "providers": ["fedex"]})),
+        Some(json!({"originCountry": "CN", "originPostalCode":"528000", "destinationCountry": "US", "destinationPostalCode":"90001", "weight": 1.0, "providers": ["fedex"],"customsDeclaration":declaration})),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(reuse["carriers"][0]["success"], true);
     assert_eq!(
         counters.fedex_oauth_calls.load(Ordering::SeqCst),
         oauth_before
@@ -1345,7 +1656,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         "POST",
         "/api/account/integrations/shipping/rates",
         cookie,
-        Some(json!({"originCountry": "CN", "destinationCountry": "US", "weight": 1.0, "providers": ["ups", "fedex"]})),
+        Some(json!({"originCountry": "CN", "originPostalCode":"528000", "destinationCountry": "US", "destinationPostalCode":"90001", "weight": 1.0, "providers": ["ups", "fedex"],"customsDeclaration":declaration})),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -1360,6 +1671,108 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         .find(|c| c["providerId"] == "ups")
         .unwrap();
     assert_eq!(blocked_ups["success"], false);
+
+    // A disabled carrier cannot be called even through the separate tool.
+    let mut request = quote_body.clone();
+    request["providers"] = json!(["ups", "fedex"]);
+    let (st, _, result) = req_json(&app, "POST", quote_path, cookie, Some(request)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        result["carriers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["providerId"] == "ups" && v["success"] == false)
+    );
+    assert_eq!(
+        counters.ups_rate_calls.load(Ordering::SeqCst),
+        ups_calls_before
+    );
+    // Switching to a valid US origin leaves FedEx eligible but blocks YunTu.
+    let (st, _, us_origin) = req_json(&app, "PATCH", settings_path, cookie, Some(json!({
+        "enabled":true,"originCountry":"US","originPostalCode":"10001","originCity":"New York","originStateProvince":"NY","revision":enabled["revision"]
+    }))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(us_origin["effectiveEnabled"], true);
+    assert_eq!(
+        req_json(
+            &app,
+            "PATCH",
+            settings_path,
+            cookie,
+            Some(json!({
+                "enabled":true,"originPostalCode":null,"revision":us_origin["revision"]
+            }))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        req_json(
+            &app,
+            "PATCH",
+            settings_path,
+            cookie,
+            Some(json!({
+                "enabled":true,"originStateProvince":null,"revision":us_origin["revision"]
+            }))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    // User intent is retained but effective capability disappears as soon as
+    // the last origin-compatible connection is disabled, even with another
+    // enabled connection (YunTu) that cannot support the configured origin.
+    for id in ["fedex", "yuntu"] {
+        let path = format!("/api/account/integrations/{id}");
+        let (st, _, c) = req_json(&app, "GET", &path, cookie, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _, _) = req_json(
+            &app,
+            "PATCH",
+            &format!("{path}/enabled"),
+            cookie,
+            Some(json!({"enabled":false,"revision":c["revision"]})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        if id == "fedex" {
+            let (st, _, config) = req_json(&app, "GET", settings_path, cookie, None).await;
+            assert_eq!(st, StatusCode::OK);
+            assert_eq!(config["enabled"], true);
+            assert_eq!(config["available"], true);
+            assert_eq!(config["effectiveEnabled"], false);
+            assert_eq!(config["availableProviders"].as_array().unwrap().len(), 1);
+            let (st, _, blocked) =
+                req_json(&app, "POST", quote_path, cookie, Some(quote_body.clone())).await;
+            assert_eq!(st, StatusCode::CONFLICT);
+            assert_eq!(blocked["error"], "shipping_tool_origin_unavailable");
+            let (st, _, rejected) = req_json(
+                &app,
+                "PATCH",
+                settings_path,
+                cookie,
+                Some(json!({"enabled":true,"revision":config["revision"]})),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CONFLICT);
+            assert_eq!(rejected["error"], "shipping_tool_origin_unavailable");
+        }
+    }
+    let (st, _, settings_after_disconnect) =
+        req_json(&app, "GET", settings_path, cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(settings_after_disconnect["enabled"], true);
+    assert_eq!(settings_after_disconnect["available"], false);
+    assert_eq!(settings_after_disconnect["effectiveEnabled"], false);
+    assert_eq!(
+        req_json(&app, "POST", quote_path, cookie, Some(quote_body))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
 
     // 6. Lifecycle includes existing + all 8 new providers without regression
     let (st, _, lc_res) = req_json(

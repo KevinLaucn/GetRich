@@ -1,6 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
-import { zAgentModelsResponse, zAgentPreferences, zCodexUsageResponse, zProviderHealthState } from './validation-schema-common.gen.ts';
+import { zAgentModelsResponse, zAgentPreferences, zCodexUsageResponse, zProviderHealthState, zShippingCustomsDeclaration, zShippingDimensionUnit, zShippingEnvironment, zShippingRateQuoteResponse, zShippingWeightUnit } from './validation-schema-common.gen.ts';
 
 export const zAmazonAdsOAuthStartResponse = z.object({
     authorizationUrl: z.string(),
@@ -439,10 +439,6 @@ export const zCodexStatusResponse = z.object({
     version: z.string().nullish()
 });
 
-export const zShippingDimensionUnit = z.enum(['cm', 'in']);
-
-export const zShippingEnvironment = z.enum(['sandbox', 'production']);
-
 export const zFedExConfigurationResponse = z.object({
     accountNumber: z.string().nullish(),
     apiKeyMasked: z.string().nullish(),
@@ -471,47 +467,13 @@ export const zFedExUpdateRequest = z.object({
     secretKey: z.string().nullish()
 });
 
-export const zShippingFeeBreakdown = z.object({
-    amount: z.string().nullish(),
-    currency: z.string().nullish(),
-    label: z.string()
-});
-
-export const zShippingQuoteOption = z.object({
-    carrierName: z.string(),
-    currency: z.string().nullish(),
-    deliveryDate: z.string().nullish(),
-    isSandbox: z.boolean(),
-    providerId: z.string(),
-    rateKind: z.string(),
-    serviceCode: z.string().nullish(),
-    serviceName: z.string(),
-    surcharges: z.array(zShippingFeeBreakdown),
-    totalAmount: z.string().nullish(),
-    transitDays: z.string().nullish()
-});
-
-export const zShippingCarrierQuoteOutcome = z.object({
-    carrierName: z.string(),
-    durationMs: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    error: z.string().nullish(),
-    providerId: z.string(),
-    quotes: z.array(zShippingQuoteOption),
-    success: z.boolean()
-});
-
-export const zShippingRateQuoteResponse = z.object({
-    carriers: z.array(zShippingCarrierQuoteOutcome)
-});
-
 export const zShippingTestResponse = z.object({
     message: z.string().nullish(),
     state: z.string()
 });
 
-export const zShippingWeightUnit = z.enum(['kg', 'lb']);
-
 export const zShippingRateQuoteRequest = z.object({
+    customsDeclaration: zShippingCustomsDeclaration.nullish(),
     destinationCity: z.string().nullish(),
     destinationCountry: z.string(),
     destinationPostalCode: z.string().nullish(),
@@ -522,6 +484,7 @@ export const zShippingRateQuoteRequest = z.object({
     originCity: z.string().nullish(),
     originCountry: z.string().nullish(),
     originPostalCode: z.string().nullish(),
+    originStateProvince: z.string().nullish(),
     providers: z.array(z.string()).nullish(),
     shipDate: z.string().nullish(),
     weight: z.number(),

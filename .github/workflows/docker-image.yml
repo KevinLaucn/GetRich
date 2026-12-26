@@ -193,6 +193,9 @@ jobs:
           node scripts/browser/mail-sync.mjs --gmail-native-details-only
           node scripts/browser/mail-sync.mjs --default-sender-menu-only
           node scripts/browser/integration-settings.mjs
+          node scripts/browser/settings-sections.mjs --web-account-only --shipping-tools-only
+          node scripts/browser/shipping-tools.mjs
+          node scripts/browser/shipping-trial.mjs
           node scripts/browser/focus-audit.mjs
           node scripts/browser/focus-audit.mjs --mail-row-context
           node scripts/browser/focus-audit.mjs --mail-mutation-async

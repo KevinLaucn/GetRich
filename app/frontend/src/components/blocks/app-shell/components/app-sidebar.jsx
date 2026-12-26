@@ -10,6 +10,7 @@ import { SearchForm } from "./search-form"
 export function AppSidebar({
   active,
   vaultEnabled = false,
+  toolsEnabled = false,
   onActiveChange,
   onSearch,
   onSettings,
@@ -45,6 +46,7 @@ export function AppSidebar({
         <NavMain
           active={active}
           vaultEnabled={vaultEnabled}
+          toolsEnabled={toolsEnabled}
           onActiveChange={onActiveChange}
         />
       </SidebarContent>

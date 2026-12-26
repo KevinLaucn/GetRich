@@ -1825,6 +1825,18 @@ export const zSessionResponse = z.object({
 
 export const zShippingDimensionUnit = z.enum(['cm', 'in']);
 
+export const zShippingDutiesPayer = z.enum(['sender', 'recipient']);
+
+export const zShippingCustomsDeclaration = z.object({
+    countryOfManufacture: z.string(),
+    declaredCurrency: z.string(),
+    declaredValue: z.number(),
+    description: z.string(),
+    dutiesPayer: zShippingDutiesPayer,
+    netWeightKg: z.number(),
+    quantity: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
 export const zShippingEnvironment = z.enum(['sandbox', 'production']);
 
 export const zFedExConfigurationResponse = z.object({
@@ -1862,6 +1874,8 @@ export const zShippingFeeBreakdown = z.object({
 });
 
 export const zShippingQuoteOption = z.object({
+    billedWeight: z.string().nullish(),
+    billedWeightUnit: z.string().nullish(),
     carrierName: z.string(),
     currency: z.string().nullish(),
     deliveryDate: z.string().nullish(),
@@ -1881,7 +1895,8 @@ export const zShippingCarrierQuoteOutcome = z.object({
     error: z.string().nullish(),
     providerId: z.string(),
     quotes: z.array(zShippingQuoteOption),
-    success: z.boolean()
+    success: z.boolean(),
+    warning: z.string().nullish()
 });
 
 export const zShippingRateQuoteResponse = z.object({
@@ -1893,9 +1908,16 @@ export const zShippingTestResponse = z.object({
     state: z.string()
 });
 
+export const zShippingToolProvider = z.object({
+    carrierName: z.string(),
+    environment: zShippingEnvironment,
+    providerId: z.string()
+});
+
 export const zShippingWeightUnit = z.enum(['kg', 'lb']);
 
 export const zShippingRateQuoteRequest = z.object({
+    customsDeclaration: zShippingCustomsDeclaration.nullish(),
     destinationCity: z.string().nullish(),
     destinationCountry: z.string(),
     destinationPostalCode: z.string().nullish(),
@@ -1906,6 +1928,23 @@ export const zShippingRateQuoteRequest = z.object({
     originCity: z.string().nullish(),
     originCountry: z.string().nullish(),
     originPostalCode: z.string().nullish(),
+    originStateProvince: z.string().nullish(),
+    providers: z.array(z.string()).nullish(),
+    shipDate: z.string().nullish(),
+    weight: z.number(),
+    weightUnit: zShippingWeightUnit.nullish(),
+    width: z.number().nullish()
+});
+
+export const zShippingToolQuoteRequest = z.object({
+    customsDeclaration: zShippingCustomsDeclaration.nullish(),
+    destinationCity: z.string().nullish(),
+    destinationCountry: z.string(),
+    destinationPostalCode: z.string().nullish(),
+    destinationStateProvince: z.string().nullish(),
+    dimensionUnit: zShippingDimensionUnit.nullish(),
+    height: z.number().nullish(),
+    length: z.number().nullish(),
     providers: z.array(z.string()).nullish(),
     shipDate: z.string().nullish(),
     weight: z.number(),
@@ -2247,6 +2286,28 @@ export const zTaskSummaryResponse = z.object({
     overdueCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     total: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     waitingCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+});
+
+export const zToolsSettingsResponse = z.object({
+    available: z.boolean(),
+    availableProviders: z.array(zShippingToolProvider),
+    canManage: z.boolean(),
+    effectiveEnabled: z.boolean(),
+    enabled: z.boolean(),
+    originCity: z.string().nullish(),
+    originCountry: z.string().nullish(),
+    originPostalCode: z.string().nullish(),
+    originStateProvince: z.string().nullish(),
+    revision: z.string().nullish()
+});
+
+export const zToolsSettingsUpdateRequest = z.object({
+    enabled: z.boolean(),
+    originCity: z.string().nullish(),
+    originCountry: z.string().nullish(),
+    originPostalCode: z.string().nullish(),
+    originStateProvince: z.string().nullish(),
+    revision: z.string().nullish()
 });
 
 export const zUpdateTaskStatusRequest = z.object({
@@ -3451,6 +3512,25 @@ export const zTasksUpdateStatusPath = z.object({
  * 更新任务状态
  */
 export const zTasksUpdateStatusResponse = zTaskRecord;
+
+/**
+ * Workspace tool settings and current carrier availability
+ */
+export const zToolsSettingsGetResponse = zToolsSettingsResponse;
+
+export const zToolsSettingsUpdateBody = zToolsSettingsUpdateRequest;
+
+/**
+ * Updated workspace settings
+ */
+export const zToolsSettingsUpdateResponse = zToolsSettingsResponse;
+
+export const zShippingToolQuoteRatesBody = zShippingToolQuoteRequest;
+
+/**
+ * Per-carrier live rates with independent outcomes
+ */
+export const zShippingToolQuoteRatesResponse = zShippingRateQuoteResponse;
 
 /**
  * Gmail integration configuration

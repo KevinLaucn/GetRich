@@ -2,6 +2,7 @@ import { registerSessionRuntimeReset } from '../../lib/session-runtime-reset.ts'
 import {
   PERSISTENT_CACHE_POLICIES,
   getActiveCacheScopeKey,
+  invalidateToolsSettings,
   getCacheSessionGeneration,
   readPersistentCache,
   removePersistentCacheEntries,
@@ -328,6 +329,7 @@ registerSessionRuntimeReset('integrationStatuses', (options) => integrationStatu
 // A completed write makes any pre-write snapshot (including an outstanding read) obsolete.
 export function refreshIntegrationAfterWrite<K extends keyof BuiltinIntegrationDataMap>(id: K) {
   integrationStatuses.invalidate(id);
+  if (id === 'lifecycle') void invalidateToolsSettings();
   return integrationStatuses.refresh(id);
 }
 

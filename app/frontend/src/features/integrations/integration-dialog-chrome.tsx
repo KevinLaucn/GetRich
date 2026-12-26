@@ -1,6 +1,6 @@
 import { Badge } from '@/components/reui/badge';
 import { IconTile } from '@/components/reui/icon-tile';
-import { IntegrationBrand } from './IntegrationBrand';
+import { IntegrationBrand } from '@/components/common/IntegrationBrand';
 
 export const integrationDialogFooter =
   'workspace-card-surface flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-(--color-divider) px-5 py-3';

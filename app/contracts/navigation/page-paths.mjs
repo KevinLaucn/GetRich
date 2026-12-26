@@ -8,6 +8,7 @@ export const workspacePaths = Object.freeze({
   contacts: `${workspaceRoot}/contacts`,
   tasks: `${workspaceRoot}/tasks`,
   vault: `${workspaceRoot}/vault`,
+  tools: `${workspaceRoot}/tools`,
   settings: `${workspaceRoot}/settings`,
 });
 export const taskDetailPath = (taskId) =>

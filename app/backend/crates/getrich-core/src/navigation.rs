@@ -12,6 +12,7 @@ pub const WORKSPACE_PATHS: &[&str] = &[
     "/app/contacts",
     "/app/tasks",
     "/app/vault",
+    "/app/tools",
     "/app/settings",
 ];
 

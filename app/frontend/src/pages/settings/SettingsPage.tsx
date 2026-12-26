@@ -34,6 +34,7 @@ import {
 // own their dependency graph and are requested only when their route renders.
 const ChannelSettings = lazy(() => import('./sections/ChannelSettings').then(({ ChannelSettings }) => ({ default: ChannelSettings })));
 const ConnectionsSettings = lazy(() => import('./sections/ConnectionsSettings').then(({ ConnectionsSettings }) => ({ default: ConnectionsSettings })));
+const FeaturesSettings = lazy(() => import('./sections/FeaturesSettings').then(({ FeaturesSettings }) => ({ default: FeaturesSettings })));
 const NotificationSettings = lazy(() => import('./sections/NotificationSettings').then(({ NotificationSettings }) => ({ default: NotificationSettings })));
 const CRMSettings = lazy(() => import('./sections/CRMSettings').then(({ CRMSettings }) => ({ default: CRMSettings })));
 const DesktopSettings = lazy(() => import('./sections/DesktopSettings').then(({ DesktopSettings }) => ({ default: DesktopSettings })));
@@ -197,6 +198,8 @@ export function SettingsPage({
                   />
                 ) : section === 'data-source' ? (
                   <DataSourceSettings {...{ profile, updateProfile }} />
+                ) : section === 'features' ? (
+                  <FeaturesSettings live={normalizeDataSource(profile?.dataSource) === 'live'} />
                 ) : section === 'labels' ? (
                   <LabelSettings profile={profile} />
                 ) : section === 'crm' ? (

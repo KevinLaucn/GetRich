@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef, laz
 import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useToolsSettings } from '@/features/tools/useToolsSettings';
 import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 import { AppShell } from '@/components/blocks/app-shell/components/app-shell';
 import { NotificationHost, notify } from '@/components/common/notifications';
@@ -24,7 +25,7 @@ import { useSocialInbox } from '@/features/chat/useSocialInbox';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { contactDetailPath, workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
-import { formatCacheScopeKey, getMemoryCacheScope, setActiveCacheScope, subscribeCacheScope } from '@/lib/query-client';
+import { formatCacheScopeKey, getActiveCacheScopeKey, getMemoryCacheScope, setActiveCacheScope, subscribeCacheScope } from '@/lib/query-client';
 import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
 import { navigateTo, readPath } from '@/lib/browser-navigation';
 import { resolveCrmMode, searchCrmRecords } from '@/services/crm';
@@ -281,6 +282,8 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     () => ({ serverOrigin: cacheServerOrigin, accountEmail, dataSource: cacheDataSource }),
     [accountEmail, cacheDataSource, cacheServerOrigin],
   );
+  const toolsSettings = useToolsSettings(cacheDataSource === 'live' && getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope));
+  const toolsEnabled = getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope) && cacheDataSource === 'live' && toolsSettings.data?.effectiveEnabled === true && !toolsSettings.isError;
   useLayoutEffect(() => {
     setActiveCacheScope(cacheScope);
     const updateNotificationScope = () => notify.setScope(getMemoryCacheScope());
@@ -368,7 +371,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   useEffect(() => () => crmLookup.current?.abort(), [cacheScope]);
   const go = (requestedPage: string, record?: WorkspaceRecord | null): void => {
     crmLookup.current?.abort();
-    const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) && (requestedPage !== 'vault' || vaultEnabled) ? requestedPage : 'home';
+    const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) && (requestedPage !== 'vault' || vaultEnabled) && (requestedPage !== 'tools' || toolsEnabled) ? requestedPage : 'home';
     setSearch(false);
     if (page === 'contacts' && record?.id) {
       const kind = record.type === 'company' ? 'company' : 'contact';
@@ -460,6 +463,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         <AppShell
           active={route}
           vaultEnabled={vaultEnabled}
+          toolsEnabled={toolsEnabled}
           onActiveChange={go}
           onSearch={() => setSearch(true)}
           onSettings={() => go('settings')}
@@ -515,7 +519,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         <OptionalFeatureBoundary label="全局搜索" onFailure={() => setSearch(false)}>
           <GlobalSearch
             records={[
-              ...availableNav(vaultEnabled).map(([page, name]) => ({ name, page })),
+              ...availableNav(vaultEnabled, toolsEnabled).map(([page, name]) => ({ name, page })),
               ...visibleQuotes.map((x) => ({ ...x, page: 'quotes' as const })),
             ]}
             crmScope={crmMode === 'live' ? formatCacheScopeKey(cacheScope) : null}

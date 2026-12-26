@@ -1068,12 +1068,32 @@ pub struct ShippingTestResponse {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShippingDutiesPayer {
+    Sender,
+    Recipient,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShippingCustomsDeclaration {
+    pub description: String,
+    pub country_of_manufacture: String,
+    pub quantity: u32,
+    pub net_weight_kg: f64,
+    pub declared_value: f64,
+    pub declared_currency: String,
+    pub duties_payer: ShippingDutiesPayer,
+}
+
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShippingRateQuoteRequest {
     pub origin_country: Option<String>,
     pub origin_postal_code: Option<String>,
     pub origin_city: Option<String>,
+    pub origin_state_province: Option<String>,
     pub destination_country: String,
     pub destination_postal_code: Option<String>,
     pub destination_city: Option<String>,
@@ -1086,6 +1106,64 @@ pub struct ShippingRateQuoteRequest {
     pub dimension_unit: Option<ShippingDimensionUnit>,
     pub ship_date: Option<String>,
     pub providers: Option<Vec<String>>,
+    pub customs_declaration: Option<ShippingCustomsDeclaration>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShippingToolProvider {
+    pub provider_id: String,
+    pub carrier_name: String,
+    pub environment: ShippingEnvironment,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsSettingsResponse {
+    pub enabled: bool,
+    pub available: bool,
+    pub effective_enabled: bool,
+    pub can_manage: bool,
+    pub origin_country: Option<String>,
+    pub origin_postal_code: Option<String>,
+    pub origin_city: Option<String>,
+    pub origin_state_province: Option<String>,
+    pub revision: Option<String>,
+    pub available_providers: Vec<ShippingToolProvider>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolsSettingsUpdateRequest {
+    pub enabled: bool,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    pub origin_country: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    pub origin_postal_code: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    pub origin_city: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    pub origin_state_province: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    pub revision: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShippingToolQuoteRequest {
+    pub destination_country: String,
+    pub destination_postal_code: Option<String>,
+    pub destination_city: Option<String>,
+    pub destination_state_province: Option<String>,
+    pub weight: f64,
+    pub weight_unit: Option<ShippingWeightUnit>,
+    pub length: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub dimension_unit: Option<ShippingDimensionUnit>,
+    pub ship_date: Option<String>,
+    pub providers: Option<Vec<String>>,
+    pub customs_declaration: Option<ShippingCustomsDeclaration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1108,6 +1186,8 @@ pub struct ShippingQuoteOption {
     pub currency: Option<String>,
     pub transit_days: Option<String>,
     pub delivery_date: Option<String>,
+    pub billed_weight: Option<String>,
+    pub billed_weight_unit: Option<String>,
     pub surcharges: Vec<ShippingFeeBreakdown>,
     pub is_sandbox: bool,
 }
@@ -1115,6 +1195,7 @@ pub struct ShippingQuoteOption {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ShippingCarrierQuoteOutcome {
+    pub warning: Option<String>,
     pub provider_id: String,
     pub carrier_name: String,
     pub success: bool,

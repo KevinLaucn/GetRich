@@ -22,7 +22,7 @@ import {
   setIntegrationEnabled,
 } from '@/services/integrations/connection-state';
 import { IntegrationCard, type IntegrationCardApp } from './IntegrationCard';
-import { IntegrationBrand } from './IntegrationBrand';
+import { IntegrationBrand } from '@/components/common/IntegrationBrand';
 import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
 import { chatChannelNames } from '@/config/chat-channels';
 

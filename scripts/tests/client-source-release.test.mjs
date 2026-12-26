@@ -3,6 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { extractChangelogNotes, requireChangelogNotes, releaseChangesFromArtifact } from '../release/changelog-notes.mjs';
 import { prepareWindowsUpdate } from '../release/publish-windows-update.mjs';
 import { prepareClientNotices } from '../release/prepare-client-notices.mjs';
 
@@ -19,6 +20,7 @@ test('stable Windows update includes version-pinned source and license links wit
     writeFileSync(join(dir, 'CLIENT-LICENSES.txt'), 'GNU GENERAL PUBLIC LICENSE');
     assert.throws(() => prepareWindowsUpdate(version, dir), /source identity/);
     writeFileSync(join(dir, 'CLIENT-SOURCE.txt'), 'Source identity: ' + sha + '\n');
+    writeFileSync(join(dir, 'RELEASE_NOTES.md'), '### 修复\n\n- 修复邮件同步。\n- 修复桌面布局。\n\n## Client source and license notices\n\n- Old link');
     const result = prepareWindowsUpdate(version, dir);
     assert.equal(
       result.sourceArchive,
@@ -26,6 +28,9 @@ test('stable Windows update includes version-pinned source and license links wit
     );
     assert.match(result.sourceUrl.href, /\/1\.2\.3\/CLIENT-SOURCE\.txt$/);
     assert.match(result.licenseUrl.href, /\/1\.2\.3\/CLIENT-LICENSES\.txt$/);
+    assert.match(result.manifest.notes, /修复邮件同步。/);
+    assert.match(result.manifest.notes, /修复桌面布局。/);
+    assert.doesNotMatch(result.manifest.notes, /Old link/);
     assert.match(result.manifest.notes, /CLIENT-SOURCE\.txt/);
     assert.match(result.manifest.notes, /CLIENT-LICENSES\.txt/);
     assert.deepEqual(Object.keys(result.manifest.platforms), [
@@ -49,4 +54,13 @@ test('client notice generation rejects malformed release source identities befor
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('release notes retain complete sections and cannot fall back to unrelated versions', () => {
+  const changelog = '# Changelog\n\n## [Unreleased]\n- New work\n\n## [1.2.3] - 2026-12-26\n\n### 修复\n\n- A\n- B\n\n### 改善\n- C\n\n## [1.2.2]\n- Old';
+  assert.equal(requireChangelogNotes(changelog, '1.2.3'), '### 修复\n\n- A\n- B\n\n### 改善\n- C');
+  assert.equal(extractChangelogNotes(changelog, '1.2.2'), '- Old');
+  assert.throws(() => requireChangelogNotes(changelog, '1.2.4'), /Missing release notes/);
+  assert.throws(() => requireChangelogNotes('## [1.2.3]\n\n## [1.2.2]\n- old', '1.2.3'), /Missing release notes/);
+  assert.throws(() => releaseChangesFromArtifact('\n## Client source and license notices\n\n- Only license'), /no actual version changes/);
 });

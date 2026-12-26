@@ -82,6 +82,8 @@ jobs:
           npm exec -- tauri build --bundles nsis --config $config
       - name: Verify final embedded frontend account settings with a simulated native bridge
         run: node scripts/browser/settings-sections.mjs --desktop-account-only
+      - name: Verify update notes and responsive dialog with a simulated native bridge
+        run: node scripts/browser/desktop-update-dialog.mjs
       - name: Launch installer and check collapsed and expanded windows
         shell: pwsh
         run: ./scripts/release/check-installer-window.ps1
@@ -171,7 +173,7 @@ jobs:
           # A draft may have no Git ref yet. Establish only the exact build tag
           # after verifying the draft, source notice and anonymous source archive.
           node scripts/release/verify-windows-release-tag.mjs target/release/bundle/nsis/CLIENT-SOURCE.txt
-          gh release edit "$RELEASE_TAG" --draft=false
+          gh release edit "$RELEASE_TAG" --notes-file target/release/bundle/nsis/RELEASE_NOTES.md --draft=false
 
   publish-windows-r2:
     needs: release-windows
@@ -217,10 +219,10 @@ jobs:
           bundle=$(mktemp -d)
           trap 'rm -rf "$bundle"' EXIT
           installer="GetRich_${version}_x64-setup.exe"
-          gh release download "v$version" --dir "$bundle" --pattern "$installer" --pattern "$installer.sig" --pattern SHA256SUMS --pattern CLIENT-SOURCE.txt --pattern CLIENT-LICENSES.txt
+          gh release download "v$version" --dir "$bundle" --pattern "$installer" --pattern "$installer.sig" --pattern SHA256SUMS --pattern CLIENT-SOURCE.txt --pattern CLIENT-LICENSES.txt --pattern RELEASE_NOTES.md
           (
             cd "$bundle"
-            awk -v installer="$installer" '$2 == installer || $2 == installer ".sig" || $2 == "CLIENT-SOURCE.txt" || $2 == "CLIENT-LICENSES.txt" { if (seen[$2]++) exit 1; print; count++ } END { if (count != 4) exit 1 }' SHA256SUMS | sha256sum --check --strict
+            awk -v installer="$installer" '$2 == installer || $2 == installer ".sig" || $2 == "CLIENT-SOURCE.txt" || $2 == "CLIENT-LICENSES.txt" || $2 == "RELEASE_NOTES.md" { if (seen[$2]++) exit 1; print; count++ } END { if (count != 5) exit 1 }' SHA256SUMS | sha256sum --check --strict
           )
           tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/v$version" --jq .sha)
           grep -Fx "Source identity: $tag_sha" "$bundle/CLIENT-SOURCE.txt"

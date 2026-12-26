@@ -11,11 +11,8 @@ import {
 } from '@/components/ui/dialog';
 import { Progress } from '@/components/ui/progress';
 import { Spinner } from '@/components/ui/spinner';
-import {
-  desktopPlatform,
-  isDesktopRuntime,
-  type UpdateStatusSnapshot,
-} from '@/lib/platform';
+import { parseDesktopReleaseNotes, releaseNoteBlocks } from './desktop-release-notes';
+import { desktopPlatform, isDesktopRuntime, type UpdateStatusSnapshot } from '@/lib/platform';
 
 const OPEN_UPDATE_DIALOG_EVENT = 'getrich:open-desktop-update-dialog';
 
@@ -158,23 +155,27 @@ export function DesktopUpdateDialog() {
     }
 
     void initAndCheck();
-    const timer = window.setInterval(() => {
-      void desktopPlatform.getSettings()
-        .then(async (settings) => {
-          if (!active || !settings.autoCheckUpdates) return;
-          const checked = await desktopPlatform.checkUpdates();
-          if (!active) return;
-          setStatus(checked);
-          if (
-            checked.state === 'available' &&
-            checked.available &&
-            settings.ignoredUpdateVersion !== checked.available.version
-          ) {
-            setOpen(true);
-          }
-        })
-        .catch(() => {});
-    }, 60 * 60 * 1000);
+    const timer = window.setInterval(
+      () => {
+        void desktopPlatform
+          .getSettings()
+          .then(async (settings) => {
+            if (!active || !settings.autoCheckUpdates) return;
+            const checked = await desktopPlatform.checkUpdates();
+            if (!active) return;
+            setStatus(checked);
+            if (
+              checked.state === 'available' &&
+              checked.available &&
+              settings.ignoredUpdateVersion !== checked.available.version
+            ) {
+              setOpen(true);
+            }
+          })
+          .catch(() => {});
+      },
+      60 * 60 * 1000,
+    );
 
     return () => {
       active = false;
@@ -217,7 +218,9 @@ export function DesktopUpdateDialog() {
   })();
 
   const targetVersion = hasActionableUpdate(status) ? status.available?.version : undefined;
-  const releaseNotes = targetVersion ? status.available?.releaseNotes?.trim() : undefined;
+  const releaseNotes = targetVersion
+    ? parseDesktopReleaseNotes(status.available?.releaseNotes, targetVersion)
+    : null;
   const upToDate = status.state === 'up_to_date' || status.state === 'completed';
   const title = isProgressView
     ? '正在更新搞钱办'
@@ -277,17 +280,14 @@ export function DesktopUpdateDialog() {
     >
       <DialogContent
         showCloseButton={!isLocked}
-        className="gap-5 sm:max-w-[380px] [background:var(--shell-page-background)] shadow-lg"
+        className="min-w-0 overflow-x-hidden gap-5 sm:max-w-lg [background:var(--shell-page-background)] shadow-lg"
       >
         <DialogHeader className="items-center text-center">
-          <img
-            src={brandLogoUrl}
-            alt="搞钱办"
-            className="mb-2 size-16 object-contain"
-          />
+          <img src={brandLogoUrl} alt="搞钱办" className="mb-2 size-16 object-contain" />
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            全域运营平台 · {isProgressView && targetVersion
+            全域运营平台 ·{' '}
+            {isProgressView && targetVersion
               ? `v${targetVersion}`
               : `v${status.currentVersion}${targetVersion ? ` → v${targetVersion}` : ''}`}
           </DialogDescription>
@@ -328,18 +328,65 @@ export function DesktopUpdateDialog() {
             )}
           </div>
         ) : (
-          <div className="grid gap-3.5">
+          <div className="grid min-w-0 gap-3.5">
             {releaseNotes && (
-              <div className="rounded-lg border border-border/70 bg-card/70 p-3">
+              <section
+                aria-label="更新内容"
+                className="min-w-0 rounded-lg border border-border/70 bg-card/70 p-3"
+              >
                 <div className="mb-1.5 text-xs font-medium text-foreground">更新内容</div>
-                <div className="max-h-32 overflow-y-auto text-xs leading-5 whitespace-pre-wrap break-words text-muted-foreground">
-                  {releaseNotes}
+                <div className="min-w-0 max-h-56 overflow-x-hidden overflow-y-auto flex flex-col gap-2 text-sm whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+                  {releaseNotes.body
+                    ? releaseNoteBlocks(releaseNotes.body).map((block, index) =>
+                        block.kind === 'heading' ? (
+                          <h3 key={index} className="font-medium text-foreground">
+                            {block.text}
+                          </h3>
+                        ) : block.kind === 'list' ? (
+                          <ul key={index} className="list-disc pl-5">
+                            {block.items.map((item, itemIndex) => (
+                              <li key={itemIndex}>{item}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p key={index}>{block.text}</p>
+                        ),
+                      )
+                    : '此版本未提供详细更新说明。'}
                 </div>
-              </div>
+                {(releaseNotes.sourceUrl || releaseNotes.licenseUrl) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2">
+                    {releaseNotes.sourceUrl && (
+                      <Button
+                        variant="link"
+                        size="sm"
+                        type="button"
+                        onClick={() =>
+                          void desktopPlatform.openExternalUrl(releaseNotes.sourceUrl!)
+                        }
+                      >
+                        查看源代码
+                      </Button>
+                    )}
+                    {releaseNotes.licenseUrl && (
+                      <Button
+                        variant="link"
+                        size="sm"
+                        type="button"
+                        onClick={() =>
+                          void desktopPlatform.openExternalUrl(releaseNotes.licenseUrl!)
+                        }
+                      >
+                        开源许可证
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </section>
             )}
 
             {isFailed && (
-              <p role="alert" className="text-xs text-destructive break-words">
+              <p role="alert" className="min-w-0 text-xs text-destructive wrap-anywhere">
                 {requestError || status.error || '更新未完成，请稍后重试。'}
               </p>
             )}
@@ -350,16 +397,20 @@ export function DesktopUpdateDialog() {
                 size="lg"
                 className="w-full"
                 disabled={pending}
-                onClick={() => upToDate && !isFailed
-                  ? setOpen(false)
-                  : void requestUpdate(!targetVersion)}
+                onClick={() =>
+                  upToDate && !isFailed ? setOpen(false) : void requestUpdate(!targetVersion)
+                }
               >
                 {pending && <Spinner aria-label="处理中" />}
                 {upToDate && !isFailed
                   ? '完成'
                   : targetVersion
-                    ? isFailed ? '重试更新' : '立即更新'
-                    : isFailed ? '重新检查' : '检查更新'}
+                    ? isFailed
+                      ? '重试更新'
+                      : '立即更新'
+                    : isFailed
+                      ? '重新检查'
+                      : '检查更新'}
               </Button>
               {targetVersion && (
                 <Button

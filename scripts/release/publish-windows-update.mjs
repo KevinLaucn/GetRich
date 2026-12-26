@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { releaseChangesFromArtifact } from './changelog-notes.mjs';
 
 const root = new URL('../../', import.meta.url);
 const config = JSON.parse(
@@ -41,7 +42,8 @@ export function prepareWindowsUpdate(version, bundleDir) {
   const sourceUrl = new URL(`./${version}/CLIENT-SOURCE.txt`, feed);
   const licenseUrl = new URL(`./${version}/CLIENT-LICENSES.txt`, feed);
   const sourceArchive = `https://github.com/KevinLaucn/GetRich/archive/${identity[1]}.tar.gz`;
-  const notes = `GetRich ${version}\nClient source: ${sourceUrl.href}\nLicenses: ${licenseUrl.href}`;
+  const changes = releaseChangesFromArtifact(readFileSync(join(bundleDir, 'RELEASE_NOTES.md'), 'utf8'));
+  const notes = `${changes}\n\nClient source: ${sourceUrl.href}\nLicenses: ${licenseUrl.href}`;
   const url = new URL(`./${version}/${name}`, feed);
   const platforms = Object.fromEntries(
     ['windows-x86_64', 'windows-x86_64-nsis'].map((key) => [key, { url: url.href, signature }]),

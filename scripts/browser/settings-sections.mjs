@@ -15,6 +15,7 @@ const shellRecovery = process.argv.includes('--shell-recovery');
 const signinAssets = process.argv.includes('--signin-assets');
 const assistantIsolation = process.argv.includes('--assistant-isolation');
 
+const shippingToolsOnly = process.argv.includes('--shipping-tools-only');
 const vaultwardenOnly = process.argv.includes('--vaultwarden-only');
 const vaultwardenDialogOnly = process.argv.includes('--vaultwarden-dialog-only');
 const accountOnly = desktopAccountOnly || webAccountOnly;
@@ -105,6 +106,8 @@ try {
   await call('Network.setBlockedURLs', { urls: [origin + '/api/*', 'https://*/*'] });
   const measureOnly = process.env.GETRICH_SETTINGS_MEASURE_ONLY === '1';
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `{
+    // In Vite development the initial module graph can exceed Chromium's default 250 resource entries.
+    performance.setResourceTimingBufferSize(5000);
     const email = 'settings-sections@example.test';
     const server = 'https://settings.example.test';
     const isDesktop = new URL(location.href).searchParams.has('desktop');
@@ -146,6 +149,12 @@ try {
       mailRemoteImagesEnabled: false, mailRemoteImagesMode: 'never', mailUndoSendSeconds: 10,
       quietHoursEnabled: false, quietHoursEnd: '08:00', quietHoursStart: '22:00',
     };
+    const hasCarrier = new URL(location.href).searchParams.has('carrier');
+    window.fixtureShippingSettings = {
+      enabled:false, available:hasCarrier, effectiveEnabled:false, canManage:!isMember,
+      originCountry:null, originPostalCode:null, originCity:null, originStateProvince:null, revision:null,
+      availableProviders:hasCarrier ? [{providerId:'fedex',carrierName:'FedEx',environment:'production'}] : [],
+    };
     const fixtures = {
       '/api/account/session': { email, isSuperAdmin: !isMember },
       '/api/account/mail-preferences': ${accountOnly} ? prefs : {},
@@ -161,7 +170,7 @@ try {
       '/api/mail/accounts': { accounts: [] },
       '/api/integrations/gmail/status': { configured: null, callbackUrl: '', managed: true, trackingAvailable: true },
     };
-    const fixtureFor = (path) => path === '/api/account/integrations/vaultwarden/test' && window.fixtureVaultwardenProbeError
+    const fixtureFor = (path) => path === '/api/account/tools/settings' ? {status:200,body:window.fixtureShippingSettings} : path === '/api/account/integrations/vaultwarden/test' && window.fixtureVaultwardenProbeError
       ? {status:400, body:{error:window.fixtureVaultwardenProbeError}}
       : path === '/api/account/session' && window.fixtureVaultwardenOrigin
       ? { status: 200, body: {...fixtures[path], vaultwardenOrigin: window.fixtureVaultwardenOrigin} }
@@ -205,6 +214,13 @@ try {
         const submitted=await request.json();
         window.fixtureVaultwardenSavedBody=submitted;
         return Response.json({revision:'fixture-revision',origin:submitted.origin.endsWith('/')?submitted.origin.slice(0,-1):submitted.origin,enabled:submitted.enabled,verifiedVersion:'1.38.0',hasPassword:false});
+      }
+      if (url.pathname === '/api/account/tools/settings' && request.method === 'PATCH') {
+        const body = await request.json();
+        const previous = window.fixtureShippingSettings;
+        if (!previous.canManage || (body.enabled && (!previous.available || !body.originCountry))) return Response.json({error:'forbidden'},{status:403});
+        window.fixtureShippingSettings = {...previous,...body,effectiveEnabled:body.enabled&&previous.available,revision: String(Number(previous.revision ?? 0)+1)};
+        return Response.json(window.fixtureShippingSettings);
       }
       const { status, body } = fixtureFor(url.pathname);
       return Promise.resolve(Response.json(body, { status }));
@@ -392,6 +408,67 @@ try {
     assert.equal(savedBody.enabled,true);
     await until(`!${dialog}`);
     assert.equal(await evaluate("location.pathname"),'/app/settings/connections');
+  } else if (shippingToolsOnly) {
+    assert.ok(webAccountOnly, 'Shipping tools require authenticated web fixtures');
+    const rail = "document.querySelector('button[aria-label=工具]')";
+    await navigate('/app/tools?fixture=1');
+    await until(txt('当前没有启用的工具'));
+    assert.equal(await evaluate(`!!${rail}`),false);
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/ToolsPage-') || new URL(r.name).pathname.endsWith('/ToolsPage.tsx'))"),false);
+    await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='前往功能管理').click()");
+    await until(txt('至少需要连接一个支持运费查询的物流服务。'));
+    assert.equal(await evaluate("document.querySelector('[aria-label=启用运费查询]').matches(':disabled,[data-disabled],[aria-disabled=true]')"),true);
+    await navigate('/app/settings/features?fixture=1&carrier=1');
+    await until("!!document.querySelector('#shipping-origin-country') && document.body.innerText.includes('FedEx')");
+    assert.equal(await evaluate(`!!${rail}`),false);
+    assert.equal(await evaluate("!!document.querySelector('#shipping-origin-postal')"),false);
+    assert.equal(await evaluate("!!document.querySelector('#shipping-origin-city')"),false);
+    const pickOrigin=async (query,code)=>{
+      await evaluate("document.querySelector('#shipping-origin-country').closest('[data-slot=input-group]').querySelector('[data-slot=combobox-clear]')?.click()");
+      await until("document.querySelector('#shipping-origin-country')?.value===''");
+      await evaluate("document.querySelector('#shipping-origin-country').focus()");
+      await call('Input.insertText',{text:query});
+      await until(`[...document.querySelectorAll('[role=option]')].some(e=>e.textContent.trim().endsWith(${JSON.stringify(code)}))`);
+      await evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.textContent.trim().endsWith(${JSON.stringify(code)})).click()`);
+    };
+    await pickOrigin('香港','HK');
+    await until("!!document.querySelector('#shipping-origin-city')");
+    assert.equal(await evaluate("!!document.querySelector('#shipping-origin-postal')"),false);
+    await evaluate("(()=>{const el=document.querySelector('#shipping-origin-city');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Kowloon');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='保存设置').click()");
+    await until("window.fixtureShippingSettings.originCountry==='HK'");
+    assert.equal(await evaluate("window.fixtureShippingSettings.originCity"),'Kowloon');
+    assert.equal(await evaluate("window.fixtureShippingSettings.originPostalCode"),null);
+    await pickOrigin('AE','AE');
+    await until("!!document.querySelector('#shipping-origin-city')");
+    assert.equal(await evaluate("document.querySelector('#shipping-origin-city').value"),'');
+    await pickOrigin('China','CN');
+    await until("!!document.querySelector('#shipping-origin-postal')");
+    assert.equal(await evaluate("!!document.querySelector('#shipping-origin-city')"),false);
+    assert.equal(await evaluate("!!document.querySelector('#shipping-origin-state')"),false);
+    await evaluate("(()=>{const el=document.querySelector('#shipping-origin-postal');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'518000');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    await until("!document.querySelector('[aria-label=启用运费查询]').matches(':disabled,[data-disabled],[aria-disabled=true]')");
+    await evaluate("document.querySelector('[aria-label=启用运费查询]').click()");
+    await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='保存设置').click()");
+    await until(`!!${rail}`);
+    assert.equal(await evaluate("window.fixtureShippingSettings.originCountry"),'CN');
+    await evaluate(`${rail}.click()`);
+    await until("location.pathname==='/app/tools' && document.body.innerText.includes('运费查询')");
+    await until("performance.getEntriesByType('resource').some(r=>r.name.includes('/ToolsPage-') || new URL(r.name).pathname.endsWith('/ToolsPage.tsx'))");
+    await evaluate("document.querySelector('button[aria-label=设置]').click()");
+    await until(`!!document.querySelector('${nav}')`);
+    await click('功能管理');
+    await until("document.querySelector('[aria-label=启用运费查询]')?.getAttribute('aria-checked')==='true'");
+    await evaluate("document.querySelector('[aria-label=启用运费查询]').click()");
+    await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='保存设置').click()");
+    await until(`!${rail}`);
+    assert.equal(await evaluate("window.fixtureShippingSettings.enabled"),false);
+    assert.equal(await evaluate("settingsRequests.filter(p=>p==='/api/account/tools/shipping-rates').length"),0);
+    await navigate('/app/settings/features?fixture=1&carrier=1&member=1');
+    await until(txt('仅管理员可以管理功能配置。'));
+    assert.equal(await evaluate("document.querySelector('[aria-label=启用运费查询]').matches(':disabled,[data-disabled],[aria-disabled=true]')"),true);
+    assert.equal(await evaluate(`!!${rail}`),false);
+    console.info('SHIPPING_TOOLS_GATE_PASS');
   } else if (vaultwardenOnly) {
     assert.ok(accountOnly, 'Vaultwarden requires authenticated account fixture');
     const modeQuery = desktopAccountOnly ? '?desktop=1' : '?fixture=1';

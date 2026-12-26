@@ -14,7 +14,7 @@ use std::{
     future::Future,
     sync::{Arc, Weak},
 };
-use tokio::sync::{Mutex, OnceCell, watch};
+use tokio::sync::{Mutex, OnceCell, Semaphore, watch};
 use uuid::Uuid;
 
 fn default_true() -> bool {
@@ -436,6 +436,8 @@ pub struct IntegrationAdministration {
     pub ups_write: Mutex<()>,
     pub yuntu_write: Mutex<()>,
     pub shipping_token_cache: ShippingTokenCache,
+    /// Bounded workspace-wide live quotes (both tool and integration trial).
+    pub shipping_quote_slots: Semaphore,
     pub commerce_oauth_states: Mutex<HashMap<String, PendingCommerceOAuth>>,
     pub gmail_origin_override: Option<String>,
     pub zernio_origin_override: Option<String>,
@@ -506,6 +508,7 @@ impl IntegrationAdministration {
             ups_write: Mutex::new(()),
             yuntu_write: Mutex::new(()),
             shipping_token_cache: ShippingTokenCache::new(),
+            shipping_quote_slots: Semaphore::new(2),
             commerce_oauth_states: Mutex::new(HashMap::new()),
             gmail_origin_override,
             // Zernio's mock URL is confined to explicitly isolated DB runs.

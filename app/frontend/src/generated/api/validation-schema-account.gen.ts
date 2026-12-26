@@ -1,6 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
-import { zEmptyObject } from './validation-schema-common.gen.ts';
+import { zEmptyObject, zShippingCustomsDeclaration, zShippingDimensionUnit, zShippingEnvironment, zShippingRateQuoteResponse, zShippingWeightUnit } from './validation-schema-common.gen.ts';
 
 export const zBlockedSender = z.object({
     blockedAt: z.string().nullish(),
@@ -118,6 +118,28 @@ export const zSessionResponse = z.object({
     vaultwardenOrigin: z.string().nullish()
 });
 
+export const zShippingToolProvider = z.object({
+    carrierName: z.string(),
+    environment: zShippingEnvironment,
+    providerId: z.string()
+});
+
+export const zShippingToolQuoteRequest = z.object({
+    customsDeclaration: zShippingCustomsDeclaration.nullish(),
+    destinationCity: z.string().nullish(),
+    destinationCountry: z.string(),
+    destinationPostalCode: z.string().nullish(),
+    destinationStateProvince: z.string().nullish(),
+    dimensionUnit: zShippingDimensionUnit.nullish(),
+    height: z.number().nullish(),
+    length: z.number().nullish(),
+    providers: z.array(z.string()).nullish(),
+    shipDate: z.string().nullish(),
+    weight: z.number(),
+    weightUnit: zShippingWeightUnit.nullish(),
+    width: z.number().nullish()
+});
+
 export const zSystemCapabilitiesResponse = z.object({
     accountApiEnabled: z.boolean(),
     apiVersion: z.string(),
@@ -126,6 +148,28 @@ export const zSystemCapabilitiesResponse = z.object({
     minDesktopVersion: z.string(),
     recommendedDesktopVersion: z.string(),
     serverVersion: z.string()
+});
+
+export const zToolsSettingsResponse = z.object({
+    available: z.boolean(),
+    availableProviders: z.array(zShippingToolProvider),
+    canManage: z.boolean(),
+    effectiveEnabled: z.boolean(),
+    enabled: z.boolean(),
+    originCity: z.string().nullish(),
+    originCountry: z.string().nullish(),
+    originPostalCode: z.string().nullish(),
+    originStateProvince: z.string().nullish(),
+    revision: z.string().nullish()
+});
+
+export const zToolsSettingsUpdateRequest = z.object({
+    enabled: z.boolean(),
+    originCity: z.string().nullish(),
+    originCountry: z.string().nullish(),
+    originPostalCode: z.string().nullish(),
+    originStateProvince: z.string().nullish(),
+    revision: z.string().nullish()
 });
 
 export const zDesktopSessionRefreshResponse = zSessionResponse;
@@ -163,5 +207,15 @@ export const zPushTestBody = zPushTestRequest;
 export const zPushTestResponse2 = zPushTestResponse;
 
 export const zAccountSessionResponse = zSessionResponse;
+
+export const zToolsSettingsGetResponse = zToolsSettingsResponse;
+
+export const zToolsSettingsUpdateBody = zToolsSettingsUpdateRequest;
+
+export const zToolsSettingsUpdateResponse = zToolsSettingsResponse;
+
+export const zShippingToolQuoteRatesBody = zShippingToolQuoteRequest;
+
+export const zShippingToolQuoteRatesResponse = zShippingRateQuoteResponse;
 
 export const zSystemCapabilitiesResponse2 = zSystemCapabilitiesResponse;

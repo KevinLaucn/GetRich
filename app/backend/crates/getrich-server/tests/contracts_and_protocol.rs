@@ -582,6 +582,7 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         ups_write: Mutex::default(),
         yuntu_write: Mutex::default(),
         shipping_token_cache: Default::default(),
+        shipping_quote_slots: tokio::sync::Semaphore::new(2),
         commerce_oauth_states: Default::default(),
         gmail_origin_override: None,
         zernio_origin_override: None,

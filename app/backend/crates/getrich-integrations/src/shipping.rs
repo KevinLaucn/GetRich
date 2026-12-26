@@ -1,4 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use getrich_core::contracts::{ShippingCustomsDeclaration, ShippingDutiesPayer};
 use hmac::{Hmac, Mac};
 use reqwest::StatusCode;
 use reqwest::redirect::Policy;
@@ -9,6 +10,27 @@ use tokio::sync::Mutex;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CACHE_ENTRIES: usize = 128;
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+async fn bounded_json(mut response: reqwest::Response) -> serde_json::Value {
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
+    {
+        return serde_json::Value::Null;
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if bytes.len().saturating_add(chunk.len()) <= MAX_RESPONSE_BYTES => {
+                bytes.extend_from_slice(&chunk)
+            }
+            Ok(None) => break,
+            _ => return serde_json::Value::Null,
+        }
+    }
+    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -34,6 +56,7 @@ pub struct RateQueryInput {
     pub origin_country: String,
     pub origin_postal_code: Option<String>,
     pub origin_city: Option<String>,
+    pub origin_state_province: Option<String>,
     pub destination_country: String,
     pub destination_postal_code: Option<String>,
     pub destination_city: Option<String>,
@@ -45,6 +68,7 @@ pub struct RateQueryInput {
     pub height: Option<f64>,
     pub dimension_unit: DimensionUnit,
     pub ship_date: Option<String>,
+    pub customs_declaration: Option<ShippingCustomsDeclaration>,
 }
 
 impl RateQueryInput {
@@ -93,6 +117,8 @@ pub struct NormalizedQuote {
     pub rate_kind: &'static str,
     pub total_amount: Option<String>,
     pub currency: Option<String>,
+    pub billed_weight: Option<String>,
+    pub billed_weight_unit: Option<String>,
     pub transit_days: Option<String>,
     pub delivery_date: Option<String>,
     pub surcharges: Vec<FeeLine>,
@@ -105,6 +131,7 @@ pub struct CarrierQuoteResult {
     pub carrier_name: &'static str,
     pub success: bool,
     pub error: Option<String>,
+    pub warning: Option<String>,
     pub duration_ms: u64,
     pub quotes: Vec<NormalizedQuote>,
 }
@@ -178,6 +205,19 @@ pub fn build_shipping_client() -> reqwest::Client {
         .expect("shipping reqwest client")
 }
 
+fn quote_http_error(provider: &str, status: StatusCode) -> String {
+    let hint = match status {
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+            "请求条件不符合承运商要求，请检查地址、邮编及包裹信息"
+        }
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => "认证或账号授权失败，请检查服务集成",
+        StatusCode::TOO_MANY_REQUESTS => "请求过多，请稍后重试",
+        _ if status.is_server_error() => "承运商服务暂时不可用，请稍后重试",
+        _ => "报价接口返回错误",
+    };
+    format!("{provider} ({status})：{hint}。")
+}
+
 fn cache_key_hash(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     for p in parts {
@@ -203,9 +243,33 @@ fn parse_money_value(val: Option<&serde_json::Value>) -> Option<f64> {
     }
 }
 
+// Only expose a provider-reported billing weight with an explicitly reported unit.
+fn parse_billed_weight(
+    value: Option<&serde_json::Value>,
+    unit: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let unit = match unit.map(str::trim).map(str::to_ascii_uppercase).as_deref() {
+        Some("KG" | "KGS") => "kg",
+        Some("LB" | "LBS") => "lb",
+        _ => return (None, None),
+    };
+    match parse_money_value(value).filter(|n| *n > 0.0) {
+        Some(n) => (Some(n.to_string()), Some(unit.to_owned())),
+        None => (None, None),
+    }
+}
+
+fn normalize_delivery_date(raw: &str) -> Option<String> {
+    let day = raw.split('T').next()?;
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .or_else(|_| chrono::NaiveDate::parse_from_str(day, "%Y%m%d"))
+        .ok()
+        .map(|date| date.format("%Y-%m-%d").to_string())
+}
+
 fn normalize_currency(raw: Option<&str>) -> Option<String> {
     let code = raw?.trim().to_ascii_uppercase();
-    if code.is_empty() {
+    if code.len() != 3 || !code.bytes().all(|c| c.is_ascii_alphabetic()) {
         return None;
     }
     if code == "RMB" {
@@ -247,8 +311,16 @@ pub async fn fetch_fedex_token(
     force_refresh: bool,
 ) -> Result<String, String> {
     let base = creds.base_url(origin_override);
-    let key = cache_key_hash(&["fedex", &base, &creds.api_key, &creds.account_number]);
-    if !force_refresh && let Some(cached) = cache.get(&key).await {
+    let key = cache_key_hash(&[
+        "fedex",
+        &base,
+        &creds.api_key,
+        &creds.secret_key,
+        &creds.account_number,
+    ]);
+    if force_refresh {
+        cache.invalidate(&key).await;
+    } else if let Some(cached) = cache.get(&key).await {
         return Ok(cached);
     }
 
@@ -259,6 +331,7 @@ pub async fn fetch_fedex_token(
             ("client_id", creds.api_key.as_str()),
             ("client_secret", creds.secret_key.as_str()),
         ])
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(|err| {
@@ -270,13 +343,9 @@ pub async fn fetch_fedex_token(
         })?;
 
     let status = res.status();
-    let payload: serde_json::Value = res.json().await.unwrap_or(serde_json::Value::Null);
+    let payload: serde_json::Value = bounded_json(res).await;
     if !status.is_success() {
-        let msg = payload
-            .pointer("/errors/0/message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("FedEx OAuth 认证失败。");
-        return Err(format!("FedEx 认证失败 ({status})：{msg}"));
+        return Err(format!("FedEx 认证失败 ({status})。"));
     }
     let token = payload
         .get("access_token")
@@ -287,9 +356,13 @@ pub async fn fetch_fedex_token(
     let expires_in = payload
         .get("expires_in")
         .and_then(|v| v.as_u64())
-        .unwrap_or(3600);
+        .unwrap_or(0);
     cache
-        .put(key, token.clone(), expires_in.saturating_sub(60).max(60))
+        .put(
+            key,
+            token.clone(),
+            expires_in.min(86_400).saturating_sub(60),
+        )
         .await;
     Ok(token)
 }
@@ -304,7 +377,18 @@ pub async fn query_fedex_rates(
     let start = Instant::now();
     let base = creds.base_url(origin_override);
 
-    let token = match fetch_fedex_token(client, cache, creds, origin_override, false).await {
+    if let Some(error) = validate_fedex_input(input) {
+        return CarrierQuoteResult {
+            provider_id: "fedex",
+            carrier_name: "FedEx",
+            success: false,
+            error: Some(error.to_owned()),
+            warning: None,
+            duration_ms: start.elapsed().as_millis() as u64,
+            quotes: Vec::new(),
+        };
+    }
+    let mut token = match fetch_fedex_token(client, cache, creds, origin_override, false).await {
         Ok(t) => t,
         Err(err) => {
             return CarrierQuoteResult {
@@ -312,27 +396,27 @@ pub async fn query_fedex_rates(
                 carrier_name: "FedEx",
                 success: false,
                 error: Some(err),
+                warning: None,
                 duration_ms: start.elapsed().as_millis() as u64,
                 quotes: Vec::new(),
             };
         }
     };
 
-    let weight_lb = (input.weight_lb() * 100.0).round() / 100.0;
+    let weight_unit = match input.weight_unit {
+        WeightUnit::Kg => "KG",
+        WeightUnit::Lb => "LB",
+    };
     let mut pkg = serde_json::json!({
         "groupPackageCount": 1,
-        "weight": { "units": "LB", "value": weight_lb.max(0.1) }
+        "weight": { "units": weight_unit, "value": input.weight }
     });
-    if let (Some(l), Some(w), Some(h)) = (
-        input.dim_in(input.length),
-        input.dim_in(input.width),
-        input.dim_in(input.height),
-    ) {
+    if let (Some(l), Some(w), Some(h)) = (input.length, input.width, input.height) {
         pkg["dimensions"] = serde_json::json!({
             "length": l.ceil().max(1.0) as i64,
             "width": w.ceil().max(1.0) as i64,
             "height": h.ceil().max(1.0) as i64,
-            "units": "IN"
+            "units": match input.dimension_unit { DimensionUnit::Cm => "CM", DimensionUnit::In => "IN" }
         });
     }
 
@@ -341,14 +425,21 @@ pub async fn query_fedex_rates(
         "countryCode".to_owned(),
         serde_json::Value::String(input.origin_country.clone()),
     );
-    if let Some(ref pc) = input.origin_postal_code {
+    if input.origin_postal_code.is_some() || input.origin_city.is_some() {
         shipper_addr.insert(
             "postalCode".to_owned(),
-            serde_json::Value::String(pc.clone()),
+            serde_json::Value::String(input.origin_postal_code.clone().unwrap_or_default()),
         );
     }
     if let Some(ref city) = input.origin_city {
         shipper_addr.insert("city".to_owned(), serde_json::Value::String(city.clone()));
+    }
+
+    if let Some(ref state) = input.origin_state_province {
+        shipper_addr.insert(
+            "stateOrProvinceCode".to_owned(),
+            serde_json::Value::String(state.clone()),
+        );
     }
 
     let mut recipient_addr = serde_json::Map::new();
@@ -356,10 +447,10 @@ pub async fn query_fedex_rates(
         "countryCode".to_owned(),
         serde_json::Value::String(input.destination_country.clone()),
     );
-    if let Some(ref pc) = input.destination_postal_code {
+    if input.destination_postal_code.is_some() || input.destination_city.is_some() {
         recipient_addr.insert(
             "postalCode".to_owned(),
-            serde_json::Value::String(pc.clone()),
+            serde_json::Value::String(input.destination_postal_code.clone().unwrap_or_default()),
         );
     }
     if let Some(ref city) = input.destination_city {
@@ -376,11 +467,17 @@ pub async fn query_fedex_rates(
         "shipper": { "address": shipper_addr },
         "recipient": { "address": recipient_addr },
         "pickupType": "USE_SCHEDULED_PICKUP",
-        "rateRequestType": ["ACCOUNT", "PREFERRED", "LIST"],
+        "rateRequestType": ["ACCOUNT", "LIST"],
+        "packagingType": "YOUR_PACKAGING",
         "requestedPackageLineItems": [pkg]
     });
     if let Some(ref date) = input.ship_date {
         requested_shipment["shipDateStamp"] = serde_json::Value::String(date.clone());
+    }
+    if input.origin_country != input.destination_country
+        && let Some(declaration) = &input.customs_declaration
+    {
+        requested_shipment["customsClearanceDetail"] = fedex_customs_clearance(declaration);
     }
 
     let body = serde_json::json!({
@@ -389,12 +486,27 @@ pub async fn query_fedex_rates(
         "requestedShipment": requested_shipment
     });
 
-    let res = client
+    let mut res = client
         .post(format!("{base}/rate/v1/rates/quotes"))
         .bearer_auth(&token)
         .json(&body)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await;
+
+    if let Ok(ref response) = res
+        && response.status() == StatusCode::UNAUTHORIZED
+        && let Ok(refreshed) = fetch_fedex_token(client, cache, creds, origin_override, true).await
+    {
+        token = refreshed;
+        res = client
+            .post(format!("{base}/rate/v1/rates/quotes"))
+            .bearer_auth(&token)
+            .json(&body)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await;
+    }
 
     let elapsed = start.elapsed().as_millis() as u64;
     let res = match res {
@@ -409,6 +521,7 @@ pub async fn query_fedex_rates(
                 } else {
                     "无法连接 FedEx 报价服务。".to_owned()
                 }),
+                warning: None,
                 duration_ms: elapsed,
                 quotes: Vec::new(),
             };
@@ -416,17 +529,15 @@ pub async fn query_fedex_rates(
     };
 
     let status = res.status();
-    let payload: serde_json::Value = res.json().await.unwrap_or(serde_json::Value::Null);
+    let payload: serde_json::Value = bounded_json(res).await;
+    let elapsed = start.elapsed().as_millis() as u64;
     if !status.is_success() {
-        let msg = payload
-            .pointer("/errors/0/message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("FedEx 报价接口返回错误。");
         return CarrierQuoteResult {
             provider_id: "fedex",
             carrier_name: "FedEx",
             success: false,
-            error: Some(format!("FedEx ({status})：{msg}")),
+            error: Some(quote_http_error("FedEx", status)),
+            warning: None,
             duration_ms: elapsed,
             quotes: Vec::new(),
         };
@@ -444,13 +555,201 @@ pub async fn query_fedex_rates(
             carrier_name: "FedEx",
             success: false,
             error: Some("FedEx 未返回可报价服务。".to_owned()),
+            warning: None,
             duration_ms: elapsed,
             quotes: Vec::new(),
         };
     }
 
     let is_sandbox = creds.env == ShippingEnvMode::Sandbox;
-    let quotes = details
+    let quotes = parse_fedex_quotes(details, is_sandbox);
+    let has_valid_quote = quotes.iter().any(|quote| quote.total_amount.is_some());
+
+    CarrierQuoteResult {
+        provider_id: "fedex",
+        carrier_name: "FedEx",
+        success: has_valid_quote,
+        error: (!has_valid_quote).then(|| "FedEx 返回服务但没有有效的运费金额及币种。".to_owned()),
+        warning: Some("FedEx 按计划取件及自备包装估算运输运费；展示金额未包含独立报列的关税和税费，也不保证指定日期的实际服务可用性。".to_owned()),
+        duration_ms: elapsed,
+        quotes,
+    }
+}
+
+// Rate API requires a factual commodity declaration on cross-border goods
+// quotes. Every amount/name/weight here comes from the caller's input.
+fn fedex_customs_clearance(declaration: &ShippingCustomsDeclaration) -> serde_json::Value {
+    serde_json::json!({
+        "documentContent": "NON_DOCUMENTS",
+        "dutiesPayment": {
+            "paymentType": match declaration.duties_payer {
+                ShippingDutiesPayer::Sender => "SENDER",
+                ShippingDutiesPayer::Recipient => "RECIPIENT",
+            }
+        },
+        "customsValue": {"amount":declaration.declared_value,"currency":declaration.declared_currency},
+        "commodities": [{
+            "description": declaration.description,
+            "countryOfManufacture": declaration.country_of_manufacture,
+            "quantity": declaration.quantity,
+            "quantityUnits": "PCS",
+            "weight": {"units":"KG","value":declaration.net_weight_kg},
+            "customsValue": {"amount":declaration.declared_value,"currency":declaration.declared_currency},
+            "unitPrice": {"amount":declaration.declared_value / f64::from(declaration.quantity),"currency":declaration.declared_currency}
+        }]
+    })
+}
+
+/// FedEx Rate v1 official Address_2: postalCode up to 10, stateOrProvinceCode up to 2.
+/// Requiredness varies by country; official minimum examples use postal code only.
+pub fn validate_fedex_address(
+    postal: Option<&str>,
+    province: Option<&str>,
+) -> Result<(), &'static str> {
+    if postal.is_some_and(|value| value.len() > 10) {
+        return Err("FedEx 邮编最多支持 10 个字符。");
+    }
+    if province.is_some_and(|value| value.len() > 2) {
+        return Err("FedEx 州/省字段最多支持 2 位代码，请勿填写全称。");
+    }
+    Ok(())
+}
+
+/// Rate API can use a valid postal code OR city in non-postal-aware areas.
+/// HK and AE production rating accept city with an explicit empty postal field.
+pub fn validate_fedex_location(
+    postal: Option<&str>,
+    city: Option<&str>,
+    province: Option<&str>,
+) -> Result<(), &'static str> {
+    if postal.is_none() && city.is_none() {
+        return Err("FedEx 地址至少需要邮编或城市。");
+    }
+    validate_fedex_address(postal, province)
+}
+
+// The exact ten-day window is evaluated in the shipper's local time zone.
+// Only reject dates outside the window in every UTC offset.
+fn validate_fedex_input(input: &RateQueryInput) -> Option<&'static str> {
+    if input.origin_country != input.destination_country && input.customs_declaration.is_none() {
+        return Some(
+            "FedEx 跨境货品报价需要商品清关资料：商品描述、制造国、数量、净重、申报金额/币种和关税付款方。",
+        );
+    }
+    if let Err(error) = validate_fedex_location(
+        input.origin_postal_code.as_deref(),
+        input.origin_city.as_deref(),
+        input.origin_state_province.as_deref(),
+    )
+    .and_then(|()| {
+        validate_fedex_location(
+            input.destination_postal_code.as_deref(),
+            input.destination_city.as_deref(),
+            input.destination_state_province.as_deref(),
+        )
+    }) {
+        return Some(error);
+    }
+    if let Some(date) = input.ship_date.as_deref() {
+        let Ok(date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
+            return Some("FedEx 发货日期必须采用 YYYY-MM-DD 格式。");
+        };
+        if !(-1..=11).contains(&(date - chrono::Utc::now().date_naive()).num_days()) {
+            return Some("FedEx 发货日期须为始发地当地日期至未来 10 天。");
+        }
+    }
+    None
+}
+
+// ShipmentRateDetail.currency is the documented field. The official examples
+// also echo it at the top level. Conflicting currencies are ambiguous.
+fn fedex_rate_currency(rate: &serde_json::Value) -> Option<String> {
+    let shipment = normalize_currency(
+        rate.pointer("/shipmentRateDetail/currency")
+            .and_then(|v| v.as_str()),
+    );
+    let top = normalize_currency(rate.get("currency").and_then(|v| v.as_str()));
+    match (shipment, top) {
+        (Some(a), Some(b)) if a != b => None,
+        (Some(a), _) | (_, Some(a)) => Some(a),
+        _ => None,
+    }
+}
+
+fn fedex_transit_code_days(code: &str) -> Option<u8> {
+    let code = code
+        .strip_suffix("_DAYS")
+        .or_else(|| code.strip_suffix("_DAY"))?;
+    Some(match code {
+        "ONE" => 1,
+        "TWO" => 2,
+        "THREE" => 3,
+        "FOUR" => 4,
+        "FIVE" => 5,
+        "SIX" => 6,
+        "SEVEN" => 7,
+        "EIGHT" => 8,
+        "NINE" => 9,
+        "TEN" => 10,
+        "ELEVEN" => 11,
+        "TWELVE" => 12,
+        "THIRTEEN" => 13,
+        "FOURTEEN" => 14,
+        "FIFTEEN" => 15,
+        "SIXTEEN" => 16,
+        "SEVENTEEN" => 17,
+        "EIGHTEEN" => 18,
+        "NINETEEN" => 19,
+        "TWENTY" => 20,
+        _ => return None,
+    })
+}
+
+fn fedex_transit_days(
+    item: &serde_json::Value,
+    commit: Option<&serde_json::Value>,
+) -> Option<String> {
+    let days = commit.and_then(|c| c.get("transitDays"));
+    if let Some(description) = days
+        .and_then(|d| d.get("description").or(Some(d)))
+        .and_then(|d| match d {
+            serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+    {
+        return Some(description);
+    }
+    if let Some(min) = days
+        .and_then(|d| d.get("minimumTransitTime"))
+        .and_then(|d| d.as_str())
+        .and_then(fedex_transit_code_days)
+    {
+        let max = days
+            .and_then(|d| d.get("maximumTransitTime"))
+            .and_then(|d| d.as_str())
+            .and_then(fedex_transit_code_days);
+        if let Some(max) = max
+            && max > min
+        {
+            return Some(format!("{min}–{max} 天"));
+        }
+        return Some(min.to_string());
+    }
+    commit
+        .and_then(|c| c.get("daysInTransit"))
+        .and_then(|d| d.as_str())
+        .and_then(fedex_transit_code_days)
+        .or_else(|| {
+            item.pointer("/operationalDetail/transitTime")
+                .and_then(|d| d.as_str())
+                .and_then(fedex_transit_code_days)
+        })
+        .map(|d| d.to_string())
+}
+
+fn parse_fedex_quotes(details: Vec<serde_json::Value>, is_sandbox: bool) -> Vec<NormalizedQuote> {
+    details
         .into_iter()
         .map(|item| {
             let service_code = item
@@ -470,35 +769,37 @@ pub async fn query_fedex_rates(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
 
+            let rate_type = |d: &serde_json::Value| match d.get("rateType").and_then(|v| v.as_str())
+            {
+                Some("ACCOUNT") => 0,
+                Some("LIST") => 1,
+                // Preferred currency does not prove a negotiated account rate.
+                _ => 2,
+            };
+            let usable = |d: &&serde_json::Value| {
+                parse_money_value(d.get("totalNetCharge")).is_some_and(|v| v >= 0.0)
+                    && fedex_rate_currency(d).is_some()
+            };
             let chosen = rated
                 .iter()
-                .find(|d| d.get("rateType").and_then(|v| v.as_str()) == Some("PREFERRED"))
-                .or_else(|| {
-                    rated
-                        .iter()
-                        .find(|d| d.get("rateType").and_then(|v| v.as_str()) == Some("ACCOUNT"))
-                })
-                .or_else(|| rated.first());
+                .filter(usable)
+                .min_by_key(|d| rate_type(d))
+                .or_else(|| rated.iter().min_by_key(|d| rate_type(d)));
 
             let rate_kind = match chosen
                 .and_then(|d| d.get("rateType"))
                 .and_then(|v| v.as_str())
             {
-                Some("PREFERRED" | "ACCOUNT") => "negotiated",
+                Some("ACCOUNT") => "negotiated",
                 Some("LIST") => "public",
                 _ => "unknown",
             };
 
-            let currency = chosen
-                .and_then(|d| d.get("currency"))
-                .and_then(|v| v.as_str())
-                .and_then(|s| normalize_currency(Some(s)));
+            let currency = chosen.and_then(fedex_rate_currency);
 
             let total_amount = chosen
-                .and_then(|d| {
-                    parse_money_value(d.get("totalNetChargeWithDutiesAndTaxes"))
-                        .or_else(|| parse_money_value(d.get("totalNetCharge")))
-                })
+                .and_then(|d| parse_money_value(d.get("totalNetCharge")))
+                .filter(|amount| currency.is_some() && *amount >= 0.0)
                 .and_then(format_money);
 
             let mut surcharges = Vec::new();
@@ -532,18 +833,40 @@ pub async fn query_fedex_rates(
             }
 
             let commit = item.get("commit").or_else(|| item.get("commitment"));
-            let delivery_date = commit
-                .and_then(|c| c.pointer("/dateDetail/dayFormat"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.split('T').next().unwrap_or(s).to_owned());
-            let transit_days = commit
-                .and_then(|c| c.get("transitDays"))
-                .and_then(|t| t.get("description").or(Some(t)))
-                .and_then(|v| match v {
-                    serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
-                    serde_json::Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                });
+            let delivery_date = [
+                commit.and_then(|c| c.pointer("/dateDetail/dayFormat")),
+                // Alternate spelling exists in an official FedEx example.
+                commit.and_then(|c| c.pointer("/dateDetail/dayCxsFormat")),
+                item.pointer("/operationalDetail/deliveryDate"),
+                item.pointer("/operationalDetail/commitDate"),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .find_map(normalize_delivery_date);
+            let transit_days = fedex_transit_days(&item, commit);
+            let billing_weight =
+                chosen.and_then(|d| d.pointer("/shipmentRateDetail/totalBillingWeight"));
+            let (mut billed_weight, mut billed_weight_unit) = parse_billed_weight(
+                billing_weight.and_then(|w| w.get("value")),
+                billing_weight
+                    .and_then(|w| w.get("units"))
+                    .and_then(|v| v.as_str()),
+            );
+            // One-package requests can use the exact provider-reported billing
+            // weight of the sole rated package when the shipment-level field is absent.
+            if billed_weight.is_none()
+                && let Some(packages) = chosen
+                    .and_then(|d| d.get("ratedPackages"))
+                    .and_then(|v| v.as_array())
+                && packages.len() == 1
+                && let Some(weight) = packages[0].pointer("/packageRateDetail/billingWeight")
+            {
+                (billed_weight, billed_weight_unit) = parse_billed_weight(
+                    weight.get("value"),
+                    weight.get("units").and_then(|v| v.as_str()),
+                );
+            }
 
             NormalizedQuote {
                 provider_id: "fedex",
@@ -553,22 +876,15 @@ pub async fn query_fedex_rates(
                 rate_kind,
                 total_amount,
                 currency,
+                billed_weight,
+                billed_weight_unit,
                 transit_days,
                 delivery_date,
                 surcharges,
                 is_sandbox,
             }
         })
-        .collect();
-
-    CarrierQuoteResult {
-        provider_id: "fedex",
-        carrier_name: "FedEx",
-        success: true,
-        error: None,
-        duration_ms: elapsed,
-        quotes,
-    }
+        .collect()
 }
 
 // ============================================================================
@@ -603,8 +919,16 @@ pub async fn fetch_ups_token(
     force_refresh: bool,
 ) -> Result<String, String> {
     let base = creds.base_url(origin_override);
-    let key = cache_key_hash(&["ups", &base, &creds.client_id, &creds.account_number]);
-    if !force_refresh && let Some(cached) = cache.get(&key).await {
+    let key = cache_key_hash(&[
+        "ups",
+        &base,
+        &creds.client_id,
+        &creds.client_secret,
+        &creds.account_number,
+    ]);
+    if force_refresh {
+        cache.invalidate(&key).await;
+    } else if let Some(cached) = cache.get(&key).await {
         return Ok(cached);
     }
 
@@ -614,6 +938,7 @@ pub async fn fetch_ups_token(
         .header("Authorization", format!("Basic {basic}"))
         .header("x-merchant-id", &creds.account_number)
         .form(&[("grant_type", "client_credentials")])
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(|err| {
@@ -625,13 +950,9 @@ pub async fn fetch_ups_token(
         })?;
 
     let status = res.status();
-    let payload: serde_json::Value = res.json().await.unwrap_or(serde_json::Value::Null);
+    let payload: serde_json::Value = bounded_json(res).await;
     if !status.is_success() {
-        let msg = payload
-            .pointer("/response/errors/0/message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("UPS OAuth 认证失败。");
-        return Err(format!("UPS 认证失败 ({status})：{msg}"));
+        return Err(format!("UPS 认证失败 ({status})。"));
     }
     let token = payload
         .get("access_token")
@@ -645,94 +966,163 @@ pub async fn fetch_ups_token(
             v.as_u64()
                 .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
         })
-        .unwrap_or(3600);
+        .unwrap_or(0);
     cache
-        .put(key, token.clone(), expires_in.saturating_sub(300).max(60))
+        .put(
+            key,
+            token.clone(),
+            expires_in.min(86_400).saturating_sub(300),
+        )
         .await;
     Ok(token)
 }
 
-pub async fn query_ups_rates(
-    client: &reqwest::Client,
-    cache: &ShippingTokenCache,
-    creds: &UpsCredentials,
-    origin_override: Option<&str>,
-    input: &RateQueryInput,
-) -> CarrierQuoteResult {
-    let start = Instant::now();
-    let base = creds.base_url(origin_override);
-
-    let mut token = match fetch_ups_token(client, cache, creds, origin_override, false).await {
-        Ok(t) => t,
-        Err(err) => {
-            return CarrierQuoteResult {
-                provider_id: "ups",
-                carrier_name: "UPS",
-                success: false,
-                error: Some(err),
-                duration_ms: start.elapsed().as_millis() as u64,
-                quotes: Vec::new(),
-            };
+// The Rating API accepts at most six characters for PackageWeight.Weight.
+// Preserve the supplied weight where possible; otherwise round upward at the
+// finest available precision so that a small parcel is never quoted as zero.
+fn ups_weight_string(weight: f64) -> Option<String> {
+    if !weight.is_finite() || weight <= 0.0 {
+        return None;
+    }
+    for precision in (0..=4).rev() {
+        let scale = 10_f64.powi(precision);
+        let rounded = format!("{weight:.precision$}", precision = precision as usize);
+        let value = if rounded.parse::<f64>().ok()? < weight {
+            format!(
+                "{:.precision$}",
+                (weight * scale).ceil() / scale,
+                precision = precision as usize
+            )
+        } else {
+            rounded
+        };
+        let value = if value.contains('.') {
+            value.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            &value
+        };
+        if value.len() <= 6 && value.parse::<f64>().ok()? > 0.0 {
+            return Some(value.to_owned());
         }
-    };
+    }
+    None
+}
 
-    let weight_kg = (input.weight_kg() * 100.0).round() / 100.0;
+fn ups_dimension_string(value: f64) -> String {
+    let rounded = format!("{value:.2}");
+    if rounded
+        .parse::<f64>()
+        .is_ok_and(|rounded_value| rounded_value < value)
+    {
+        format!("{:.2}", (value * 100.0).ceil() / 100.0)
+    } else {
+        rounded
+    }
+}
+
+fn ups_postal_code(country: &str, code: &str) -> String {
+    if matches!(country, "US" | "PR")
+        && code.len() == 10
+        && code.as_bytes()[5] == b'-'
+        && code
+            .bytes()
+            .enumerate()
+            .all(|(i, value)| i == 5 || value.is_ascii_digit())
+    {
+        code.replace('-', "")
+    } else {
+        code.to_owned()
+    }
+}
+
+pub fn validate_ups_address(
+    country: &str,
+    postal_code: Option<&str>,
+    city: Option<&str>,
+    state: Option<&str>,
+) -> Result<(), &'static str> {
+    if postal_code.is_none() && city.is_none() {
+        return Err("UPS 地址至少需要邮编或城市。");
+    }
+    if postal_code.is_some_and(|code| ups_postal_code(country, code).chars().count() > 9) {
+        return Err("UPS 邮编最长为 9 个字符。");
+    }
+    if city.is_some_and(|name| name.chars().count() > 30) {
+        return Err("UPS 城市最长为 30 个字符。");
+    }
+    if state.is_some_and(|code| code.len() != 2 || !code.bytes().all(|c| c.is_ascii_alphanumeric()))
+    {
+        return Err("UPS 州或省需要两个字符的代码。");
+    }
+    Ok(())
+}
+
+fn ups_address(
+    country: &str,
+    postal_code: Option<&str>,
+    city: Option<&str>,
+    state: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    validate_ups_address(country, postal_code, city, state)?;
+    let mut address = serde_json::json!({ "CountryCode": country });
+    if let Some(code) = postal_code {
+        address["PostalCode"] = serde_json::json!(ups_postal_code(country, code));
+    }
+    if let Some(name) = city {
+        address["City"] = serde_json::json!(name);
+    }
+    if let Some(code) = state {
+        address["StateProvinceCode"] = serde_json::json!(code.to_ascii_uppercase());
+    }
+    Ok(address)
+}
+
+fn ups_rate_request(
+    creds: &UpsCredentials,
+    input: &RateQueryInput,
+) -> Result<(&'static str, serde_json::Value), String> {
+    let (weight_unit, weight_unit_description) = match input.weight_unit {
+        WeightUnit::Kg => ("KGS", "Kilograms"),
+        WeightUnit::Lb => ("LBS", "Pounds"),
+    };
     let mut pkg = serde_json::json!({
         "PackagingType": { "Code": "02", "Description": "Package" },
         "PackageWeight": {
-            "UnitOfMeasurement": { "Code": "KGS", "Description": "Kilograms" },
-            "Weight": format!("{:.2}", weight_kg.max(0.1))
+            "UnitOfMeasurement": { "Code": weight_unit, "Description": weight_unit_description },
+            "Weight": ups_weight_string(input.weight)
+                .ok_or_else(|| "UPS 包裹重量超出接口支持的格式。".to_owned())?
         }
     });
     let l = input.dim_cm(input.length);
     let w = input.dim_cm(input.width);
     let h = input.dim_cm(input.height);
-    if l.is_some() || w.is_some() || h.is_some() {
+    if let (Some(l), Some(w), Some(h)) = (l, w, h) {
         pkg["Dimensions"] = serde_json::json!({
             "UnitOfMeasurement": { "Code": "CM", "Description": "Centimeters" },
-            "Length": format!("{:.1}", l.unwrap_or(1.0).max(1.0)),
-            "Width": format!("{:.1}", w.unwrap_or(1.0).max(1.0)),
-            "Height": format!("{:.1}", h.unwrap_or(1.0).max(1.0))
+            "Length": ups_dimension_string(l),
+            "Width": ups_dimension_string(w),
+            "Height": ups_dimension_string(h)
         });
+    } else if input.origin_country == input.destination_country
+        && matches!(input.origin_country.as_str(), "GB" | "PL")
+    {
+        return Err("UPS 英国、波兰境内报价需要完整包裹尺寸。".to_owned());
     }
 
-    let mut ship_from = serde_json::Map::new();
-    ship_from.insert(
-        "CountryCode".to_owned(),
-        serde_json::Value::String(input.origin_country.clone()),
-    );
-    if let Some(ref pc) = input.origin_postal_code {
-        ship_from.insert(
-            "PostalCode".to_owned(),
-            serde_json::Value::String(pc.clone()),
-        );
-    }
-    if let Some(ref city) = input.origin_city {
-        ship_from.insert("City".to_owned(), serde_json::Value::String(city.clone()));
-    }
+    let ship_from = ups_address(
+        &input.origin_country,
+        input.origin_postal_code.as_deref(),
+        input.origin_city.as_deref(),
+        input.origin_state_province.as_deref(),
+    )?;
+    let ship_to = ups_address(
+        &input.destination_country,
+        input.destination_postal_code.as_deref(),
+        input.destination_city.as_deref(),
+        input.destination_state_province.as_deref(),
+    )?;
 
-    let mut ship_to = serde_json::Map::new();
-    ship_to.insert(
-        "CountryCode".to_owned(),
-        serde_json::Value::String(input.destination_country.clone()),
-    );
-    if let Some(ref pc) = input.destination_postal_code {
-        ship_to.insert(
-            "PostalCode".to_owned(),
-            serde_json::Value::String(pc.clone()),
-        );
-    }
-    if let Some(ref city) = input.destination_city {
-        ship_to.insert("City".to_owned(), serde_json::Value::String(city.clone()));
-    }
-    if let Some(ref state) = input.destination_state_province {
-        ship_to.insert(
-            "StateProvinceCode".to_owned(),
-            serde_json::Value::String(state.clone()),
-        );
-    }
-
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "RateRequest": {
             "Request": {
                 "RequestOption": "Shop",
@@ -756,16 +1146,84 @@ pub async fn query_ups_rates(
                     }]
                 },
                 "ShipmentRatingOptions": { "NegotiatedRatesIndicator": "Y" },
-                "Package": pkg
+                "Package": [pkg]
             }
         }
     });
 
+    // UPS international transit-time requests require genuine invoice and
+    // gross shipment weight. Never make up a customs value to request transit.
+    let international = input.origin_country != input.destination_country;
+    let request_option = if (!international || input.customs_declaration.is_some())
+        && !(input.destination_country == "US" && input.destination_city.is_none())
+        && let Some(ref date) = input.ship_date
+    {
+        if international && let Some(declaration) = &input.customs_declaration {
+            body["RateRequest"]["Shipment"]["InvoiceLineTotal"] = serde_json::json!({
+                "CurrencyCode": declaration.declared_currency,
+                "MonetaryValue": declaration.declared_value.to_string()
+            });
+            body["RateRequest"]["Shipment"]["ShipmentTotalWeight"] = serde_json::json!({
+                "UnitOfMeasurement": {"Code":weight_unit,"Description":weight_unit_description},
+                "Weight": ups_weight_string(input.weight).ok_or_else(|| "UPS 包裹重量超出接口支持的格式。".to_owned())?
+            });
+        }
+        body["RateRequest"]["Request"]["RequestOption"] = serde_json::json!("Shoptimeintransit");
+        body["RateRequest"]["Shipment"]["DeliveryTimeInformation"] = serde_json::json!({
+            "PackageBillType": "03", "Pickup": { "Date": date.replace('-', "") }
+        });
+        "Shoptimeintransit"
+    } else {
+        "Shop"
+    };
+    Ok((request_option, body))
+}
+
+pub async fn query_ups_rates(
+    client: &reqwest::Client,
+    cache: &ShippingTokenCache,
+    creds: &UpsCredentials,
+    origin_override: Option<&str>,
+    input: &RateQueryInput,
+) -> CarrierQuoteResult {
+    let start = Instant::now();
+    let base = creds.base_url(origin_override);
+    let (request_option, body) = match ups_rate_request(creds, input) {
+        Ok(request) => request,
+        Err(err) => {
+            return CarrierQuoteResult {
+                provider_id: "ups",
+                carrier_name: "UPS",
+                success: false,
+                error: Some(err),
+                warning: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                quotes: Vec::new(),
+            };
+        }
+    };
+    let mut token = match fetch_ups_token(client, cache, creds, origin_override, false).await {
+        Ok(t) => t,
+        Err(err) => {
+            return CarrierQuoteResult {
+                provider_id: "ups",
+                carrier_name: "UPS",
+                success: false,
+                error: Some(err),
+                warning: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                quotes: Vec::new(),
+            };
+        }
+    };
+
     let mut res = client
-        .post(format!("{base}/api/rating/v2409/Shop"))
+        .post(format!("{base}/api/rating/v2409/{request_option}"))
         .bearer_auth(&token)
+        .header("transId", hex::encode(rand::random::<[u8; 16]>()))
         .header("transactionSrc", "getrich")
         .json(&body)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await;
 
@@ -775,10 +1233,12 @@ pub async fn query_ups_rates(
     {
         token = refreshed;
         res = client
-            .post(format!("{base}/api/rating/v2409/Shop"))
+            .post(format!("{base}/api/rating/v2409/{request_option}"))
             .bearer_auth(&token)
+            .header("transId", hex::encode(rand::random::<[u8; 16]>()))
             .header("transactionSrc", "getrich")
             .json(&body)
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await;
     }
@@ -796,6 +1256,7 @@ pub async fn query_ups_rates(
                 } else {
                     "无法连接 UPS 报价服务。".to_owned()
                 }),
+                warning: None,
                 duration_ms: elapsed,
                 quotes: Vec::new(),
             };
@@ -803,22 +1264,34 @@ pub async fn query_ups_rates(
     };
 
     let status = res.status();
-    let payload: serde_json::Value = res.json().await.unwrap_or(serde_json::Value::Null);
+    let payload: serde_json::Value = bounded_json(res).await;
+    let elapsed = start.elapsed().as_millis() as u64;
     if !status.is_success() {
-        let msg = payload
-            .pointer("/response/errors/0/message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("UPS 报价接口返回错误。");
         return CarrierQuoteResult {
             provider_id: "ups",
             carrier_name: "UPS",
             success: false,
-            error: Some(format!("UPS ({status})：{msg}")),
+            error: Some(quote_http_error("UPS", status)),
+            warning: None,
             duration_ms: elapsed,
             quotes: Vec::new(),
         };
     }
 
+    if payload
+        .pointer("/RateResponse/Response/ResponseStatus/Code")
+        .is_some_and(|code| code.as_str() != Some("1") && code.as_i64() != Some(1))
+    {
+        return CarrierQuoteResult {
+            provider_id: "ups",
+            carrier_name: "UPS",
+            success: false,
+            error: Some("UPS 未确认报价成功。".to_owned()),
+            warning: None,
+            duration_ms: elapsed,
+            quotes: Vec::new(),
+        };
+    }
     let rated = payload.pointer("/RateResponse/RatedShipment");
     let rows = match rated {
         Some(serde_json::Value::Array(arr)) => arr.clone(),
@@ -831,14 +1304,43 @@ pub async fn query_ups_rates(
             carrier_name: "UPS",
             success: false,
             error: Some("UPS 未返回可报价服务。".to_owned()),
+            warning: None,
             duration_ms: elapsed,
             quotes: Vec::new(),
         };
     }
 
     let is_sandbox = creds.env == ShippingEnvMode::Sandbox;
-    let quotes = rows
-        .into_iter()
+    let quotes = parse_ups_quotes(rows, is_sandbox);
+    let has_valid_quote = quotes.iter().any(|quote| quote.total_amount.is_some());
+    let warning = if request_option == "Shop"
+        && input.ship_date.is_some()
+        && input.destination_country == "US"
+        && input.destination_city.is_none()
+    {
+        "UPS 美国指定日期时效需要收货城市；已返回普通运费。跨境指定日期查询还需真实申报金额。"
+    } else if request_option == "Shop" && input.ship_date.is_some() {
+        "UPS 按商业收货地址试算；跨境报价未使用指定发货日期，需要真实申报金额才能查询该日期的预计时效。"
+    } else if input.origin_country != input.destination_country
+        && input.customs_declaration.is_some()
+    {
+        "UPS 使用申报金额及商业收货地址估算运输时效和运费，未包含独立关税和税费；住宅派送可能产生额外费用。"
+    } else {
+        "UPS 按商业收货地址试算，住宅派送可能产生额外费用。"
+    };
+    CarrierQuoteResult {
+        provider_id: "ups",
+        carrier_name: "UPS",
+        success: has_valid_quote,
+        error: (!has_valid_quote).then(|| "UPS 返回服务但没有有效的运费金额及币种。".to_owned()),
+        warning: Some(warning.to_owned()),
+        duration_ms: elapsed,
+        quotes,
+    }
+}
+
+fn parse_ups_quotes(rows: Vec<serde_json::Value>, is_sandbox: bool) -> Vec<NormalizedQuote> {
+    rows.into_iter()
         .map(|row| {
             let service_code = row
                 .pointer("/Service/Code")
@@ -854,11 +1356,19 @@ pub async fn query_ups_rates(
 
             let negotiated = row.pointer("/NegotiatedRateCharges/TotalCharge");
             let negotiated_amount = negotiated
-                .and_then(|c| parse_money_value(c.get("MonetaryValue")))
+                .and_then(|c| {
+                    normalize_currency(c.get("CurrencyCode").and_then(|v| v.as_str()))?;
+                    parse_money_value(c.get("MonetaryValue"))
+                })
+                .filter(|v| *v >= 0.0)
                 .and_then(format_money);
             let public = row.get("TotalCharges");
             let public_amount = public
-                .and_then(|c| parse_money_value(c.get("MonetaryValue")))
+                .and_then(|c| {
+                    normalize_currency(c.get("CurrencyCode").and_then(|v| v.as_str()))?;
+                    parse_money_value(c.get("MonetaryValue"))
+                })
+                .filter(|v| *v >= 0.0)
                 .and_then(format_money);
             let (charge_obj, rate_kind, total_amount) = if negotiated_amount.is_some() {
                 (negotiated, "negotiated", negotiated_amount)
@@ -874,8 +1384,9 @@ pub async fn query_ups_rates(
                 .and_then(|s| normalize_currency(Some(s)));
 
             let mut surcharges = Vec::new();
-            if let Some(base_amt) =
-                parse_money_value(row.pointer("/TransportationCharges/MonetaryValue"))
+            if rate_kind == "public"
+                && let Some(base_amt) =
+                    parse_money_value(row.pointer("/TransportationCharges/MonetaryValue"))
             {
                 surcharges.push(FeeLine {
                     label: "基础运费".to_owned(),
@@ -883,18 +1394,21 @@ pub async fn query_ups_rates(
                     currency: normalize_currency(
                         row.pointer("/TransportationCharges/CurrencyCode")
                             .and_then(|v| v.as_str()),
-                    )
-                    .or_else(|| currency.clone()),
+                    ),
                 });
             }
-            if let Some(opt_amt) =
-                parse_money_value(row.pointer("/ServiceOptionsCharges/MonetaryValue"))
+            if rate_kind == "public"
+                && let Some(opt_amt) =
+                    parse_money_value(row.pointer("/ServiceOptionsCharges/MonetaryValue"))
                 && opt_amt > 0.0
             {
                 surcharges.push(FeeLine {
                     label: "服务附加费".to_owned(),
                     amount: format_money(opt_amt),
-                    currency: currency.clone(),
+                    currency: normalize_currency(
+                        row.pointer("/ServiceOptionsCharges/CurrencyCode")
+                            .and_then(|v| v.as_str()),
+                    ),
                 });
             }
 
@@ -909,7 +1423,13 @@ pub async fn query_ups_rates(
             let delivery_date = row
                 .pointer("/TimeInTransit/ServiceSummary/EstimatedArrival/Arrival/Date")
                 .and_then(|v| v.as_str())
-                .map(str::to_owned);
+                .and_then(normalize_delivery_date);
+
+            let (billed_weight, billed_weight_unit) = parse_billed_weight(
+                row.pointer("/BillingWeight/Weight"),
+                row.pointer("/BillingWeight/UnitOfMeasurement/Code")
+                    .and_then(|v| v.as_str()),
+            );
 
             NormalizedQuote {
                 provider_id: "ups",
@@ -919,22 +1439,15 @@ pub async fn query_ups_rates(
                 rate_kind,
                 total_amount,
                 currency,
+                billed_weight,
+                billed_weight_unit,
                 transit_days,
                 delivery_date,
                 surcharges,
                 is_sandbox,
             }
         })
-        .collect();
-
-    CarrierQuoteResult {
-        provider_id: "ups",
-        carrier_name: "UPS",
-        success: true,
-        error: None,
-        duration_ms: elapsed,
-        quotes,
-    }
+        .collect()
 }
 
 fn ups_service_name(code: Option<&str>) -> Option<String> {
@@ -991,8 +1504,10 @@ pub async fn fetch_yuntu_token(
 ) -> Result<String, String> {
     let base = creds.base_url(origin_override);
     let source = creds.source_key.as_deref().unwrap_or("");
-    let key = cache_key_hash(&["yuntu", &base, &creds.app_id, source]);
-    if !force_refresh && let Some(cached) = cache.get(&key).await {
+    let key = cache_key_hash(&["yuntu", &base, &creds.app_id, &creds.app_secret, source]);
+    if force_refresh {
+        cache.invalidate(&key).await;
+    } else if let Some(cached) = cache.get(&key).await {
         return Ok(cached);
     }
 
@@ -1008,6 +1523,7 @@ pub async fn fetch_yuntu_token(
     let res = client
         .post(format!("{base}/openapi/oauth2/token"))
         .json(&body)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(|err| {
@@ -1019,14 +1535,9 @@ pub async fn fetch_yuntu_token(
         })?;
 
     let status = res.status();
-    let payload: serde_json::Value = res.json().await.unwrap_or(serde_json::Value::Null);
+    let payload: serde_json::Value = bounded_json(res).await;
     if !status.is_success() {
-        let msg = payload
-            .get("msg")
-            .or_else(|| payload.get("message"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("云途认证失败。");
-        return Err(format!("云途认证失败 ({status})：{msg}"));
+        return Err(format!("云途认证失败 ({status})。"));
     }
     let token = payload
         .get("accessToken")
@@ -1036,10 +1547,12 @@ pub async fn fetch_yuntu_token(
         .to_owned();
     let expires_in = payload
         .get("expiresIn")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(3600);
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+        .unwrap_or(0);
     if expires_in > 60 {
-        cache.put(key, token.clone(), expires_in - 60).await;
+        cache
+            .put(key, token.clone(), expires_in.min(86_400) - 60)
+            .await;
     }
     Ok(token)
 }
@@ -1066,6 +1579,7 @@ pub async fn query_yuntu_rates(
             carrier_name: "YunTu",
             success: false,
             error: Some("云途小包专线仅支持中国 (CN) 始发。".to_owned()),
+            warning: None,
             duration_ms: start.elapsed().as_millis() as u64,
             quotes: Vec::new(),
         };
@@ -1080,6 +1594,7 @@ pub async fn query_yuntu_rates(
                 carrier_name: "YunTu",
                 success: false,
                 error: Some(err),
+                warning: None,
                 duration_ms: start.elapsed().as_millis() as u64,
                 quotes: Vec::new(),
             };
@@ -1087,7 +1602,7 @@ pub async fn query_yuntu_rates(
     };
 
     let uri = "/v1/price-trial/get";
-    let weight_kg = format!("{:.3}", input.weight_kg().max(0.001));
+    let weight_kg = input.weight_kg().to_string();
     let mut params = vec![
         ("country_code", input.destination_country.clone()),
         ("weight", weight_kg),
@@ -1100,16 +1615,21 @@ pub async fn query_yuntu_rates(
         params.push(("postal_code", pc.clone()));
     }
     if let Some(l) = input.dim_cm(input.length) {
-        params.push(("length", format!("{:.1}", l.max(0.1))));
+        params.push(("length", l.to_string()));
     }
     if let Some(w) = input.dim_cm(input.width) {
-        params.push(("width", format!("{:.1}", w.max(0.1))));
+        params.push(("width", w.to_string()));
     }
     if let Some(h) = input.dim_cm(input.height) {
-        params.push(("height", format!("{:.1}", h.max(0.1))));
+        params.push(("height", h.to_string()));
     }
-    if let Some(ref origin_code) = creds.origin_code {
-        params.push(("origin", origin_code.clone()));
+    if let Some(origin_code) = creds
+        .origin_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+    {
+        params.push(("origin", origin_code.to_owned()));
     }
 
     let mut attempt = 0;
@@ -1124,12 +1644,13 @@ pub async fn query_yuntu_rates(
             .header("date", &date_ms)
             .header("sign", &sign)
             .header("Accept-Language", "zh-CN")
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await;
         match res {
             Ok(r) => {
                 let st = r.status();
-                let body: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
+                let body: serde_json::Value = bounded_json(r).await;
                 let err_code = body.get("code").and_then(|v| v.as_str());
                 if attempt == 1
                     && st == StatusCode::UNAUTHORIZED
@@ -1152,6 +1673,7 @@ pub async fn query_yuntu_rates(
                     } else {
                         "无法连接云途报价服务。".to_owned()
                     }),
+                    warning: None,
                     duration_ms: start.elapsed().as_millis() as u64,
                     quotes: Vec::new(),
                 };
@@ -1165,16 +1687,16 @@ pub async fn query_yuntu_rates(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     if !status.is_success() || !success_flag {
-        let msg = payload
-            .get("msg")
-            .or_else(|| payload.get("message"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("云途报价接口返回错误。");
         return CarrierQuoteResult {
             provider_id: "yuntu",
             carrier_name: "YunTu",
             success: false,
-            error: Some(format!("云途：{msg}")),
+            error: Some(if status.is_success() {
+                "云途拒绝报价，请检查查询条件及服务集成。".to_owned()
+            } else {
+                quote_http_error("云途", status)
+            }),
+            warning: None,
             duration_ms: elapsed,
             quotes: Vec::new(),
         };
@@ -1191,38 +1713,82 @@ pub async fn query_yuntu_rates(
             carrier_name: "YunTu",
             success: false,
             error: Some("云途未返回可报价服务。".to_owned()),
+            warning: None,
             duration_ms: elapsed,
             quotes: Vec::new(),
         };
     }
 
-    let mut groups: Vec<(String, Vec<serde_json::Value>, Option<String>)> = Vec::new();
+    let groups = group_yuntu_fees(rows);
+    let is_sandbox = creds.env == ShippingEnvMode::Sandbox;
+    let quotes = parse_yuntu_quotes(groups, is_sandbox);
+    let success = quotes.iter().any(|quote| quote.total_amount.is_some());
+
+    CarrierQuoteResult {
+        provider_id: "yuntu",
+        carrier_name: "YunTu",
+        success,
+        error: (!success).then(|| "云途报价缺少有效金额、币种或物流渠道代码。".to_owned()),
+        warning: Some({
+            let origin_note = if creds
+                .origin_code
+                .as_deref()
+                .is_some_and(|code| !code.trim().is_empty())
+            {
+                "云途依据服务集成中的始发地区代码报价，不使用工具设置中的发货城市、邮编或州/省。"
+            } else {
+                "云途依据账户配置的默认始发渠道报价，不使用工具设置中的发货城市、邮编或州/省。"
+            };
+            if input.ship_date.is_some() {
+                format!("{origin_note} 当前接口不传递指定发货日期；报价仅反映查询时可用资费。")
+            } else {
+                origin_note.to_owned()
+            }
+        }),
+        duration_ms: elapsed,
+        quotes,
+    }
+}
+
+fn yuntu_currency(row: &serde_json::Value) -> Option<String> {
+    let converted = row.get("convert_currency").and_then(|v| v.as_str());
+    if converted.is_some_and(|code| !code.trim().is_empty()) {
+        normalize_currency(converted)
+    } else {
+        normalize_currency(row.get("currency").and_then(|v| v.as_str()))
+    }
+}
+
+fn group_yuntu_fees(rows: Vec<serde_json::Value>) -> Vec<Vec<serde_json::Value>> {
+    let mut groups: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
     for row in rows {
-        let convert_currency =
-            normalize_currency(row.get("convert_currency").and_then(|v| v.as_str()));
-        let currency = convert_currency
-            .clone()
-            .or_else(|| normalize_currency(row.get("currency").and_then(|v| v.as_str())));
-        let group_key = serde_json::json!([
+        let key = serde_json::json!([
             row.get("product_code"),
             row.get("price_name"),
             row.get("price_type"),
-            row.get("origin"),
-            currency
+            row.get("origin")
         ])
         .to_string();
-        if let Some((_, list, _)) = groups.iter_mut().find(|(k, _, _)| k == &group_key) {
-            list.push(row);
+        if let Some((_, group)) = groups.iter_mut().find(|(k, _)| k == &key) {
+            group.push(row);
         } else {
-            groups.push((group_key, vec![row], currency));
+            groups.push((key, vec![row]));
         }
     }
+    groups.into_iter().map(|(_, group)| group).collect()
+}
 
-    let is_sandbox = creds.env == ShippingEnvMode::Sandbox;
-    let quotes = groups
+fn parse_yuntu_quotes(
+    groups: Vec<Vec<serde_json::Value>>,
+    is_sandbox: bool,
+) -> Vec<NormalizedQuote> {
+    groups
         .into_iter()
-        .map(|(_, fees, currency)| {
+        .map(|fees| {
             let first = &fees[0];
+            let currency = yuntu_currency(first);
+            let currency_consistent =
+                currency.is_some() && fees.iter().all(|fee| yuntu_currency(fee) == currency);
             let service_code = first
                 .get("product_code")
                 .and_then(|v| v.as_str())
@@ -1239,7 +1805,10 @@ pub async fn query_yuntu_rates(
                 .map(str::to_owned);
 
             let mut total = 0.0_f64;
-            let mut all_amounts_valid = !fees.is_empty() && currency.is_some();
+            let mut all_amounts_valid = currency_consistent
+                && service_code
+                    .as_ref()
+                    .is_some_and(|code| !code.trim().is_empty());
             let mut surcharges = Vec::new();
             for fee in &fees {
                 let use_converted = fee
@@ -1262,38 +1831,34 @@ pub async fn query_yuntu_rates(
                 surcharges.push(FeeLine {
                     label,
                     amount: amt.and_then(format_money),
-                    currency: currency.clone(),
+                    currency: yuntu_currency(fee),
                 });
             }
+
+            // The existing YunTu fixture/API contract does not identify a billing weight.
+            let (billed_weight, billed_weight_unit) = (None, None);
 
             NormalizedQuote {
                 provider_id: "yuntu",
                 carrier_name: "YunTu",
                 service_name,
                 service_code,
-                rate_kind: "negotiated",
+                rate_kind: "unknown",
                 total_amount: if all_amounts_valid {
                     format_money(total)
                 } else {
                     None
                 },
-                currency,
+                currency: if currency_consistent { currency } else { None },
+                billed_weight,
+                billed_weight_unit,
                 transit_days,
                 delivery_date: None,
                 surcharges,
                 is_sandbox,
             }
         })
-        .collect();
-
-    CarrierQuoteResult {
-        provider_id: "yuntu",
-        carrier_name: "YunTu",
-        success: true,
-        error: None,
-        duration_ms: elapsed,
-        quotes,
-    }
+        .collect()
 }
 
 fn yuntu_fee_label(code: &str) -> String {
@@ -1318,10 +1883,395 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fedex_picks_usable_account_rate_and_uses_only_reported_weight() {
+        let rows = vec![serde_json::json!({
+            "serviceType": "INTERNATIONAL_PRIORITY",
+            "ratedShipmentDetails": [
+                {"rateType": "LIST", "currency": "USD", "totalNetCharge": 80,
+                 "shipmentRateDetail": {"totalBillingWeight": {"units": "LB", "value": 8}}},
+                {"rateType": "ACCOUNT", "currency": "USD", "totalNetCharge": 42.5,
+                 "totalNetChargeWithDutiesAndTaxes": 70,
+                 "shipmentRateDetail": {"totalBillingWeight": {"units": "KG", "value": 2.5}}}
+            ],
+            "commit": {"dateDetail": {"dayFormat": "2027-01-05T10:30:00"}}
+        })];
+        let quotes = parse_fedex_quotes(rows, true);
+        let q = &quotes[0];
+        assert_eq!(q.rate_kind, "negotiated");
+        assert_eq!(q.total_amount.as_deref(), Some("42.50"));
+        assert_eq!(q.billed_weight.as_deref(), Some("2.5"));
+        assert_eq!(q.billed_weight_unit.as_deref(), Some("kg"));
+        assert_eq!(q.delivery_date.as_deref(), Some("2027-01-05"));
+        assert!(q.is_sandbox);
+        let rows = vec![serde_json::json!({"ratedShipmentDetails": [
+            {"rateType": "ACCOUNT", "currency": "USD"},
+            {"rateType": "LIST", "currency": "USD", "totalNetCharge": 15}
+        ]})];
+        let q = &parse_fedex_quotes(rows, false)[0];
+        assert_eq!(q.rate_kind, "public");
+        assert_eq!(q.total_amount.as_deref(), Some("15.00"));
+        assert!(q.billed_weight.is_none());
+    }
+
+    #[test]
+    fn ups_rating_request_follows_package_array_and_transit_requirements() {
+        let creds = UpsCredentials {
+            env: ShippingEnvMode::Sandbox,
+            client_id: "fixture".to_owned(),
+            client_secret: "fixture".to_owned(),
+            account_number: "123456".to_owned(),
+        };
+        let mut input = RateQueryInput {
+            origin_country: "CN".to_owned(),
+            origin_postal_code: Some("518000".to_owned()),
+            origin_city: Some("Shenzhen".to_owned()),
+            origin_state_province: None,
+            destination_country: "US".to_owned(),
+            destination_postal_code: Some("90210".to_owned()),
+            destination_city: None,
+            destination_state_province: Some("CA".to_owned()),
+            weight: 1.23456789,
+            weight_unit: WeightUnit::Kg,
+            length: Some(10.001),
+            width: Some(8.5),
+            height: Some(1.0),
+            dimension_unit: DimensionUnit::Cm,
+            ship_date: Some("2027-01-05".to_owned()),
+            customs_declaration: None,
+        };
+        let (option, request) = ups_rate_request(&creds, &input).unwrap();
+        assert_eq!(option, "Shop");
+        let shipment = &request["RateRequest"]["Shipment"];
+        assert!(shipment.get("InvoiceLineTotal").is_none());
+        assert!(shipment.get("DeliveryTimeInformation").is_none());
+        assert_eq!(shipment["Package"].as_array().unwrap().len(), 1);
+        assert_eq!(shipment["Package"][0]["PackagingType"]["Code"], "02");
+        assert_eq!(shipment["Package"][0]["PackageWeight"]["Weight"], "1.2346");
+        assert_eq!(shipment["Package"][0]["Dimensions"]["Length"], "10.01");
+        assert_eq!(shipment["ShipTo"]["Address"]["StateProvinceCode"], "CA");
+        assert_eq!(
+            shipment["ShipmentRatingOptions"]["NegotiatedRatesIndicator"],
+            "Y"
+        );
+        input.customs_declaration = Some(ShippingCustomsDeclaration {
+            description: "Printed paper cards".to_owned(),
+            country_of_manufacture: "CN".to_owned(),
+            quantity: 2,
+            net_weight_kg: 1.0,
+            declared_value: 20.0,
+            declared_currency: "USD".to_owned(),
+            duties_payer: ShippingDutiesPayer::Recipient,
+        });
+        // Live US transit rejects postcode+state without city, but ordinary Shop succeeds.
+        assert_eq!(ups_rate_request(&creds, &input).unwrap().0, "Shop");
+        input.destination_city = Some("Los Angeles".to_owned());
+        input.destination_state_province = None;
+        let (option, request) = ups_rate_request(&creds, &input).unwrap();
+        assert_eq!(option, "Shoptimeintransit");
+        let shipment = &request["RateRequest"]["Shipment"];
+        assert_eq!(
+            shipment["InvoiceLineTotal"],
+            serde_json::json!({"CurrencyCode":"USD","MonetaryValue":"20"})
+        );
+        assert_eq!(
+            shipment["ShipmentTotalWeight"],
+            serde_json::json!({"UnitOfMeasurement":{"Code":"KGS","Description":"Kilograms"},"Weight":"1.2346"})
+        );
+        assert_eq!(
+            shipment["DeliveryTimeInformation"]["Pickup"]["Date"],
+            "20270105"
+        );
+        let customs = fedex_customs_clearance(input.customs_declaration.as_ref().unwrap());
+        assert_eq!(customs["documentContent"], "NON_DOCUMENTS");
+        assert_eq!(customs["dutiesPayment"]["paymentType"], "RECIPIENT");
+        assert_eq!(
+            customs["customsValue"],
+            serde_json::json!({"amount":20.0,"currency":"USD"})
+        );
+        assert_eq!(customs["commodities"][0]["quantity"], 2);
+        assert_eq!(
+            customs["commodities"][0]["unitPrice"],
+            serde_json::json!({"amount":10.0,"currency":"USD"})
+        );
+        input.ship_date = None;
+        let (option, request) = ups_rate_request(&creds, &input).unwrap();
+        assert_eq!(option, "Shop");
+        assert!(
+            request["RateRequest"]["Shipment"]
+                .get("InvoiceLineTotal")
+                .is_none()
+        );
+        input.ship_date = Some("2027-01-05".to_owned());
+        input.destination_country = "CN".to_owned();
+        let (option, request) = ups_rate_request(&creds, &input).unwrap();
+        assert_eq!(option, "Shoptimeintransit");
+        let shipment = &request["RateRequest"]["Shipment"];
+        assert_eq!(
+            shipment["DeliveryTimeInformation"]["Pickup"]["Date"],
+            "20270105"
+        );
+        assert_eq!(shipment["DeliveryTimeInformation"]["PackageBillType"], "03");
+        assert!(shipment.get("InvoiceLineTotal").is_none());
+        input.origin_country = "GB".to_owned();
+        input.destination_country = "GB".to_owned();
+        input.length = None;
+        assert!(ups_rate_request(&creds, &input).is_err());
+    }
+
+    #[test]
+    fn ups_weights_never_round_to_zero_or_exceed_provider_length() {
+        for weight in [0.00001, 0.1, 1.23456789, 123.456789, 999.99, 10000.0] {
+            let encoded = ups_weight_string(weight).unwrap();
+            assert!(encoded.len() <= 6);
+            assert!(encoded.parse::<f64>().unwrap() >= weight);
+        }
+        assert_eq!(ups_weight_string(2.0).as_deref(), Some("2"));
+        assert!(ups_weight_string(0.0).is_none());
+    }
+
+    #[test]
+    fn ups_address_validates_without_inventing_street_or_postcode() {
+        assert!(ups_address("HK", None, None, None).is_err());
+        assert_eq!(
+            ups_address("HK", None, Some("Hong Kong"), None).unwrap(),
+            serde_json::json!({"CountryCode":"HK", "City":"Hong Kong"})
+        );
+        assert_eq!(
+            ups_address("US", Some("90210-1234"), None, Some("ca")).unwrap(),
+            serde_json::json!({"CountryCode":"US", "PostalCode":"902101234", "StateProvinceCode":"CA"})
+        );
+        assert!(ups_address("CN", Some("518000"), None, Some("Guangdong")).is_err());
+        assert!(ups_address("CA", Some("0123456789"), None, None).is_err());
+    }
+
+    #[test]
+    fn fedex_official_rate_shapes_without_duplicate_top_level_currency() {
+        // FedEx RateQuotes-Resource.json: documented nested currency and timing fields.
+        let rows = vec![serde_json::json!({
+            "serviceType": "INTERNATIONAL_FIRST",
+            "ratedShipmentDetails": [
+                {"rateType":"LIST","totalNetCharge": 125.0,"shipmentRateDetail":{"currency":"USD"}},
+                {"rateType":"ACCOUNT","totalNetCharge":54.25,"shipmentRateDetail":{
+                    "currency":"CAD","surCharges":[{"type":"FUEL","amount":2.50}],
+                    "totalBillingWeight":{"units":"LB","value":22}
+                }},
+                {"rateType":"PREFERRED","totalNetCharge":41.0,"shipmentRateDetail":{"currency":"USD"}}
+            ],
+            "commit": {"transitDays":{"minimumTransitTime":"TWO_DAYS","maximumTransitTime":"FOUR_DAYS"}},
+            "operationalDetail": {"deliveryDate":"2027-01-05T12:00:00"}
+        })];
+        let quote = &parse_fedex_quotes(rows, false)[0];
+        assert_eq!(quote.rate_kind, "negotiated");
+        assert_eq!(quote.total_amount.as_deref(), Some("54.25"));
+        assert_eq!(quote.currency.as_deref(), Some("CAD"));
+        assert_eq!(quote.billed_weight.as_deref(), Some("22"));
+        assert_eq!(quote.billed_weight_unit.as_deref(), Some("lb"));
+        assert_eq!(quote.delivery_date.as_deref(), Some("2027-01-05"));
+        assert_eq!(quote.transit_days.as_deref(), Some("2–4 天"));
+        assert_eq!(quote.surcharges[0].currency.as_deref(), Some("CAD"));
+    }
+
+    #[test]
+    fn fedex_preferred_currency_is_not_account_rate_and_conflicts_stay_unknown() {
+        let rows = vec![serde_json::json!({"ratedShipmentDetails":[
+            {"rateType":"PREFERRED","totalNetCharge":20,"shipmentRateDetail":{"currency":"EUR"},
+             "ratedPackages":[{"packageRateDetail":{"billingWeight":{"value":2.5,"units":"KG"}}}]}
+        ], "commit":{"daysInTransit":"THREE_DAYS"}})];
+        let q = &parse_fedex_quotes(rows, false)[0];
+        assert_eq!(q.rate_kind, "unknown");
+        assert_eq!(q.total_amount.as_deref(), Some("20.00"));
+        assert_eq!(q.billed_weight.as_deref(), Some("2.5"));
+        assert_eq!(q.transit_days.as_deref(), Some("3"));
+        let rows = vec![serde_json::json!({"ratedShipmentDetails":[
+            {"rateType":"ACCOUNT","totalNetCharge":30,"currency":"CAD","shipmentRateDetail":{"currency":"USD"}}
+        ]})];
+        let q = &parse_fedex_quotes(rows, false)[0];
+        assert!(q.total_amount.is_none());
+        assert!(q.currency.is_none());
+    }
+
+    #[test]
+    fn fedex_address_schema_bounds() {
+        assert!(validate_fedex_address(Some("12345-6789"), Some("CA")).is_ok());
+        assert!(validate_fedex_address(Some("12345678901"), Some("CA")).is_err());
+        assert!(validate_fedex_address(None, Some("California")).is_err());
+        assert!(validate_fedex_address(None, None).is_ok());
+    }
+
+    #[test]
+    fn ups_negotiated_rate_does_not_mix_published_fee_breakdown() {
+        let rows = vec![serde_json::json!({
+            "Service": {"Code": "65"},
+            "BillingWeight": {"Weight": "7.0", "UnitOfMeasurement": {"Code": "LBS"}},
+            "TransportationCharges": {"CurrencyCode": "USD", "MonetaryValue": "80"},
+            "ServiceOptionsCharges": {"CurrencyCode": "USD", "MonetaryValue": "10"},
+            "TotalCharges": {"CurrencyCode": "USD", "MonetaryValue": "90"},
+            "NegotiatedRateCharges": {"TotalCharge": {"CurrencyCode": "USD", "MonetaryValue": "45.50"}},
+            "TimeInTransit": {"ServiceSummary": {"EstimatedArrival": {"Arrival": {"Date": "20270105"}}}}
+        })];
+        let q = &parse_ups_quotes(rows, false)[0];
+        assert_eq!(q.rate_kind, "negotiated");
+        assert_eq!(q.total_amount.as_deref(), Some("45.50"));
+        assert_eq!(q.billed_weight.as_deref(), Some("7"));
+        assert_eq!(q.billed_weight_unit.as_deref(), Some("lb"));
+        assert!(q.surcharges.is_empty());
+        assert_eq!(q.delivery_date.as_deref(), Some("2027-01-05"));
+    }
+
+    #[test]
+    fn yuntu_mixed_currency_cannot_be_presented_as_complete_quote() {
+        let rows = vec![
+            serde_json::json!({"product_code":"A","currency":"RMB","fee_name":"E1","calculate_amount":20}),
+            serde_json::json!({"product_code":"A","currency":"USD","fee_name":"E2","calculate_amount":10}),
+        ];
+        let quotes = parse_yuntu_quotes(group_yuntu_fees(rows), false);
+        assert_eq!(quotes.len(), 1);
+        assert!(quotes[0].total_amount.is_none());
+        assert!(quotes[0].currency.is_none());
+        assert_eq!(quotes[0].surcharges[0].currency.as_deref(), Some("CNY"));
+        assert_eq!(quotes[0].surcharges[1].currency.as_deref(), Some("USD"));
+        assert!(quotes[0].billed_weight.is_none());
+    }
+
+    #[test]
+    fn billed_weight_requires_positive_number_and_known_provider_unit() {
+        let weight = serde_json::json!("1.25");
+        assert_eq!(
+            parse_billed_weight(Some(&weight), Some("KGS")),
+            (Some("1.25".to_owned()), Some("kg".to_owned()))
+        );
+        assert_eq!(parse_billed_weight(Some(&weight), None), (None, None));
+        assert_eq!(
+            parse_billed_weight(Some(&serde_json::json!(0)), Some("KG")),
+            (None, None)
+        );
+    }
+
+    #[test]
     fn currency_normalizes_rmb_to_cny() {
         assert_eq!(normalize_currency(Some("rmb")), Some("CNY".to_owned()));
         assert_eq!(normalize_currency(Some("USD")), Some("USD".to_owned()));
         assert_eq!(normalize_currency(Some("")), None);
+    }
+
+    #[tokio::test]
+    async fn yuntu_real_http_contract_refreshes_rejected_token_and_preserves_input() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let endpoint = base.clone();
+        let server = tokio::spawn(async move {
+            for step in 0..5 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    header.push(socket.read_u8().await.unwrap());
+                }
+                let header = String::from_utf8(header).unwrap();
+                let mut lines = header.lines();
+                let request_line = lines.next().unwrap();
+                let fields: HashMap<String, &str> = lines
+                    .filter_map(|line| {
+                        line.split_once(':')
+                            .map(|(key, value)| (key.to_ascii_lowercase(), value.trim()))
+                    })
+                    .collect();
+                let (status, body) = if step == 0 || step == 2 {
+                    assert_eq!(request_line, "POST /openapi/oauth2/token HTTP/1.1");
+                    let size = fields["content-length"].parse::<usize>().unwrap();
+                    let mut body = vec![0; size];
+                    socket.read_exact(&mut body).await.unwrap();
+                    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(
+                        body,
+                        serde_json::json!({
+                            "grantType":"client_credentials","appId":"fixture-id",
+                            "appSecret":"fixture-secret","sourceKey":"fixture-source"
+                        })
+                    );
+                    (
+                        "200 OK",
+                        serde_json::json!({"accessToken":format!("fixture-{step}"),"expiresIn":"7200"}),
+                    )
+                } else {
+                    let path = request_line.split_whitespace().nth(1).unwrap();
+                    let uri = url::Url::parse(&format!("{endpoint}{path}")).unwrap();
+                    assert!(request_line.starts_with("GET "));
+                    assert_eq!(uri.path(), "/v1/price-trial/get");
+                    let params: HashMap<_, _> = uri.query_pairs().collect();
+                    assert_eq!(params["country_code"], "US");
+                    assert_eq!(params["postal_code"], "90002");
+                    assert_eq!(params["weight"], "0.6005");
+                    assert_eq!(params["weight_unit"], "KG");
+                    assert_eq!(params["size_unit"], "CM");
+                    assert_eq!(params["package_type"], "C");
+                    assert_eq!(params["pieces"], "1");
+                    assert_eq!(params["height"], "10.25");
+                    assert_eq!(params["origin"], "fixture-origin");
+                    assert_eq!(fields["accept-language"], "zh-CN");
+                    assert_eq!(
+                        fields["sign"],
+                        yuntu_sign("fixture-secret", fields["date"], uri.path())
+                    );
+                    assert_eq!(
+                        fields["token"],
+                        if step == 1 { "fixture-0" } else { "fixture-2" }
+                    );
+                    if step == 1 {
+                        (
+                            "401 Unauthorized",
+                            serde_json::json!({"success":false,"code":"0200401002"}),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            serde_json::json!({"success":true,"result":[
+                                {"product_code":"BKPHR","product_name":"fixture","price_name":"A","currency":"RMB","fee_name":"E1","calculate_amount":85.5},
+                                {"product_code":"BKPHR","product_name":"fixture","price_name":"A","currency":"RMB","fee_name":"E2","calculate_amount":12.0}
+                            ]}),
+                        )
+                    }
+                };
+                let body = body.to_string();
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let client = crate::http_client_builder().no_proxy().build().unwrap();
+        let cache = ShippingTokenCache::new();
+        let credentials = YunTuCredentials {
+            env: ShippingEnvMode::Sandbox,
+            app_id: "fixture-id".to_owned(),
+            app_secret: "fixture-secret".to_owned(),
+            source_key: Some("fixture-source".to_owned()),
+            origin_code: Some("fixture-origin".to_owned()),
+        };
+        let input = RateQueryInput {
+            origin_country: "CN".to_owned(),
+            origin_postal_code: None,
+            origin_city: None,
+            origin_state_province: None,
+            destination_country: "US".to_owned(),
+            destination_postal_code: Some("90002".to_owned()),
+            destination_city: None,
+            destination_state_province: None,
+            weight: 0.6005,
+            weight_unit: WeightUnit::Kg,
+            length: Some(10.25),
+            width: Some(10.25),
+            height: Some(10.25),
+            dimension_unit: DimensionUnit::Cm,
+            ship_date: None,
+            customs_declaration: None,
+        };
+        for _ in 0..2 {
+            let result =
+                query_yuntu_rates(&client, &cache, &credentials, Some(&base), &input).await;
+            assert!(result.success);
+            assert_eq!(result.quotes.len(), 1);
+            assert_eq!(result.quotes[0].total_amount.as_deref(), Some("97.50"));
+            assert!(result.quotes[0].billed_weight.is_none());
+        }
+        server.await.unwrap();
     }
 
     #[test]

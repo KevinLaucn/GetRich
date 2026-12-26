@@ -3700,6 +3700,16 @@
               }
             }
           },
+          "429": {
+            "description": "Workspace quotation concurrency limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Storage unavailable",
             "content": {
@@ -5896,6 +5906,215 @@
           },
           "409": {
             "description": "版本冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tools/settings": {
+      "get": {
+        "operationId": "toolsSettingsGet",
+        "responses": {
+          "200": {
+            "description": "Workspace tool settings and current carrier availability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolsSettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "toolsSettingsUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolsSettingsUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated workspace settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolsSettingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid origin or configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Same-origin administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Configuration changed or no available carrier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tools/shipping-rates": {
+      "post": {
+        "operationId": "shippingToolQuoteRates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShippingToolQuoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Per-carrier live rates with independent outcomes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingRateQuoteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parcel or destination parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Same-origin session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Shipping tool disabled or no eligible provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Workspace quotation concurrency limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -16414,14 +16633,67 @@
           },
           "success": {
             "type": "boolean"
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
+      },
+      "ShippingCustomsDeclaration": {
+        "type": "object",
+        "required": [
+          "description",
+          "countryOfManufacture",
+          "quantity",
+          "netWeightKg",
+          "declaredValue",
+          "declaredCurrency",
+          "dutiesPayer"
+        ],
+        "properties": {
+          "countryOfManufacture": {
+            "type": "string"
+          },
+          "declaredCurrency": {
+            "type": "string"
+          },
+          "declaredValue": {
+            "type": "number",
+            "format": "double"
+          },
+          "description": {
+            "type": "string"
+          },
+          "dutiesPayer": {
+            "$ref": "#/components/schemas/ShippingDutiesPayer"
+          },
+          "netWeightKg": {
+            "type": "number",
+            "format": "double"
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "ShippingDimensionUnit": {
         "type": "string",
         "enum": [
           "cm",
           "in"
+        ]
+      },
+      "ShippingDutiesPayer": {
+        "type": "string",
+        "enum": [
+          "sender",
+          "recipient"
         ]
       },
       "ShippingEnvironment": {
@@ -16465,6 +16737,18 @@
           "isSandbox"
         ],
         "properties": {
+          "billedWeight": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "billedWeightUnit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "carrierName": {
             "type": "string"
           },
@@ -16525,6 +16809,16 @@
           "weight"
         ],
         "properties": {
+          "customsDeclaration": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ShippingCustomsDeclaration"
+              }
+            ]
+          },
           "destinationCity": {
             "type": [
               "string",
@@ -16583,6 +16877,12 @@
             ]
           },
           "originPostalCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originStateProvince": {
             "type": [
               "string",
               "null"
@@ -16657,6 +16957,126 @@
             "type": "string"
           }
         }
+      },
+      "ShippingToolProvider": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "carrierName",
+          "environment"
+        ],
+        "properties": {
+          "carrierName": {
+            "type": "string"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/ShippingEnvironment"
+          },
+          "providerId": {
+            "type": "string"
+          }
+        }
+      },
+      "ShippingToolQuoteRequest": {
+        "type": "object",
+        "required": [
+          "destinationCountry",
+          "weight"
+        ],
+        "properties": {
+          "customsDeclaration": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ShippingCustomsDeclaration"
+              }
+            ]
+          },
+          "destinationCity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "destinationCountry": {
+            "type": "string"
+          },
+          "destinationPostalCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "destinationStateProvince": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dimensionUnit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ShippingDimensionUnit"
+              }
+            ]
+          },
+          "height": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "length": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "providers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "shipDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "weight": {
+            "type": "number",
+            "format": "double"
+          },
+          "weightUnit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ShippingWeightUnit"
+              }
+            ]
+          },
+          "width": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
       },
       "ShippingWeightUnit": {
         "type": "string",
@@ -17625,6 +18045,108 @@
             "format": "int64"
           }
         }
+      },
+      "ToolsSettingsResponse": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "available",
+          "effectiveEnabled",
+          "canManage",
+          "availableProviders"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "availableProviders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShippingToolProvider"
+            }
+          },
+          "canManage": {
+            "type": "boolean"
+          },
+          "effectiveEnabled": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "originCity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originCountry": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originPostalCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originStateProvince": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ToolsSettingsUpdateRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "originCity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originCountry": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originPostalCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originStateProvince": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateTaskRequest": {
         "type": "object",
