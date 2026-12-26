@@ -396,7 +396,7 @@ mod lwa_secret_redaction_tests {
             );
             socket.write_all(response.as_bytes()).await.unwrap();
         });
-        let client = reqwest::Client::builder()
+        let client = crate::http_client_builder()
             .no_proxy()
             .timeout(std::time::Duration::from_secs(3))
             .build()

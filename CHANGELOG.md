@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.74] - 2026-12-27
+
+### 修复
+
+- 修复集成客户端单元测试在并发执行时的加密上下文初始化竞态，确保服务端镜像构建门禁稳定通过。
+
 ## [0.1.73] - 2026-12-27
 
 ### 新增
