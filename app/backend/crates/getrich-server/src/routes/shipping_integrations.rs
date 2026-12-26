@@ -278,27 +278,33 @@ pub async fn put_fedex(
         secret_key: secret_key.clone(),
         account_number: account_number.clone(),
     };
-    let verify_res = fetch_fedex_token(
-        &state.http_client,
-        &admin.shipping_token_cache,
-        &creds,
-        admin.fedex_origin_override.as_deref(),
-        true,
-    )
-    .await;
-    let (last_health, last_error) = match verify_res {
-        Ok(_) => (Some("healthy".to_owned()), None),
-        Err(err) => (Some("error".to_owned()), Some(err)),
+    let enabled = prev_cfg.is_none_or(|c| c.enabled);
+    let (last_health, last_error, last_checked_at) = if enabled {
+        let verify_res = fetch_fedex_token(
+            &state.http_client,
+            &admin.shipping_token_cache,
+            &creds,
+            admin.fedex_origin_override.as_deref(),
+            true,
+        )
+        .await;
+        let (health, error) = match verify_res {
+            Ok(_) => (Some("healthy".to_owned()), None),
+            Err(err) => (Some("error".to_owned()), Some(err)),
+        };
+        (health, error, Some(Utc::now().to_rfc3339()))
+    } else {
+        (None, None, None)
     };
 
     let candidate = SavedFedExSettings {
-        enabled: prev_cfg.is_none_or(|c| c.enabled),
+        enabled,
         environment: req.environment,
         account_number,
         api_key,
         secret_key,
         last_health,
-        last_checked_at: Some(Utc::now().to_rfc3339()),
+        last_checked_at,
         last_error,
     };
 
@@ -526,27 +532,33 @@ pub async fn put_ups(
         client_secret: client_secret.clone(),
         account_number: account_number.clone(),
     };
-    let verify_res = fetch_ups_token(
-        &state.http_client,
-        &admin.shipping_token_cache,
-        &creds,
-        admin.ups_origin_override.as_deref(),
-        true,
-    )
-    .await;
-    let (last_health, last_error) = match verify_res {
-        Ok(_) => (Some("healthy".to_owned()), None),
-        Err(err) => (Some("error".to_owned()), Some(err)),
+    let enabled = prev_cfg.is_none_or(|c| c.enabled);
+    let (last_health, last_error, last_checked_at) = if enabled {
+        let verify_res = fetch_ups_token(
+            &state.http_client,
+            &admin.shipping_token_cache,
+            &creds,
+            admin.ups_origin_override.as_deref(),
+            true,
+        )
+        .await;
+        let (health, error) = match verify_res {
+            Ok(_) => (Some("healthy".to_owned()), None),
+            Err(err) => (Some("error".to_owned()), Some(err)),
+        };
+        (health, error, Some(Utc::now().to_rfc3339()))
+    } else {
+        (None, None, None)
     };
 
     let candidate = SavedUpsSettings {
-        enabled: prev_cfg.is_none_or(|c| c.enabled),
+        enabled,
         environment: req.environment,
         account_number,
         client_id,
         client_secret,
         last_health,
-        last_checked_at: Some(Utc::now().to_rfc3339()),
+        last_checked_at,
         last_error,
     };
 
@@ -784,28 +796,34 @@ pub async fn put_yuntu(
         source_key: source_key.clone(),
         origin_code: origin_code.clone(),
     };
-    let verify_res = fetch_yuntu_token(
-        &state.http_client,
-        &admin.shipping_token_cache,
-        &creds,
-        admin.yuntu_origin_override.as_deref(),
-        true,
-    )
-    .await;
-    let (last_health, last_error) = match verify_res {
-        Ok(_) => (Some("healthy".to_owned()), None),
-        Err(err) => (Some("error".to_owned()), Some(err)),
+    let enabled = prev_cfg.is_none_or(|c| c.enabled);
+    let (last_health, last_error, last_checked_at) = if enabled {
+        let verify_res = fetch_yuntu_token(
+            &state.http_client,
+            &admin.shipping_token_cache,
+            &creds,
+            admin.yuntu_origin_override.as_deref(),
+            true,
+        )
+        .await;
+        let (health, error) = match verify_res {
+            Ok(_) => (Some("healthy".to_owned()), None),
+            Err(err) => (Some("error".to_owned()), Some(err)),
+        };
+        (health, error, Some(Utc::now().to_rfc3339()))
+    } else {
+        (None, None, None)
     };
 
     let candidate = SavedYunTuSettings {
-        enabled: prev_cfg.is_none_or(|c| c.enabled),
+        enabled,
         environment: req.environment,
         app_id,
         app_secret,
         source_key,
         origin_code,
         last_health,
-        last_checked_at: Some(Utc::now().to_rfc3339()),
+        last_checked_at,
         last_error,
     };
 

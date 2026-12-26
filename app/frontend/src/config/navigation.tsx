@@ -43,7 +43,7 @@ export const views: Record<WorkspaceRoute, readonly string[]> = {
   home: ['运营总览'],
   quotes: ['询价与报价'],
   mail: mailViews,
-  // No live inbox adapter yet. Example threads and Zernio authorization are not inbox connections.
+  // The live inbox adapter is provided by the channel integration. Example threads and Zernio authorization are not inbox connections.
   chat: chatTabsForConnectedChannels([]),
   contacts: ['客户'],
   tasks: ['待办', '例行任务'],

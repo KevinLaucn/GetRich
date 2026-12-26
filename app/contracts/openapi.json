@@ -4599,6 +4599,16 @@
               }
             }
           },
+          "502": {
+            "description": "Configured provider could not be verified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Storage unavailable",
             "content": {
@@ -6126,6 +6136,103 @@
         }
       }
     },
+    "/api/account/translation/text": {
+      "post": {
+        "operationId": "translationTextRun",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TextTranslationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Translated text using shared preferences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TextTranslationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or oversized text",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Same-origin session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Provider unavailable or settings changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Translation limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Provider failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/gmail": {
       "get": {
         "tags": [
@@ -6826,6 +6933,18 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "X-GetRich-Mail-Assets",
+            "in": "header",
+            "description": "Send 1 to receive attachment/CID cache identity metadata",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -7360,6 +7479,18 @@
             "name": "X-GetRich-Mail-Sent",
             "in": "header",
             "description": "Send 1 to receive message-level Sent membership",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "X-GetRich-Mail-Assets",
+            "in": "header",
+            "description": "Send 1 to receive attachment/CID cache identity metadata",
             "required": false,
             "schema": {
               "type": [
@@ -8115,6 +8246,18 @@
             "name": "X-GetRich-Mail-Sent",
             "in": "header",
             "description": "Send 1 to receive message-level Sent membership",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "X-GetRich-Mail-Assets",
+            "in": "header",
+            "description": "Send 1 to receive attachment/CID cache identity metadata",
             "required": false,
             "schema": {
               "type": [
@@ -11416,6 +11559,15 @@
               "$ref": "#/components/schemas/MailContact"
             }
           },
+          "inlineAssetRefs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/MailInlineAssetRef"
+            }
+          },
           "inlineIds": {
             "type": "array",
             "items": {
@@ -13079,6 +13231,19 @@
           "contentType"
         ],
         "properties": {
+          "assetRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authGeneration": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "byteSize": {
             "type": [
               "integer",
@@ -13095,6 +13260,12 @@
           },
           "id": {
             "type": "string"
+          },
+          "sourceRevision": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -13979,6 +14150,33 @@
         },
         "additionalProperties": false
       },
+      "MailInlineAssetRef": {
+        "type": "object",
+        "required": [
+          "cid",
+          "assetRef",
+          "sourceRevision"
+        ],
+        "properties": {
+          "assetRef": {
+            "type": "string"
+          },
+          "authGeneration": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "cid": {
+            "type": "string"
+          },
+          "sourceRevision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MailInlineImagePurpose": {
         "type": "string",
         "enum": [
@@ -14087,6 +14285,15 @@
           },
           "id": {
             "type": "string"
+          },
+          "inlineAssetRefs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/MailInlineAssetRef"
+            }
           },
           "inlineIds": {
             "type": "array",
@@ -15333,6 +15540,13 @@
               "string",
               "null"
             ]
+          },
+          "lastReceivedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Gmail internal receipt date of the newest locally saved inbound message.\nNot the History check time or local insertion timestamp."
           },
           "lastSyncedAt": {
             "type": [
@@ -18043,6 +18257,38 @@
           "waitingCount": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "TextTranslationRequest": {
+        "type": "object",
+        "description": "Manual translation for authorized text in chat and other views.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TextTranslationResponse": {
+        "type": "object",
+        "required": [
+          "translatedText",
+          "targetLanguage",
+          "provider"
+        ],
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/MailTranslationProvider"
+          },
+          "targetLanguage": {
+            "type": "string"
+          },
+          "translatedText": {
+            "type": "string"
           }
         }
       },

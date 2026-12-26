@@ -19,7 +19,7 @@ on:
       - 'CHANGELOG.md'
       - '.github/workflows/desktop-windows.yml'
   push:
-    branches: [main, migration/gmail-native]
+    branches: [main]
   workflow_dispatch:
     inputs:
       publish_r2:
@@ -95,7 +95,7 @@ jobs:
           path: target/installer-captures/*.png
           if-no-files-found: warn
       - name: Upload review installer for Windows UI acceptance
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/migration/gmail-native'
+        if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: getrich-windows-pr-installer

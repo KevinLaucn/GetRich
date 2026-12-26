@@ -1,6 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
-import { zEmptyObject, zShippingCustomsDeclaration, zShippingDimensionUnit, zShippingEnvironment, zShippingRateQuoteResponse, zShippingWeightUnit } from './validation-schema-common.gen.ts';
+import { zEmptyObject, zMailTranslationProvider, zShippingCustomsDeclaration, zShippingDimensionUnit, zShippingEnvironment, zShippingRateQuoteResponse, zShippingWeightUnit } from './validation-schema-common.gen.ts';
 
 export const zBlockedSender = z.object({
     blockedAt: z.string().nullish(),
@@ -150,6 +150,16 @@ export const zSystemCapabilitiesResponse = z.object({
     serverVersion: z.string()
 });
 
+export const zTextTranslationRequest = z.object({
+    text: z.string()
+});
+
+export const zTextTranslationResponse = z.object({
+    provider: zMailTranslationProvider,
+    targetLanguage: z.string(),
+    translatedText: z.string()
+});
+
 export const zToolsSettingsResponse = z.object({
     available: z.boolean(),
     availableProviders: z.array(zShippingToolProvider),
@@ -217,5 +227,9 @@ export const zToolsSettingsUpdateResponse = zToolsSettingsResponse;
 export const zShippingToolQuoteRatesBody = zShippingToolQuoteRequest;
 
 export const zShippingToolQuoteRatesResponse = zShippingRateQuoteResponse;
+
+export const zTranslationTextRunBody = zTextTranslationRequest;
+
+export const zTranslationTextRunResponse = zTextTranslationResponse;
 
 export const zSystemCapabilitiesResponse2 = zSystemCapabilitiesResponse;

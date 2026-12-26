@@ -683,41 +683,6 @@ impl GmailClient {
         .await
     }
 
-    pub async fn modify_thread_labels(
-        &self,
-        settings: &GmailSettings,
-        mailbox_key: &str,
-        access_token: &str,
-        thread_id: &str,
-        add_labels: &[&str],
-        remove_labels: &[&str],
-    ) -> Result<ThreadResource, GmailError> {
-        let _permit = self
-            .acquire_request(
-                mailbox_key,
-                GmailQuotaMethod::ThreadsModify,
-                GmailRequestPriority::Interactive,
-            )
-            .await?;
-        let url = format!(
-            "{}/users/me/threads/{thread_id}/modify",
-            settings.endpoints().gmail_api_base
-        );
-        let payload = ModifyLabelsRequest {
-            add_label_ids: add_labels.iter().map(|s| (*s).to_string()).collect(),
-            remove_label_ids: remove_labels.iter().map(|s| (*s).to_string()).collect(),
-        };
-        let res = self
-            .inner
-            .post(&url)
-            .bearer_auth(access_token)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| transport_error(e, false))?;
-        self.decode_response(mailbox_key, res, false).await
-    }
-
     pub async fn trash_thread(
         &self,
         settings: &GmailSettings,

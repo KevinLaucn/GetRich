@@ -106,6 +106,21 @@ const thread = baseThread.extend({
   tracking: tracking.optional(),
   trackingOpenedAt: nullableText.optional(),
 });
+const inlineAssetRef = z.strictObject({
+  cid: s,
+  assetRef: s,
+  sourceRevision: s,
+  authGeneration: z.number().int().optional(),
+});
+const attachmentMeta = z.strictObject({
+  id: opaqueId,
+  filename: s,
+  contentType: s,
+  byteSize: count,
+  assetRef: s.optional(),
+  sourceRevision: s.optional(),
+  authGeneration: z.number().int().optional(),
+});
 const message = z.strictObject({
   id: opaqueId,
   from: z.array(contact),
@@ -123,10 +138,11 @@ const message = z.strictObject({
   sent: optBool,
   unread: optBool,
   inlineIds: z.array(s),
-  attachments: z.array(
-    z.strictObject({ id: opaqueId, filename: s, contentType: s, byteSize: count }),
-  ),
+  inlineAssetRefs: z.array(inlineAssetRef).optional(),
+  attachments: z.array(attachmentMeta),
   files: z.array(s),
+  originalThreadId: threadId.optional(),
+  conversationId: threadId.optional(),
 });
 const preview = z.strictObject({
   id: s,
@@ -407,7 +423,7 @@ export const routes = Object.freeze({
   mailAttachment: m('GET', '/attachment', {
     query: messageQuery.extend({
       attachment: opaqueId,
-      preview: z.literal('pdf').optional(),
+      preview: z.enum(['pdf', 'thumb']).optional(),
       maxBytes: s.regex(/^[1-9]\d{0,7}$/).refine((value) => Number(value) <= 32 * 1024 * 1024).optional(),
     }),
     transport: 'binary',

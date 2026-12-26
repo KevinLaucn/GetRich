@@ -632,10 +632,9 @@ pub async fn patch_frankfurter(
             last_checked_at: None,
         };
 
-        let connection_settings_changed = patch.base_currency.is_some()
-            || patch.enabled_assets.is_some()
-            || patch.api_url.is_some();
-        if next.enabled || connection_settings_changed {
+        // Saving preferences while paused does not call the rates provider.
+        // The separate test route remains available on explicit request.
+        if next.enabled {
             let probe = verify_frankfurter_rates(
                 &state.http_client,
                 Some(&next.api_url),

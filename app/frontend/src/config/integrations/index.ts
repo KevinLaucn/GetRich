@@ -33,6 +33,7 @@ const openaiCodex: IntegrationProvider = {
   category: 'ai',
   name: 'OpenAI Codex',
   purpose: '通过官方 OpenAI Codex 与 ChatGPT 订阅授权提供业务 AI 对话与流式回复。',
+  implemented: true,
 };
 
 const customAiApi: IntegrationProvider = {

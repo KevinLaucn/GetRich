@@ -27,8 +27,19 @@ export function buildCidContent(
   { editorState, body, signature, quotedText, cleanQuotedHtml }: MailCidMessageInput,
   namespace: string,
 ): { html: string; text: string; inline: MailInlineCidPart[] } {
+  const reservedQuotedCids = new Set<string>();
+  if (cleanQuotedHtml) {
+    for (const image of cleanQuotedHtml.querySelectorAll<HTMLImageElement>('img[src]')) {
+      const rawSrc = image.getAttribute('src')?.trim() ?? '';
+      if (/^cid:/i.test(rawSrc)) {
+        const quotedCid = rawSrc.slice(4).trim().replace(/^<|>$/g, '').toLowerCase();
+        if (quotedCid) reservedQuotedCids.add(quotedCid);
+      }
+    }
+  }
   const inline = new Map<string, MailInlineCidPart>();
   const dimensions = new Map<string, MailImageDimensions | undefined>();
+  let sequence = 0;
   const root = editorState
     ? decodeEditorHtml(editorState, (src: string) => {
         if (!isImageData(src)) return null;
@@ -36,10 +47,13 @@ export function buildCidContent(
         if (!part) {
           const [descriptor, data] = src.split(',', 2);
           const contentType = descriptor.slice(5, descriptor.indexOf(';')).toLowerCase();
-          const index = inline.size + 1;
-          const cid = `${namespace}.${index}@facai.invalid`;
+          let cid = '';
+          do {
+            sequence += 1;
+            cid = `${namespace}.${sequence}@facai.invalid`;
+          } while (reservedQuotedCids.has(cid.toLowerCase()));
           const extension = contentType.split('/')[1];
-          part = { cid, data, contentType, filename: `inline-${index}.${extension}` };
+          part = { cid, data, contentType, filename: `inline-${sequence}.${extension}` };
           inline.set(src, part);
           dimensions.set(cid, inlineMailImageDimensions(src));
         }

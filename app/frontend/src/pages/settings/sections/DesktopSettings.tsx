@@ -390,37 +390,14 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
             </Button>
           </div>
         </SettingsRow>
-        <SettingsRow title="更新渠道" loading={preferencesLoading} description={!settings && settingsQuery.isError ? '未能读取桌面设置' : 'Stable 为正式渠道，Beta 可提前体验测试版本。'}>
-          <select
-            aria-label="更新渠道"
-            value={settings?.updateChannel ?? 'stable'}
-            disabled={!settings || busy('channel')}
-            onChange={(e) => void patchSettings({ updateChannel: e.target.value })}
-            className="h-9 rounded-lg border border-border bg-background px-3 text-sm"
-          >
-            <option value="stable">Stable（正式版）</option>
-            <option value="beta">Beta（测试版）</option>
-          </select>
+        <SettingsRow title="更新渠道" description="当前客户端仅接入正式签名更新渠道。">
+          <Badge variant="outline">Stable（正式版）</Badge>
         </SettingsRow>
         <SettingsRow title="自动检查更新" loading={preferencesLoading} description="启动时与后台每小时检查一次可用更新。">
           <Switch
             checked={settings?.autoCheckUpdates ?? true}
             disabled={!settings || busy('preferences')}
             onCheckedChange={(checked: boolean) => void patchSettings({ autoCheckUpdates: checked })}
-          />
-        </SettingsRow>
-        <SettingsRow title="自动下载更新" loading={preferencesLoading} description="发现新版本后在后台静默下载，不打断当前工作。">
-          <Switch
-            checked={settings?.autoDownloadUpdates ?? true}
-            disabled={!settings || busy('preferences')}
-            onCheckedChange={(checked: boolean) => void patchSettings({ autoDownloadUpdates: checked })}
-          />
-        </SettingsRow>
-        <SettingsRow title="退出时自动安装" loading={preferencesLoading} description="已在后台准备就绪的更新将在退出应用时安装。">
-          <Switch
-            checked={settings?.installUpdatesOnQuit ?? false}
-            disabled={!settings || busy('preferences')}
-            onCheckedChange={(checked: boolean) => void patchSettings({ installUpdatesOnQuit: checked })}
           />
         </SettingsRow>
       </SettingsGroup>

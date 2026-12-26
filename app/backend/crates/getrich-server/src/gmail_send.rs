@@ -1238,6 +1238,9 @@ impl GmailSendProcessor {
                 .persist_message_resource(ws, acct, &account_email, &full)
                 .await
                 .map_err(|_| Some(15))?;
+            if is_sent_cid_warmup_enabled() {
+                warmup_sent_inline_cids(ws, acct, i64::from(generation), &full);
+            }
             if changed && let Some(infra) = self.infra.as_ref() {
                 crate::state::invalidate_mail_scope_durable(
                     infra,
@@ -1452,6 +1455,121 @@ pub(crate) fn draft_preflight_error_code(err: &GmailError) -> &'static str {
         GmailErrorKind::AuthRevoked | GmailErrorKind::InsufficientScope => "provider_auth",
         GmailErrorKind::NotFound => "mail_draft_not_found",
         _ => err.code,
+    }
+}
+
+fn is_sent_cid_warmup_enabled() -> bool {
+    !matches!(
+        std::env::var("MAIL_SENT_CID_WARMUP")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("0" | "false" | "no")
+    )
+}
+
+/// Best-effort async warmup of already-present inline CID image bytes after SENT confirmation.
+/// Never fetches attachments by ID, never blocks projection, and never alters send state.
+fn warmup_sent_inline_cids(
+    workspace_id: Uuid,
+    account_id: Uuid,
+    auth_generation: i64,
+    message: &getrich_integrations::gmail::types::MessageResource,
+) {
+    if !crate::mail_r2_cache::is_mail_r2_enabled() {
+        return;
+    }
+    let Some(payload) = message.payload.as_ref() else {
+        return;
+    };
+    let mut stack = vec![payload];
+    let cache = crate::mail_asset_reader::mail_asset_cache();
+    while let Some(part) = stack.pop() {
+        let raw_mime = part.mime_type.as_deref().unwrap_or("");
+        if raw_mime.eq_ignore_ascii_case("message/rfc822") {
+            continue;
+        }
+        for child in part.parts.iter().rev() {
+            stack.push(child);
+        }
+        let mime = raw_mime
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(
+            mime.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        ) {
+            continue;
+        }
+        let is_explicit_attachment = part.headers.iter().any(|h| {
+            h.name.eq_ignore_ascii_case("Content-Disposition")
+                && h.value.to_ascii_lowercase().starts_with("attachment")
+        });
+        if is_explicit_attachment {
+            continue;
+        }
+        let cid_value = part
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("Content-ID"))
+            .map(|h| crate::mail_asset_reader::normalize_header_cid(&h.value))
+            .filter(|c| !c.is_empty());
+        let Some(cid) = cid_value else {
+            continue;
+        };
+        let Some(data_b64) = part.body.as_ref().and_then(|b| b.data.as_deref()) else {
+            // Only warm up already-present inline body.data; never issue extra attachments.get calls.
+            continue;
+        };
+        let Some(bytes) = getrich_integrations::gmail::mime::decode_base64url(data_b64) else {
+            continue;
+        };
+        if !crate::mail_asset_reader::validate_image_magic_bytes(&mime, &bytes) {
+            continue;
+        }
+        // Align part_ref with authoritative Gmail MIME walker: attachment_id first, then raw part_id.
+        let part_ref = part
+            .body
+            .as_ref()
+            .and_then(|b| b.attachment_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                part.part_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let Some(part_ref) = part_ref else {
+            continue;
+        };
+        let source_revision = crate::mail_asset_reader::compute_part_source_revision(
+            part_ref,
+            &mime,
+            Some(bytes.len() as u64),
+            Some(&cid),
+        );
+        let key = crate::mail_asset_reader::MailAssetCacheKey {
+            workspace_id,
+            account_id,
+            auth_generation,
+            asset_id: None,
+            external_message_id: message.id.clone(),
+            part_ref: part_ref.to_string(),
+            cid: Some(cid),
+            source_revision,
+            is_inline_only: true,
+        };
+        let cache_clone = Arc::clone(&cache);
+        let shared = Arc::new(bytes);
+        tokio::spawn(async move {
+            cache_clone.put_original_async(key, mime, shared).await;
+        });
     }
 }
 

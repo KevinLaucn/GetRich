@@ -406,7 +406,10 @@ regression: try {
      if(file===picture){
        if (window.failImage) return Promise.resolve(Response.json({error:'provider_unavailable'},{status:502}));
        const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='), c=>c.charCodeAt(0));
-       return Promise.resolve(new Response(bytes,{headers:{'content-type':'application/octet-stream'}}));
+       const thumbHeaders = u.searchParams.get('preview') === 'thumb'
+         ? {'content-type':'image/png','x-getrich-mail-variant':'original-fallback'}
+         : {'content-type':'application/octet-stream'};
+       return Promise.resolve(new Response(bytes,{headers:thumbHeaders}));
      }
      return Promise.resolve(new Response('test',{headers:{'content-type':'application/octet-stream'}}));
    }
@@ -1527,16 +1530,42 @@ regression: try {
       const { readMailPdfPreview } = await import('/src/services/integrations/mail.ts');
       const active = location.origin;
       const routed = [];
+      const commands = [];
+      let mode = 'raw';
       window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
-        if (command !== 'desktop_http_request') throw Error('Unexpected test IPC: ' + command);
+        commands.push(command);
+        if (command === 'desktop_http_binary_request') {
+          if (mode === 'legacy') throw Error('Command desktop_http_binary_request not found');
+          if (mode === 'not-found') throw Error('attachment not found');
+          if (mode === 'damaged') return new ArrayBuffer(2);
+          routed.push(args);
+          const meta = new TextEncoder().encode(JSON.stringify({ status: mode === 'bad-status' ? '500' : 200, headers: {'Content-Type':'application/pdf'} }));
+          const bytes = Uint8Array.from(atob(${JSON.stringify(sample)}), c=>c.charCodeAt(0));
+          const frame = new Uint8Array(4+meta.length+bytes.length);
+          new DataView(frame.buffer).setUint32(0,meta.length,false);
+          frame.set(meta,4); frame.set(bytes,4+meta.length); return frame.buffer;
+        }
+        if (command !== 'desktop_http_request' || mode !== 'legacy') throw Error('Unexpected test IPC: ' + command);
         routed.push(args);
         return { status: 200, bodyBase64: ${JSON.stringify(sample)}, headers: {'Content-Type':'application/pdf'} };
       }};
       localStorage.setItem('getrich.desktop.activeServer', active);
       const pdf = await readMailPdfPreview(${JSON.stringify(accountId)},${JSON.stringify(threadId)},${JSON.stringify(messageId)},${JSON.stringify(attachmentId)},new AbortController().signal);
+      const rawCommands = [...commands];
+      const { desktopPlatform } = await import('/src/lib/platform/index.ts');
+      mode='legacy';
+      const legacy = await desktopPlatform.httpBinaryRequest(active,{method:'GET',path:'/api/mail/attachment'});
+      const invalidResults=[];
+      for (mode of ['not-found','damaged','bad-status']) {
+        const before = commands.length;
+        let failed=false;
+        try { await desktopPlatform.httpBinaryRequest(active,{method:'GET',path:'/api/mail/attachment'}); } catch { failed=true; }
+        invalidResults.push({mode,failed,commands:commands.slice(before)});
+      }
       localStorage.removeItem('getrich.desktop.activeServer');
       return {decoded:decoded.kind, imageType:enlarged.type, limits, tiffBytes:tiff.size,
-        artboard:artboard.kind, mime:pdf.type, signature:await pdf.text(), routed};
+        artboard:artboard.kind, mime:pdf.type, signature:await pdf.text(), routed,
+        rawCommands, legacySignature:new TextDecoder().decode(legacy.bodyBytes), invalidResults};
     })()`);
     assert.equal(result.decoded, 'image');
     assert.equal(result.imageType, 'image/png');
@@ -1544,7 +1573,10 @@ regression: try {
     assert.equal(result.artboard, 'pdf-blob', 'AI PDF artboards are not passed to the image-only lightbox');
     assert.equal(result.mime, 'application/pdf');
     assert.ok(result.signature.startsWith('%PDF-'));
-    assert.equal(result.routed.length, 1);
+    assert.equal(result.routed.length, 3);
+    assert.deepEqual(result.rawCommands, ['desktop_http_binary_request']);
+    assert.ok(result.legacySignature.startsWith('%PDF-'));
+    assert.ok(result.invalidResults.every(item=>item.failed && item.commands.join(',')==='desktop_http_binary_request'));
     const url = new URL(result.routed[0].request.path, origin);
     assert.equal(url.pathname, '/api/mail/attachment');
     assert.deepEqual(Object.fromEntries(url.searchParams), {

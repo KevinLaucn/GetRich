@@ -429,17 +429,10 @@ assert.equal(
 
 // 7. Nylas removal anti-regression guard (only legacy read-only migration / blocking / 404-rejection guards allowlisted)
 const nylasAllowed = new Set([
-  'app/backend/crates/getrich-db/src/gmail.rs',
-  'app/backend/crates/getrich-db/src/jobs.rs',
-  'app/backend/crates/getrich-db/src/mail_archive.rs',
   'app/backend/crates/getrich-db/tests/background_jobs.rs',
   'app/backend/crates/getrich-server/src/gmail_send.rs',
-  'app/backend/crates/getrich-server/src/routes/gmail.rs',
   'app/backend/crates/getrich-server/tests/contracts_and_protocol.rs',
   'app/backend/crates/getrich-server/tests/gmail_e2e_postgres.rs',
-  'app/contracts/openapi.json',
-  'app/frontend/src/generated/api/types.gen.ts',
-  'app/frontend/src/generated/api/zod.gen.ts',
   'scripts/check-admin-image.mjs',
   'scripts/check-release-image.mjs',
   'scripts/check-architecture.mjs',
@@ -456,9 +449,7 @@ for (const dir of ['app/backend/crates', 'app/frontend/src', 'app/desktop', 'app
     if (!/\.(rs|ts|tsx|js|jsx|mjs|json|yml|yaml|md|env|example)$/.test(file)) continue;
     const rel = relRoot(file);
     if (rel.includes('/target/') || nylasAllowed.has(rel)) continue;
-    const text = readFileSync(file, 'utf8')
-      .replace(/\bnylasEnabled\b/g, '')
-      .replace(/\bnylas_enabled\b/g, '');
+    const text = readFileSync(file, 'utf8');
     assert(
       !/nylas/i.test(text),
       `${rel}: unexpected Nylas reference after Gmail migration cleanup`,

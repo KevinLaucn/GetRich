@@ -1,6 +1,6 @@
 export type DateTimeInput = Date | number | string | null | undefined;
 
-export type DateTimeDisplayMode = 'compact' | 'detail' | 'time' | 'date' | 'relative' | 'full';
+export type DateTimeDisplayMode = 'compact' | 'detail' | 'time' | 'date' | 'relative' | 'precise' | 'full';
 
 export type TimeFormatPreference = '24h' | '12h';
 

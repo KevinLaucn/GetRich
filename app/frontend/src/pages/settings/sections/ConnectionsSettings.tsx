@@ -30,7 +30,6 @@ import {
 } from '@/services/integrations/connection-state';
 import { usesAccountApi } from '@/services/auth/account-session';
 import { Spinner } from '@/components/ui/spinner';
-import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 import { Switch } from '@/components/ui/switch';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import {
@@ -49,7 +48,6 @@ import {
   YunTuSettingsDialog,
 } from '@/features/integrations/ShippingSettingsDialogs';
 import { CodexSettingsDialog } from '@/features/integrations/codex/CodexSettingsDialog';
-import { setCodexIntegrationEnabled } from '@/services/integrations/codex';
 import { ProviderConnectionCard } from '@/features/integrations/ProviderConnectionCard';
 import type {
   GmailIntegrationConfigurationResponse,
@@ -188,7 +186,6 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const search = useSyncExternalStore(subscribeToPath, readSearch);
   const legacyMailbox =
     section === 'connections' && new URLSearchParams(search).get('category') === 'mail';
-  const vaultwardenOrigin = useVaultwardenOrigin();
   const [vaultwardenDialogOpen, setVaultwardenDialogOpen] = useState(false);
   const live = dataSource === 'live' && usesAccountApi;
   const snapshot = useSyncExternalStore(
@@ -325,7 +322,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
 
   const selected = integrationCategoryFromLocation(section, search);
   const allApps: IntegrationAppSummary[] = listIntegrationCatalog().map((app: { id: string }) =>
-    app.id === 'vaultwarden' ? { ...app, connected: live && Boolean(vaultwardenOrigin), connectionStatus: live && vaultwardenOrigin ? 'healthy' : 'not_connected' } as IntegrationAppSummary : summarizeIntegration(
+    summarizeIntegration(
       app,
       app.id === 'zernio' ? zernioEntry : app.id === 'gmail' ? gmailEntry : live ? snapshot[app.id] : undefined,
       live ? getLifecycleSummary(snapshot, app.id) : undefined,
@@ -488,12 +485,19 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                   {filteredApps.map((app) =>
                     app.id === 'vaultwarden' ? (
                       <IntegrationCard key={dataSource + app.id} app={app}
-                        statusLabel={vaultwardenOrigin && live ? '已验证' : '未启用'}
-                        statusDetail={!live ? '示例模式' : vaultwardenOrigin ? '服务已验证 · 账号单独登录' : '尚未启用保险库'}
+                        statusDetail={!live ? '示例模式' : !app.configured ? '尚未配置保险库' : app.enabled === false ? '已停用 · 保留配置及凭据' : app.connectionStatus === 'healthy' ? '服务已验证 · 账号单独登录' : '已配置 · 待验证'}
                         connectionControls={live && isSuperAdmin ? <>
                           <Button variant="outline" size="sm" radius="lg" onClick={() => setVaultwardenDialogOpen(true)}>
-                            {vaultwardenOrigin ? '配置' : '连接'}
+                            {app.configured ? '配置' : '连接'}
                           </Button>
+                          {app.configured ? (
+                            <Switch
+                              checked={app.enabled !== false}
+                              disabled={toggleBusyIds.has(app.id)}
+                              onCheckedChange={(checked: boolean) => void toggleService(app.id, checked)}
+                              aria-label="启用 Vaultwarden"
+                            />
+                          ) : null}
                           {vaultwardenDialogOpen && <Suspense fallback={<Spinner />}><VaultwardenSettingsDialog close={() => setVaultwardenDialogOpen(false)} /></Suspense>}
                         </> : null}
                       />
@@ -582,7 +586,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                                 onCheckedChange={async (checked: boolean) => {
                                   setCodexBusy(true);
                                   try {
-                                    await setCodexIntegrationEnabled(checked);
+                                    await setIntegrationEnabled('openai-codex', checked, getLifecycleSummary(integrationStatuses.getSnapshot(), 'openai-codex')?.revision);
                                     await Promise.all([
                                       refreshIntegrationAfterWrite('lifecycle'),
                                       appQueryClient.invalidateQueries({

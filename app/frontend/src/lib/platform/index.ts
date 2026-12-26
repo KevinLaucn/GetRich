@@ -16,7 +16,11 @@ export * from './cache.ts';
 export type * from './types.ts';
 
 interface TauriInternals {
-  invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  invoke: <T>(
+    cmd: string,
+    args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
+    options?: { headers?: Record<string, string> },
+  ) => Promise<T>;
   transformCallback?: <T>(callback: (payload: T) => void, once?: boolean) => number;
 }
 
@@ -34,12 +38,16 @@ export function isDesktopRuntime(): boolean {
   return getTauriInternals() !== null;
 }
 
-async function invokeDesktop<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+async function invokeDesktop<T>(
+  cmd: string,
+  args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
+  options?: { headers?: Record<string, string> },
+): Promise<T> {
   const internals = getTauriInternals();
   if (!internals) {
     throw new Error('Desktop runtime unavailable');
   }
-  return internals.invoke<T>(cmd, args);
+  return internals.invoke<T>(cmd, args, options);
 }
 
 export function getActiveDesktopServer(): string | null {
@@ -90,6 +98,63 @@ export const desktopPlatform = {
     body: string;
     bodyBase64?: string;
   }> => invokeDesktop('desktop_http_request', { serverUrl, request }),
+
+  httpBinaryRequest: async (
+    serverUrl: string,
+    request: { method: string; path: string; headers?: Record<string, string>; body?: string },
+  ): Promise<{
+    status: number;
+    headers: Record<string, string>;
+    bodyBytes: Uint8Array;
+  }> => {
+    try {
+      const buf = await invokeDesktop<ArrayBuffer>('desktop_http_binary_request', {
+        serverUrl,
+        request,
+      });
+      if (!(buf instanceof ArrayBuffer) || buf.byteLength < 4) {
+        throw new Error('Invalid binary IPC frame');
+      }
+      const metaLen = new DataView(buf).getUint32(0, false);
+      if (metaLen === 0 || metaLen > 64 * 1024 || 4 + metaLen > buf.byteLength) {
+        throw new Error('Invalid binary IPC metadata length');
+      }
+      const meta: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true })
+        .decode(new Uint8Array(buf, 4, metaLen)));
+      if (typeof meta !== 'object' || meta === null || !('status' in meta) || !('headers' in meta)
+        || typeof meta.status !== 'number' || !Number.isInteger(meta.status) || meta.status < 100 || meta.status > 599
+        || typeof meta.headers !== 'object' || meta.headers === null || Array.isArray(meta.headers)
+        || !Object.values(meta.headers).every(value => typeof value === 'string')) {
+        throw new Error('Invalid binary IPC response metadata');
+      }
+      return { status: meta.status, headers: meta.headers as Record<string,string>,
+        bodyBytes: new Uint8Array(buf, 4 + metaLen) };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      // Only the exact missing native command confirms an old host. Never
+      // turn a real 404, damaged frame or other error into a second fetch.
+      if (!/^(?:Command desktop_http_binary_request not found\.?|Unknown command: desktop_http_binary_request\.?)$/i.test(msg)) {
+        throw error;
+      }
+    }
+    const legacy = await invokeDesktop<{
+      status: number;
+      headers: Record<string, string>;
+      body: string;
+      bodyBase64?: string;
+    }>('desktop_http_request', { serverUrl, request });
+    let bodyBytes: Uint8Array;
+    if (legacy.bodyBase64) {
+      const binary = globalThis.atob(legacy.bodyBase64);
+      bodyBytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bodyBytes[i] = binary.charCodeAt(i);
+      }
+    } else {
+      bodyBytes = new TextEncoder().encode(legacy.body ?? '');
+    }
+    return { status: legacy.status, headers: legacy.headers, bodyBytes };
+  },
 
   vaultHttpRequest: (
     serverUrl: string,
@@ -190,6 +255,49 @@ export const desktopPlatform = {
     }),
 
   storageStats: (): Promise<StorageStats> => invokeDesktop<StorageStats>('desktop_storage_stats'),
+
+  readAttachmentCache: (params: {
+    mailbox: string;
+    assetId: string;
+    sourceRevision: string;
+    variant: 'original' | 'thumb';
+    authGeneration: number;
+  }): Promise<Uint8Array | null> =>
+    isDesktopRuntime() && params.authGeneration > 0
+      ? invokeDesktop<ArrayBuffer>('desktop_read_attachment_cache', {
+          mailbox: params.mailbox,
+          assetId: params.assetId,
+          sourceRevision: params.sourceRevision,
+          variant: params.variant,
+          authGeneration: params.authGeneration,
+        }).then((buf) => (buf && buf.byteLength > 0 ? new Uint8Array(buf) : null))
+      : Promise.resolve(null),
+
+  writeAttachmentCache: (params: {
+    mailbox: string;
+    assetId: string;
+    sourceRevision: string;
+    variant: 'original' | 'thumb';
+    partKind: 'att' | 'cid' | 'chat_att';
+    messageId: string;
+    authGeneration: number;
+    mimeType: string;
+    bytes: Uint8Array;
+  }): Promise<boolean> =>
+    isDesktopRuntime() && params.authGeneration > 0
+      ? invokeDesktop<boolean>('desktop_write_attachment_cache', params.bytes, {
+          headers: {
+            'x-getrich-mailbox': params.mailbox,
+            'x-getrich-asset-id': params.assetId,
+            'x-getrich-source-revision': params.sourceRevision,
+            'x-getrich-variant': params.variant,
+            'x-getrich-part-kind': params.partKind,
+            'x-getrich-message-id': params.messageId,
+            'x-getrich-auth-generation': String(params.authGeneration),
+            'x-getrich-mime-type': params.mimeType,
+          },
+        })
+      : Promise.resolve(false),
 
   clearAttachments: (): Promise<number> => invokeDesktop<number>('desktop_clear_attachments'),
 

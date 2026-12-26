@@ -10,9 +10,10 @@ use axum::{
     response::Response,
 };
 use getrich_core::contracts::{
-    ApiErrorResponse, VaultwardenConfigurationResponse, VaultwardenTestRequest,
-    VaultwardenTestResponse, VaultwardenUnlockRequest, VaultwardenUnlockResponse,
-    VaultwardenUpdateRequest,
+    ApiErrorResponse, IntegrationCapabilities, IntegrationLifecycleSummary,
+    IntegrationToggleRequest, IntegrationToggleResponse, VaultwardenConfigurationResponse,
+    VaultwardenTestRequest, VaultwardenTestResponse, VaultwardenUnlockRequest,
+    VaultwardenUnlockResponse, VaultwardenUpdateRequest,
 };
 use getrich_db::integration_settings::VaultwardenWrite;
 use getrich_integrations::vaultwarden;
@@ -281,6 +282,103 @@ pub async fn put_config(
                     verified_version: version,
                     vault_email: if has_password { vault_email } else { None },
                     has_password,
+                },
+            )
+        }
+        Ok(None) => changed(),
+        Err(_) => unavailable(),
+    }
+}
+
+pub(super) fn lifecycle_summary(
+    config: &VaultwardenConfigurationResponse,
+) -> IntegrationLifecycleSummary {
+    let configured = config.revision.is_some() && config.origin.is_some();
+    let (health, runtime_state) = if !configured {
+        ("not_connected", "unconfigured")
+    } else if !config.enabled {
+        ("disabled", "paused")
+    } else if config.verified_version.is_some() {
+        ("healthy", "active")
+    } else {
+        ("unverified", "active")
+    };
+    IntegrationLifecycleSummary {
+        provider_id: "vaultwarden".into(),
+        enabled: configured && config.enabled,
+        configured,
+        health: health.into(),
+        runtime_state: runtime_state.into(),
+        connected_accounts: None,
+        last_checked_at: None,
+        updated_at: None,
+        revision: config.revision.clone(),
+        capabilities: IntegrationCapabilities {
+            can_configure: true,
+            can_toggle: configured,
+            can_authorize: false,
+            can_sync: false,
+            can_webhook: false,
+            can_health_check: true,
+        },
+    }
+}
+
+pub(super) async fn toggle_enabled(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    req: IntegrationToggleRequest,
+) -> Response {
+    let (admin, _, _) = match owner_session(state, headers, "PATCH", uri).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let mut config = match admin.store.read_vaultwarden().await {
+        Ok(v) => v,
+        Err(_) => return unavailable(),
+    };
+    let Some(origin) = config.origin.clone() else {
+        return json_error(StatusCode::CONFLICT, "integration_not_configured");
+    };
+    let Some(expected) = req
+        .revision
+        .as_deref()
+        .and_then(|r| Uuid::parse_str(r).ok())
+    else {
+        return changed();
+    };
+    if config.revision.as_deref() != req.revision.as_deref() {
+        return changed();
+    }
+    // Disabling does not require the remote service to be reachable. Enabling
+    // revalidates the exact saved endpoint and retains credentials on failure.
+    let version = if req.enabled {
+        match verify_origin(state, &origin).await {
+            Ok(v) => Some(v.version),
+            Err(e) => return probe_error(e),
+        }
+    } else {
+        config.verified_version.clone()
+    };
+    let _guard = admin.vaultwarden_write.lock().await;
+    match admin
+        .store
+        .set_vaultwarden_enabled(expected, req.enabled, version.as_deref())
+        .await
+    {
+        Ok(Some(revision)) => {
+            *admin.vaultwarden_unlock.lock().await = None;
+            admin
+                .vaultwarden_origin
+                .send_replace(req.enabled.then_some(origin));
+            config.revision = Some(revision.to_string());
+            config.enabled = req.enabled;
+            config.verified_version = version;
+            json_ok(
+                StatusCode::OK,
+                &IntegrationToggleResponse {
+                    integration: lifecycle_summary(&config),
                 },
             )
         }

@@ -59,7 +59,7 @@ flowchart LR
   Entry[main.tsx] --> Providers[app / Provider]
   Providers --> App[App / 导航和状态]
   Config[config / 导航与 TAB] --> App
-  App --> Shell[ReUI 官方骨架]
+  App --> Shell[GetRich Workspace Shell]
   Shell --> Pages[pages / 中文页面]
   Pages --> Features[features / 业务功能]
   Features --> UI[components / 公共组件]
@@ -90,7 +90,7 @@ flowchart LR
 - “安全”显示登录信息与当前会话退出，保留密码修改、两步验证和其他设备管理的界面，未接入时不执行这些操作。邮件未读数和会话未读圆点默认显示，可在「通知」关闭；邮箱偏好按稳定账号 ID 单独保存，只影响未读数字，不改变邮件的未读状态或列表；免打扰仍按设备时间临时隐藏提示，不改变未读状态；桌面通知在 HTTPS 或浏览器信任的本机地址上，由用户打开开关时请求浏览器授权；保存设备内偏好，测试通知走原生 API 并遵守免打扰。已配置 Web Push 的本机服务支持站内与系统通知的互斥投递，详见 [邮件 Web Push](mail-web-push.md)。账号邮件偏好读取服务器；设备实际授权和演示偏好仍留在浏览器。
 
 - `app/frontend/src/pages/settings/SettingsPage.tsx` 负责双栏骨架和设置导航。分组、条目、搜索关键字及子路由统一由 `settings-sections.ts` 定义。每项使用 `/app/settings/<id>`，地址决定选中项，支持直达、刷新和浏览器前进/后退。`/app/settings` 保留桌面默认内容，窄屏显示设置目录；子路由在窄屏直接打开详情。
-- 账号页在 `sections/AccountSettings.tsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区目前是个人资料字段，不改变邮件与聊天的现有日期口径。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
+- 账号页在 `sections/AccountSettings.tsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区偏好用于工作台邮件和聊天日期格式，不改变服务端原始时间戳。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
 - 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.tsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
 - 集成目录读取 `app/frontend/src/config/integrations/index.ts`。连接状态按会话共享；静态目录不代替配置。管理员在「服务连接」配置 Gmail、Zernio、Frankfurter 及其他已实现连接器。Gmail、Zernio 凭据经服务端加密后写入 PostgreSQL，普通状态/配置接口只返回元数据；管理员按需回显受[专门权限约束](contracts/integrations.md)。Frankfurter 预填官方公开 URL，启停、币种和验证状态按账户保存在数据库；当前没有定时汇率同步。
 - 凭据有效、OAuth 回调登记及具体账号授权分别显示。邮箱设置和渠道设置可跳到相应服务配置，不把已保存的 API Key 当作已绑定邮箱或已接通社媒同步。部署密钥和公开 Origin 仍由服务器提供。
@@ -110,7 +110,7 @@ flowchart LR
   - `app/backend/crates/getrich-db`：PostgreSQL 存储和四个隔离的最小权限角色。迁移沿用已有 SQL 与账本，首次建表和升级都由镜像中的一次性初始化任务处理。
   - `app/backend/crates/getrich-infra`：公共 Redis 基础设施实现（连接管理与熔断降级、`CacheStore` 版本化缓存与防击穿、ZSET 延迟唤醒、分布式锁、限流与 Pub/Sub 事件总线）；通过 `GETRICH_REDIS_MODE=disabled|cache_only|hybrid` 控制运行模式。Redis 不阻塞 App 启动，缓存不可用时回源。缓存值按 App 运行实例隔离，共享作用域 Epoch：App 冷启动不会重新采用上个实例留在 Redis 的旧值，旧实例的值由 TTL 回收。此机制面向当前单 App 部署，不承诺多 App 并发写入时的故障一致性。
   - `app/backend/crates/getrich-agent`：Agent 运行时、模型与 Provider 注册，独立于数据库及 HTTP 服务端。
-  - `app/backend/crates/getrich-integrations`：Gmail、Frankfurter、Zernio、Codex 协议、Google Translate、OpenAI 翻译、Amazon、Etsy、Medusa、物流及 Web Push 等适配器；具体功能以 [集成约定](contracts/integrations.md) 和已注册路由为准。
+  - `app/backend/crates/getrich-integrations`：Gmail、Frankfurter、Zernio、Codex 协议、Google Translate、Amazon、Etsy、Medusa、物流及 Web Push 等适配器；具体功能以 [集成约定](contracts/integrations.md) 和已注册路由为准。
   - `app/backend/crates/getrich-server`：Axum HTTP 服务端（`getrich-app`），独立的签名 webhook、像素路由和 Tokio 同步任务。各模块继续使用不同数据库角色；部署共用镜像和进程不等于授予共享权限。镜像内一次性数据库入口为 `getrich-bootstrap`，OpenAPI 生成入口为 `getrich-openapi`。
 - **生产部署边界**：长期运行应用、PostgreSQL 与内部 Redis（`app`、`migrate`、`postgres`、`redis`）；Compose 只管基础设施和启动依赖，宿主机现有反代负责域名和 TLS，PostgreSQL 与 Redis 均不对公网开放。生产业务配置由应用环境配置和数据库管理。见[生产部署](production-https.md)。
 - **Web 登录会话**：有 PostgreSQL 的部署只持久化会话摘要，浏览器仍用 HttpOnly/Secure/SameSite Cookie，最长 8 小时且不滑动续期。更换 App 不丢会话，退出、重新登录和凭据变更都使旧会话失效；Redis 不承担鉴权。没有数据库的独立预览仍使用进程内会话，桌面端保留独立的设备授权。

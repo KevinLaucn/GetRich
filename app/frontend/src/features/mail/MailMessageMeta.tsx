@@ -49,6 +49,8 @@ export interface MailFilesProps {
   localAttachments?: LocalMailAttachmentEntry[];
   providerAttachments?: ProviderAttachmentEntry[];
   loadAttachment?: MailAttachmentLoader;
+  loadThumbnail?: MailAttachmentLoader;
+  isThumbnailCachedOriginal?: (id: string) => boolean;
   loadPdfPreview?: (id: string, signal: AbortSignal) => Promise<Blob>;
   pdfPreviewHref?: (id: string) => string;
   onRemove?: (filename: string, id?: string) => void;
@@ -61,6 +63,8 @@ export function MailFiles({
   localAttachments = [],
   providerAttachments,
   loadAttachment,
+  loadThumbnail,
+  isThumbnailCachedOriginal,
   pdfPreviewHref,
   loadPdfPreview,
   onRemove,
@@ -99,6 +103,8 @@ export function MailFiles({
       <MailAttachmentGallery
         entries={entries}
         loadAttachment={loadAttachment}
+        loadThumbnail={loadThumbnail}
+        isThumbnailCachedOriginal={isThumbnailCachedOriginal}
         pdfPreviewHref={pdfPreviewHref}
         loadPdfPreview={loadPdfPreview}
         automaticPreviews={automaticPreviews}
@@ -211,12 +217,16 @@ export function MailFiles({
 function MailAttachmentGallery({
   entries,
   loadAttachment,
+  loadThumbnail,
+  isThumbnailCachedOriginal,
   pdfPreviewHref,
   loadPdfPreview,
   automaticPreviews,
 }: {
   entries: ProviderAttachmentEntry[];
   loadAttachment: NonNullable<MailFilesProps['loadAttachment']>;
+  loadThumbnail?: MailFilesProps['loadThumbnail'];
+  isThumbnailCachedOriginal?: MailFilesProps['isThumbnailCachedOriginal'];
   pdfPreviewHref?: MailFilesProps['pdfPreviewHref'];
   loadPdfPreview?: MailFilesProps['loadPdfPreview'];
   automaticPreviews: boolean;
@@ -312,6 +322,8 @@ function MailAttachmentGallery({
             key={entry.id ?? index}
             entry={entry}
             loadAttachment={loadAttachment}
+            loadThumbnail={loadThumbnail}
+            isThumbnailCachedOriginal={isThumbnailCachedOriginal}
             pdfPreviewHref={pdfPreviewHref}
             previewPdf={loadPdfPreview ? previewPdf : undefined}
             automaticPreviewAllowed={Boolean(entry.id && previewIds?.has(entry.id))}
@@ -346,6 +358,8 @@ function MailAttachmentGallery({
 function MailAttachmentTile({
   entry,
   loadAttachment,
+  loadThumbnail,
+  isThumbnailCachedOriginal,
   pdfPreviewHref,
   previewPdf,
   automaticPreviewAllowed,
@@ -354,6 +368,8 @@ function MailAttachmentTile({
 }: {
   entry: ProviderAttachmentEntry;
   loadAttachment: NonNullable<MailFilesProps['loadAttachment']>;
+  loadThumbnail?: MailFilesProps['loadThumbnail'];
+  isThumbnailCachedOriginal?: MailFilesProps['isThumbnailCachedOriginal'];
   pdfPreviewHref?: MailFilesProps['pdfPreviewHref'];
   previewPdf?: (id: string, filename: string) => Promise<void>;
   automaticPreviewAllowed: boolean;
@@ -363,34 +379,69 @@ function MailAttachmentTile({
   const { id, filename, byteSize } = entry;
   const media = useRef<HTMLDivElement | null>(null);
   const loader = useRef(loadAttachment);
+  const thumbLoader = useRef(loadThumbnail ?? loadAttachment);
+  const { mime: previewType, kind: previewKind, directImage, thumbnailBytes } = mailAttachmentPreview(entry);
+  const supportsServerThumb =
+    previewKind === 'raster' &&
+    ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(previewType);
+  const usesThumbEndpoint = Boolean(loadThumbnail && supportsServerThumb);
   useEffect(() => {
     loader.current = loadAttachment;
-  }, [loadAttachment]);
-  const { mime: previewType, kind: previewKind, directImage, thumbnailBytes } = mailAttachmentPreview(entry);
+    if (usesThumbEndpoint && loadThumbnail) {
+      // Only explicit unsupported-preview responses may fall back; the
+      // service handles that compatibility. Do not repeat failed/limited reads.
+      thumbLoader.current = loadThumbnail;
+    } else {
+      thumbLoader.current = loadAttachment;
+    }
+  }, [loadAttachment, loadThumbnail, usesThumbEndpoint]);
   const pdfHref = id && previewKind === 'pdf' ? pdfPreviewHref?.(id) : undefined;
   // Automatic previews use a shared queue and stricter batch budget;
   // larger originals remain independently downloadable.
   const automaticPreview = automaticPreviewAllowed && thumbnailBytes !== null;
-  const [thumb, setThumb] = useState<{ url: string; blob: Blob; badge?: string } | null>(null);
+  const [thumb, setThumb] = useState<{ url: string; blob: Blob; badge?: string; isThumbnail?: boolean } | null>(null);
   const [aiPdfBlob, setAiPdfBlob] = useState<Blob | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const thumbUrlRef = useRef<string | undefined>(undefined);
+  const loadedIdentityRef = useRef(false);
 
   useEffect(() => {
+    loadedIdentityRef.current = false;
+    if (thumbUrlRef.current) {
+      URL.revokeObjectURL(thumbUrlRef.current);
+      thumbUrlRef.current = undefined;
+    }
     setThumb(null);
     setAiPdfBlob(null);
     setUnavailable(false);
-    if (!automaticPreview || thumbnailBytes === null || !id || !media.current) return;
+    return () => {
+      if (thumbUrlRef.current) {
+        URL.revokeObjectURL(thumbUrlRef.current);
+        thumbUrlRef.current = undefined;
+      }
+    };
+  }, [id, thumbnailBytes, previewKind, previewType]);
+
+  useEffect(() => {
+    if (loadedIdentityRef.current || !automaticPreview || thumbnailBytes === null || !id || !media.current) return;
     const controller = new AbortController();
-    let url: string | undefined;
     const load = () => {
       void queueMailPreview(controller.signal, () =>
-        loadMailAttachmentPreview(loader.current, id, previewKind, previewType, controller.signal, thumbnailBytes),
+        loadMailAttachmentPreview(thumbLoader.current, id, previewKind, previewType, controller.signal, thumbnailBytes),
       ).then(
         (prepared) => {
           if (controller.signal.aborted) return;
+          loadedIdentityRef.current = true;
           if (prepared.kind === 'image') {
-            url = URL.createObjectURL(prepared.blob);
-            setThumb({ blob: prepared.blob, url, badge: prepared.badge });
+            const url = URL.createObjectURL(prepared.blob);
+            thumbUrlRef.current = url;
+            const isFullOriginal = Boolean(isThumbnailCachedOriginal?.(id));
+            setThumb({
+              blob: prepared.blob,
+              url,
+              badge: prepared.badge,
+              isThumbnail: usesThumbEndpoint && previewKind === 'raster' && !isFullOriginal,
+            });
           } else if (prepared.kind === 'pdf-blob') {
             setAiPdfBlob(prepared.blob);
             setUnavailable(true);
@@ -421,7 +472,6 @@ function MailAttachmentTile({
       stopPaint();
       observer?.disconnect();
       controller.abort();
-      if (url) URL.revokeObjectURL(url);
     };
   }, [automaticPreview, id, thumbnailBytes, previewKind, previewType]);
 
@@ -469,7 +519,14 @@ function MailAttachmentTile({
             originRef={media}
             onDownloadOriginal={previewKind === 'raster' ? undefined : () => void save(id, filename)}
             loadImage={(signal) =>
-              loadMailAttachmentImage(loadAttachment, id, previewKind, previewType, signal, thumb?.blob)
+              loadMailAttachmentImage(
+                loadAttachment,
+                id,
+                previewKind,
+                previewType,
+                signal,
+                thumb?.isThumbnail ? undefined : thumb?.blob,
+              )
             }
             trigger={
               <AttachmentTrigger

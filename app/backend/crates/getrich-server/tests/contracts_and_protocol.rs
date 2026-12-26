@@ -424,7 +424,7 @@ async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-    // 4. Nylas OAuth callback without valid state returns 303 redirect to failure
+    // Removed provider OAuth routes stay unavailable (404), even with callback parameters.
     let res = app
         .clone()
         .oneshot(
@@ -571,6 +571,7 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         gmail: tx,
         gmail_write: Default::default(),
         zernio_write: Mutex::default(),
+        codex_write: Mutex::default(),
         google_translate_write: Mutex::default(),
         amazon_sp_write: Mutex::default(),
         amazon_ads_write: Mutex::default(),

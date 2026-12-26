@@ -1879,6 +1879,7 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
     assert_eq!(pubsub_rows_after, pubsub_rows_before);
 
     // 5. P0-3 Least-privilege getrich_mail_app DB role scoped reads via real HTTP router & SECURITY DEFINER SQL.
+    let receipt_at = chrono::Utc::now().timestamp();
     let _msg_id = gmail_store
         .upsert_archived_message(
             ws,
@@ -1888,7 +1889,8 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
                 "thread_id": "th-role-1",
                 "subject": "Role Scoped Subject",
                 "snippet": "Role Scoped Snippet",
-                "date": chrono::Utc::now().timestamp(),
+                "date": receipt_at,
+                "body_text": "Receipt fixture",
                 "direction": "inbound",
                 "unread": true,
                 "starred": false,
@@ -2022,6 +2024,12 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
     assert_eq!(batch["items"][0]["account"], acct_opaque);
     assert_eq!(batch["items"][0]["outcome"], "ok");
     assert_eq!(batch["items"][0]["status"], single);
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(single["lastReceivedAt"].as_str().unwrap())
+            .unwrap()
+            .timestamp(),
+        receipt_at
+    );
     assert_eq!(
         batch["items"][1],
         json!({"account":missing,"outcome":"error","error":"mail_not_connected"})

@@ -105,6 +105,7 @@ const errorText: Record<string, string> = {
   mail_folder_unavailable: '邮箱服务商没有提供独立的此类标签/文件夹。',
   mail_cursor_expired: '这个列表已过期，请刷新收件箱后重试。',
   provider_not_found: '找不到这封邮件或该邮箱已断开。',
+  mail_body_changed: '这封邮件的同步状态已变化，请重新打开。',
   invalid_mail_input: '请检查收件人格式、主题和附件。',
   mail_confirmation_mismatch: '请输入当前邮箱的完整地址。',
   login_required: '登录已失效，请重新登录后重试。',
@@ -283,8 +284,27 @@ async function updateAccountDirectory<T>(
   return result;
 }
 
+// The Gmail status DTO carries native cursor, revision and receipt fields.
+// Use its generated contract for both reads and explicit sync actions, rather
+// than the old strict response validator which rejects a successful
+// Gmail resync after the server has already accepted the request.
+async function requestSyncAction(
+  id: 'mailSyncRetry' | 'mailResync',
+  account: string,
+  signal?: AbortSignal,
+): Promise<MailSyncStatus> {
+  try {
+    return await requestGeneratedOperation(id, { query: { account }, body: {}, signal });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string' && errorText[error.code]) {
+      error.message = errorText[error.code];
+    }
+    throw error;
+  }
+}
+
 export const readMailSync = (account: string, signal?: AbortSignal): Promise<MailSyncStatus> =>
-  request<MailSyncStatus>('mailSync', { account }, null, signal);
+  retryMailRead(() => requestGeneratedOperation('mailSync', { query: { account }, signal }), signal);
 
 /** The common HTTP adapter validates the generated Rust/OpenAPI operation;
  * map individual outcomes to settled reads so one disconnected account cannot
@@ -308,10 +328,10 @@ export async function readMailSyncBatch(accounts: readonly string[], signal?: Ab
 export const retryMailSync = (
   account: string,
   signal?: AbortSignal,
-): Promise<MailSyncStatus> => request<MailSyncStatus>('mailSyncRetry', { account }, {}, signal);
+): Promise<MailSyncStatus> => requestSyncAction('mailSyncRetry', account, signal);
 
 export const resyncMail = (account: string, signal?: AbortSignal): Promise<MailSyncStatus> =>
-  request<MailSyncStatus>('mailResync', { account }, {}, signal);
+  requestSyncAction('mailResync', account, signal);
 
 export const readMailHealthSummary = (
   signal?: AbortSignal,
@@ -654,14 +674,15 @@ export async function readMailPdfPreview(
   return blob;
 }
 
-export async function readMailAttachment(
+export async function readMailAttachmentWithVariant(
   account: string,
   thread: string,
   message: string,
   attachment: string,
   signal?: AbortSignal,
   maxBytes?: number,
-): Promise<Blob> {
+  preview?: 'pdf' | 'thumb',
+): Promise<{ blob: Blob; originalFallback: boolean }> {
   const { response, data } = await requestApi<MailErrorPayload>('mailAttachment', {
     query: {
       account,
@@ -669,9 +690,15 @@ export async function readMailAttachment(
       message,
       attachment,
       ...(maxBytes === undefined ? {} : { maxBytes: String(maxBytes) }),
+      ...(preview === undefined ? {} : { preview }),
     },
     signal,
   });
+  if (preview === 'thumb' && (response.status === 400 || response.status === 415)) {
+    signal?.throwIfAborted();
+    const original = await readMailAttachmentWithVariant(account, thread, message, attachment, signal, maxBytes);
+    return { ...original, originalFallback: true };
+  }
   if (!response.ok) {
     const { error } = data ?? {};
     throw new Error(
@@ -680,14 +707,15 @@ export async function readMailAttachment(
         : '暂时无法下载附件，请确认原邮件和邮箱授权仍可用。',
     );
   }
-  if (maxBytes === undefined) return response.blob();
+  const originalFallback = response.headers.get('x-getrich-mail-variant') === 'original-fallback';
+  if (maxBytes === undefined) return { blob: await response.blob(), originalFallback };
   const sizeError = '该附件超过当前操作的大小上限。';
   const declaredSize = response.headers.get('Content-Length');
   if (declaredSize && Number(declaredSize) > maxBytes) {
     void response.body?.cancel().catch(() => {});
     throw new Error(sizeError);
   }
-  if (!response.body) return new Blob();
+  if (!response.body) return { blob: new Blob(), originalFallback };
   const reader = response.body.getReader();
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let total = 0;
@@ -706,7 +734,28 @@ export async function readMailAttachment(
   } finally {
     reader.releaseLock();
   }
-  return new Blob(chunks);
+  return { blob: new Blob(chunks, { type: response.headers.get('Content-Type')?.split(';')[0] || 'application/octet-stream' }), originalFallback };
+}
+
+export async function readMailAttachment(
+  account: string,
+  thread: string,
+  message: string,
+  attachment: string,
+  signal?: AbortSignal,
+  maxBytes?: number,
+  preview?: 'pdf' | 'thumb',
+): Promise<Blob> {
+  const { blob } = await readMailAttachmentWithVariant(
+    account,
+    thread,
+    message,
+    attachment,
+    signal,
+    maxBytes,
+    preview,
+  );
+  return blob;
 }
 
 export const updateMailUnread = (
@@ -939,24 +988,3 @@ export const revealGmailSecret = (revision: string) =>
       revision,
     },
   });
-
-export const listProviderMailDrafts = (account: string, cursor?: string, signal?: AbortSignal) =>
-  requestGeneratedOperation('listMailDrafts', { query: { account, cursor }, signal });
-
-// Provider lists contain summaries only. Explicitly load the current
-// authoritative MIME/version before resuming or mutating a remote draft.
-export const getProviderMailDraft = (account: string, id: string, signal?: AbortSignal) =>
-  requestGeneratedOperation('getMailDraft', { query: { account, id }, signal });
-
-export const saveProviderMailDraft = (
-  account: string,
-  body: import('@/generated/api/types.gen').MailDraftWrite,
-) => requestGeneratedOperation('saveMailDraft', { query: { account }, body });
-
-export const discardProviderMailDraft = (
-  account: string,
-  body: import('@/generated/api/types.gen').MailDraftDiscard,
-) => requestGeneratedOperation('discardMailDraft', { query: { account }, body });
-
-export const readProviderMailDraftVersion = (account: string, id: string, signal?: AbortSignal) =>
-  requestGeneratedOperation('readMailDraftVersion', { query: { account, id }, signal });

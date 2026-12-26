@@ -64,3 +64,7 @@ ROLLBACK;
 0129 及之后的数据库还可以读取 `gmail_mailbox_sync.provider_messages_total` 和 `provider_total_checked_at` 作为 Gmail 总量及观测时间。正文入库计数使用同工作区和邮箱下的 `mail_message_bodies` 联接未删除的 `mail_messages`；参考 0121 批量状态 SQL（非消息行总数）。旧版本先确认迁移列存在。
 
 旧邮件服务的历史数据、旧 SQL 与版本记录保留在 Git 历史及迁移账本中；不再部署旧连接器或旧 API。升级、独立回归和真实环境验收见 [验收指南](gmail-migration-acceptance.md)。
+
+### 邮箱同步时间展示
+
+每个账号的 `lastSyncedAt` 是该邮箱最近一次成功提交的 History 同步时间，即使检查没有新邮件也可能更新。连接详情的 `lastReceivedAt` 是本地已完整保存且尚未被删除的最新入站邮件的 Gmail 收件日期（不含发件、草稿或只有元数据的邮件）；不是本地入库时钟，也不是推送时间。两者与已处理 History ID 独立。批量状态沿用账号范围及已有收件日期索引，不增加 Google API 调用或客户端轮询。

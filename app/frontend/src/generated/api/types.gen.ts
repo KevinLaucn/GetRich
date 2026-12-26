@@ -693,6 +693,7 @@ export type DesktopMailSyncItem = {
     files: Array<string>;
     folders: Array<string>;
     from: Array<MailContact>;
+    inlineAssetRefs?: Array<MailInlineAssetRef> | null;
     inlineIds: Array<string>;
     messageId: string;
     replyTo: Array<MailContact>;
@@ -1085,10 +1086,13 @@ export type MailArchivedResponse = {
 };
 
 export type MailAttachmentMeta = {
+    assetRef?: string | null;
+    authGeneration?: number | null;
     byteSize?: number | null;
     contentType: string;
     filename: string;
     id: string;
+    sourceRevision?: string | null;
 };
 
 export type MailAttachmentQuery = {
@@ -1307,6 +1311,13 @@ export type MailInboxResponse = {
     threads: Array<MailThread>;
 };
 
+export type MailInlineAssetRef = {
+    assetRef: string;
+    authGeneration?: number | null;
+    cid: string;
+    sourceRevision: string;
+};
+
 export type MailInlineImagePurpose = 'forward';
 
 export type MailInlineImageQuery = {
@@ -1330,6 +1341,7 @@ export type MailMessageDetail = {
     files: Array<string>;
     from: Array<MailContact>;
     id: string;
+    inlineAssetRefs?: Array<MailInlineAssetRef> | null;
     inlineIds: Array<string>;
     originalThreadId?: string | null;
     replyTo: Array<MailContact>;
@@ -1637,6 +1649,11 @@ export type MailSyncStatus = {
     lastCompletedAt?: string | null;
     lastManualCompletedAt?: string | null;
     lastObservedAt?: string | null;
+    /**
+     * Gmail internal receipt date of the newest locally saved inbound message.
+     * Not the History check time or local insertion timestamp.
+     */
+    lastReceivedAt?: string | null;
     lastSyncedAt?: string | null;
     observedLatestHistoryId?: string | null;
     processedHistoryId?: string | null;
@@ -2254,6 +2271,19 @@ export type TaskSummaryResponse = {
     overdueCount: number;
     total: number;
     waitingCount: number;
+};
+
+/**
+ * Manual translation for authorized text in chat and other views.
+ */
+export type TextTranslationRequest = {
+    text: string;
+};
+
+export type TextTranslationResponse = {
+    provider: MailTranslationProvider;
+    targetLanguage: string;
+    translatedText: string;
 };
 
 export type ToolsSettingsResponse = {
@@ -5125,6 +5155,10 @@ export type IntegrationSetEnabledErrors = {
      */
     409: ApiErrorResponse;
     /**
+     * Configured provider could not be verified
+     */
+    502: ApiErrorResponse;
+    /**
      * Storage unavailable
      */
     503: ApiErrorResponse;
@@ -5998,6 +6032,55 @@ export type ShippingToolQuoteRatesResponses = {
 
 export type ShippingToolQuoteRatesResponse = ShippingToolQuoteRatesResponses[keyof ShippingToolQuoteRatesResponses];
 
+export type TranslationTextRunData = {
+    body: TextTranslationRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/translation/text';
+};
+
+export type TranslationTextRunErrors = {
+    /**
+     * Invalid or oversized text
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin session required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Provider unavailable or settings changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Translation limit reached
+     */
+    429: ApiErrorResponse;
+    /**
+     * Provider failed
+     */
+    502: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type TranslationTextRunError = TranslationTextRunErrors[keyof TranslationTextRunErrors];
+
+export type TranslationTextRunResponses = {
+    /**
+     * Translated text using shared preferences
+     */
+    200: TextTranslationResponse;
+};
+
+export type TranslationTextRunResponse = TranslationTextRunResponses[keyof TranslationTextRunResponses];
+
 export type GetGmailIntegrationData = {
     body?: never;
     path?: never;
@@ -6351,6 +6434,12 @@ export type MailConversationUnlinkResponse2 = MailConversationUnlinkResponses[ke
 
 export type MailDesktopSyncData = {
     body?: never;
+    headers?: {
+        /**
+         * Send 1 to receive attachment/CID cache identity metadata
+         */
+        'X-GetRich-Mail-Assets'?: string | null;
+    };
     path?: never;
     query: {
         account: string;
@@ -6573,6 +6662,10 @@ export type MailMessageData = {
          * Send 1 to receive message-level Sent membership
          */
         'X-GetRich-Mail-Sent'?: string | null;
+        /**
+         * Send 1 to receive attachment/CID cache identity metadata
+         */
+        'X-GetRich-Mail-Assets'?: string | null;
     };
     path?: never;
     query: {
@@ -6969,6 +7062,10 @@ export type MailThreadData = {
          * Send 1 to receive message-level Sent membership
          */
         'X-GetRich-Mail-Sent'?: string | null;
+        /**
+         * Send 1 to receive attachment/CID cache identity metadata
+         */
+        'X-GetRich-Mail-Assets'?: string | null;
     };
     path?: never;
     query: {

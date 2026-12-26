@@ -23,7 +23,7 @@ import { ListPlugin } from '@lexical/react/LexicalListPlugin';
 import { CheckListPlugin } from '@lexical/react/LexicalCheckListPlugin';
 import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin';
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
-import { RichImageNode, RichTextPaste } from './RichTextPaste';
+import { RichImageNode, RichTextMailImageSourceContext, RichTextPaste } from './RichTextPaste';
 import { cleanRichHtml, safeRichLink } from './safe-rich-html';
 import { richTextEditorNodes } from './rich-text-content';
 import { RichTextLinkPreview } from './RichTextLinkPreview';
@@ -111,6 +111,7 @@ export interface RichTextEditorProps {
   onPasteFiles?: (files: File[]) => void;
   namespace?: string;
   editable?: boolean;
+  showMailImageSource?: boolean;
 }
 
 export default function RichTextEditor({
@@ -127,8 +128,10 @@ export default function RichTextEditor({
   onPasteFiles,
   namespace = 'getrich-editor',
   editable,
+  showMailImageSource = false,
 }: RichTextEditorProps) {
   return (
+    <RichTextMailImageSourceContext.Provider value={showMailImageSource}>
     <LexicalComposer
       initialConfig={{
         namespace,
@@ -189,5 +192,6 @@ export default function RichTextEditor({
         }}
       />
     </LexicalComposer>
+    </RichTextMailImageSourceContext.Provider>
   );
 }

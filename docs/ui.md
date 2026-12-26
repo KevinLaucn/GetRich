@@ -71,7 +71,7 @@ WorkspaceSplit 可容纳由业务提供的可选导航栏。聊天使用双栏�
 
 ### 高度展开与邮件正文
 
-同类折叠复用 `AnimatedCollapsibleContent` 和 `--motion-disclosure-duration` / `--motion-glide-ease`。需要跟随内容自然高度的整卡披露复用 `useHeightDisclosureMotion`，不让它与同一块内容的内部高度动画同时运行。冷邮件保持原卡片尺寸并提示等待，正文准备好再做一次 240ms 动画；动画结束还原自然高度。已知图片尺寸优先预留响应式比例，未知外链不为测尺寸而提前加载。减少动画偏好、快速反向操作和离开详情均应正确取消。
+同类折叠复用 `AnimatedCollapsibleContent` 和 `--motion-disclosure-duration` / `--motion-glide-ease`。整卡自然高度跟随现有披露组件，不让它与同一块内容的内部高度动画同时运行。冷邮件保持原卡片尺寸并提示等待，正文准备好再做一次 240ms 动画；动画结束还原自然高度。已知图片尺寸优先预留响应式比例，未知外链不为测尺寸而提前加载。减少动画偏好、快速反向操作和离开详情均应正确取消。
 
 ### 列表默认复用规则
 

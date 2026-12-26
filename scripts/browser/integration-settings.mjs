@@ -115,6 +115,7 @@ integrationAudit: try {
       };
       window.zernio={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookUrl:'https://test.example.test/webhooks/zernio'};
       window.googleTranslate={configured:false,enabled:true,revision:null,health:'not_connected',defaultTargetLanguage:'zh-CN'};
+      window.vaultwarden={configured:${process.argv.includes('--vault-switch-only')},enabled:${process.argv.includes('--vault-switch-only')}&&sessionStorage.getItem('fixture-vault-disabled')!=='1',revision:sessionStorage.getItem('fixture-vault-rev')||'vault-rev1',health:sessionStorage.getItem('fixture-vault-disabled')==='1'?'disabled':'healthy'};
       window.aiTranslation={configured:false,enabled:false,revision:null,verified:false,model:'gpt-5-mini'};
       window.etsy={configured:false,enabled:true,authorized:false,hasSharedSecret:false,health:'not_connected',revision:null,scopes:['shops_r'],shops:[],callbackUrl:'https://test.example.test/api/integrations/etsy/callback'};
       window.etsyWrites=[];
@@ -126,6 +127,7 @@ integrationAudit: try {
         {providerId:'frankfurter',enabled:window.frankfurter.enabled,configured:true,health:window.frankfurter.enabled?'healthy':'disabled',runtimeState:window.frankfurter.enabled?'active':'paused',connectedAccounts:null,lastCheckedAt:window.frankfurter.lastCheckedAt,updatedAt:null,revision:null,capabilities:{...caps,canAuthorize:false,canSync:false,canWebhook:false}},
         summary('google-translate',window.googleTranslate),
         summary('etsy',window.etsy),
+        summary('vaultwarden',window.vaultwarden),
       ]});
       const now='2026-12-14T07:20:00.000Z';
       window.fetch=async (uri,init) => {
@@ -134,7 +136,7 @@ integrationAudit: try {
         const method=req.method;
         const readBody=async () => JSON.parse(await req.clone().text());
         if(pathname==='/api/account/session') return Promise.resolve(sessionStorage.getItem('fixture-session-expired')
-          ? Response.json({error:'login_required'},{status:401}) : Response.json({email,isSuperAdmin:true}));
+          ? Response.json({error:'login_required'},{status:401}) : Response.json({email,isSuperAdmin:true,vaultwardenOrigin:window.vaultwarden.enabled?'https://vault.example.test/vault':undefined}));
         if(pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({}));
         if(pathname==='/api/account/chat/inbox/configuration'){
           if(method==='PUT'){
@@ -259,6 +261,12 @@ integrationAudit: try {
           if(providerId==='zernio'){ window.zernio={...window.zernio,enabled:input.enabled}; window.zernioStatus=input.enabled?{state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0,authorizedAccounts:[],channels:{}}: {state:'disabled'}; }
           if(providerId==='frankfurter'){ window.frankfurter={...window.frankfurter,enabled:input.enabled,lastStatus:input.enabled?'healthy':'unverified',lastCheckedAt:input.enabled?now:null}; }
           if(providerId==='google-translate'){ window.googleTranslate={...window.googleTranslate,enabled:input.enabled,health:input.enabled?'unverified':'disabled'}; }
+          if(providerId==='vaultwarden'){
+            if(input.revision!==window.vaultwarden.revision)return Response.json({error:'integration_changed'},{status:409});
+            window.vaultwarden={...window.vaultwarden,enabled:input.enabled,health:input.enabled?'healthy':'disabled',revision:window.vaultwarden.revision+'-next'};
+            sessionStorage.setItem('fixture-vault-disabled',input.enabled?'0':'1');
+            sessionStorage.setItem('fixture-vault-rev',window.vaultwarden.revision);
+          }
           const integration=lifecycleList().integrations.find(x=>x.providerId===providerId);
           return Promise.resolve(Response.json({integration}));
         }
@@ -338,6 +346,23 @@ integrationAudit: try {
     await check(input + "?.type==='password' && " + input + ".value===''");
   };
   const connectionHeading = "[...document.querySelectorAll('[role=dialog] [data-slot=frame-panel-title]')].some(title => title.textContent === '连接配置')";
+  if (process.argv.includes('--vault-switch-only')) {
+    await call('Page.navigate', { url: base + '/app/settings/connections?category=tools' });
+    const vaultSwitch="document.querySelector('[role=switch][aria-label=\"启用 Vaultwarden\"]')";
+    const vaultCard="document.querySelector('[role=article][aria-label=Vaultwarden]')";
+    await check(vaultSwitch+"?.getAttribute('aria-checked')==='true'");
+    await evaluate(vaultSwitch+".click()");
+    await check(vaultSwitch+"?.getAttribute('aria-checked')==='false' && window.vaultwarden.enabled===false");
+    await check(vaultCard+"?.textContent.includes('已停用') && "+vaultCard+"?.textContent.includes('配置')");
+    await call('Page.reload');
+    await check(vaultSwitch+"?.getAttribute('aria-checked')==='false'");
+    await evaluate('window.failNextToggle=true;'+vaultSwitch+'.click()');
+    await check(vaultSwitch+"?.getAttribute('aria-checked')==='false' && !"+vaultSwitch+"?.disabled && document.body.textContent.includes('配置已在其他窗口更新')");
+    await evaluate(vaultSwitch+'.click()');
+    await check(vaultSwitch+"?.getAttribute('aria-checked')==='true' && window.vaultwarden.enabled===true");
+    console.log('Vaultwarden card enable/disable, persisted revision, conflict rollback PASS');
+    break integrationAudit;
+  }
   if (process.argv.includes('--new-services-only')) {
     await call('Page.navigate', { url: base + '/app/settings/connections?category=tools&service=google-translate' });
     await check("!!document.querySelector('#gt-api-key')");
@@ -385,6 +410,7 @@ integrationAudit: try {
     await evaluate("!!document.querySelector('button[aria-label=添加邮箱账户]')"),
     false,
   );
+  await check(`!!document.querySelector('a[href*="service=gmail"]')`);
   await evaluate(`document.querySelector('a[href*="service=gmail"]').click()`);
   await check("document.querySelector('[role=dialog]')?.textContent.includes('配置 Gmail')");
   await check("!!document.querySelector('[role=dialog] input:not([type=password]):not(:disabled)')");

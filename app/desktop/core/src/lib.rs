@@ -26,8 +26,8 @@ pub use search::{
 };
 pub use settings::{DesktopSettings, DesktopSettingsStore, WindowState};
 pub use storage::{
-    CacheSummary, DesktopMailSyncAttachment, DesktopMailSyncContact, DesktopMailSyncItemPayload,
-    LocalDatabase, MailSyncCheckpoint, MailSyncStats, PendingOperation, SyncCursor,
-    rebuild_database_if_corrupt,
+    ATTACHMENT_EVICTION_INTERVAL_SECS, CacheSummary, DesktopMailSyncAttachment,
+    DesktopMailSyncContact, DesktopMailSyncItemPayload, LocalDatabase, MailSyncCheckpoint,
+    MailSyncStats, PendingOperation, SyncCursor, rebuild_database_if_corrupt,
 };
 pub use sync::{SyncController, SyncHistoryRange, SyncMode, SyncPhase, SyncStatusSnapshot};

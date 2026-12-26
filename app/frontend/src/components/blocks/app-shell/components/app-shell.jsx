@@ -5,7 +5,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar"
-import { WorkspacePanel } from "@/components/blocks/app-shell-31/components/workspace-panel"
+import { WorkspacePanel } from "@/components/blocks/app-shell/components/workspace-panel"
 import { AppSidebar } from "./app-sidebar"
 
 export function AppShell({

@@ -116,7 +116,7 @@ export function NativeVaultPage({origin}:{origin:string}){
   const manualLocked=()=>{try{return sessionStorage.getItem(lockKey)==='1'}catch{return false}};
   const markLocked=(value:boolean)=>{try{if(value)sessionStorage.setItem(lockKey,'1');else sessionStorage.removeItem(lockKey)}catch{}};
   function clear(){generation.current++;setPendingReconcile(false);setReadbackWarning('');setMasterPassword('');setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
-  function watchWorker(w:VaultClient){w.onUnexpectedClose=reason=>{if(active.current&&worker.current===w)reset(true,reason+' 如有提交，请重新解锁后核对结果。');};return w;}
+  function watchWorker(w:VaultClient){w.bindLifecycle(origin,owner);w.onUnexpectedClose=reason=>{if(active.current&&worker.current===w)reset(true,reason+' 如有提交，请重新解锁后核对结果。');};return w;}
   function reset(lock=false,message=''){
     worker.current?.close();clear();worker.current=watchWorker(new VaultClient());setError(message);setMode(lock?'locked':'login');if(lock)markLocked(true);
   }
@@ -150,6 +150,13 @@ export function NativeVaultPage({origin}:{origin:string}){
   }
   function lock(){reset(true);}
   function logout(){markLocked(true);reset(true);}
+  useEffect(()=>{
+    if(mode!=='open')return;
+    const check=()=>{if(!document.hidden)void worker.current?.checkLifecycle().catch(()=>{});};
+    const timer=setInterval(check,15_000);
+    document.addEventListener('visibilitychange',check);
+    return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',check);};
+  },[mode,origin]);
   useEffect(()=>{if(mode!=='open')return;let timer:ReturnType<typeof setTimeout>;let latest=Date.now();const schedule=()=>{clearTimeout(timer);timer=setTimeout(lock,Math.max(0,5*60_000-(Date.now()-latest)));};const resetIdle=()=>{latest=Date.now();schedule();};const visible=()=>{if(document.visibilityState==='visible')schedule();};schedule();window.addEventListener('pointerdown',resetIdle);window.addEventListener('keydown',resetIdle);document.addEventListener('visibilitychange',visible);return()=>{clearTimeout(timer);window.removeEventListener('pointerdown',resetIdle);window.removeEventListener('keydown',resetIdle);document.removeEventListener('visibilitychange',visible);};},[mode]);
   useEffect(()=>{
     if(mode!=='open'||draft)return;

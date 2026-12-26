@@ -360,13 +360,6 @@ impl GmailQuotaLimiter {
             mb.cooldown_until = None;
         }
     }
-
-    pub async fn clear_cooldown(&self, mailbox_key: &str) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(mb) = guard.per_mailbox.get_mut(mailbox_key) {
-            mb.cooldown_until = None;
-        }
-    }
 }
 
 #[cfg(test)]

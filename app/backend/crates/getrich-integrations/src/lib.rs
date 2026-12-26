@@ -5,7 +5,6 @@ pub mod frankfurter;
 pub mod gmail;
 pub mod google_translate;
 pub mod medusa;
-pub mod openai_translate;
 pub mod outbound;
 pub mod shipping;
 pub mod vaultwarden;

@@ -9,7 +9,8 @@ export const VaultwardenOwnerContext = createContext<string>('');
 export const useVaultwardenOwner = () => useContext(VaultwardenOwnerContext);
 export const VAULTWARDEN_SESSION_CLEAR = 'getrich:vaultwarden-session-clear';
 export class VaultwardenChangeEvent extends Event {
-  constructor(readonly openOrigin?: string){super(VAULTWARDEN_CHANGED);}
+  readonly openOrigin?: string;
+  constructor(openOrigin?: string){super(VAULTWARDEN_CHANGED);this.openOrigin=openOrigin;}
 }
 
 // A per-origin transient marker invalidates sibling tabs without sharing any

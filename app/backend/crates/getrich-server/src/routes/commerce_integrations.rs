@@ -37,7 +37,7 @@ use getrich_integrations::etsy::{
     EtsyApiError, build_etsy_authorize_url, exchange_etsy_code, fetch_etsy_shops,
     refresh_etsy_token, sanitize_readonly_scopes,
 };
-use getrich_integrations::medusa::verify_medusa_admin;
+use getrich_integrations::medusa::{validate_admin_secret_key, verify_medusa_admin};
 use getrich_integrations::outbound::normalize_strict_https_origin;
 use rand::RngCore;
 use serde::Deserialize;
@@ -465,39 +465,54 @@ pub async fn put_amazon_sp_api(
         return invalid();
     };
 
-    let access_token = match refresh_lwa_access_token(
-        &state.http_client,
-        admin.amazon_lwa_origin_override.as_deref(),
-        &client_id,
-        &client_secret,
-        &refresh_token,
-    )
-    .await
-    {
-        Ok(t) => t,
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, err.code()),
-    };
+    let enabled = prev_cfg.is_none_or(|cfg| cfg.enabled);
+    let same_credentials =
+        same_scope.filter(|c| c.client_secret == client_secret && c.refresh_token == refresh_token);
+    let marketplaces: Vec<AmazonMarketplaceInfo> = if enabled {
+        let access_token = match refresh_lwa_access_token(
+            &state.http_client,
+            admin.amazon_lwa_origin_override.as_deref(),
+            &client_id,
+            &client_secret,
+            &refresh_token,
+        )
+        .await
+        {
+            Ok(t) => t,
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, err.code()),
+        };
 
-    let marketplaces: Vec<AmazonMarketplaceInfo> = match fetch_sp_api_marketplaces(
-        &state.http_client,
-        admin.amazon_sp_origin_override.as_deref(),
-        to_integration_region(req.region),
-        &access_token,
-    )
-    .await
-    {
-        Ok(items) => items
-            .into_iter()
-            .map(|m| AmazonMarketplaceInfo {
-                marketplace_id: m.marketplace_id,
-                name: m.name,
-                country_code: m.country_code,
-                default_currency_code: m.default_currency_code,
-                is_participating: m.is_participating,
-            })
-            .collect(),
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, err.code()),
+        match fetch_sp_api_marketplaces(
+            &state.http_client,
+            admin.amazon_sp_origin_override.as_deref(),
+            to_integration_region(req.region),
+            &access_token,
+        )
+        .await
+        {
+            Ok(items) => items
+                .into_iter()
+                .map(|m| AmazonMarketplaceInfo {
+                    marketplace_id: m.marketplace_id,
+                    name: m.name,
+                    country_code: m.country_code,
+                    default_currency_code: m.default_currency_code,
+                    is_participating: m.is_participating,
+                })
+                .collect(),
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, err.code()),
+        }
+    } else {
+        same_credentials
+            .map(|c| c.marketplaces.clone())
+            .unwrap_or_default()
     };
+    let last_health = if enabled {
+        Some("healthy".to_owned())
+    } else {
+        None
+    };
+    let last_checked_at = enabled.then(|| Utc::now().to_rfc3339());
 
     let requested_mp =
         normal_text(req.selected_marketplace_id).filter(|id| valid_ident(id) || id.len() <= 32);
@@ -506,22 +521,22 @@ pub async fn put_amazon_sp_api(
             marketplaces.is_empty() || marketplaces.iter().any(|m| &m.marketplace_id == id)
         })
         .or_else(|| {
-            same_scope
+            same_credentials
                 .and_then(|c| c.selected_marketplace_id.clone())
                 .filter(|id| marketplaces.iter().any(|m| &m.marketplace_id == id))
         })
         .or_else(|| marketplaces.first().map(|m| m.marketplace_id.clone()));
 
     let candidate = SavedAmazonSpApiSettings {
-        enabled: prev_cfg.is_none_or(|c| c.enabled),
+        enabled,
         region: req.region,
         client_id,
         client_secret,
         refresh_token,
         selected_marketplace_id,
         marketplaces,
-        last_health: Some("healthy".to_owned()),
-        last_checked_at: Some(Utc::now().to_rfc3339()),
+        last_health,
+        last_checked_at,
         last_error: None,
     };
 
@@ -805,14 +820,19 @@ pub async fn put_amazon_ads(
         return invalid();
     }
 
-    let mut profiles = same_scope.map(|c| c.profiles.clone()).unwrap_or_default();
-    let mut last_health = same_scope.and_then(|c| c.last_health.clone());
-    let mut last_checked_at = same_scope.and_then(|c| c.last_checked_at.clone());
-    let mut last_error = same_scope.and_then(|c| c.last_error.clone());
+    let enabled = prev_cfg.is_none_or(|cfg| cfg.enabled);
+    let same_credentials =
+        same_scope.filter(|c| c.client_secret == client_secret && c.refresh_token == refresh_token);
+    let mut profiles = same_credentials
+        .map(|c| c.profiles.clone())
+        .unwrap_or_default();
+    let mut last_health = same_credentials.and_then(|c| c.last_health.clone());
+    let mut last_checked_at = same_credentials.and_then(|c| c.last_checked_at.clone());
+    let mut last_error = same_credentials.and_then(|c| c.last_error.clone());
 
-    if let Some(ref rt) = refresh_token
-        && (same_scope.is_none()
-            || same_scope.and_then(|c| c.refresh_token.as_deref()) != Some(rt.as_str()))
+    if enabled
+        && let Some(ref rt) = refresh_token
+        && same_credentials.is_none()
     {
         let token = match refresh_lwa_access_token(
             &state.http_client,
@@ -867,13 +887,13 @@ pub async fn put_amazon_ads(
             }
         }
         Some(None) => None,
-        None => same_scope
+        None => same_credentials
             .and_then(|c| c.selected_profile_id.clone())
             .filter(|id| profiles.is_empty() || profiles.iter().any(|p| &p.profile_id == id)),
     };
 
     let candidate = SavedAmazonAdsSettings {
-        enabled: prev_cfg.is_none_or(|c| c.enabled),
+        enabled,
         region: req.region,
         client_id,
         client_secret,
@@ -2152,25 +2172,41 @@ pub async fn put_medusa(
         return invalid();
     };
 
-    let (normalized_origin, stores_raw) = match verify_medusa_admin(
-        &origin,
-        admin.medusa_origin_override.as_deref(),
-        &secret_api_key,
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, err.code()),
-    };
+    if let Err(err) = validate_admin_secret_key(&secret_api_key) {
+        return json_error(StatusCode::BAD_REQUEST, err.code());
+    }
+    let enabled = prev_cfg.is_none_or(|cfg| cfg.enabled);
+    let same_credentials = same_origin.filter(|c| c.secret_api_key == secret_api_key);
+    let (normalized_origin, stores) = if enabled {
+        let (normalized_origin, stores_raw) = match verify_medusa_admin(
+            &origin,
+            admin.medusa_origin_override.as_deref(),
+            &secret_api_key,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, err.code()),
+        };
 
-    let stores: Vec<MedusaStoreInfo> = stores_raw
-        .into_iter()
-        .map(|s| MedusaStoreInfo {
-            id: s.id,
-            name: s.name,
-            default_currency_code: s.default_currency_code,
-        })
-        .collect();
+        let stores: Vec<MedusaStoreInfo> = stores_raw
+            .into_iter()
+            .map(|s| MedusaStoreInfo {
+                id: s.id,
+                name: s.name,
+                default_currency_code: s.default_currency_code,
+            })
+            .collect();
+
+        (normalized_origin, stores)
+    } else {
+        (
+            origin,
+            same_credentials
+                .map(|c| c.stores.clone())
+                .unwrap_or_default(),
+        )
+    };
 
     let selected_store_id = match req.selected_store_id {
         Some(Some(val)) => {
@@ -2184,20 +2220,20 @@ pub async fn put_medusa(
             }
         }
         Some(None) => None,
-        None => same_origin
+        None => same_credentials
             .and_then(|c| c.selected_store_id.clone())
             .filter(|id| stores.is_empty() || stores.iter().any(|s| &s.id == id))
             .or_else(|| stores.first().map(|s| s.id.clone())),
     };
 
     let candidate = SavedMedusaSettings {
-        enabled: prev_cfg.is_none_or(|c| c.enabled),
+        enabled,
         base_url: normalized_origin,
         secret_api_key,
         selected_store_id,
         stores,
-        last_health: Some("healthy".to_owned()),
-        last_checked_at: Some(Utc::now().to_rfc3339()),
+        last_health: enabled.then(|| "healthy".to_owned()),
+        last_checked_at: enabled.then(|| Utc::now().to_rfc3339()),
         last_error: None,
     };
 

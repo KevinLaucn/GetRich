@@ -53,9 +53,5 @@ name = "getrich-app"
 path = "src/bin/app.rs"
 
 [[bin]]
-name = "getrich-mail-pixel"
-path = "src/bin/mail_pixel.rs"
-
-[[bin]]
 name = "getrich-openapi"
 path = "src/bin/openapi.rs"

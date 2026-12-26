@@ -27,6 +27,7 @@ import { MailComposeFooter } from './MailComposeFooter';
 import { maxLocalAttachmentBytes, type LocalMailAttachmentEntry } from './mail-local-attachments';
 import { mailSendRawFileLimit } from './mail-forward-files';
 import { MailSignaturePreview } from './MailSignaturePreview';
+import { isMailImageSourceEnabled } from './mail-reader-document';
 import type { RichTextEditorSnapshot } from '@/components/editor/RichTextEditor';
 
 const RichTextEditor = lazy(() => import('@/components/editor/RichTextEditor'));
@@ -447,6 +448,7 @@ export function MailComposeForm({
               placeholder={draft.kind === 'reply' ? '输入回复…' : '输入邮件内容…'}
               formatting={formatting}
               formatId={formatId}
+              showMailImageSource={isMailImageSourceEnabled()}
             />
           </Suspense>
         </div>

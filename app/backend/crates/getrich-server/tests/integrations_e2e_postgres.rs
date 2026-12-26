@@ -81,6 +81,8 @@ async fn req_get_raw(app: &Router, path: &str, cookie: Option<&str>) -> (StatusC
 #[derive(Default)]
 struct MockCounters {
     gt_rate_limit: AtomicBool,
+    gt_calls: AtomicUsize,
+    lwa_calls: AtomicUsize,
     ups_missing_amount: AtomicBool,
     ups_rate_calls: AtomicUsize,
     fedex_oauth_calls: AtomicUsize,
@@ -112,6 +114,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
                 move |headers: HeaderMap, Json(body): Json<Value>| {
                     let mc = Arc::clone(&mc);
                     async move {
+                        mc.gt_calls.fetch_add(1, Ordering::SeqCst);
                         let key = headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()).unwrap_or("");
                         if key != "valid-gt-key-1234" {
                             return (
@@ -141,7 +144,12 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         // Amazon LWA Token
         .route(
             "/auth/o2/token",
-            post(|body: String| async move {
+            post({
+                let mc = Arc::clone(&mc);
+                move |body: String| {
+                let mc = Arc::clone(&mc);
+                async move {
+                mc.lwa_calls.fetch_add(1, Ordering::SeqCst);
                 if body.contains("grant_type=authorization_code") {
                     return (
                         StatusCode::OK,
@@ -152,6 +160,8 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
                     return (StatusCode::OK, Json(json!({"access_token": "lwa-access-ok"})));
                 }
                 (StatusCode::UNAUTHORIZED, Json(json!({"error": "invalid_client"})))
+                }
+                }
             }),
         )
         // Amazon SP-API
@@ -778,20 +788,58 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     );
     let (status,_,_)=req_json(&app,"PUT",vault_path,cookie,Some(json!({"origin":"https://other.example.invalid","revision":newrev.to_string(),"enabled":true,"vaultEmail":fixture_email}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    admin
-        .store
-        .write_vaultwarden(VaultwardenWrite {
-            expected: Some(newrev),
-            origin: fixture_url,
-            enabled: false,
-            verified_version: Some("1.38.0"),
-            owner: email,
-            vault_email: Some(fixture_email),
-            master_password: None,
-        })
+    let path = "/api/account/integrations/vaultwarden/enabled";
+    let (_, _, pending_challenge) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    let (status, _, toggled) = req_json(
+        &app,
+        "PATCH",
+        path,
+        cookie,
+        Some(json!({"enabled":false,"revision":newrev.to_string()})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(toggled["integration"]["providerId"], "vaultwarden");
+    assert_eq!(toggled["integration"]["enabled"], false);
+    assert_eq!(toggled["integration"]["health"], "disabled");
+    assert!(!toggled.to_string().contains(fixture_password));
+    let (_, _, disabled) = req_json(&app, "GET", vault_path, cookie, None).await;
+    assert_eq!(disabled["hasPassword"], true);
+    assert_eq!(disabled["vaultEmail"], fixture_email);
+    assert_eq!(disabled["origin"], fixture_url);
+    assert_ne!(disabled["revision"], newrev.to_string());
+    assert!(vault.borrow().is_none());
+    assert_eq!(
+        req_json(
+            &app,
+            "PATCH",
+            path,
+            cookie,
+            Some(json!({"enabled":true,"revision":newrev.to_string()}))
+        )
         .await
-        .unwrap()
-        .unwrap();
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        unlock(
+            &app,
+            cookie,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":pending_challenge["challenge"]})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(
         unlock(
             &app,
@@ -804,6 +852,38 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         .0,
         StatusCode::NOT_FOUND
     );
+    let disabled_rev = uuid::Uuid::parse_str(disabled["revision"].as_str().unwrap()).unwrap();
+    assert!(
+        admin
+            .store
+            .read_vaultwarden_password(disabled_rev, email, fixture_url)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A mock already-verified version exercises re-enable without real upstream traffic.
+    let restored = admin
+        .store
+        .set_vaultwarden_enabled(disabled_rev, true, Some("1.38.0"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        admin
+            .store
+            .read_vaultwarden_password(restored, email, fixture_url)
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+        fixture_password
+    );
+    admin
+        .store
+        .set_vaultwarden_enabled(restored, false, Some("1.38.0"))
+        .await
+        .unwrap()
+        .unwrap();
     println!(
         "Vaultwarden encrypted credentials owner, CSRF, single-use nonce, CAS, disabled release PASS"
     );
@@ -849,8 +929,9 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(gt_err["error"], "rate_limited");
     counters.gt_rate_limit.store(false, Ordering::SeqCst);
 
-    // Disable keeps credentials and blocks translate calls
-    let (st, _, _) = req_json(
+    // Disable keeps credentials and blocks translate calls, including ordinary paused edits.
+    let before_disable = counters.gt_calls.load(Ordering::SeqCst);
+    let (st, _, disabled_gt) = req_json(
         &app,
         "PATCH",
         "/api/account/integrations/google-translate/enabled",
@@ -869,6 +950,20 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(dis_err["error"], "integration_disabled");
+    let (st, _, paused_edit) = req_json(
+        &app,
+        "PUT",
+        "/api/account/integrations/google-translate",
+        cookie,
+        Some(
+            json!({"revision":disabled_gt["integration"]["revision"],"defaultTargetLanguage":"en"}),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(paused_edit["enabled"], false);
+    assert_eq!(paused_edit["defaultTargetLanguage"], "en");
+    assert_eq!(before_disable, counters.gt_calls.load(Ordering::SeqCst));
 
     // 2. Amazon SP-API & Ads
     let (st, _, sp_res) = req_json(
@@ -1793,6 +1888,8 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     for expected in [
         "gmail",
         "zernio",
+        "openai-codex",
+        "vaultwarden",
         "frankfurter",
         "google-translate",
         "amazon-sp-api",
@@ -1805,6 +1902,57 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     ] {
         assert!(ids.contains(&expected), "missing {expected} in lifecycle");
     }
+
+    // Ordinary saves of paused services retain disabled state without upstream work.
+    let before_calls = (
+        counters.lwa_calls.load(Ordering::SeqCst),
+        counters.medusa_store_calls.load(Ordering::SeqCst),
+        counters.fedex_oauth_calls.load(Ordering::SeqCst),
+    );
+    for (provider, mut edit) in [
+        (
+            "amazon-sp-api",
+            json!({"region":"na","clientId":"amzn1.sp.client"}),
+        ),
+        (
+            "amazon-ads",
+            json!({"region":"na","clientId":"amzn1.ads.client","refreshToken":"changed-while-paused"}),
+        ),
+        ("medusa", json!({"baseUrl":"https://shop.example.com"})),
+        (
+            "fedex",
+            json!({"environment":"sandbox","accountNumber":"123456789"}),
+        ),
+    ] {
+        let config_path = format!("/api/account/integrations/{provider}");
+        let (_, _, config) = req_json(&app, "GET", &config_path, cookie, None).await;
+        let revision = if config["enabled"] == true {
+            let (st, _, disabled) = req_json(
+                &app,
+                "PATCH",
+                &format!("{config_path}/enabled"),
+                cookie,
+                Some(json!({"enabled":false,"revision":config["revision"]})),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{provider}");
+            disabled["integration"]["revision"].clone()
+        } else {
+            config["revision"].clone()
+        };
+        edit["revision"] = revision;
+        let (st, _, saved) = req_json(&app, "PUT", &config_path, cookie, Some(edit)).await;
+        assert_eq!(st, StatusCode::OK, "{provider}: {saved}");
+        assert_eq!(saved["enabled"], false);
+    }
+    assert_eq!(
+        before_calls,
+        (
+            counters.lwa_calls.load(Ordering::SeqCst),
+            counters.medusa_store_calls.load(Ordering::SeqCst),
+            counters.fedex_oauth_calls.load(Ordering::SeqCst),
+        )
+    );
 
     mock_task.abort();
 }

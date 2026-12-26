@@ -44,6 +44,8 @@ export const zMailThread = z.object({
     unread: z.boolean()
 });
 
+export const zMailTranslationProvider = z.enum(['google', 'ai']);
+
 export const zProviderHealthState = z.enum([
     'not_installed',
     'disconnected',

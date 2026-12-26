@@ -451,6 +451,26 @@ impl DesktopHttpClient {
         server_url: &str,
         req: DesktopHttpRequest,
     ) -> Result<DesktopHttpResponse, NetworkError> {
+        let (status, headers, bytes) = self.execute_api_bytes(server_url, req).await?;
+        Ok(bytes_to_desktop_http_response(status, headers, bytes))
+    }
+
+    /// Execute an API request and return a packed binary frame `[u32 BE meta_len][meta JSON][raw body]`
+    /// for zero-base64 Tauri IPC delivery of attachments, PDFs, and images.
+    pub async fn execute_api_binary_frame(
+        &self,
+        server_url: &str,
+        req: DesktopHttpRequest,
+    ) -> Result<Vec<u8>, NetworkError> {
+        let (status, headers, bytes) = self.execute_api_bytes(server_url, req).await?;
+        Ok(pack_binary_http_frame(status, &headers, &bytes))
+    }
+
+    async fn execute_api_bytes(
+        &self,
+        server_url: &str,
+        req: DesktopHttpRequest,
+    ) -> Result<(u16, HashMap<String, String>, Vec<u8>), NetworkError> {
         let origin = normalize_server_url(server_url)
             .map_err(|e| NetworkError::InvalidServer(e.to_string()))?;
         validate_api_path(&req.path)?;
@@ -470,23 +490,23 @@ impl DesktopHttpClient {
         // Serialize login, logout and renewal so a late refresh cannot revive a signed-out device.
         if matches!(path, LOGIN_PATH | LOGOUT_PATH) {
             let _gate = self.auth_gate.lock().await;
-            return self.send_api(&origin, &req, original).await;
+            return self.send_api_raw(&origin, &req, original).await;
         }
         let access_before = self.sessions.read().unwrap().access_cookie(&origin);
         let first = if vault_sensitive {
-            self.send_api(&origin, &req, original)
+            self.send_api_raw(&origin, &req, original)
                 .await
                 .map_err(|_| vault_error("保险库账号请求失败"))?
         } else {
-            self.send_api(&origin, &req, original).await?
+            self.send_api_raw(&origin, &req, original).await?
         };
         if vault_sensitive {
             self.ensure_vault_generation(&origin, original)?;
         }
-        if !req.method.eq_ignore_ascii_case("GET") || first.status != 401 {
+        if !req.method.eq_ignore_ascii_case("GET") || first.0 != 401 {
             return Ok(first);
         }
-        if !response_error_is(&first, "login_required") {
+        if !raw_response_error_is(&first.2, "login_required") {
             // A proxy's 401 is not an authoritative desktop logout.
             if path == SESSION_PATH {
                 return Err(NetworkError::InvalidResponse(
@@ -506,11 +526,11 @@ impl DesktopHttpClient {
             }
         }
         if self.sessions.read().unwrap().access_cookie(&origin) != access_before {
-            return self.send_api(&origin, &req, original).await;
+            return self.send_api_raw(&origin, &req, original).await;
         }
 
         let refresh = self
-            .send_api(
+            .send_api_raw(
                 &origin,
                 &DesktopHttpRequest {
                     method: "POST".into(),
@@ -521,11 +541,11 @@ impl DesktopHttpClient {
                 original,
             )
             .await?;
-        match refresh.status {
+        match refresh.0 {
             200 if self.sessions.read().unwrap().access_cookie(&origin) != access_before => {
-                self.send_api(&origin, &req, original).await
+                self.send_api_raw(&origin, &req, original).await
             }
-            401 if response_error_is(&refresh, "desktop_session_revoked") => Ok(first),
+            401 if raw_response_error_is(&refresh.2, "desktop_session_revoked") => Ok(first),
             _ => Err(NetworkError::InvalidResponse(
                 "暂时无法续期，连线恢复后会重试".into(),
             )),
@@ -548,12 +568,12 @@ impl DesktopHttpClient {
         .await
     }
 
-    async fn send_api(
+    async fn send_api_raw(
         &self,
         origin: &str,
         req: &DesktopHttpRequest,
         expected_generation: u64,
-    ) -> Result<DesktopHttpResponse, NetworkError> {
+    ) -> Result<(u16, HashMap<String, String>, Vec<u8>), NetworkError> {
         let method = Method::from_bytes(req.method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| NetworkError::InvalidResponse("invalid HTTP method".to_string()))?;
         let full_url = format!("{origin}{}", req.path);
@@ -586,6 +606,8 @@ impl DesktopHttpClient {
                 builder = builder.header(header::CONTENT_TYPE, v);
             } else if k.eq_ignore_ascii_case("x-getrich-mail-sent") && v == "1" {
                 builder = builder.header("x-getrich-mail-sent", "1");
+            } else if k.eq_ignore_ascii_case("x-getrich-mail-assets") && v == "1" {
+                builder = builder.header("x-getrich-mail-assets", "1");
             } else if k.eq_ignore_ascii_case("x-getrich-mail-send-protocol")
                 && matches!(v.as_str(), "2" | "3" | "4")
             {
@@ -628,12 +650,7 @@ impl DesktopHttpClient {
                 .read_vault_body(resp, origin, expected_generation)
                 .await?;
             // Secret responses must never affect the session cookie jar.
-            return Ok(DesktopHttpResponse {
-                status,
-                headers,
-                body,
-                body_base64: None,
-            });
+            return Ok((status, headers, body.into_bytes()));
         }
         let mut resp_headers = HashMap::new();
         let mut captured_cookies = Vec::new();
@@ -659,45 +676,99 @@ impl DesktopHttpClient {
         if !captured_cookies.is_empty() {
             self.capture_session_cookies(origin, expected_generation, &captured_cookies);
         }
-        if let Some(len) = resp.content_length()
+        let expected_len = resp.content_length();
+        if let Some(len) = expected_len
             && len as usize > MAX_DESKTOP_RESPONSE_BYTES
         {
             return Err(NetworkError::InvalidResponse(
                 "response_too_large".to_string(),
             ));
         }
-        let content_type = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let bytes = resp.bytes().await?;
-        if bytes.len() > MAX_DESKTOP_RESPONSE_BYTES {
-            return Err(NetworkError::InvalidResponse(
-                "response_too_large".to_string(),
-            ));
-        }
-        let is_text_like = content_type.is_empty()
-            || content_type.starts_with("text/")
-            || content_type.contains("json")
-            || content_type.contains("xml")
-            || content_type.contains("javascript");
-        let (body, body_base64) = if is_text_like {
-            match String::from_utf8(bytes.to_vec()) {
-                Ok(text) => (text, None),
-                Err(_) => (String::new(), Some(BASE64.encode(&bytes))),
+        let cap = expected_len
+            .and_then(|n| usize::try_from(n).ok())
+            .map(|n| n.min(MAX_DESKTOP_RESPONSE_BYTES))
+            .unwrap_or(0);
+        let mut bytes = Vec::with_capacity(cap);
+        let mut stream_resp = resp;
+        while let Some(chunk) = stream_resp.chunk().await? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_DESKTOP_RESPONSE_BYTES {
+                return Err(NetworkError::InvalidResponse(
+                    "response_too_large".to_string(),
+                ));
             }
-        } else {
-            (String::new(), Some(BASE64.encode(&bytes)))
-        };
-        Ok(DesktopHttpResponse {
-            status,
-            headers: resp_headers,
-            body,
-            body_base64,
-        })
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((status, resp_headers, bytes))
     }
+}
+
+fn raw_response_error_is(body: &[u8], expected: &str) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    value.get("error").and_then(|v| v.as_str()) == Some(expected)
+}
+
+fn bytes_to_desktop_http_response(
+    status: u16,
+    headers: HashMap<String, String>,
+    bytes: Vec<u8>,
+) -> DesktopHttpResponse {
+    let content_type = headers
+        .get("content-type")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_text_like = content_type.is_empty()
+        || content_type.starts_with("text/")
+        || content_type.contains("json")
+        || content_type.contains("xml")
+        || content_type.contains("javascript");
+    let (body, body_base64) = if is_text_like {
+        match String::from_utf8(bytes) {
+            Ok(text) => (text, None),
+            Err(err) => (String::new(), Some(BASE64.encode(err.into_bytes()))),
+        }
+    } else {
+        (String::new(), Some(BASE64.encode(&bytes)))
+    };
+    DesktopHttpResponse {
+        status,
+        headers,
+        body,
+        body_base64,
+    }
+}
+
+impl DesktopHttpClient {
+    async fn send_api(
+        &self,
+        origin: &str,
+        req: &DesktopHttpRequest,
+        expected_generation: u64,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
+        let (status, headers, bytes) = self.send_api_raw(origin, req, expected_generation).await?;
+        Ok(bytes_to_desktop_http_response(status, headers, bytes))
+    }
+}
+
+pub fn pack_binary_http_frame(
+    status: u16,
+    headers: &HashMap<String, String>,
+    body: &[u8],
+) -> Vec<u8> {
+    #[derive(Serialize)]
+    struct FrameMeta<'a> {
+        status: u16,
+        headers: &'a HashMap<String, String>,
+    }
+    let meta =
+        serde_json::to_vec(&FrameMeta { status, headers }).unwrap_or_else(|_| b"{}".to_vec());
+    let meta_len = u32::try_from(meta.len()).unwrap_or(0);
+    let mut out = Vec::with_capacity(4 + meta.len() + body.len());
+    out.extend_from_slice(&meta_len.to_be_bytes());
+    out.extend_from_slice(&meta);
+    out.extend_from_slice(body);
+    out
 }
 
 fn vault_error(message: &str) -> NetworkError {
@@ -1585,5 +1656,50 @@ mod tests {
         assert!(resp.body.is_empty());
         let decoded = BASE64.decode(resp.body_base64.unwrap()).unwrap();
         assert_eq!(decoded, payload);
+    }
+
+    #[tokio::test]
+    async fn binary_frame_ipc_delivers_raw_bytes_without_base64() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF];
+        let payload_clone = payload.clone();
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nX-GetRich-Mail-Variant: original-fallback\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload_clone.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&payload_clone).await.unwrap();
+        });
+
+        let client = DesktopHttpClient::new().unwrap();
+        let frame = client
+            .execute_api_binary_frame(
+                &format!("http://{addr}"),
+                DesktopHttpRequest {
+                    method: "GET".to_string(),
+                    path: "/api/mail/attachment".to_string(),
+                    headers: HashMap::new(),
+                    body: None,
+                },
+            )
+            .await
+            .unwrap();
+        let meta_len = u32::from_be_bytes(frame[..4].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&frame[4..4 + meta_len]).unwrap();
+        assert_eq!(meta["status"], 200);
+        assert_eq!(
+            meta["headers"]["x-getrich-mail-variant"],
+            "original-fallback"
+        );
+        assert_eq!(&frame[4 + meta_len..], payload.as_slice());
     }
 }

@@ -198,6 +198,9 @@ audit: try {
         ? reply(502, { error: 'inbox_reply_unconfirmed' })
         : reply(200, { conversationId: body.conversationId, messageId: 'synthetic-reply' });
     }
+    if (path === '/api/account/mail-translation/preferences') {
+      return reply(200, { enabled: false, mode: 'manual', provider: 'google', targetLanguage: 'zh-CN', aiProviderId: null, aiModelId: null });
+    }
     if (path === '/api/account/chat/inbox/webhook-status') {
       statusReads += 1;
       return reply(200, { configured: true, changeToken });
@@ -597,7 +600,9 @@ audit: try {
   changeToken = '2:0';
   bulk1000[0].preview = 'New webhook preview';
   for (let i = 0; i < 3; i++) {
+    await waitFor(`!!document.querySelector('[data-chat-row-key="acc-ig-1:conv-0"]')`);
     await evaluate(`document.querySelector('[data-chat-row-key="acc-ig-1:conv-0"]').click()`);
+    await waitFor(`!!document.querySelector('[data-chat-back]')`);
     await wait(1700);
     await evaluate(`document.querySelector('[data-chat-back]').click()`);
     await wait(1700);

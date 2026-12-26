@@ -3005,30 +3005,6 @@ impl GmailSyncEngine {
             }
         }
     }
-
-    pub async fn process_one_pubsub_notification(
-        &self,
-        saved: &SavedGmailSettings,
-        override_origin: Option<&str>,
-    ) -> bool {
-        let lease = Uuid::new_v4();
-        match self
-            .store
-            .claim_pubsub_batch(lease, &[], PUBSUB_DRAIN_BATCH as i64)
-            .await
-        {
-            Ok(jobs) if !jobs.is_empty() => {
-                self.process_pubsub_batch(saved, override_origin, lease, jobs)
-                    .await;
-                true
-            }
-            Ok(_) => false,
-            Err(err) => {
-                tracing::warn!(error=%err, "Gmail Pub/Sub notification claim failed");
-                false
-            }
-        }
-    }
 }
 
 pub async fn supervise_gmail_sync(

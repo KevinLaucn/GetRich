@@ -240,3 +240,12 @@ test('Gmail History cursor labels distinguish observed from processed', () => {
   assert.equal(syncLagSummary({ observedLatestHistoryId: '855106', processedHistoryId: '855060' }), '待同步（Gmail 855106 / 本地 855060）');
   assert.equal(syncLagSummary({ observedLatestHistoryId: '855106', processedHistoryId: '855106' }), '已同步至 855106');
 });
+
+test('latest locally synchronized inbound receipt and successful check are independent, including paused sync', () => {
+  const old = status('idle', { lastSyncedAt: dates[0], lastReceivedAt: dates[0], dataRevision: '100' });
+  const checked = status('idle', { lastSyncedAt: dates[1], lastReceivedAt: dates[0], dataRevision: '100' });
+  assert.equal(checked.lastReceivedAt, dates[0]);
+  assert.equal(syncFreshnessAdvanced(old, checked), false);
+  assert.equal(normalizeMailSyncStatus({ enabled: false, lastSyncedAt: dates[1], lastReceivedAt: dates[0] }).lastReceivedAt, dates[0]);
+  assert.equal(status('idle', { lastReceivedAt: 'bad' }).lastReceivedAt, null);
+});

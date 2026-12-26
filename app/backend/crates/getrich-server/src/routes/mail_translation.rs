@@ -8,6 +8,7 @@ use getrich_core::contracts::ApiErrorResponse;
 use getrich_core::mail_translation_contracts::{
     MailTranslationMessageQuery, MailTranslationMessageRequest, MailTranslationMessageResponse,
     MailTranslationPreferences, MailTranslationProvider, MailTranslationStatus,
+    TextTranslationRequest, TextTranslationResponse,
 };
 use getrich_db::mail_translation::{MailTranslationMessageScope, MailTranslationScope};
 use getrich_integrations::google_translate::validate_language_code;
@@ -300,4 +301,113 @@ async fn message(
         Ok(result) => json_ok(StatusCode::OK, &result),
         Err(_) => storage_error(),
     }
+}
+
+// Explicit manual text translation uses the same selected backend provider as
+// mail without creating a mail job or persisting arbitrary user text.
+#[utoipa::path(
+    post, path = "/api/account/translation/text", operation_id = "translationTextRun",
+    request_body = TextTranslationRequest,
+    responses(
+        (status = 200, description = "Translated text using shared preferences", body = TextTranslationResponse),
+        (status = 400, description = "Invalid or oversized text", body = ApiErrorResponse),
+        (status = 401, description = "Login required", body = ApiErrorResponse),
+        (status = 403, description = "Same-origin session required", body = ApiErrorResponse),
+        (status = 409, description = "Provider unavailable or settings changed", body = ApiErrorResponse),
+        (status = 429, description = "Translation limit reached", body = ApiErrorResponse),
+        (status = 502, description = "Provider failed", body = ApiErrorResponse),
+        (status = 503, description = "Storage unavailable", body = ApiErrorResponse)
+    )
+)]
+pub async fn post_text(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    use crate::ai_translation::TranslationNode;
+    use crate::translation::{google_client, translate_nodes};
+    use std::time::Duration;
+    use tokio::sync::Semaphore;
+    static MANUAL_SLOTS: Semaphore = Semaphore::const_new(4);
+
+    let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(auth) => auth,
+        Err(error) => return error,
+    };
+    let Some(store) = &state.mail_translation else {
+        return storage_error();
+    };
+    let Ok(req) = parse_json_body::<TextTranslationRequest>(&headers, &body, 65_536) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    if req.text.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "empty_text");
+    }
+    if req.text.chars().count() > getrich_integrations::google_translate::MAX_TRANSLATE_TOTAL_CHARS
+    {
+        return json_error(StatusCode::BAD_REQUEST, "text_too_long");
+    }
+    let subject = notification_subject(&state.config, &session.email);
+    let Ok(prefs) = store.preferences(&subject).await else {
+        return storage_error();
+    };
+    let Ok(_permit) = MANUAL_SLOTS.try_acquire() else {
+        return json_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    };
+    let nodes = [TranslationNode {
+        id: "text".to_owned(),
+        text: req.text,
+    }];
+    let result = tokio::time::timeout(
+        Duration::from_secs(35),
+        translate_nodes(
+            &state,
+            google_client(),
+            &subject,
+            &prefs,
+            prefs.provider,
+            &nodes,
+            &prefs.target_language,
+        ),
+    )
+    .await;
+    let translated = match result {
+        Ok(Ok(mut translated)) if translated.len() == 1 => translated.remove(0).text,
+        Ok(Ok(_)) => return json_error(StatusCode::BAD_GATEWAY, "invalid_response"),
+        Ok(Err(error)) => {
+            let status = match error.code {
+                "empty_text" | "invalid_request" | "text_too_long" => StatusCode::BAD_REQUEST,
+                "rate_limited" | "provider_limit" => StatusCode::TOO_MANY_REQUESTS,
+                "missing_configuration" | "integration_disabled" | "settings_changed" => {
+                    StatusCode::CONFLICT
+                }
+                "storage_error" => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            return json_error(status, error.code);
+        }
+        Err(_) => return json_error(StatusCode::BAD_GATEWAY, "provider_unavailable"),
+    };
+    if translated.trim().is_empty() || translated.len() > 131_072 {
+        return json_error(StatusCode::BAD_GATEWAY, "invalid_response");
+    }
+    let Ok(current) = store.preferences(&subject).await else {
+        return storage_error();
+    };
+    if current.provider != prefs.provider
+        || current.target_language != prefs.target_language
+        || current.ai_provider_id != prefs.ai_provider_id
+        || current.ai_model_id != prefs.ai_model_id
+    {
+        return json_error(StatusCode::CONFLICT, "settings_changed");
+    }
+    json_ok(
+        StatusCode::OK,
+        &TextTranslationResponse {
+            translated_text: translated,
+            target_language: prefs.target_language,
+            provider: prefs.provider,
+        },
+    )
 }

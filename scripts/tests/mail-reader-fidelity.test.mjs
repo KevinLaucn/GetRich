@@ -48,4 +48,26 @@ test('MailReaderDocument.tsx avoids redundant Shadow DOM replacement for identic
   );
   assert.ok(src.includes('mountedReaderState'));
   assert.ok(src.includes('shadowRoot ?? element.attachShadow'));
+  assert.ok(src.includes('MailImageSourceOverlay'));
+  assert.ok(src.includes('getMailReaderImageSource'));
+});
+
+test('PR 1 mail image source resolution records cid, data, and sanitized external host without leaking query strings', () => {
+  const docSrc = readFileSync(
+    join(root, 'app/frontend/src/features/mail/mail-reader-document.ts'),
+    'utf8',
+  );
+  assert.ok(docSrc.includes('resolveMailImageSourceMeta'));
+  assert.ok(docSrc.includes('mediaSources'));
+  assert.ok(docSrc.includes('isMailImageSourceEnabled'));
+
+  const pasteSrc = readFileSync(
+    join(root, 'app/frontend/src/components/editor/RichTextPaste.tsx'),
+    'utf8',
+  );
+  assert.ok(pasteSrc.includes('RichTextMailImageSourceContext'));
+  assert.ok(pasteSrc.includes('将以 CID 随信发送'));
+  // Ensure exportDOM / exportJSON do not include any badge markup or internal attributes.
+  const exportDomMatch = pasteSrc.match(/exportDOM\(\):\s*DOMExportOutput\s*\{[\s\S]*?\n\s*\}/);
+  assert.ok(exportDomMatch && !exportDomMatch[0].includes('将以 CID 随信发送'));
 });

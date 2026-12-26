@@ -6,46 +6,25 @@ use chrono::{Duration as ChronoDuration, Utc};
 use dom_query::Document;
 use getrich_core::contracts::job_queue::compute_backoff_secs;
 use getrich_core::mail_translation_contracts::MailTranslationProvider;
-use getrich_db::integration_settings::Provider;
 use getrich_db::jobs::{BackgroundJob, BackgroundJobQueue};
 use getrich_db::mail_translation::{
     JOB_KIND, MailTranslationLease, MailTranslationScope, MailTranslationStore,
 };
 use getrich_db::pool::DbError;
 use getrich_integrations::google_translate::{
-    GoogleTranslateError, MAX_TRANSLATE_TOTAL_CHARS, build_google_translate_client, translate_v2,
+    MAX_TRANSLATE_TOTAL_CHARS, build_google_translate_client,
 };
 use sqlx::postgres::PgListener;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::integration_settings::SavedGoogleTranslateSettings;
 use crate::state::{AppState, notification_subject};
+use crate::translation::{TranslationError, failed, temporary, translate_nodes};
 
 const LEASE_MS: i64 = 60_000;
 const POLL: Duration = Duration::from_secs(15);
 const PROVIDER_DEADLINE: Duration = Duration::from_secs(35);
 const MAX_RESULT_BYTES: usize = 131_072;
-
-#[derive(Debug)]
-struct TranslationError {
-    code: &'static str,
-    retryable: bool,
-}
-
-fn failed(code: &'static str) -> TranslationError {
-    TranslationError {
-        code,
-        retryable: false,
-    }
-}
-
-fn temporary(code: &'static str) -> TranslationError {
-    TranslationError {
-        code,
-        retryable: true,
-    }
-}
 
 #[derive(Default)]
 struct Cooldowns {
@@ -261,70 +240,26 @@ async fn translate_claim(
     }
     cooldowns.check(source.provider, source.automatic)?;
     let work = async {
-        let translated_nodes = match source.provider {
-            MailTranslationProvider::Google => {
-                let admin = state
-                    .integrations
-                    .as_ref()
-                    .ok_or_else(|| failed("missing_configuration"))?;
-                let (_, settings) = admin
-                    .store
-                    .read::<SavedGoogleTranslateSettings>(Provider::GoogleTranslate)
-                    .await
-                    .map_err(|_| temporary("storage_error"))?
-                    .ok_or_else(|| failed("missing_configuration"))?;
-                if !settings.enabled {
-                    return Err(failed("integration_disabled"));
-                }
-                let raw_texts: Vec<String> = nodes.iter().map(|n| n.text.clone()).collect();
-                let answer = translate_v2(
-                    google,
-                    admin.google_translate_origin_override.as_deref(),
-                    &settings.api_key,
-                    &raw_texts,
-                    None,
-                    &source.target,
-                )
-                .await
-                .map_err(|err| match err {
-                    GoogleTranslateError::RateLimited(_) | GoogleTranslateError::Unavailable(_) => {
-                        temporary(err.code())
-                    }
-                    _ => failed(err.code()),
-                })?;
-                if answer.translations.len() != nodes.len() {
-                    return Err(temporary("invalid_response"));
-                }
-                nodes
-                    .iter()
-                    .zip(answer.translations)
-                    .map(|(node, item)| crate::ai_translation::TranslationNode {
-                        id: node.id.clone(),
-                        text: item.translated_text,
-                    })
-                    .collect()
-            }
-            MailTranslationProvider::Ai => {
-                let account_subject =
-                    crate::ai_translation::account_subject_from_scope(scope.subject);
-                let prefs = store
-                    .preferences(scope.subject)
-                    .await
-                    .map_err(|_| temporary("storage_error"))?;
-                crate::ai_translation::translate_nodes(
-                    state,
-                    account_subject,
-                    &prefs,
-                    &nodes,
-                    &source.target,
-                )
-                .await
-                .map_err(|err| TranslationError {
-                    code: err.code,
-                    retryable: err.retryable,
-                })?
-            }
-        };
+        let prefs = store
+            .preferences(scope.subject)
+            .await
+            .map_err(|_| temporary("storage_error"))?;
+        if !prefs.enabled {
+            return Err(failed("mail_translation_disabled"));
+        }
+        if prefs.provider != source.provider || prefs.target_language != source.target {
+            return Err(failed("settings_changed"));
+        }
+        let translated_nodes = translate_nodes(
+            state,
+            google,
+            scope.subject,
+            &prefs,
+            source.provider,
+            &nodes,
+            &source.target,
+        )
+        .await?;
         serde_json::to_string(&serde_json::json!({
             "v": 2,
             "nodes": translated_nodes,

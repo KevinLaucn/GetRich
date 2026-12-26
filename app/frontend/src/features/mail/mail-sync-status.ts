@@ -9,6 +9,7 @@ export interface MailSyncStatusInput {
   lastCompletedAt?: string | null;
   lastManualCompletedAt?: string | null;
   lastSyncedAt?: string | null;
+  lastReceivedAt?: string | null;
   error?: string | null;
   processedHistoryId?: string | null;
   observedLatestHistoryId?: string | null;
@@ -18,7 +19,7 @@ export interface MailSyncStatusInput {
 }
 
 export type NormalizedMailSyncStatus =
-  | { enabled: false; lastSyncedAt?: string }
+  | { enabled: false; lastSyncedAt?: string; lastReceivedAt?: string }
   | {
       enabled: true;
       state: MailSyncState;
@@ -28,6 +29,7 @@ export type NormalizedMailSyncStatus =
       lastCompletedAt: string | null;
       lastManualCompletedAt: string | null;
       lastSyncedAt: string | null;
+      lastReceivedAt: string | null;
       error: string | null;
       processedHistoryId: string | null;
       observedLatestHistoryId: string | null;
@@ -74,7 +76,12 @@ export function normalizeMailSyncStatus(
 ): NormalizedMailSyncStatus | null {
   if (value?.enabled === false) {
     const lastSyncedAt = lastSyncTimestamp(value);
-    return lastSyncedAt ? { enabled: false, lastSyncedAt } : { enabled: false };
+    const lastReceivedAt = timestamp(value.lastReceivedAt);
+    return {
+      enabled: false,
+      ...(lastSyncedAt ? { lastSyncedAt } : {}),
+      ...(lastReceivedAt ? { lastReceivedAt } : {}),
+    };
   }
   if (!value) return null;
   const mappedState = value.state
@@ -91,6 +98,7 @@ export function normalizeMailSyncStatus(
     lastCompletedAt: timestamp(value.lastCompletedAt),
     lastManualCompletedAt: timestamp(value.lastManualCompletedAt),
     lastSyncedAt: timestamp(value.lastSyncedAt),
+    lastReceivedAt: timestamp(value.lastReceivedAt),
     error:
       typeof value.error === 'string' && Object.hasOwn(errorHints, value.error)
         ? value.error
@@ -105,7 +113,7 @@ export function normalizeMailSyncStatus(
 
 export function mailSyncStatusChanged(last: NormalizedMailSyncStatus | null, next: NormalizedMailSyncStatus): boolean {
   if (!last || last.enabled !== next.enabled) return true;
-  if (!last.enabled || !next.enabled) return last.lastSyncedAt !== next.lastSyncedAt;
+  if (!last.enabled || !next.enabled) return last.lastSyncedAt !== next.lastSyncedAt || last.lastReceivedAt !== next.lastReceivedAt;
   return (Object.keys(next) as Array<keyof typeof next>).some((key) => last[key] !== next[key]);
 }
 

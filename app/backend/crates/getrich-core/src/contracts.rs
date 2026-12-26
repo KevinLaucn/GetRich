@@ -1860,6 +1860,22 @@ pub struct MailInboxResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct MailInlineAssetRef {
+    pub cid: String,
+    #[serde(rename = "assetRef")]
+    pub asset_ref: String,
+    #[serde(rename = "sourceRevision")]
+    pub source_revision: String,
+    #[serde(
+        rename = "authGeneration",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auth_generation: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MailAttachmentMeta {
     pub id: String,
     pub filename: String,
@@ -1867,6 +1883,20 @@ pub struct MailAttachmentMeta {
     pub content_type: String,
     #[serde(rename = "byteSize")]
     pub byte_size: Option<u64>,
+    #[serde(rename = "assetRef", default, skip_serializing_if = "Option::is_none")]
+    pub asset_ref: Option<String>,
+    #[serde(
+        rename = "sourceRevision",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_revision: Option<String>,
+    #[serde(
+        rename = "authGeneration",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auth_generation: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1901,6 +1931,12 @@ pub struct MailMessageDetail {
     pub tracking_opened_at: Option<String>,
     #[serde(rename = "inlineIds")]
     pub inline_ids: Vec<String>,
+    #[serde(
+        rename = "inlineAssetRefs",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub inline_asset_refs: Option<Vec<MailInlineAssetRef>>,
     pub attachments: Vec<MailAttachmentMeta>,
     pub files: Vec<String>,
     #[serde(
@@ -1990,6 +2026,12 @@ pub struct DesktopMailSyncItem {
     pub folders: Vec<String>,
     #[serde(rename = "inlineIds")]
     pub inline_ids: Vec<String>,
+    #[serde(
+        rename = "inlineAssetRefs",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub inline_asset_refs: Option<Vec<MailInlineAssetRef>>,
     pub attachments: Vec<MailAttachmentMeta>,
     pub files: Vec<String>,
 }
@@ -2088,6 +2130,10 @@ pub struct MailSyncStatus {
     pub last_manual_completed_at: Option<String>,
     #[serde(rename = "lastSyncedAt", skip_serializing_if = "Option::is_none")]
     pub last_synced_at: Option<String>,
+    /// Gmail internal receipt date of the newest locally saved inbound message.
+    /// Not the History check time or local insertion timestamp.
+    #[serde(rename = "lastReceivedAt", skip_serializing_if = "Option::is_none")]
+    pub last_received_at: Option<String>,
     /// Monotonic, mailbox-scoped committed content revision (decimal microseconds).
     #[serde(rename = "dataRevision", skip_serializing_if = "Option::is_none")]
     pub data_revision: Option<String>,
@@ -3100,7 +3146,10 @@ impl MailAttachmentQuery {
             && is_thread_id(&self.thread)
             && is_opaque_id(&self.message)
             && is_opaque_id(&self.attachment)
-            && self.preview.as_deref().is_none_or(|mode| mode == "pdf")
+            && self
+                .preview
+                .as_deref()
+                .is_none_or(|mode| matches!(mode, "pdf" | "thumb"))
             && self
                 .max_bytes
                 .is_none_or(|size| (1..=32 * 1024 * 1024).contains(&size))

@@ -23,6 +23,7 @@ import {
   type FrankfurterUpdateRequest,
 } from '../http-client.ts';
 import { checkZernioConnection, mapZernioStatus, type ZernioCheckResult } from './zernio.ts';
+import { VaultwardenChangeEvent, publishVaultwardenChange } from './vaultwarden-capability.ts';
 
 export type IntegrationConnectionStatus =
   | 'not_connected'
@@ -406,6 +407,9 @@ export async function setIntegrationEnabled(
       return;
     }
     replaceLifecycleEntry(result.integration);
+    if (providerId === 'vaultwarden' && typeof window !== 'undefined') {
+      publishVaultwardenChange(new VaultwardenChangeEvent());
+    }
     if (hasBuiltinReader) {
       await Promise.allSettled([
         refreshIntegrationAfterWrite('lifecycle'),

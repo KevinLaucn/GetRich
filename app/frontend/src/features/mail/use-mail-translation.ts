@@ -3,63 +3,26 @@ import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { cachePolicies, getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
 import {
   readMailTranslation,
-  readMailTranslationPreferences,
   runMailTranslation,
   type MailTranslationMessageIdentity,
   type MailTranslationPreferences,
 } from '@/services/mail-translation';
 
+import {
+  translationError,
+  translationPreferencesKey,
+  translationProviderLabels,
+} from '@/services/translation';
+import { useTranslationPreferences } from '@/hooks/translation/useTranslationPreferences';
+
 export const mailTranslationKeys = {
-  preferences: ['mail-translation', 'preferences'] as const,
+  preferences: translationPreferencesKey,
   message: (scope: string) => ['mail-translation', 'message', scope] as const,
 };
-
-export function useMailTranslationPreferences(enabled: boolean) {
-  const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
-  const queryKey = [...mailTranslationKeys.preferences, scope] as const;
-  const query = useQuery({
-    queryKey,
-    queryFn: ({ signal }) => readMailTranslationPreferences(signal),
-    ...cachePolicies.userPreferences,
-    enabled,
-    retry: false,
-  });
-  return { query, queryKey, scope };
-}
-
-export const mailTranslationProviderLabels = {
-  google: 'Google Translate',
-  ai: 'AI 翻译（系统模型）',
-} satisfies Record<MailTranslationPreferences['provider'], string>;
-
-const translationErrors: Record<string, string> = {
-  empty_text: '此邮件没有可翻译的正文。',
-  source_missing: '暂时没有可用的邮件正文。请加载正文后重试。',
-  source_changed: '邮件正文已更新，请重新翻译。',
-  text_too_long: '这封邮件太长，暂时无法翻译全文。',
-  missing_configuration: '翻译服务尚未配置，请前往服务连接。',
-  integration_disabled: '所选翻译服务已停用，请前往服务连接启用。',
-  invalid_key: '翻译服务未通过授权，请前往服务连接检查密钥。',
-  insufficient_access: '翻译服务权限不足，请前往服务连接检查配置。',
-  rate_limited: '翻译服务暂时达到限额，请稍后重试。',
-  provider_limit: '翻译服务暂时达到限额，请稍后重试。',
-  mail_translation_disabled: '邮件翻译已关闭。',
-  settings_changed: '邮件翻译设置已变更，请重试。',
-  mail_cursor_expired: '邮件标识已过期，请返回列表重新打开。',
-  configuration_unverified: 'AI 翻译尚未验证，请前往服务连接测试配置。',
-  translation_incomplete: '未收到完整译文，原文不受影响。请稍后重试。',
-  translation_refused: '翻译服务未能处理这封邮件，可切回原文。',
-  provider_unavailable: '翻译服务暂时不可用，原文不受影响。',
-};
-
-export function mailTranslationError(error: unknown, code?: string | null): string {
-  const knownCode =
-    code ??
-    (typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : '');
-  return Object.hasOwn(translationErrors, knownCode)
-    ? translationErrors[knownCode]
-    : '暂时无法翻译，原文不受影响。';
-}
+export { useTranslationPreferences as useMailTranslationPreferences };
+export const mailTranslationProviderLabels = translationProviderLabels;
+export const mailTranslationError = (error: unknown, code?: string | null) =>
+  translationError(error, code, 'mail');
 
 // Poll only the already queued result, while the reader is open. Returning to
 // the letter starts a new read but does not enqueue or retry a provider call.

@@ -89,9 +89,12 @@ pub fn mail_error_status(code: &'static str) -> StatusCode {
         | "mail_draft_busy"
         | "mail_mutation_busy"
         | "mail_mutation_pending"
-        | "mail_mutation_partial" => StatusCode::CONFLICT,
+        | "mail_mutation_partial"
+        | "mail_body_changed" => StatusCode::CONFLICT,
         "provider_limit" | "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
         "provider_auth" => StatusCode::UNAUTHORIZED,
+        "mail_size_limit" => StatusCode::PAYLOAD_TOO_LARGE,
+        "attachment_preview_unavailable" => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         "invalid_response" => StatusCode::BAD_GATEWAY,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     }
@@ -659,19 +662,144 @@ fn project_attachments(
             attachments.push(MailAttachmentMeta {
                 id: reference(att.id),
                 filename,
-                content_type: att.content_type,
+                content_type: att.content_type.clone(),
                 byte_size: att.byte_size,
+                asset_ref: None,
+                source_revision: Some(crate::mail_asset_reader::compute_part_source_revision(
+                    att.id,
+                    &att.content_type,
+                    att.byte_size,
+                    att.cid,
+                )),
+                auth_generation: None,
             });
         }
     }
     (inline_ids, attachments, files)
 }
 
+async fn hydrate_message_asset_refs(
+    mail: &MailRuntime,
+    row: &Value,
+    local_uuid_override: Option<uuid::Uuid>,
+    attachments: &mut [MailAttachmentMeta],
+    archived_ref: Option<&str>,
+) -> Option<Vec<getrich_core::contracts::MailInlineAssetRef>> {
+    let archive = mail.archive.as_ref()?;
+    let local_uuid = local_uuid_override.or_else(|| {
+        row.get("localId")
+            .and_then(Value::as_str)
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+    })?;
+    let parts: Vec<ReaderAttachment<'_>> = reader_attachments(row, false).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut part_refs = Vec::with_capacity(parts.len());
+    let mut cids = Vec::with_capacity(parts.len());
+    let mut part_kinds = Vec::with_capacity(parts.len());
+    let mut mime_types = Vec::with_capacity(parts.len());
+    let mut byte_sizes = Vec::with_capacity(parts.len());
+    let mut revisions = Vec::with_capacity(parts.len());
+    for part in &parts {
+        part_refs.push(part.id.to_string());
+        cids.push(part.cid.unwrap_or("").to_string());
+        part_kinds.push(if part.inline_only { "cid" } else { "att" }.to_string());
+        mime_types.push(part.content_type.clone());
+        byte_sizes.push(part.byte_size.unwrap_or(0) as i64);
+        revisions.push(crate::mail_asset_reader::compute_part_source_revision(
+            part.id,
+            &part.content_type,
+            part.byte_size,
+            part.cid,
+        ));
+    }
+
+    let rows: Vec<(String, Option<String>, String, uuid::Uuid, String, i64)> = match sqlx::query_as(
+        "SELECT part_ref, cid, part_kind, asset_id, source_revision, auth_generation
+         FROM facai.ensure_mail_asset_refs_for_message_uuid($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(local_uuid)
+    .bind(&part_refs)
+    .bind(&cids)
+    .bind(&part_kinds)
+    .bind(&mime_types)
+    .bind(&byte_sizes)
+    .bind(&revisions)
+    .fetch_all(archive.pool())
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::warn!(error = %err, "ensure_mail_asset_refs_for_message_uuid failed");
+            return None;
+        }
+    };
+
+    let mut by_part_ref: std::collections::HashMap<String, (uuid::Uuid, String, i64)> =
+        std::collections::HashMap::with_capacity(rows.len());
+    let mut inline_refs = Vec::new();
+    for (part_ref, cid_opt, _kind, asset_id, rev, auth_gen) in rows {
+        let asset_str = asset_id.to_string();
+        if let Some(cid) = cid_opt.filter(|c| !c.is_empty()) {
+            inline_refs.push(getrich_core::contracts::MailInlineAssetRef {
+                cid,
+                asset_ref: asset_str.clone(),
+                source_revision: rev.clone(),
+                auth_generation: Some(auth_gen),
+            });
+        }
+        by_part_ref.insert(part_ref, (asset_id, rev, auth_gen));
+    }
+
+    if let Some(reference) = archived_ref {
+        for part in &parts {
+            if !part.inline_only
+                && let Some((asset_id, rev, auth_gen)) = by_part_ref.get(part.id)
+            {
+                let expected_att_id = archived_attachment_ref(reference, part.id);
+                if let Some(meta) = attachments.iter_mut().find(|a| a.id == expected_att_id) {
+                    meta.asset_ref = Some(asset_id.to_string());
+                    meta.source_revision = Some(rev.clone());
+                    meta.auth_generation = Some(*auth_gen);
+                }
+            }
+        }
+    }
+
+    if inline_refs.is_empty() {
+        None
+    } else {
+        Some(inline_refs)
+    }
+}
+
+fn supports_mail_assets(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-getrich-mail-assets")
+        .is_some_and(|value| value == "1")
+}
+
+fn strip_asset_metadata(attachments: &mut [MailAttachmentMeta]) {
+    for attachment in attachments {
+        attachment.asset_ref = None;
+        attachment.source_revision = None;
+        attachment.auth_generation = None;
+    }
+}
+
 fn preserve_desktop_message_ref(message: &mut MailMessageDetail, reference: &str, row: &Value) {
     if archived_message_id(reference).is_some() {
-        message.id = reference.to_owned();
-        message.attachments =
+        let previous = std::mem::take(&mut message.attachments);
+        let mut projected =
             project_attachments(row, false, |id| archived_attachment_ref(reference, id)).1;
+        for (dst, prev) in projected.iter_mut().zip(previous) {
+            dst.asset_ref = prev.asset_ref;
+            dst.source_revision = prev.source_revision;
+            dst.auth_generation = prev.auth_generation;
+        }
+        message.id = reference.to_owned();
+        message.attachments = projected;
     }
 }
 
@@ -749,11 +877,14 @@ async fn project_message_with_body(
         .is_some_and(|(prefix, full)| prefix.len() < full.len());
     let body = body.unwrap_or_default().to_string();
 
-    let (inline_ids, attachments, files) = if let Some(reference) = archived_ref {
-        project_attachments(row, false, |id| archived_attachment_ref(&reference, id))
+    let (inline_ids, mut attachments, files) = if let Some(ref reference) = archived_ref {
+        project_attachments(row, false, |id| archived_attachment_ref(reference, id))
     } else {
         project_reader_attachments(mail, scope, msg_provider_id, row, false)
     };
+    let inline_asset_refs =
+        hydrate_message_asset_refs(mail, row, None, &mut attachments, archived_ref.as_deref())
+            .await;
 
     MailMessageDetail {
         id: opaque_msg_id,
@@ -780,6 +911,7 @@ async fn project_message_with_body(
         tracking,
         tracking_opened_at: None,
         inline_ids,
+        inline_asset_refs,
         attachments,
         files,
         original_thread_id: row
@@ -889,16 +1021,6 @@ fn attachment_content_ids_do_not_override_mime_disposition() {
             ("signature", true, "image/png".into()),
         ]
     );
-}
-
-fn validate_image_magic(mime: &str, bytes: &[u8]) -> bool {
-    match mime {
-        "image/png" => bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        _ => false,
-    }
 }
 
 // ============================================================================
@@ -1264,7 +1386,7 @@ pub async fn get_inbox(
     get,
     path = "/api/mail/thread",
     operation_id = "mailThread",
-    params(MailThreadQuery, ("X-GetRich-Mail-Sent" = Option<String>, Header, description = "Send 1 to receive message-level Sent membership")),
+    params(MailThreadQuery, ("X-GetRich-Mail-Sent" = Option<String>, Header, description = "Send 1 to receive message-level Sent membership"), ("X-GetRich-Mail-Assets" = Option<String>, Header, description = "Send 1 to receive attachment/CID cache identity metadata")),
     responses(
         (status = 200, description = "Thread page", body = MailThreadResponse),
         (status = 404, description = "Thread or admissible archive page not found")
@@ -1458,6 +1580,10 @@ pub async fn get_thread(
                         if !include_sent {
                             message.sent = None;
                         }
+                        if !supports_mail_assets(&headers) {
+                            message.inline_asset_refs = None;
+                            strip_asset_metadata(&mut message.attachments);
+                        }
                         messages.push(message);
                     }
                     let conversation = if q.cursor.is_none() && !archive_only {
@@ -1585,17 +1711,18 @@ pub(super) async fn load_scoped_message(
         .gmail_store
         .as_ref()
         .ok_or_else(|| MailError::new("mail_not_connected", None))?;
-    let (ws, account_uuid, _, _) = gs
-        .resolve_account_scope(&acc.grant_id)
+    let (ws, account_uuid, _, _, _, auth_generation) = gs
+        .resolve_account_identity(&acc.grant_id)
         .await
         .map_err(|_| MailError::new("storage_error", None))?
         .ok_or_else(|| MailError::new("mail_not_connected", None))?;
-    let msg = crate::gmail_mail_ops::authenticated_read(
+    let msg = crate::gmail_mail_ops::authorized_request(
         state,
         &gmail_settings,
         ws,
         account_uuid,
         &acc.grant_id,
+        Some(auth_generation),
         |token| {
             let settings = &gmail_settings;
             async move {
@@ -1643,15 +1770,45 @@ pub(super) async fn load_scoped_message(
         .or_else(|| parsed.body_text.clone())
         .unwrap_or_default();
     if let Some(ref archive) = mail.archive {
-        let _ = archive
+        use getrich_db::mail_archive::MailArchiveBodyFill;
+        let outcome = archive
             .write_message_body_only(
-                (&cfg.app_id, cfg.region, &acc.grant_id),
+                (
+                    ws,
+                    account_uuid,
+                    auth_generation,
+                    &cfg.app_id,
+                    &acc.grant_id,
+                ),
                 provider_thread,
                 provider_id,
                 observed_before,
+                msg.history_id,
                 &body,
             )
-            .await;
+            .await
+            .map_err(|_| MailError::new("storage_error", None))?;
+        match outcome {
+            MailArchiveBodyFill::Available => {
+                // An overlapping authoritative sync may already have stored
+                // a newer body/labels. Return that row, not the older network snapshot.
+                return archive
+                    .read_message(
+                        &cfg.app_id,
+                        cfg.region,
+                        &acc.grant_id,
+                        provider_thread,
+                        provider_id,
+                    )
+                    .await
+                    .map_err(|_| MailError::new("storage_error", None))?
+                    .ok_or_else(|| MailError::new("provider_not_found", None));
+            }
+            MailArchiveBodyFill::Protected => {
+                return Err(MailError::new("mail_body_changed", None));
+            }
+            MailArchiveBodyFill::NotArchived => {}
+        }
     }
     Ok(serde_json::json!({
         "id": parsed.id,
@@ -1684,7 +1841,7 @@ pub(super) async fn load_scoped_message(
     get,
     path = "/api/mail/message",
     operation_id = "mailMessage",
-    params(MailMessageReadQuery, ("X-GetRich-Mail-Sent" = Option<String>, Header, description = "Send 1 to receive message-level Sent membership")),
+    params(MailMessageReadQuery, ("X-GetRich-Mail-Sent" = Option<String>, Header, description = "Send 1 to receive message-level Sent membership"), ("X-GetRich-Mail-Assets" = Option<String>, Header, description = "Send 1 to receive attachment/CID cache identity metadata")),
     responses((status = 200, description = "mailMessage", body = MailMessageResponse))
 )]
 pub async fn get_message(
@@ -1748,6 +1905,10 @@ pub async fn get_message(
     if !include_sent {
         msg.sent = None;
     }
+    if !supports_mail_assets(&headers) {
+        msg.inline_asset_refs = None;
+        strip_asset_metadata(&mut msg.attachments);
+    }
     json_ok(StatusCode::OK, &MailMessageResponse { message: msg })
 }
 
@@ -1795,9 +1956,17 @@ pub async fn get_inline_image(
         Ok(d) => d,
         Err(e) => return mail_error_response(e),
     };
-    let Some(att) = reader_attachments(&data, false).find(|part| part.cid == Some(q.cid.as_str()))
-    else {
-        return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+    let att = match crate::mail_asset_reader::resolve_cid_candidate(
+        reader_attachments(&data, false).filter_map(|part| part.cid.map(|c| (c, part))),
+        &q.cid,
+    ) {
+        Ok(part) => part,
+        Err(crate::mail_asset_reader::CidLookupError::Ambiguous) => {
+            return json_error(StatusCode::CONFLICT, "invalid_input");
+        }
+        Err(crate::mail_asset_reader::CidLookupError::NotFound) => {
+            return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+        }
     };
     let mime = att.content_type;
     if !matches!(
@@ -1808,42 +1977,50 @@ pub async fn get_inline_image(
     }
     // A thumbnail limit is not a limit on a forward-staged original.
     // The draft/send routes still enforce the aggregate outgoing byte budget.
-    let limit = if q.purpose.is_some() {
-        2_100_000
+    let purpose = if q.purpose.is_some() {
+        crate::mail_asset_reader::AssetReadPurpose::Forward
     } else {
-        // Match the composer per-image budget. The reader still enforces a
-        // byte limit, image magic checks and a shared decode/load budget.
-        1024 * 1024
+        crate::mail_asset_reader::AssetReadPurpose::InlineBody
     };
+    let limit = purpose.default_max_bytes();
     if att.byte_size.unwrap_or(0) > limit as u64 {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
     }
     let Some(ref gs) = cfg.gmail_store else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
-    let Ok(Some((ws, account_uuid, _, _))) = gs.resolve_account_scope(&acc.grant_id).await else {
+    let Ok(Some((ws, account_uuid, _, _, _, auth_generation))) =
+        gs.resolve_account_identity(&acc.grant_id).await
+    else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
-    let bytes = match crate::gmail_mail_ops::fetch_attachment_bytes(
+    let source_revision = crate::mail_asset_reader::compute_part_source_revision(
+        att.id,
+        &mime,
+        att.byte_size,
+        att.cid,
+    );
+    let bytes = match crate::mail_asset_reader::read_mail_asset_bytes(
         &state,
         &acc,
         ws,
         account_uuid,
+        i64::from(auth_generation),
         &pid,
         att.id,
+        att.cid,
+        &source_revision,
+        &mime,
+        att.inline_only,
+        purpose,
+        limit,
     )
     .await
     {
         Ok(b) => b,
         Err(e) => return json_error(mail_error_status(e.code), e.code),
     };
-    if bytes.len() > limit {
-        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
-    }
-    if !validate_image_magic(&mime, &bytes) {
-        return json_error(StatusCode::BAD_GATEWAY, "invalid_response");
-    }
-    let url = format!("data:{mime};base64,{}", B64_STD.encode(&bytes));
+    let url = format!("data:{mime};base64,{}", B64_STD.encode(bytes.as_ref()));
     json_ok(StatusCode::OK, &MailInlineImageResponse { url })
 }
 
@@ -1967,11 +2144,37 @@ pub async fn get_attachment(
     }) else {
         return json_error(StatusCode::NOT_FOUND, "provider_not_found");
     };
-    let preview = q.preview.as_deref() == Some("pdf");
-    let generic_pdf = (file.content_type.is_empty()
-        || file.content_type == "application/octet-stream")
-        && file.filename().to_ascii_lowercase().ends_with(".pdf");
-    if preview && file.content_type != "application/pdf" && !generic_pdf {
+    let preview_pdf = q.preview.as_deref() == Some("pdf");
+    let preview_thumb = q.preview.as_deref() == Some("thumb");
+    let lower_name = file.filename().to_ascii_lowercase();
+    let is_generic_mime =
+        file.content_type.is_empty() || file.content_type == "application/octet-stream";
+    let generic_pdf = is_generic_mime && lower_name.ends_with(".pdf");
+    if preview_pdf && file.content_type != "application/pdf" && !generic_pdf {
+        return json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "attachment_preview_unavailable",
+        );
+    }
+    let effective_thumb_mime: Option<&str> = if preview_thumb {
+        match file.content_type.as_str() {
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
+                Some(file.content_type.as_str())
+            }
+            _ if is_generic_mime && lower_name.ends_with(".png") => Some("image/png"),
+            _ if is_generic_mime
+                && (lower_name.ends_with(".jpg") || lower_name.ends_with(".jpeg")) =>
+            {
+                Some("image/jpeg")
+            }
+            _ if is_generic_mime && lower_name.ends_with(".gif") => Some("image/gif"),
+            _ if is_generic_mime && lower_name.ends_with(".webp") => Some("image/webp"),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if preview_thumb && effective_thumb_mime.is_none() {
         return json_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "attachment_preview_unavailable",
@@ -1984,31 +2187,45 @@ pub async fn get_attachment(
     let Some(ref gs) = cfg.gmail_store else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
-    let Ok(Some((ws, account_uuid, _, _))) = gs.resolve_account_scope(&acc.grant_id).await else {
+    let Ok(Some((ws, account_uuid, _, _, _, auth_generation))) =
+        gs.resolve_account_identity(&acc.grant_id).await
+    else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
-    let bytes = match crate::gmail_mail_ops::fetch_attachment_bytes(
+    let purpose = if preview_pdf {
+        crate::mail_asset_reader::AssetReadPurpose::PdfPreview
+    } else if preview_thumb {
+        crate::mail_asset_reader::AssetReadPurpose::Thumbnail
+    } else {
+        crate::mail_asset_reader::AssetReadPurpose::AttachmentDownload
+    };
+    let source_revision = crate::mail_asset_reader::compute_part_source_revision(
+        file.id,
+        &file.content_type,
+        file.byte_size,
+        file.cid,
+    );
+    let asset_mime = effective_thumb_mime.unwrap_or(file.content_type.as_str());
+    let bytes = match crate::mail_asset_reader::read_mail_asset_bytes(
         &state,
         &acc,
         ws,
         account_uuid,
+        i64::from(auth_generation),
         &pid,
         file.id,
+        file.cid,
+        &source_revision,
+        asset_mime,
+        file.inline_only,
+        purpose,
+        limit,
     )
     .await
     {
         Ok(b) => b,
         Err(e) => return json_error(mail_error_status(e.code), e.code),
     };
-    if bytes.len() > limit {
-        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
-    }
-    if preview && !bytes.starts_with(b"%PDF-") {
-        return json_error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "attachment_preview_unavailable",
-        );
-    }
     let safe_name: String = {
         file.filename()
             .chars()
@@ -2022,21 +2239,27 @@ pub async fn get_attachment(
             .collect()
     };
     let encoded: String = url::form_urlencoded::byte_serialize(safe_name.as_bytes()).collect();
-    let mut res = Response::new(Body::from(bytes));
+    let mut res = Response::new(Body::from(bytes.as_ref().clone()));
     *res.status_mut() = StatusCode::OK;
     apply_api_headers(res.headers_mut());
-    res.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(if preview {
-            "application/pdf"
-        } else {
-            "application/octet-stream"
-        }),
-    );
+    let content_type = if preview_pdf {
+        "application/pdf"
+    } else {
+        effective_thumb_mime.unwrap_or("application/octet-stream")
+    };
+    if let Ok(ct) = HeaderValue::from_str(content_type) {
+        res.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    if preview_thumb {
+        res.headers_mut().insert(
+            header::HeaderName::from_static("x-getrich-mail-variant"),
+            HeaderValue::from_static("original-fallback"),
+        );
+    }
     if let Ok(disp) = HeaderValue::from_str(&format!(
         "{}; filename={}; filename*=UTF-8''{encoded}",
-        if preview { "inline" } else { "attachment" },
-        if preview {
+        if preview_pdf { "inline" } else { "attachment" },
+        if preview_pdf {
             "attachment.pdf"
         } else {
             "attachment"
@@ -2360,6 +2583,7 @@ pub async fn get_sync_status(
                 last_completed_at: None,
                 last_manual_completed_at: None,
                 last_synced_at: None,
+                last_received_at: None,
                 data_revision: None,
                 processed_history_id: None,
                 observed_latest_history_id: None,
@@ -2485,14 +2709,15 @@ async fn gmail_sync_snapshots(
         Option<String>,
         bool,
         Option<i64>,
+        Option<chrono::DateTime<Utc>>,
     );
     let unavailable = || json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
     let gs = cfg.gmail_store.as_ref().ok_or_else(unavailable)?;
     let rows = sqlx::query_as::<_, Row>(
         "SELECT account_id, auth_status, sync_status, manual_resync_requested,
          synced_count, data_revision, last_full_sync_at, last_history_sync_at,
-         history_id_text, observed_text, last_observed_at, unresolved_bad, last_error, cache_invalidation_pending, provider_messages_total
-         FROM facai.gmail_batch_sync_status_v2($1,$2)",
+         history_id_text, observed_text, last_observed_at, unresolved_bad, last_error, cache_invalidation_pending, provider_messages_total, last_received_at
+         FROM facai.gmail_batch_sync_status_v3($1,$2)",
     )
     .bind(&cfg.app_id)
     .bind(accounts)
@@ -2544,6 +2769,7 @@ async fn gmail_sync_snapshots(
                 error,
                 _cache_invalidation_pending,
                 provider_messages_total,
+                last_received_at,
             )| {
                 let state = if !enabled {
                     "disabled".to_owned()
@@ -2569,6 +2795,7 @@ async fn gmail_sync_snapshots(
                         last_completed_at: last_full.map(|d| d.to_rfc3339()),
                         last_manual_completed_at: None,
                         last_synced_at: last_history.map(|d| d.to_rfc3339()),
+                        last_received_at: last_received_at.map(|d| d.to_rfc3339()),
                         data_revision: Some(revision.to_string()),
                         processed_history_id: history,
                         observed_latest_history_id: observed,
@@ -2626,6 +2853,7 @@ async fn sync_status_response(
                     .and_then(Value::as_str)
                     .filter(|raw| chrono::DateTime::parse_from_rfc3339(raw).is_ok())
                     .map(str::to_owned),
+                last_received_at: None,
                 error: val
                     .get("error")
                     .and_then(|v| v.as_str())
@@ -4813,7 +5041,7 @@ fn parse_optional_rfc3339(raw: Option<&str>) -> Result<Option<chrono::DateTime<U
     get,
     path = "/api/mail/desktop-sync",
     operation_id = "mailDesktopSync",
-    params(DesktopMailSyncQuery),
+    params(DesktopMailSyncQuery, ("X-GetRich-Mail-Assets" = Option<String>, Header, description = "Send 1 to receive attachment/CID cache identity metadata")),
     responses((status = 200, description = "mailDesktopSync", body = DesktopMailSyncResponse))
 )]
 pub async fn get_desktop_sync(
@@ -4951,8 +5179,20 @@ pub async fn get_desktop_sync(
             }
         });
 
-        let (inline_ids, attachments, files) =
+        let (inline_ids, mut attachments, files) =
             project_attachments(&row, true, |id| archived_attachment_ref(&message_id, id));
+        let inline_asset_refs = if supports_mail_assets(&headers) {
+            hydrate_message_asset_refs(
+                &mail,
+                &row,
+                Some(cache_message_id),
+                &mut attachments,
+                Some(&message_id),
+            )
+            .await
+        } else {
+            None
+        };
 
         let folders = row
             .get("folders")
@@ -4997,6 +5237,7 @@ pub async fn get_desktop_sync(
             truncated,
             folders,
             inline_ids,
+            inline_asset_refs,
             attachments,
             files,
         });

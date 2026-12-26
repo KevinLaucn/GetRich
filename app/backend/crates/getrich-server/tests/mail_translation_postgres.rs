@@ -99,6 +99,10 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     let first_release = Arc::new(Notify::new());
     let mock_started = Arc::clone(&first_started);
     let mock_release = Arc::clone(&first_release);
+    let batch_started = Arc::new(Notify::new());
+    let batch_release = Arc::new(Notify::new());
+    let mock_batch_started = Arc::clone(&batch_started);
+    let mock_batch_release = Arc::clone(&batch_release);
     let mock_hits = Arc::clone(&hits);
     let mock_limited = Arc::clone(&limited);
     let mock = Router::new().route("/language/translate/v2", post(move |Json(body): Json<Value>| {
@@ -106,6 +110,8 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
         let limited = Arc::clone(&mock_limited);
         let started = Arc::clone(&mock_started);
         let release = Arc::clone(&mock_release);
+        let batch_started = Arc::clone(&mock_batch_started);
+        let batch_release = Arc::clone(&mock_batch_release);
         async move {
             let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
             if n == 1 {
@@ -113,8 +119,20 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
                 release.notified().await;
             }
             assert_eq!(body["format"], "text");
-            assert_eq!(body["target"], "zh-CN");
-            assert_eq!(body["q"][0], "Fresh inbound");
+            if n <= 3 {
+                assert_eq!(body["target"], "zh-CN");
+                assert_eq!(body["q"][0], "Fresh inbound");
+            } else if n == 4 {
+                assert_eq!(body["target"], "fr");
+                assert_eq!(body["q"][0], "Chat caption");
+            } else {
+                assert_eq!(body["target"], "zh-CN");
+                assert_eq!(body["q"][0], "Batch 0");
+                assert_eq!(body["q"].as_array().unwrap().len(), 16);
+                batch_started.notify_one();
+                batch_release.notified().await;
+                return (StatusCode::OK, Json(json!({"data":{"translations":(0..16).map(|_| json!({"translatedText":"partial"})).collect::<Vec<_>>()}})));
+            }
             if limited.load(Ordering::SeqCst) {
                 (StatusCode::TOO_MANY_REQUESTS, Json(json!({})))
             } else {
@@ -392,5 +410,212 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     );
     stop.send(true).unwrap();
     worker.await.unwrap();
+
+    // Manual chat text uses the same selected provider/target, independently
+    // of the mail-only auto/enable preference; it does not enqueue mail work.
+    const TEXT: &str = "/api/account/translation/text";
+    let before = hits.load(Ordering::SeqCst);
+    assert_eq!(
+        request(&app, "POST", TEXT, "", Some(json!({"text":"Chat caption"})))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), before);
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            PREFS,
+            cookie,
+            Some(json!({
+                "enabled":false,"mode":"manual","provider":"google","targetLanguage":"fr"
+            }))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, translated) = request(
+        &app,
+        "POST",
+        TEXT,
+        cookie,
+        Some(json!({"text":"Chat caption"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(translated["translatedText"], "译文 4");
+    assert_eq!(translated["targetLanguage"], "fr");
+    assert_eq!(translated["provider"], "google");
+    assert_eq!(hits.load(Ordering::SeqCst), before + 1);
+    assert_eq!(
+        request(&app, "POST", TEXT, cookie, Some(json!({"text":"  "})))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), before + 1);
+
+    // The authoritative provider's service gate blocks both callers, even
+    // with an existing translation preference and a valid authenticated session.
+    let store = &state.integrations.as_ref().unwrap().store;
+    let (revision, mut cfg) = store
+        .read::<SavedGoogleTranslateSettings>(Provider::GoogleTranslate)
+        .await
+        .unwrap()
+        .unwrap();
+    cfg.enabled = false;
+    store
+        .write(Provider::GoogleTranslate, Some(revision), &cfg)
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, rejected) = request(
+        &app,
+        "POST",
+        TEXT,
+        cookie,
+        Some(json!({"text":"Chat caption"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(rejected["error"], "integration_disabled");
+    assert_eq!(hits.load(Ordering::SeqCst), before + 1);
+    let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM facai.background_jobs WHERE queue='mail_translation' AND status='pending'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(jobs, 0, "manual text cannot enqueue a mail job");
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            PREFS,
+            cookie,
+            Some(json!({
+                "enabled":true,"mode":"manual","provider":"google","targetLanguage":"zh-CN",
+            }))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, queued) = request(
+        &app,
+        "POST",
+        MESSAGE,
+        cookie,
+        Some(json!({
+            "accountId":account,"threadId":"thread-ref","messageId":"msg-ref","retry":true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    assert_eq!(queued["status"], "pending");
+    let (stop, stopping) = watch::channel(false);
+    let worker = getrich_server::mail_translation::start(&state, stopping).unwrap();
+    wait_for(
+        &app,
+        &message_url,
+        cookie,
+        "failed",
+        Some("integration_disabled"),
+    )
+    .await;
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        before + 1,
+        "disabled provider must not receive a queued mail request"
+    );
+
+    // A multi-batch mail result is all-or-nothing. Disabling the
+    // provider while the first batch is on the wire prohibits the second.
+    let (revision, mut cfg) = store
+        .read::<SavedGoogleTranslateSettings>(Provider::GoogleTranslate)
+        .await
+        .unwrap()
+        .unwrap();
+    cfg.enabled = true;
+    store
+        .write(Provider::GoogleTranslate, Some(revision), &cfg)
+        .await
+        .unwrap()
+        .unwrap();
+    let body = (0..17)
+        .map(|index| format!("<p>Batch {index}</p>"))
+        .collect::<String>();
+    let now = Utc::now();
+    sqlx::query("SELECT facai.gmail_upsert_message($1, $2, $3, $4)")
+        .bind(ws_id)
+        .bind(acct_id)
+        .bind(json!({
+            "id":"batch-message","thread_id":"thread","body_html":body,"direction":"inbound",
+            "date":now.timestamp()+2,"from":[{"email":"sender@example.test"}],"label_ids":["INBOX"],
+        }))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    mail.keep_handle(
+        "msg-batch-ref".to_owned(),
+        HandleEntry::Message {
+            scope: mail.opaque_handle(&["scope", "fixture-translate", "grant"]),
+            provider_id: "batch-message".into(),
+            provider_thread: "thread".into(),
+            expires_ms: Utc::now().timestamp_millis() + 60_000,
+        },
+    )
+    .await;
+    let batch_url =
+        format!("{MESSAGE}?accountId={account}&threadId=thread-ref&messageId=msg-batch-ref");
+    let (status, queued) = request(
+        &app,
+        "POST",
+        MESSAGE,
+        cookie,
+        Some(json!({
+            "accountId":account,"threadId":"thread-ref","messageId":"msg-batch-ref","retry":false,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    assert_eq!(queued["status"], "pending");
+    let (stop, stopping) = watch::channel(false);
+    let worker = getrich_server::mail_translation::start(&state, stopping).unwrap();
+    tokio::time::timeout(Duration::from_secs(6), batch_started.notified())
+        .await
+        .expect("first batch began");
+    let (revision, mut cfg) = store
+        .read::<SavedGoogleTranslateSettings>(Provider::GoogleTranslate)
+        .await
+        .unwrap()
+        .unwrap();
+    cfg.enabled = false;
+    store
+        .write(Provider::GoogleTranslate, Some(revision), &cfg)
+        .await
+        .unwrap()
+        .unwrap();
+    batch_release.notify_one();
+    let failed = wait_for(
+        &app,
+        &batch_url,
+        cookie,
+        "failed",
+        Some("integration_disabled"),
+    )
+    .await;
+    assert!(
+        failed["translatedText"].is_null(),
+        "partial result must not be published"
+    );
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        before + 2,
+        "second batch must not start after disable"
+    );
     mock_server.abort();
 }

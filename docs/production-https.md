@@ -22,7 +22,7 @@
 | 文件 | 配置与使用者 |
 | --- | --- |
 | `.env` | Compose 用 `GETRICH_IMAGE` 固定已验证的镜像 digest；应用与初始化任务使用同一镜像。宿主机默认从 `127.0.0.1:4178` 访问（`GETRICH_HOST_BIND` / `GETRICH_HOST_PORT`）；容器监听由 `PORT` 指定。端口不改变正式 HTTPS 地址或 OAuth 回调。默认 `GETRICH_REDIS_MODE=hybrid`、`GETRICH_REDIS_URL=redis://redis:6379`；有意关闭 Redis 使用 `disabled`，只加速缓存使用 `cache_only`。 |
-| `config/app.env` | 只给应用：`GETRICH_PUBLIC_ORIGIN` 为正式 HTTPS origin，不带路径、查询、片段或用户信息；仅本机或 SSH 预览可留空。配置 `GETRICH_ADMIN_EMAIL`、`GETRICH_ADMIN_VERIFIER`（不要写明文密码）、`GETRICH_MASTER_KEY`（32 个随机字节的无填充 base64url），以及可选的专用像素域名。 |
+| `config/app.env` | 只给应用：`GETRICH_PUBLIC_ORIGIN` 为正式 HTTPS origin，不带路径、查询、片段或用户信息；仅本机或 SSH 预览可留空。配置 `GETRICH_ADMIN_EMAIL`、`GETRICH_ADMIN_VERIFIER`（不要写明文密码）、`GETRICH_MASTER_KEY`（32 个随机字节的无填充 base64url），以及可选的专用像素域名。邮件 R2 缓存为可选：仅在此文件配置 MAIL_R2_*，先建立私有桶并设置 mail/ 30 天生命周期；不配置则继续 Gmail 回源。 |
 | `config/postgres.env` | 只给 PostgreSQL 和初始化任务：`POSTGRES_PASSWORD`，应用不会得到数据库所有者口令。 |
 | `config/database-roles.env` | 只给应用和初始化任务：`GETRICH_{MAIL,WEBHOOK,SYNC,PIXEL}_DB_PASSWORD`；每项用独立随机值（64 个十六进制字符），不复用所有者或其他角色密码。 |
 

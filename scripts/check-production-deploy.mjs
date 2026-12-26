@@ -68,6 +68,22 @@ export function validateProductionComposeConfig(config) {
   }
   for (const [serviceName, service] of Object.entries(services)) {
     const env = service?.environment ?? {};
+    if (serviceName !== 'app' && ['MAIL_R2_ACCESS_KEY_ID','MAIL_R2_SECRET_ACCESS_KEY'].some(key => String(env[key] ?? '').trim())) {
+      throw new Error('R2 credentials must only be injected into the app service.');
+    }
+    if (serviceName === 'app' && ['1','true','yes'].includes(String(env.MAIL_R2_ENABLED ?? '').trim().toLowerCase())) {
+      for (const key of ['MAIL_R2_BUCKET','MAIL_R2_ENDPOINT','MAIL_R2_ACCESS_KEY_ID','MAIL_R2_SECRET_ACCESS_KEY']) {
+        if (!String(env[key] ?? '').trim()) throw new Error(`Enabled mail R2 requires ${key} in config/app.env.`);
+      }
+      let endpoint;
+      try { endpoint=new URL(String(env.MAIL_R2_ENDPOINT).trim()); } catch { throw new Error('Invalid MAIL_R2_ENDPOINT.'); }
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) {
+        throw new Error('MAIL_R2_ENDPOINT must be an HTTPS origin without credentials or path.');
+      }
+      if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(String(env.MAIL_R2_BUCKET).trim())) {
+        throw new Error('Invalid MAIL_R2_BUCKET.');
+      }
+    }
     for (const key of FORBIDDEN_PROD_ENV) {
       if (Object.hasOwn(env, key) && env[key] !== undefined && env[key] !== null && env[key] !== '') {
         throw new Error(`Forbidden test/override environment variable ${key} found in service ${serviceName}.`);

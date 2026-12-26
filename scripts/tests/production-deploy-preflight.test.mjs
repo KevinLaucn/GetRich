@@ -67,3 +67,18 @@ test('production preflight rejects test or origin override variables in compose 
     assert.throws(() => validateProductionComposeConfig(config), /no longer supported/);
   }
 });
+
+test('production preflight rejects incomplete or unsafe enabled R2 config', () => {
+  const cfg=makeBaseConfig();
+  cfg.services.app.environment.MAIL_R2_ENABLED='true';
+  assert.throws(()=>validateProductionComposeConfig(cfg), /MAIL_R2_BUCKET/);
+  Object.assign(cfg.services.app.environment,{
+    MAIL_R2_BUCKET:'getrich-test',MAIL_R2_ENDPOINT:'http://example.test',
+    MAIL_R2_ACCESS_KEY_ID:'fixture-key',MAIL_R2_SECRET_ACCESS_KEY:'fixture-secret'
+  });
+  assert.throws(()=>validateProductionComposeConfig(cfg),/HTTPS origin/);
+  cfg.services.app.environment.MAIL_R2_ENDPOINT='https://example.test';
+  assert.doesNotThrow(()=>validateProductionComposeConfig(cfg));
+  cfg.services.postgres.environment.MAIL_R2_SECRET_ACCESS_KEY='fixture-secret';
+  assert.throws(()=>validateProductionComposeConfig(cfg),/only be injected/);
+});

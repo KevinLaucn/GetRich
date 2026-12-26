@@ -15,7 +15,6 @@ use getrich_integrations::gmail::{
 };
 
 use crate::gmail_send::GmailSendJobPayload;
-use crate::gmail_sync::GmailSyncEngine;
 use crate::integration_settings::SavedGmailSettings;
 use crate::state::AppState;
 
@@ -1974,6 +1973,20 @@ pub async fn disconnect_gmail_account(
         return Ok(false);
     }
 
+    // Only enqueue exact cache objects. The persistent cleanup worker performs
+    // physical deletion after the transaction, outside mailbox lifecycle locks.
+    if let Err(err) = sqlx::query_scalar::<_, String>(
+        "SELECT object_key FROM facai.invalidate_mail_assets_for_account($1, $2, $3)",
+    )
+    .bind(ws)
+    .bind(account_uuid)
+    .bind(i64::from(generation))
+    .fetch_all(store.pool())
+    .await
+    {
+        tracing::warn!(error = %err, "mail asset invalidation failed; logical auth fence remains active");
+    }
+
     // The account has no credentials and no runnable local jobs. Old Watch
     // deliveries are ignored, and Google's Watch expires naturally. Explicit
     // project-wide revocation is a separate action in Google Account settings.
@@ -2456,71 +2469,6 @@ pub async fn enqueue_gmail_send(
     }
 
     Ok((outcome.job, outcome.created))
-}
-
-pub async fn trigger_gmail_sync_for_account(
-    state: &AppState,
-    account: &StoredGmailAccount,
-) -> Result<crate::gmail_sync::SyncAttemptOutcome, &'static str> {
-    let (saved, _) = load_gmail_settings(state)?;
-    let Some(ref store) = state.gmail_store else {
-        return Err("database_unavailable");
-    };
-    let Some(admin) = state.integrations.as_ref() else {
-        return Err("database_unavailable");
-    };
-    let engine = Arc::new(
-        GmailSyncEngine::new(
-            store.clone(),
-            state.gmail_client.clone(),
-            state.gmail_token_manager.clone(),
-        )
-        .with_infra(state.infra.clone())
-        .with_notification_config(&state.config)
-        .with_watch_lifecycle(admin.gmail_write.clone(), admin.gmail.subscribe()),
-    );
-    let override_origin = state
-        .integrations
-        .as_ref()
-        .and_then(|a| a.gmail_origin_override.clone());
-    engine
-        .sync_account_outcome(&saved, override_origin.as_deref(), account)
-        .await
-        .map_err(|e| e.code)
-}
-
-pub async fn trigger_gmail_sync_now(state: &AppState) -> Result<(), &'static str> {
-    let (saved, _) = load_gmail_settings(state)?;
-    let Some(ref store) = state.gmail_store else {
-        return Err("database_unavailable");
-    };
-    let accounts = store
-        .list_accounts()
-        .await
-        .map_err(|_| "database_unavailable")?;
-    let Some(admin) = state.integrations.as_ref() else {
-        return Err("database_unavailable");
-    };
-    let engine = Arc::new(
-        GmailSyncEngine::new(
-            store.clone(),
-            state.gmail_client.clone(),
-            state.gmail_token_manager.clone(),
-        )
-        .with_infra(state.infra.clone())
-        .with_notification_config(&state.config)
-        .with_watch_lifecycle(admin.gmail_write.clone(), admin.gmail.subscribe()),
-    );
-    let override_origin = state
-        .integrations
-        .as_ref()
-        .and_then(|a| a.gmail_origin_override.clone());
-    for acct in accounts {
-        let _ = engine
-            .sync_account(&saved, override_origin.as_deref(), &acct)
-            .await;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

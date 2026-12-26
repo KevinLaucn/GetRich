@@ -1,9 +1,9 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { EyeIcon, EyeOffIcon } from 'lucide-react';
-import { PageWash } from '@/components/blocks/app-shell-31/components/page-wash';
-import { ReuiGlyph } from '@/components/blocks/app-shell-31/components/reui-mark';
-import { GLASS_LEAN, SHELL_TOKENS } from '@/components/blocks/app-shell-31/components/shell-tokens';
+import { PageWash } from '@/components/blocks/app-shell/components/page-wash';
+import { ReuiGlyph } from '@/components/blocks/app-shell/components/reui-mark';
+import { GLASS_LEAN, SHELL_TOKENS } from '@/components/blocks/app-shell/components/shell-tokens';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';

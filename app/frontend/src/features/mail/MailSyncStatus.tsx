@@ -50,7 +50,7 @@ export function MailSyncStatus({
           自动同步已关闭
           {lastSyncedAt && (
             <span className="whitespace-nowrap tabular-nums">
-              上次同步：<DateTimeText value={lastSyncedAt} mode="relative" />
+              上次同步：<DateTimeText value={lastSyncedAt} mode="precise" />
             </span>
           )}
         </>
@@ -67,7 +67,7 @@ export function MailSyncStatus({
       ) : lastSyncedAt ? (
         <span className="whitespace-nowrap tabular-nums">
           上次同步：
-          <DateTimeText value={lastSyncedAt} mode="relative" />
+          <DateTimeText value={lastSyncedAt} mode="precise" />
         </span>
       ) : activeStatus?.state === 'retrying' ? (
         '同步暂缓'

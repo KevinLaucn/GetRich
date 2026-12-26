@@ -178,6 +178,7 @@ const groups: Record<string, readonly [keyof typeof load, boolean]> = {
   "testGmailIntegration": ['integrations', false],
   "toolsSettingsGet": ['account', true],
   "toolsSettingsUpdate": ['account', false],
+  "translationTextRun": ['account', false],
   "upsConfigGet": ['integrations', true],
   "upsConfigTest": ['integrations', false],
   "upsConfigUpdate": ['integrations', false],

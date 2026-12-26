@@ -99,6 +99,32 @@ async function desktopAwareFetch(
   // Native IPC cannot be cancelled. Recheck after serializing the body, pin the
   // original server, and reject its result after a scope change or abort.
   context.ensureCurrent();
+  const isBinaryDownload =
+    req.method === 'GET' &&
+    (parsedUrl.pathname === '/api/mail/attachment' ||
+      parsedUrl.pathname === '/api/mail/message/raw');
+  if (isBinaryDownload) {
+    let binRes;
+    try {
+      binRes = await desktopPlatform.httpBinaryRequest(serverUrl, {
+        method: req.method,
+        path,
+        headers,
+      });
+    } catch (error) {
+      context.ensureCurrent();
+      throw error;
+    }
+    context.ensureCurrent();
+    const binBody =
+      binRes.status === 204 || binRes.status === 304
+        ? null
+        : (binRes.bodyBytes as unknown as BodyInit);
+    return new Response(binBody, {
+      status: binRes.status,
+      headers: binRes.headers,
+    });
+  }
   let res;
   try {
     res = await desktopPlatform.httpRequest(serverUrl, {
@@ -202,7 +228,9 @@ function operationHeaders(id: string): Record<string, string> | undefined {
   if (id === 'mailSend') return { 'x-getrich-mail-send-protocol': '4' };
   if (id === 'mailSendStatus') return { 'x-getrich-mail-send-protocol': '3' };
   if (id === 'mailHealthSummary') return { 'x-getrich-mail-health': '2' };
-  return id === 'mailThread' || id === 'mailMessage' ? { 'x-getrich-mail-sent': '1' } : undefined;
+  return id === 'mailThread' || id === 'mailMessage'
+    ? { 'x-getrich-mail-sent': '1', 'x-getrich-mail-assets': '1' }
+    : undefined;
 }
 
 const accountSessionRejected = new EventTarget();

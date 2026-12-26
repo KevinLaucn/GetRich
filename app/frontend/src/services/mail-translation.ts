@@ -8,16 +8,10 @@ import {
 export type { MailTranslationPreferences };
 export type MailTranslationMessageIdentity = MailTranslationMessageGetData['query'];
 
-export function readMailTranslationPreferences(signal?: AbortSignal) {
-  return requestAccountOperation('mailTranslationPreferencesGet', { signal });
-}
-
-export function saveMailTranslationPreferences(
-  body: MailTranslationPreferences,
-  signal?: AbortSignal,
-) {
-  return requestAccountOperation('mailTranslationPreferencesUpdate', { body, signal });
-}
+export {
+  readTranslationPreferences as readMailTranslationPreferences,
+  saveTranslationPreferences as saveMailTranslationPreferences,
+} from './translation.ts';
 
 export function readMailTranslation(query: MailTranslationMessageIdentity, signal?: AbortSignal) {
   return requestAccountOperation('mailTranslationMessageGet', { query, signal });

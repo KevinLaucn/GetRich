@@ -635,6 +635,7 @@ export function LiveThread({
               bodyMissing: optimisticStatus ? false : message.bodyMissing,
               bodyRevision: mailMessageBodyRevision(revision, message),
               inlineIds: message.inlineIds,
+              inlineAssetRefs: (message as { inlineAssetRefs?: LiveReaderMessageExtra['inlineAssetRefs'] }).inlineAssetRefs,
               localInlineImages: currentInline.get(message.id) ??
                 (settledInline?.scope === readerKey ? settledInline.images[message.id] : undefined),
               truncated: message.truncated,

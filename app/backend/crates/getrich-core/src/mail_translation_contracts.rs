@@ -108,3 +108,18 @@ pub struct MailTranslationMessageResponse {
     pub translated_text: Option<String>,
     pub error_code: Option<String>,
 }
+
+/// Manual translation for authorized text in chat and other views.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextTranslationRequest {
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TextTranslationResponse {
+    pub translated_text: String,
+    pub target_language: String,
+    pub provider: MailTranslationProvider,
+}

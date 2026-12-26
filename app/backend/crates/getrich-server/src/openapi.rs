@@ -34,6 +34,8 @@ use utoipa::OpenApi;
         MailTranslationMessageRequest,
         MailTranslationMessageResponse,
         MailTranslationStatus,
+        TextTranslationRequest,
+        TextTranslationResponse,
         ZernioStatusResponse,
         IntegrationGmailUpdateRequest,
         IntegrationGmailTestRequest,

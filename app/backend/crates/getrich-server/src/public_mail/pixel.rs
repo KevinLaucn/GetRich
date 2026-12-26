@@ -6,11 +6,9 @@ use axum::response::Response;
 use axum::routing::any;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use getrich_db::mail_archive::MailArchiveStore;
-use getrich_db::pool::{DbRole, open_role_pool};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 use url::{Host, Url};
 
@@ -112,16 +110,6 @@ pub fn dedicated_host(origin: &str, _app_hosts: &[String]) -> Result<String, Str
     Ok(normalized.trim_start_matches("https://").to_string())
 }
 
-async fn configured_router(allowed_hosts: Option<Vec<String>>) -> Result<Router, String> {
-    let pool = open_role_pool(DbRole::MailPixel)
-        .await
-        .map_err(|error| format!("Pixel database connection failed: {error}"))?;
-    Ok(router(PixelState {
-        archive: MailArchiveStore::new(pool),
-        allowed_hosts,
-    }))
-}
-
 fn router(state: PixelState) -> Router {
     Router::new()
         .route("/mail-open/{file}", any(handle_pixel))
@@ -133,28 +121,6 @@ pub fn router_for_host(host: String, pool: PgPool) -> Router {
         archive: MailArchiveStore::new(pool),
         allowed_hosts: Some(vec![host]),
     })
-}
-
-pub async fn run_legacy() -> Result<(), String> {
-    let port: u16 = std::env::var("PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(4181);
-    if port <= 1023 {
-        return Err("Invalid pixel port.".into());
-    }
-    let app = configured_router(None)
-        .await?
-        .fallback(|| async { not_found() });
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
-        .await
-        .map_err(|error| format!("Bind pixel listener: {error}"))?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
-        .map_err(|error| format!("Serve pixel: {error}"))
 }
 
 #[cfg(test)]

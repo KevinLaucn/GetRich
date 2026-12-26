@@ -19,3 +19,5 @@
 **Zernio 来源：** [官方 API 技能固定版本](https://github.com/zernio-dev/zernio-api/tree/ecd706bf86b09504d7326ead36189fddbfd7e4b9)（MIT）。项目后端由 Rust 适配器直接调用 REST API v2；新增功能先核对 v2 契约，不混用 v1 的响应结构。Codex MCP OAuth 与后端 API Key 是两套独立凭据。技能仅作开发参考，默认用模拟数据，不运行示例命令；读取真实私信、发帖、发消息或修改账号、广告及追踪配置需另行授权。
 
 **维护规则：** 项目视觉和交互规则只在 [docs/ui.md](../docs/ui.md) 维护；技能文件写触发条件、执行步骤和验收，不复抄规范。新增技能放在 `skills/<技能名>/SKILL.md`，再登记到本页。保留现有第三方技能目录，项目特例不要写进第三方技能。
+
+- **Zernio 版本边界**：GetRich 现行连接器只使用 v2。即使固定的厂商技能快照仍把部分消息 Webhook 描述为 v1-only，也不能据此恢复 v1 运行时；先核对当前 v2 OpenAPI 与项目 [Zernio 说明](../docs/zernio.md)。

@@ -312,7 +312,7 @@ regression: try {
         if(route.endsWith('/mail/sync-retry')) {
           if(init?.method!=='POST') throw Error('Retry is not POST');
           window.retryCalls.push(account);
-          const resumed={enabled:true, state:'running', syncedCount:83, totalCount:null,lastCompletedAt:null};
+          const resumed={enabled:true, state:'syncing', syncedCount:83, totalCount:null,lastCompletedAt:null, dataRevision:'101',lastReceivedAt:'2026-12-14T04:30:11Z',processedHistoryId:'100'};
           changeSync(account,resumed);
           return Promise.resolve(Response.json(resumed));
         }
@@ -320,7 +320,7 @@ regression: try {
           if(init?.method!=='POST' || account!=='mailbox-a') throw Error('Unscoped resync');
           window.resyncCalls.push(account);
           const saved=JSON.parse(sessionStorage.getItem(fixtureKey))[account];
-          const resumed={...saved,state:'running',requested:true};
+          const resumed={enabled:true,syncedCount:0,totalCount:null,lastCompletedAt:null,...saved,state:'bootstrapping',requested:true,dataRevision:'102',processedHistoryId:'101'};
           changeSync(account,resumed);
           return Promise.resolve(Response.json(resumed));
         }
@@ -868,6 +868,27 @@ regression: try {
       await evaluate(`${first}.querySelector('[role=status]').textContent.trim()`),
       /^上次同步：.+$/,
     );
+    // Two genuinely independent timestamps, including second-level precision.
+    await evaluate(`changeSync('mailbox-a',{state:'idle',syncedCount:10,lastSyncedAt:'2026-12-14T04:57:29Z',lastReceivedAt:'2026-12-14T04:56:03Z'})`);
+    await evaluate(`changeSync('mailbox-b',{state:'idle',syncedCount:83,lastSyncedAt:'2026-12-14T04:57:39Z',lastReceivedAt:'2026-12-14T04:30:11Z'})`);
+    await openSettings();
+    await check(`${first}.querySelector('time')?.dateTime==='2026-12-14T04:57:29.000Z' && ${second}.querySelector('time')?.dateTime==='2026-12-14T04:57:39.000Z'`);
+    assert.match(await evaluate(`${first}.querySelector('time').textContent`), /:\d{2}:29/);
+    assert.match(await evaluate(`${second}.querySelector('time').textContent`), /:\d{2}:39/);
+    await evaluate(`${first}.querySelector('button').click()`);
+    await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(x=>x.textContent.trim()==='连接详情').click()`);
+    await check(`[...document.querySelectorAll('[role=dialog] dt')].some(x=>x.textContent==='最近同步成功' && x.nextElementSibling.querySelector('time')?.dateTime==='2026-12-14T04:57:29.000Z')`);
+    await check(`[...document.querySelectorAll('[role=dialog] dt')].some(x=>x.textContent==='最新收件（已同步）' && x.nextElementSibling.querySelector('time')?.dateTime==='2026-12-14T04:56:03.000Z')`);
+    // A successful empty check advances only the check's label.
+    await evaluate(`changeSync('mailbox-a',{state:'idle',syncedCount:10,lastSyncedAt:'2026-12-14T04:58:29Z',lastReceivedAt:'2026-12-14T04:56:03Z'})`);
+    await check(`[...document.querySelectorAll('[role=dialog] dt')].some(x=>x.textContent==='最近同步成功' && x.nextElementSibling.querySelector('time')?.dateTime==='2026-12-14T04:58:29.000Z')`);
+    await check(`[...document.querySelectorAll('[role=dialog] dt')].some(x=>x.textContent==='最新收件（已同步）' && x.nextElementSibling.querySelector('time')?.dateTime==='2026-12-14T04:56:03.000Z')`);
+    await evaluate(`document.querySelector('[role=dialog] button[aria-label="关闭"]').click()`);
+    await check(`!document.querySelector('[role=dialog]')`);
+    await evaluate(`${first}.querySelector('button').click()`);
+    await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(x=>x.textContent.trim()==='重新同步').click()`);
+    await check(`window.resyncCalls.includes('mailbox-a')`);
+    await check(`[...document.querySelectorAll('[data-sonner-toast]')].some(x=>x.textContent.includes('已开始重新同步'))`);
     await evaluate(
       `changeSync('mailbox-b',{state:'failed',syncedCount:3,finishedAt:'2026-12-14T04:58:00Z'})`,
     );
@@ -970,9 +991,18 @@ regression: try {
       await check("document.querySelector('[role=dialog]')?.textContent.includes('授权有效')");
       points.push(await measure());
       await evaluate(
-        `changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10,lastCompletedAt:'2026-12-13T21:08:00Z'})`,
+        `changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10,lastCompletedAt:'2026-12-13T21:08:00Z',lastSyncedAt:'2026-12-13T21:08:43Z',lastReceivedAt:'2025-12-13T21:07:35Z'})`,
       );
       await check("document.querySelector('[role=dialog]')?.textContent.includes('10 / 10 封')");
+      assert.equal(await evaluate(`(() => {
+        const labels = [...document.querySelectorAll('[role=dialog] dt')].filter(x=>['最近同步成功','最新收件（已同步）'].includes(x.textContent));
+        return labels.length===2 && labels.every(label=>{
+          const time=label.nextElementSibling.querySelector('time');
+          if (!time) return false;
+          const left=label.getBoundingClientRect(), right=time.getBoundingClientRect(), panel=label.parentElement.getBoundingClientRect();
+          return left.right <= right.left+1 && right.right <= panel.right+1;
+        });
+      })()`), true, 'Precise timestamps must not overlap the label or overflow the dialog');
       points.push(await measure());
       await evaluate("window.finishDetails('webhook')");
       const statusText = width === 390 ? '接收已启用' : 'Gmail 监听已注册';

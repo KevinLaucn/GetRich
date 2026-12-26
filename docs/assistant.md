@@ -4,7 +4,7 @@
 
 参考用户提供的 Robot Fleet v1.0.0 完整模板：`beacon-panel`、`beacon-thread`、`composer`、`thread-parts`、`beacon-start`、`beacon-feed` 和右侧抽屉。移植了对话/建议双视图、页面独立会话、36px 标题条、空态双气泡、连线消息、平面回复卡片、附件胶囊和距窗口 12px 的抽屉。
 
-继续使用当前 React/Vite 项目、鸿蒙字体、Lucide 图标、中文业务和规范目录。没有引入 Next.js、机器人样例业务、第三方头像或真实平台连接。模板许可见 [ReUI 模板许可证](notices/REUI-TEMPLATE-LICENSE.md)。
+继续使用当前 React/Vite 项目、工作台字体变量、Lucide 图标、中文业务和规范目录。没有引入 Next.js、机器人样例业务、第三方头像或真实平台连接。模板许可见 [ReUI 模板许可证](notices/REUI-TEMPLATE-LICENSE.md)。
 
 原模板在展示处理步骤后一次插入整条回答，并不是 token 流。本项目在保留其视觉结构的基础上，通过本地异步生成器补上逐段输出、取消和重试。
 

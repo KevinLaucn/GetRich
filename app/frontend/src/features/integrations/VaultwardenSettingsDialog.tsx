@@ -10,6 +10,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { notify } from '@/components/common/notifications';
 import { IntegrationDialogIdentity, IntegrationSecretInput, integrationDialogFooter } from './integration-dialog-chrome';
 import { VaultwardenClientLinks } from './VaultwardenClientLinks';
+import { refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
 import { getVaultwardenConfig, saveVaultwardenConfig, testVaultwardenConfig } from '@/services/integrations/vaultwarden';
 import { useVaultwardenOwner, VaultwardenChangeEvent, VAULTWARDEN_SESSION_CLEAR, publishVaultwardenChange } from '@/services/integrations/vaultwarden-capability';
 import { nativeVaultAvailable } from '@/services/integrations/vault-native-availability';
@@ -113,6 +114,7 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
       const result=client?await client.rpc<VaultwardenConfigurationResponse>('saveVerified',body):await saveVaultwardenConfig(body);
       if(!alive.current)return;
       setConfig(result);
+      void refreshIntegrationAfterWrite('lifecycle');
       if(client&&result.enabled&&result.origin&&candidate.current===client){
         const {stageVaultHandoff}=await import('@/services/integrations/vaultwarden-session');
         if(!alive.current||candidate.current!==client)return;

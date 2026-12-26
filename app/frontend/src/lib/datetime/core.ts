@@ -210,6 +210,7 @@ export function compareDateTimes(
 function formatClock(
   parsed: ParsedDateTime,
   prefs: DateTimePreferences,
+  includeSeconds = false,
 ): string {
   if (!parsed.hasTime) return '';
   if (parsed.kind === 'date-only') return '';
@@ -220,6 +221,7 @@ function formatClock(
       timeZone: tz,
       hour: '2-digit',
       minute: '2-digit',
+      ...(includeSeconds ? { second: '2-digit' as const } : {}),
       hourCycle: 'h23',
     });
     return fmt.format(parsed.date);
@@ -228,6 +230,7 @@ function formatClock(
     timeZone: tz,
     hour: 'numeric',
     minute: '2-digit',
+    ...(includeSeconds ? { second: '2-digit' as const } : {}),
     hourCycle: 'h12',
   });
   return fmt.format(parsed.date);
@@ -410,6 +413,12 @@ export function formatDateTime(
       return formatClock(parsed, prefs);
     case 'date':
       return formatDateGroup(parsed.dateKey, prefs, now);
+    case 'precise': {
+      const day = formatDateGroup(parsed.dateKey, prefs, now);
+      if (!parsed.hasTime) return day;
+      const clock = formatClock(parsed, prefs, true);
+      return getDateGroupKey(parsed.date, now, prefs) === 'today' ? clock : `${day} ${clock}`;
+    }
     case 'relative':
       return formatRelativeTime(parsed.date, prefs, now);
     case 'full':

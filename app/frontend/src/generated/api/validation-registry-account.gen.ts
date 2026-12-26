@@ -1,5 +1,5 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
-import { zAccountLoginBody, zAccountLoginResponse, zAccountLogoutBody, zAccountLogoutResponse, zAccountSessionResponse, zDesktopSessionRefreshResponse, zPreferencesReadResponse, zPreferencesUpdateBody, zPreferencesUpdateResponse, zPushAckBody, zPushAckResponse2, zPushDeleteResponse, zPushForegroundResponse, zPushStatusResponse2, zPushSubscribeBody, zPushSubscribeResponse, zPushTestBody, zPushTestResponse2, zShippingToolQuoteRatesBody, zShippingToolQuoteRatesResponse, zSystemCapabilitiesResponse2, zToolsSettingsGetResponse, zToolsSettingsUpdateBody, zToolsSettingsUpdateResponse } from './validation-schema-account.gen.ts';
+import { zAccountLoginBody, zAccountLoginResponse, zAccountLogoutBody, zAccountLogoutResponse, zAccountSessionResponse, zDesktopSessionRefreshResponse, zPreferencesReadResponse, zPreferencesUpdateBody, zPreferencesUpdateResponse, zPushAckBody, zPushAckResponse2, zPushDeleteResponse, zPushForegroundResponse, zPushStatusResponse2, zPushSubscribeBody, zPushSubscribeResponse, zPushTestBody, zPushTestResponse2, zShippingToolQuoteRatesBody, zShippingToolQuoteRatesResponse, zSystemCapabilitiesResponse2, zToolsSettingsGetResponse, zToolsSettingsUpdateBody, zToolsSettingsUpdateResponse, zTranslationTextRunBody, zTranslationTextRunResponse } from './validation-schema-account.gen.ts';
 
 export default {
   "accountLogin": { response: zAccountLoginResponse, body: zAccountLoginBody },
@@ -18,4 +18,5 @@ export default {
   "systemCapabilities": { response: zSystemCapabilitiesResponse2 },
   "toolsSettingsGet": { response: zToolsSettingsGetResponse },
   "toolsSettingsUpdate": { response: zToolsSettingsUpdateResponse, body: zToolsSettingsUpdateBody },
+  "translationTextRun": { response: zTranslationTextRunResponse, body: zTranslationTextRunBody },
 };

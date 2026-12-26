@@ -6,7 +6,7 @@
 
 | 变量组                                                  | 管理内容                                                    |
 | ------------------------------------------------------- | ----------------------------------------------------------- |
-| `--font-family`、`--font-size-*`、`--line-height-*`     | 鸿蒙字体、业务字号和行高；Tailwind 字号与字体映射也在本文件 |
+| `--font-family`、`--font-size-*`、`--line-height-*`     | 系统字体及已设定的旧字体偏好、业务字号和行高；Tailwind 字号与字体映射也在本文件 |
 | `--background`、`--foreground`、`--card`、`--accent` 等 | shadcn 官方语义颜色                                         |
 | `--shell-*`                                             | ReUI 面板、文字、玻璃、TAB、光泽、阴影和背景透明度          |
 | `--menu-*`                                              | 账户菜单材质、悬浮与分隔线                                  |
@@ -38,7 +38,7 @@
 
 颜色来源为用户提供的 `robot-fleet-v1.0.0.zip`，重点对照 `app/globals.css` 与 `features/shell/components/shell-tokens.ts`。原有基础中性色没有丢失，缺的是 ReUI 扩展状态变量及其 Tailwind 映射：`success`、`info`、`warning`、`invert` 和各自的 `-foreground`，以及 `destructive-foreground`。现在已在本文件中完整定义浅色、深色和工具类映射。
 
-业务状态标签改用官方 ReUI Badge 的 `*-light` 变体，业务颜色别名也映射到这组语义色。完整模板的边框为 Mauve-200（更清晰的细线），已同步到 `--shell-line`。正文保留鸿蒙字体，补充模板要求的字体抗锯齿。
+业务状态标签改用官方 ReUI Badge 的 `*-light` 变体，业务颜色别名也映射到这组语义色。完整模板的边框为 Mauve-200（更清晰的细线），已同步到 `--shell-line`。正文使用工作台字体变量，保留当前字体抗锯齿效果。
 
 成功、信息、警告、错误和反色是主题语义色，由样式变量统一管理，不作为单独的用户设置页。`npm run check` 会检查这九个扩展变量在深浅模式及 Tailwind 中均有定义，避免后续初始化覆盖后悄悄变透明。
 

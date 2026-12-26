@@ -3,7 +3,7 @@ name: Server / Docker Image
 on:
   pull_request:
   push:
-    branches: [main, migration/gmail-native]
+    branches: [main]
   workflow_dispatch:
     inputs:
       publish_image:
@@ -100,7 +100,7 @@ jobs:
           tags: getrich:ci
           cache-from: type=gha,scope=image-amd64
           cache-to: type=gha,mode=max,scope=image-amd64
-      - name: Start a fresh two-container production deployment using scoped Compose env files
+      - name: Start a fresh production deployment (App, PostgreSQL, Redis and one-shot migration) using scoped Compose env files
         run: node scripts/check-production-compose-image.mjs getrich:ci
       - name: Smoke-test production pages, optional modules and API isolation
         run: node scripts/check-release-image.mjs getrich:ci
@@ -185,6 +185,8 @@ jobs:
           export GETRICH_TEST_PREVIEW_ORIGIN="$URL"
           export GETRICH_BROWSER_BASE_URL="$URL"
           node scripts/browser/mail-reader.mjs
+          node scripts/browser/mail-reader.mjs --attachments-only
+          node scripts/browser/mail-reader.mjs --attachment-runtime-only
           node scripts/browser/mail-reader.mjs --editor-compat-only
           node scripts/browser/mail-reader.mjs --reader-image-policy
           node scripts/browser/mail-reader.mjs --plain-translation-layout-only
@@ -200,12 +202,13 @@ jobs:
           node scripts/browser/focus-audit.mjs --mail-row-context
           node scripts/browser/focus-audit.mjs --mail-mutation-async
           node scripts/browser/chat-workspace-unified.mjs
+          node scripts/browser/chat-translation.mjs
 
   build-amd64:
     name: Build linux/amd64
     needs: [validate, browser-regression]
     if: >-
-      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gmail-native')) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_image)
     runs-on: ubuntu-24.04
     timeout-minutes: 30

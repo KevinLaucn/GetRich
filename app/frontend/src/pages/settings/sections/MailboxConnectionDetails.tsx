@@ -19,6 +19,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
+import { DateTimeText } from '@/components/common/datetime';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { formatDateTime, getDateTimePreferences } from '@/lib/datetime';
@@ -118,19 +119,6 @@ interface ConnectionTestResult {
   checkedAt: string;
   readable?: boolean;
   state: string;
-}
-
-interface MailSyncStatusState {
-  status?: {
-    enabled?: boolean;
-    state?: string;
-    syncedCount?: number | null;
-    totalCount?: number | null;
-    [key: string]: unknown;
-  } | null;
-  pending?: boolean;
-  unavailable?: boolean;
-  resync?: () => void;
 }
 
 const grantStates: StateMap = {
@@ -342,7 +330,7 @@ function ConnectionReport({
   );
   const [testError, setTestError] = useState<string>('');
   const [testing, setTesting] = useState<boolean>(false);
-  const sync = useMailSyncStatus(account.id) as MailSyncStatusState | undefined;
+  const sync = useMailSyncStatus(account.id);
   const onResult = useRef<(value: string) => void>(onChecked);
   const testRequest = useRef<AbortController | null>(null);
   onResult.current = onChecked;
@@ -415,7 +403,7 @@ function ConnectionReport({
   const lastSyncedAt = syncStatus ? (lastSyncTimestamp(syncStatus) ?? null) : null;
   const progressLabel = syncStatus && syncStatus.enabled !== false ? syncProgressLabel(syncStatus) : '';
   const createdLabel = dateLabel(details?.createdAt);
-  const syncedLabel = dateLabel(lastSyncedAt);
+  const lastReceivedAt = syncStatus?.lastReceivedAt;
   const checkedLabel = dateLabel(lastTest?.checkedAt);
   const testSummary =
     testError ||
@@ -455,8 +443,11 @@ function ConnectionReport({
                   <InfoRow label="授权时间" pending={!details}>
                     {createdLabel ?? '—'}
                   </InfoRow>
-                  <InfoRow label="最近同步" pending={syncLoading}>
-                    {syncedLabel ?? (isSyncInProgress(syncStatus?.enabled ? syncStatus : {}) ? '首次同步中' : '尚未完成同步')}
+                  <InfoRow label="最近同步成功" pending={syncLoading}>
+                    {lastSyncedAt ? <DateTimeText value={lastSyncedAt} mode="precise" /> : (isSyncInProgress(syncStatus?.enabled ? syncStatus : {}) ? '首次同步中' : '尚未完成同步')}
+                  </InfoRow>
+                  <InfoRow label="最新收件（已同步）" pending={syncLoading}>
+                    {lastReceivedAt ? <DateTimeText value={lastReceivedAt} mode="precise" /> : '—'}
                   </InfoRow>
                   <InfoRow label="同步邮件" pending={syncLoading}>
                     {progressLabel || '—'}
@@ -979,7 +970,7 @@ export function MailboxConnectionDetails({
   const [lastTest, setLastTest] = useState<ConnectionTestResult | null>(null);
   const { status: syncStatus, pending: syncPending, resync } = useMailSyncStatus(
     account.id,
-  ) as MailSyncStatusState;
+  );
   const close = (): void => setView(null);
   return (
     <>

@@ -2427,21 +2427,4 @@ impl PostgresGmailStore {
         .fetch_one(&self.pool)
         .await?)
     }
-
-    pub async fn mark_archived_message_deleted(
-        &self,
-        workspace_id: Uuid,
-        account_id: Uuid,
-        external_message_id: &str,
-        observed_at: DateTime<Utc>,
-    ) -> Result<(), DbError> {
-        sqlx::query("SELECT facai.gmail_mark_message_deleted($1, $2, $3, $4)")
-            .bind(workspace_id)
-            .bind(account_id)
-            .bind(external_message_id)
-            .bind(observed_at)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
 }

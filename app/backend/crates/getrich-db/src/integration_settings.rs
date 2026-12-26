@@ -270,6 +270,48 @@ impl IntegrationSettingsStore {
             .map_err(|_| IntegrationSettingsError::Unavailable)
     }
 
+    /// Change only lifecycle state. Preserve the credential owner and email,
+    /// including when another authorized administrator toggles the service.
+    /// The encrypted secret must be re-sealed because its AAD includes revision.
+    pub async fn set_vaultwarden_enabled(
+        &self,
+        expected: Uuid,
+        enabled: bool,
+        verified_version: Option<&str>,
+    ) -> Result<Option<Uuid>, IntegrationSettingsError> {
+        let prior: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT encrypted_master_password FROM facai.vaultwarden_connection WHERE singleton AND revision=$1",
+        )
+        .bind(expected)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| IntegrationSettingsError::Unavailable)?;
+        let Some(prior) = prior else { return Ok(None) };
+        let revision = Uuid::new_v4();
+        let sealed = prior
+            .map(|encrypted| {
+                let password = self
+                    .crypto
+                    .decrypt(&encrypted, &Self::vault_context(&expected.to_string()))
+                    .map_err(|_| IntegrationSettingsError::Unavailable)?;
+                self.crypto
+                    .encrypt(&password, &Self::vault_context(&revision.to_string()))
+                    .map_err(|_| IntegrationSettingsError::Unavailable)
+            })
+            .transpose()?;
+        sqlx::query_scalar(
+            "UPDATE facai.vaultwarden_connection SET revision=$1, enabled=$2, verified_version=$3, encrypted_master_password=$4 WHERE singleton AND revision=$5 RETURNING revision",
+        )
+        .bind(revision)
+        .bind(enabled)
+        .bind(verified_version)
+        .bind(sealed)
+        .bind(expected)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| IntegrationSettingsError::Unavailable)
+    }
+
     pub async fn record_social_inbox_receipt(
         &self,
         revision: Uuid,

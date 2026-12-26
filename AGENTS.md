@@ -11,7 +11,7 @@
 - 每次 UI 开发遵守 [UI 技能的硬性规则](.agents/skills/facai-ui/SKILL.md#硬性规则所有代理与-ide-一律执行)：不手搓或复制现成组件，不在业务层写死字体等视觉值，确需新增自定义组件先说明并获确认；异步区块按最终布局复用骨架。
 - 根目录使用 npm workspaces。统一执行 `npm run check`、`npm run build`；只维护根目录 `package-lock.json`。
 - 开发和生产共用业务权限规则，不按环境禁用已授权的业务操作。界面不展示开发／生产模式或内部部署状态，必要提示只说明实际能力、缺项和用户可采取的操作。
-- 所有颜色、字体和字号配置统一在 `app/frontend/src/styles/theme.css`。保留鸿蒙字体及官方 ReUI 骨架的视觉数值和 SVG 几何。
+- 所有颜色、字体和字号配置统一在 `app/frontend/src/styles/theme.css`。默认使用系统字体，保留已保存的鸿蒙字体偏好；工作台壳层沿用当前项目组件及 SVG 几何。
 - `app` 组装应用；`pages` 负责页面入口；`features` 负责业务；公共组件放 `components`。组件不反向引用 `pages`、`features` 或 `app`。
 - shadcn/ReUI 命令在 `app/frontend` 下运行。优先查看 CLI 差异，保留中文配置和业务插槽，不手抄另一套骨架。
 - 前端通过 `services` 访问业务数据。不要把 mock 描述成真实后端或外部连接。
@@ -19,7 +19,7 @@
 - 新增、修改或验收 API 先读 [API 契约技能](.agents/skills/facai-api-contracts/SKILL.md)。站内 JSON API 由 [Rust/Axum + OpenAPI](docs/contracts/README.md) 定义，前端经共享 HTTP 层调用生成的 SDK；旧 Zod 仅保留为迁移兼容检查，不新增第二套契约。非 JSON 操作按实际传输登记，不另开旁路。
 - 凭据只保存在被忽略的环境文件或运行环境。ReUI key 不使用 `VITE_` 前缀，不进入源码、文档或日志。
 - `dist/` 是现有后台预览的构建入口。保留根目录 `preview.mjs` 兼容路径（实际启动 Rust），不擅自改 LaunchAgent、端口或网络开放范围。
-- 桌面客户端位于 `app/desktop/`（`core`、`updates`、`windows`），遵循 [桌面客户端架构说明](docs/desktop.md)：前端禁止在 `app/frontend/src/lib/platform/` 之外直接调用 Tauri API；Windows 正式版采用程序目录（`InstallRoot`，默认 `%LOCALAPPDATA%\GetRich`）与数据存储目录（`DataRoot`，默认 `%LOCALAPPDATA%\GetRichData`）分离架构，通过 `HKCU\Software\GetRich`（`InstallLocation` / `DataLocation`）持久化定位，禁止直连 PostgreSQL；版本以根目录 `VERSION` 为单一来源，通过 `scripts/release/sync-version.mjs` 同步。
+- 桌面客户端位于 `app/desktop/`（`core`、`updates`、`windows`），遵循 [桌面客户端架构说明](docs/desktop.md)：前端禁止在 `app/frontend/src/lib/platform/` 之外直接调用 Tauri API；Windows 正式版采用程序目录（`InstallRoot`，首次安装优先可写的非系统 D 盘目录，回退 `%LOCALAPPDATA%\GetRich`）与数据存储目录（`DataRoot`，默认 `%LOCALAPPDATA%\GetRichData`）分离架构，通过 `HKCU\Software\GetRich`（`InstallLocation` / `DataLocation`）持久化定位，禁止直连 PostgreSQL；版本以根目录 `VERSION` 为单一来源，通过 `scripts/release/sync-version.mjs` 同步。
 - **每次推送强制迭代版本号与发布说明**：每次向 `origin/main` 推送前，必须先通过 `node scripts/release/sync-version.mjs <新版本号>` 顺延迭代至未被占用的新 SemVer 版本号，同步更新 [CHANGELOG.md](CHANGELOG.md)（包含新增与改善说明），并同步推送对应 `v<新版本号>` 标签与更新 GitHub Release 说明；严禁复用已被历史提交占用的版本号或跳过版本号直接推送 `main`。
 - 涉及运行架构、集成、API、数据权威、配置或发布流程的改动，同步核对对应的现行文档、环境示例及项目技能；历史验收单独标注版本与证据，禁止把未实测能力写成已完成。
 - 修改文件优先使用 `apply_patch`；大规模移动、格式化和机械迁移可以使用脚本并说明原因。

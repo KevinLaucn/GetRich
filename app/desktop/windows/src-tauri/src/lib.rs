@@ -14,7 +14,7 @@ use getrich_desktop_core::{
 use getrich_desktop_updates::{UpdateChannel, UpdateCoordinator, UpdateInfo, UpdateStatusSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -40,6 +40,9 @@ pub struct DesktopRuntime {
     updates: Mutex<UpdateCoordinator>,
     deduper: Mutex<DesktopNotificationDeduper>,
     settings: Mutex<DesktopSettings>,
+    cache_eviction_lock: Arc<tokio::sync::Mutex<()>>,
+    last_eviction_check_epoch: AtomicI64,
+    next_eviction_due_epoch: AtomicI64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,10 +98,7 @@ impl DesktopRuntime {
         let auth = DesktopAuthManager::new(&paths, PlatformCredentialStore::default());
         let http = DesktopHttpClient::new().map_err(|e| e.to_string())?;
         let sync = SyncController::new(settings.sync_mode, settings.sync_history_range);
-        let updates = UpdateCoordinator::new(
-            env!("CARGO_PKG_VERSION"),
-            UpdateChannel::from_str_lossy(&settings.update_channel),
-        );
+        let updates = UpdateCoordinator::new(env!("CARGO_PKG_VERSION"), UpdateChannel::Stable);
 
         Ok(Self {
             paths,
@@ -114,6 +114,9 @@ impl DesktopRuntime {
             updates: Mutex::new(updates),
             deduper: Mutex::new(DesktopNotificationDeduper::new(512)),
             settings: Mutex::new(settings),
+            cache_eviction_lock: Arc::new(tokio::sync::Mutex::new(())),
+            last_eviction_check_epoch: AtomicI64::new(0),
+            next_eviction_due_epoch: AtomicI64::new(0),
         })
     }
 
@@ -130,8 +133,12 @@ impl DesktopRuntime {
             .map_err(|e| e.to_string())?;
         let db_path = self.paths.account_db_path(scope);
         let (db, _rebuilt) = rebuild_database_if_corrupt(&db_path).map_err(|e| e.to_string())?;
+        // A fresh scope must not inherit another server/account's phase,
+        // selected mailbox, or previous successful sync timestamp.
+        let settings = self.settings.lock().unwrap().clone();
+        let mut scoped_sync = SyncController::new(settings.sync_mode, settings.sync_history_range);
         if let Ok(stats) = db.read_mail_sync_stats(None) {
-            let mut sync = self.sync.lock().unwrap();
+            let sync = &mut scoped_sync;
             sync.apply_persisted_stats(
                 stats.synced_threads,
                 stats.synced_bodies,
@@ -142,13 +149,19 @@ impl DesktopRuntime {
         }
         // Retire an old writer before switching its destination database.
         self.cancel_mail_sync_locked();
+        *self.sync.lock().unwrap() = scoped_sync;
         *guard = Some((scope.to_owned(), db));
         Ok(())
     }
 
     fn ensure_account_db(&self, server_origin: &str, email: &str) -> Result<String, String> {
         let scope = account_scope_hash(server_origin, email);
+        let changed = self.active_scope().as_deref() != Some(scope.as_str());
         self.ensure_scope_db(&scope)?;
+        if changed {
+            self.last_eviction_check_epoch.store(0, Ordering::Relaxed);
+            self.next_eviction_due_epoch.store(0, Ordering::Relaxed);
+        }
         Ok(scope)
     }
 
@@ -225,6 +238,102 @@ fn pending_mail_sync_coalesces_and_never_loses_a_mailbox() {
     );
     assert_eq!(merge_pending_mail_sync(Some(None), b), Some(None));
     assert_eq!(merge_pending_mail_sync(Some(a), None), Some(None));
+}
+
+fn spawn_background_cache_eviction(runtime: Arc<DesktopRuntime>, force: bool) {
+    tauri::async_runtime::spawn(async move {
+        let Ok(_guard) = runtime.cache_eviction_lock.clone().try_lock_owned() else {
+            return;
+        };
+        let Some(scope) = runtime.active_scope() else {
+            return;
+        };
+        let now_check = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if !force && now_check < runtime.next_eviction_due_epoch.load(Ordering::Relaxed) {
+            return;
+        }
+        let retry_delays = [5_u64, 15, 45];
+        for attempt in 0..=retry_delays.len() {
+            if runtime.active_scope().as_deref() != Some(scope.as_str()) {
+                return;
+            }
+            let limit_mb = runtime.settings.lock().unwrap().attachment_cache_limit_mb;
+            let limit_bytes = u64::from(limit_mb).saturating_mul(1024 * 1024);
+            let paths = runtime.paths.clone();
+            let scope_clone = scope.clone();
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let res = tokio::task::spawn_blocking(move || {
+                let db_path = paths.account_db_path(&scope_clone);
+                if !db_path.exists() {
+                    return Ok(None);
+                }
+                let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+                db.run_attachment_cache_eviction_if_due(
+                    &paths,
+                    &scope_clone,
+                    limit_bytes,
+                    now_secs,
+                    force && attempt == 0,
+                )
+                .map(Some)
+                .map_err(|e| e.to_string())
+            })
+            .await;
+
+            match res {
+                Ok(Ok(Some(report))) if !report.had_locked_failures => {
+                    if report.executed {
+                        runtime.next_eviction_due_epoch.store(
+                            now_secs + getrich_desktop_core::ATTACHMENT_EVICTION_INTERVAL_SECS,
+                            Ordering::Relaxed,
+                        );
+                        tracing::info!(
+                            scope = %scope,
+                            freed_bytes = report.freed_bytes,
+                            "Completed scheduled attachment cache eviction"
+                        );
+                    }
+                    return;
+                }
+                Ok(Ok(None)) => return,
+                Ok(Ok(Some(report))) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        attempt,
+                        freed_bytes = report.freed_bytes,
+                        "Attachment cache eviction hit locked files; scheduling bounded retry"
+                    );
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        attempt,
+                        error = %err,
+                        "Attachment cache eviction failed; scheduling bounded retry"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        attempt,
+                        error = %err,
+                        "Attachment cache eviction task panicked or cancelled"
+                    );
+                    return;
+                }
+            }
+
+            if let Some(&delay_secs) = retry_delays.get(attempt) {
+                tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
+            }
+        }
+    });
 }
 
 fn spawn_background_mail_sync(
@@ -525,7 +634,7 @@ async fn run_single_mailbox_sync(
                     DesktopHttpRequest {
                         method: "GET".to_string(),
                         path: api_path,
-                        headers: HashMap::new(),
+                        headers: HashMap::from([("x-getrich-mail-assets".into(), "1".into())]),
                         body: None,
                     },
                 )
@@ -645,7 +754,7 @@ async fn run_single_mailbox_sync(
                     DesktopHttpRequest {
                         method: "GET".to_string(),
                         path: api_path,
-                        headers: HashMap::new(),
+                        headers: HashMap::from([("x-getrich-mail-assets".into(), "1".into())]),
                         body: None,
                     },
                 )
@@ -816,6 +925,7 @@ fn desktop_sign_in_complete(
         state.http.restore_session_cookie(&origin, &cookie);
     }
     spawn_background_mail_sync(Arc::clone(state.inner()), None, false);
+    spawn_background_cache_eviction(Arc::clone(state.inner()), false);
     Ok(scope)
 }
 
@@ -834,6 +944,7 @@ fn desktop_restore_session(
         state.http.restore_session_cookie(&origin, &cookie);
         let _ = state.ensure_account_db(&origin, &email)?;
         spawn_background_mail_sync(Arc::clone(state.inner()), None, false);
+        spawn_background_cache_eviction(Arc::clone(state.inner()), false);
         return Ok(true);
     }
     Ok(false)
@@ -884,6 +995,23 @@ async fn desktop_http_request(
         .execute_api(&server_url, request)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn desktop_http_binary_request(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: String,
+    request: DesktopHttpRequest,
+) -> Result<tauri::ipc::Response, String> {
+    if getrich_desktop_core::network::vault_account_secret_request(&request) {
+        return Err("保险库敏感请求不支持二进制通道".into());
+    }
+    let frame = state
+        .http
+        .execute_api_binary_frame(&server_url, request)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(frame))
 }
 
 fn active_vault_owner(
@@ -1097,14 +1225,169 @@ fn desktop_storage_stats(state: State<'_, Arc<DesktopRuntime>>) -> StorageStats 
 }
 
 #[tauri::command]
-fn desktop_clear_attachments(state: State<'_, Arc<DesktopRuntime>>) -> Result<u64, String> {
+async fn desktop_read_attachment_cache(
+    state: State<'_, Arc<DesktopRuntime>>,
+    mailbox: String,
+    asset_id: String,
+    source_revision: String,
+    variant: String,
+    auth_generation: i64,
+) -> Result<tauri::ipc::Response, String> {
+    let Some(scope) = state.active_scope() else {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    };
+    let generation = state.sync_generation.load(Ordering::SeqCst);
+    let Ok(_cache_guard) = state.cache_eviction_lock.try_lock() else {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    };
+    let runtime = state.inner().clone();
+    let scope_for_result = scope.clone();
+    let paths = state.paths.clone();
+    let db_path = paths.account_db_path(&scope);
+    if !db_path.exists() {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    }
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let bytes = tokio::task::spawn_blocking(move || {
+        let _commit = runtime.sync_commit.lock().unwrap();
+        if !runtime.mail_sync_current(generation, &scope) {
+            return Ok::<Option<Vec<u8>>, String>(None);
+        }
+        let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+        if !db
+            .observe_mailbox_auth_generation(&scope, &mailbox, auth_generation)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok::<Option<Vec<u8>>, String>(None);
+        }
+        db.get_attachment_cache_entry(
+            &paths,
+            &scope,
+            &mailbox,
+            &asset_id,
+            &source_revision,
+            &variant,
+            auth_generation,
+            now_secs,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if !state.mail_sync_current(generation, &scope_for_result) {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    }
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
+
+#[tauri::command]
+async fn desktop_write_attachment_cache(
+    state: State<'_, Arc<DesktopRuntime>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<bool, String> {
+    let Some(scope) = state.active_scope() else {
+        return Ok(false);
+    };
+    let generation = state.sync_generation.load(Ordering::SeqCst);
+    let Ok(_eviction_guard) = state.cache_eviction_lock.try_lock() else {
+        // Skip write-back while an active eviction or clear is in progress.
+        return Ok(false);
+    };
+    if state.active_scope().as_deref() != Some(scope.as_str()) {
+        return Ok(false);
+    }
+    let header_str = |name: &str| -> Result<String, String> {
+        request
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("missing header {name}"))
+    };
+    let mailbox = header_str("x-getrich-mailbox")?;
+    let asset_id = header_str("x-getrich-asset-id")?;
+    let source_revision = header_str("x-getrich-source-revision")?;
+    let variant = header_str("x-getrich-variant")?;
+    let part_kind = header_str("x-getrich-part-kind")?;
+    let message_id = header_str("x-getrich-message-id")?;
+    let auth_generation = header_str("x-getrich-auth-generation")?
+        .parse::<i64>()
+        .map_err(|_| "invalid x-getrich-auth-generation".to_string())?;
+    let mime_type = header_str("x-getrich-mime-type")?;
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
+        tauri::ipc::InvokeBody::Json(_) => return Err("expected raw binary payload".into()),
+    };
+    let limit_mb = state.settings.lock().unwrap().attachment_cache_limit_mb;
+    let limit_bytes = u64::from(limit_mb).saturating_mul(1024 * 1024);
+    let paths = state.paths.clone();
+    let db_path = paths.account_db_path(&scope);
+    if !db_path.exists() {
+        return Ok(false);
+    }
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let runtime = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let _commit = runtime.sync_commit.lock().unwrap();
+        if !runtime.mail_sync_current(generation, &scope) {
+            return Ok::<bool, String>(false);
+        }
+        let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+        if !db
+            .observe_mailbox_auth_generation(&scope, &mailbox, auth_generation)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok::<bool, String>(false);
+        }
+        db.put_attachment_cache_entry(
+            &paths,
+            &scope,
+            &mailbox,
+            &asset_id,
+            &source_revision,
+            &variant,
+            &part_kind,
+            &message_id,
+            auth_generation,
+            &mime_type,
+            &bytes,
+            limit_bytes,
+            now_secs,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn desktop_clear_attachments(state: State<'_, Arc<DesktopRuntime>>) -> Result<u64, String> {
     let Some(scope) = state.active_scope() else {
         return Ok(0);
     };
-    state
-        .paths
-        .clear_attachments_cache(&scope)
-        .map_err(|e| e.to_string())
+    let _eviction_guard = state.cache_eviction_lock.lock().await;
+    let paths = state.paths.clone();
+    let db_path = paths.account_db_path(&scope);
+    tokio::task::spawn_blocking(move || {
+        if db_path.exists() {
+            let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+            return db
+                .clear_managed_attachment_cache(&paths, &scope)
+                .map_err(|e| e.to_string());
+        }
+        // Without the SQLite ownership manifest there is no safe physical
+        // deletion set. Preserve unknown files rather than recursively clearing.
+        Err("附件缓存清单不可用，未删除任何文件".into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1203,7 +1486,7 @@ fn desktop_save_settings(
         .updates
         .lock()
         .unwrap()
-        .set_channel(UpdateChannel::from_str_lossy(&settings.update_channel));
+        .set_channel(UpdateChannel::Stable);
     state
         .settings_store
         .save_settings(&settings)
@@ -1533,6 +1816,16 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let mail_runtime = Arc::clone(&runtime_for_setup);
+            let cache_runtime_startup = Arc::clone(&runtime_for_setup);
+            spawn_background_cache_eviction(cache_runtime_startup, false);
+            let cache_runtime_periodic = Arc::clone(&runtime_for_setup);
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    // Check wall clock every 15 minutes so 24h runs and sleep/wake jumps converge promptly.
+                    tokio::time::sleep(std::time::Duration::from_secs(900)).await;
+                    spawn_background_cache_eviction(Arc::clone(&cache_runtime_periodic), false);
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 loop {
                     // Runs in the native process even when the WebView is
@@ -1617,6 +1910,21 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |window, event| {
+            if let WindowEvent::Focused(true) = event {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let last_check = runtime_for_window
+                    .last_eviction_check_epoch
+                    .load(Ordering::Relaxed);
+                if now.saturating_sub(last_check) >= 60 {
+                    runtime_for_window
+                        .last_eviction_check_epoch
+                        .store(now, Ordering::Relaxed);
+                    spawn_background_cache_eviction(Arc::clone(&runtime_for_window), false);
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let size = window.outer_size().ok();
                 let pos = window.outer_position().ok();
@@ -1650,6 +1958,7 @@ pub fn run() {
             desktop_restore_session,
             desktop_sign_out,
             desktop_http_request,
+            desktop_http_binary_request,
             desktop_vault_http_request,
             desktop_cache_put,
             desktop_cache_get,
@@ -1662,6 +1971,8 @@ pub fn run() {
             desktop_trigger_mail_sync,
             desktop_local_search,
             desktop_storage_stats,
+            desktop_read_attachment_cache,
+            desktop_write_attachment_cache,
             desktop_clear_attachments,
             desktop_clear_rebuildable_cache,
             desktop_backup_database,

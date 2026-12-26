@@ -9,8 +9,7 @@
 ;    更新/覆盖安装时沿用已配置的数据目录，不覆盖已有数据库与配置；
 ;    若检测到旧版“数据跟随安装目录”残留，则先复制校验再安全迁移。
 ; 4. 卸载保护：
-;    默认完整保留 DataRoot 与 DataLocation；仅交互式卸载且用户明确确认时，
-;    在严格校验目录归属边界后清理。
+;    卸载完整保留 DataRoot 与 DataLocation，不通过注册表路径递归删除用户文件。
 
 !macro GETRICH_ENSURE_DATA_DIRS DATA_ROOT
   CreateDirectory "${DATA_ROOT}"
@@ -35,55 +34,19 @@
   WriteRegStr HKCU "Software\GetRich" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\GetRich" "DataLocation" "$DataDir"
 
-  ; 若从旧版“安装目录跟随式存储”升级，安全迁移旧数据到独立 DataDir
-  ${If} $INSTDIR != $DataDir
-    ${If} ${FileExists} "$INSTDIR\data\accounts\*.*"
-      ${IfNot} ${FileExists} "$DataDir\data\accounts\*.*"
-        DetailPrint "正在迁移旧版本地数据..."
-        CopyFiles /SILENT "$INSTDIR\data\*.*" "$DataDir\data"
-        ${If} ${FileExists} "$INSTDIR\config\*.*"
-          CopyFiles /SILENT "$INSTDIR\config\*.*" "$DataDir\config"
-        ${EndIf}
-        ${If} ${FileExists} "$INSTDIR\logs\*.*"
-          CopyFiles /SILENT "$INSTDIR\logs\*.*" "$DataDir\logs"
-        ${EndIf}
-        ${If} ${FileExists} "$DataDir\data\accounts\*.*"
-          Rename "$INSTDIR\data" "$INSTDIR\data.migrated-backup"
-          ${If} ${FileExists} "$INSTDIR\config"
-            Rename "$INSTDIR\config" "$INSTDIR\config.migrated-backup"
-          ${EndIf}
-          ${If} ${FileExists} "$INSTDIR\logs"
-            Rename "$INSTDIR\logs" "$INSTDIR\logs.migrated-backup"
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
+  ; 首次启动由 Rust 唯一迁移入口逐文件校验和续跑。
+  ; 安装器只创建目录并记录位置，不复制或重命名旧业务数据。
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  ; 自动更新、静默卸载或被动模式绝不清理用户数据
+  ; 永远保留 DataRoot 和 DataLocation。注册表可被修改，简单路径检查
+  ; 无法证明目录及其子项均属于 GetRich；卸载器不得递归删除用户数据。
   ${If} $UpdateMode <> 1
   ${AndIfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1
     ReadRegStr $0 HKCU "Software\GetRich" "DataLocation"
     ${If} $0 != ""
-      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "是否同时删除本地业务数据与缓存目录？$\r$\n$0$\r$\n$\r$\n（建议选择“否”以保留您的本地数据库、附件与账号配置）" IDNO skip_data_cleanup
-        ; 安全边界校验：禁止删除根目录或系统目录
-        StrLen $1 $0
-        ${If} $1 > 3
-          ${If} ${FileExists} "$0\data\*.*"
-          ${OrIf} ${FileExists} "$0\config\*.*"
-            RMDir /r "$0\data"
-            RMDir /r "$0\config"
-            RMDir /r "$0\logs"
-            RMDir /r "$0\updates"
-            RMDir /r "$0\temp"
-            RMDir "$0"
-            DeleteRegKey HKCU "Software\GetRich"
-          ${EndIf}
-        ${EndIf}
-      skip_data_cleanup:
+      DetailPrint "已保留本地数据：$0"
     ${EndIf}
   ${EndIf}
 !macroend

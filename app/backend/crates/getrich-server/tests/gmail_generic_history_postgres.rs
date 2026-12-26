@@ -20,6 +20,16 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 type ProviderCalls = Arc<Mutex<Vec<(String, String)>>>;
+type ReceiptStatus = (
+    Option<chrono::DateTime<Utc>>,
+    Option<chrono::DateTime<Utc>>,
+    Option<String>,
+);
+
+async fn receipt_status(pool: &PgPool, app: &str, acct: Uuid) -> ReceiptStatus {
+    sqlx::query_as("SELECT last_received_at,last_history_sync_at,history_id_text FROM facai.gmail_batch_sync_status_v3($1,ARRAY[$2]::uuid[])")
+        .bind(app).bind(acct).fetch_one(pool).await.unwrap()
+}
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL fixture via run-rust-postgres.sh"]
@@ -146,9 +156,60 @@ async fn gmail_generic_history_only_is_persisted_before_checkpoint_without_false
         "seed must contain a complete active archive body eligible for a label-only refresh; got {result}"
     );
     store.release_sync_lease(ws, acct, lease).await.unwrap();
+    // Receipt dates are Gmail internalDate, not today's ingest time or
+    // notification eligibility. Keep a newer known message and another
+    // independent mailbox while the first increment backfills older mail.
+    let now_secs = Utc::now().timestamp();
+    let latest_before = now_secs - 2;
+    let old_date = now_secs - 10;
+    let read_date = now_secs - 1;
+    let (other_ws, other_acct) = store
+        .upsert_account_with_tokens(
+            APP,
+            "gmail:other-generic-history@example.test",
+            "other-generic-history@example.test",
+            Some("other-generic-history-sub"),
+            None,
+            &GmailOAuthTokens {
+                access_token: "other-fixture-access".into(),
+                refresh_token: "other-fixture-refresh".into(),
+                expires_at_ms: Utc::now().timestamp_millis() + 3_600_000,
+                scopes: vec!["https://www.googleapis.com/auth/gmail.modify".into()],
+                token_type: "Bearer".into(),
+            },
+        )
+        .await
+        .unwrap();
+    for (w, a, id, date) in [
+        (ws, acct, "known-newest", latest_before),
+        (other_ws, other_acct, "other-newest", now_secs - 30),
+    ] {
+        store
+            .upsert_archived_message(
+                w,
+                a,
+                &json!({
+                    "id":id,"thread_id":format!("th-{id}"),"date":date,
+                    "gmail_history_id":"100","direction":"inbound","label_ids":["INBOX"],
+                    "unread":false,"subject":"fixture","body_text":"known body"
+                }),
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+    }
+    let initial = receipt_status(&pool, APP, acct).await;
+    let other_initial = receipt_status(&pool, APP, other_acct).await;
+    assert_eq!(initial.0.unwrap().timestamp(), latest_before);
+    assert_eq!(other_initial.0.unwrap().timestamp(), now_secs - 30);
     let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let router=Router::new()
-       .route("/gmail/v1/users/me/history",get(||async{
+       .route("/gmail/v1/users/me/history",get(|Query(q):Query<HashMap<String,String>>|async move {
+            if q.get("startHistoryId").is_some_and(|v| v == "105") {
+                return Json(json!({"historyId":"106","history":[{"id":"106",
+                    "messagesAdded":[{"message":{"id":"new-already-read"}}]
+                }]}));
+            }
             Json(json!({"historyId":"105","history":[{"id":"105",
                 "messages":[{"id":"generic-only"},{"id":"generic-only"},{"id":"generic-existing"},
                     {"id":"delete-overlap"},{"id":"label-overlap"},{"id":"actual-added"}],
@@ -157,15 +218,17 @@ async fn gmail_generic_history_only_is_persisted_before_checkpoint_without_false
                 "labelsRemoved":[{"message":{"id":"label-overlap"},"labelIds":["UNREAD"]}]
             }]}))
        }))
-       .route("/gmail/v1/users/me/messages/{id}",get(|State(calls):State<ProviderCalls>,Path(id):Path<String>,Query(q):Query<HashMap<String,String>>|async move{
+       .route("/gmail/v1/users/me/messages/{id}",get(move |State(calls):State<ProviderCalls>,Path(id):Path<String>,Query(q):Query<HashMap<String,String>>|async move{
            let format=q.get("format").cloned().unwrap_or_default();
            calls.lock().await.push((id.clone(),format.clone()));
            if format=="minimal" {
                return Json(json!({"id":id,"historyId":"105","labelIds":["INBOX","STARRED"]}));
            }
-           let labels=if id=="generic-existing" || id=="label-overlap" {vec!["INBOX","STARRED"]} else {vec!["INBOX","UNREAD"]};
-           Json(json!({"id":id,"threadId":format!("th-{id}"),"historyId":"105",
-             "labelIds":labels,"internalDate":(Utc::now().timestamp_millis()-1000).to_string(),
+           let labels=if id=="generic-existing" || id=="label-overlap" {vec!["INBOX","STARRED"]} else if id=="new-already-read" {vec!["INBOX"]} else {vec!["INBOX","UNREAD"]};
+           let date = if id == "new-already-read" { read_date } else { old_date };
+           let history = if id == "new-already-read" { "106" } else { "105" };
+           Json(json!({"id":id,"threadId":format!("th-{id}"),"historyId":history,
+             "labelIds":labels,"internalDate":(date*1000).to_string(),
              "snippet":"fixture","payload":{"mimeType":"text/plain","headers":[
                  {"name":"From","value":"sender@example.test"},{"name":"To","value":MAIL},
                  {"name":"Subject","value":id}],"body":{"data":"dGVzdA"}}}))
@@ -248,5 +311,34 @@ async fn gmail_generic_history_only_is_persisted_before_checkpoint_without_false
     let notices: Vec<String>=sqlx::query_scalar("SELECT title_label FROM facai.notification_events WHERE recipient_subject=$1 AND kind='mail_new'")
         .bind(OWNER).fetch_all(&pool).await.unwrap();
     assert_eq!(notices, vec!["actual-added"]);
+    let after_old = receipt_status(&pool, APP, acct).await;
+    assert_eq!(
+        after_old.0, initial.0,
+        "older backfill and label changes must not replace the newest receipt"
+    );
+    assert!(after_old.1.unwrap() > initial.1.unwrap());
+    assert_eq!(after_old.2.as_deref(), Some("105"));
+    assert_eq!(receipt_status(&pool, APP, other_acct).await, other_initial);
+
+    GmailSyncEngine::new(store.clone(), GmailClient::new(), GmailTokenManager::new())
+        .with_notification_context("local-preview", OWNER)
+        .sync_account(&saved, Some(&origin), &account)
+        .await
+        .unwrap();
+    let after_read = receipt_status(&pool, APP, acct).await;
+    assert_eq!(
+        after_read.0.unwrap().timestamp(),
+        read_date,
+        "already-read new mail still advances the receipt date"
+    );
+    assert!(after_read.1.unwrap() > after_old.1.unwrap());
+    assert_eq!(after_read.2.as_deref(), Some("106"));
+    assert_eq!(receipt_status(&pool, APP, other_acct).await, other_initial);
+    let notices_after: Vec<String> = sqlx::query_scalar("SELECT title_label FROM facai.notification_events WHERE recipient_subject=$1 AND kind='mail_new'")
+        .bind(OWNER).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        notices_after, notices,
+        "already-read mail must not emit a new-mail notice"
+    );
     provider.abort();
 }

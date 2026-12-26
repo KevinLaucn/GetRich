@@ -97,3 +97,12 @@ test('cached Intl formatters process 5,000 list items swiftly', () => {
   const elapsed = performance.now() - start;
   assert.ok(elapsed < 1000, `Expected <1000ms for 5000 formats, got ${elapsed}ms`);
 });
+
+test('precise synchronization timestamps distinguish seconds and retain the date for earlier days', () => {
+  const now = new Date('2026-12-26T06:20:57Z');
+  assert.equal(formatDateTime('2026-12-26T06:20:29Z', 'precise', shanghai24, now), '14:20:29');
+  assert.equal(formatDateTime('2026-12-26T06:18:39Z', 'precise', shanghai24, now), '14:18:39');
+  assert.equal(formatDateTime('2026-12-25T06:18:39Z', 'precise', shanghai24, now), '昨天 14:18:39');
+  assert.match(formatDateTime('2026-12-26T06:20:29Z', 'precise', shanghai12, now), /2:20:29/);
+  assert.equal(formatDateTime('invalid', 'precise', shanghai24, now), '');
+});

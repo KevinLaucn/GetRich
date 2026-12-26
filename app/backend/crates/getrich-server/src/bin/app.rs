@@ -328,6 +328,19 @@ async fn main() {
         integrations.as_ref().map(|a| a.gmail.subscribe()),
     );
 
+    if let (Some(r2_cfg), Some(db_pool)) = (
+        getrich_server::mail_r2_cache::MailR2Config::from_env(),
+        pool.as_ref(),
+    ) {
+        let r2_cache = Arc::new(getrich_server::mail_r2_cache::R2MailAssetCache::new(
+            r2_cfg,
+            db_pool.clone(),
+        ));
+        if getrich_server::mail_asset_reader::set_mail_asset_cache(r2_cache.clone()).is_ok() {
+            getrich_server::mail_r2_cache::spawn_r2_cleanup_worker(r2_cache);
+        }
+    }
+
     let state = Arc::new(AppState {
         integrations,
         config: config.clone(),

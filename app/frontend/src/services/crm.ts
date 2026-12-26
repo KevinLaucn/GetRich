@@ -42,7 +42,6 @@ import type {
 export type { CrmRecord, CrmDataSnapshot, CrmChannelIdentity } from './crm-browser-store';
 export type CrmBackendMode = 'example' | 'empty' | 'live' | 'browser';
 
-const MIGRATION_FLAG_PREFIX = 'fcj-crm-migrated-v1:';
 const EXAMPLE_TASKS_KEY = 'fcj-crm-example-tasks-v1';
 
 export function resolveCrmMode(profile: CrmDataProfile | null | undefined): CrmBackendMode {
@@ -95,72 +94,6 @@ export function toCrmSnapshot(resp: CrmSnapshotResponse): CrmDataSnapshot {
     contacts: resp.contacts.map(toCrmRecord),
     companies: resp.companies.map(toCrmRecord),
   };
-}
-
-function migrationFlagKey(accountEmail?: string | null): string {
-  return `${MIGRATION_FLAG_PREFIX}${encodeURIComponent((accountEmail || 'local').toLowerCase())}`;
-}
-
-export async function migrateBrowserCrmIfNeeded(
-  storageKey: string,
-  accountEmail?: string | null,
-): Promise<boolean> {
-  const flagKey = migrationFlagKey(accountEmail);
-  try {
-    if (globalThis.localStorage?.getItem(flagKey) === '1') return false;
-  } catch {
-    return false;
-  }
-  const local = readCRM(storageKey);
-  if (!local.contacts.length && !local.companies.length) {
-    try {
-      globalThis.localStorage?.setItem(flagKey, '1');
-    } catch {
-      // ignore storage failures
-    }
-    return false;
-  }
-  try {
-    await requestAccountOperation('crmImportSnapshot', {
-      body: {
-        sources: local.sources,
-        levels: local.levels,
-        companies: local.companies.map((c) => ({
-          id: c.id,
-          type: 'company',
-          name: c.name,
-          status: c.status,
-          contact: c.contact,
-          sourceId: c.sourceId,
-          levelId: c.levelId ?? undefined,
-          owner: c.owner ?? undefined,
-          note: c.note,
-        })),
-        contacts: local.contacts.map((c) => ({
-          id: c.id,
-          type: 'contact',
-          name: c.name,
-          status: c.status,
-          contact: c.contact,
-          companyId: c.companyId ?? undefined,
-          sourceId: c.sourceId,
-          levelId: c.levelId ?? undefined,
-          owner: c.owner ?? undefined,
-          note: c.note,
-        })),
-      },
-    });
-    try {
-      // Mark migrated without deleting original localStorage records.
-      globalThis.localStorage?.setItem(flagKey, '1');
-    } catch {
-      // ignore
-    }
-    return true;
-  } catch {
-    // Keep original localStorage intact on migration failure.
-    return false;
-  }
 }
 
 export function searchCrmRecords(q: string, signal?: AbortSignal): Promise<CrmSearchResponse> {

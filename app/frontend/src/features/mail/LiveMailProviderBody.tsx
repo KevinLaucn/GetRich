@@ -1,7 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { isDesktopRuntime } from '@/lib/platform';
-import { readMailInlineImage, readMailAttachment, mailPdfPreviewHref, readMailPdfPreview } from '@/services/integrations/mail';
+import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
+import {
+  readMailInlineImage,
+  readMailAttachmentWithVariant,
+  mailPdfPreviewHref,
+  readMailPdfPreview,
+} from '@/services/integrations/mail';
+
+function uint8ArrayToDataUrl(bytes: Uint8Array, mimeType: string): string {
+  const chunkSize = 8192;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return `data:${mimeType};base64,${btoa(binary)}`;
+}
+
+function detectImageMimeFromMagic(bytes: Uint8Array): string {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    return 'image/gif';
+  }
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
+    return 'image/webp';
+  }
+  return 'image/png';
+}
 import type { MailAttachmentMeta } from '@/services/http-client';
 import { Button } from '@/components/ui/button';
 import type { MailThreadReaderMessage } from './MailThreadReader';
@@ -16,6 +46,12 @@ export interface LiveReaderMessageExtra extends MailThreadReaderMessage {
   bodyMissing?: boolean;
   bodyRevision?: string | null;
   inlineIds?: string[];
+  inlineAssetRefs?: Array<{
+    cid: string;
+    assetRef: string;
+    sourceRevision: string;
+    authGeneration?: number;
+  }>;
   attachments?: MailAttachmentMeta[];
   originalThreadId?: string | null;
   conversationId?: string | null;
@@ -68,13 +104,23 @@ export function LiveProviderBody({
       Object.entries(inline).filter(([cid, data]) => data !== null || !message.localInlineImages?.[cid]),
     ) };
   }, [inline, message.localInlineImages]);
-  const mediaEnabled = active;
+  const [documentVisible, setDocumentVisible] = useState(
+    () => typeof document === 'undefined' || !document.hidden,
+  );
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => setDocumentVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
+  const mediaEnabled = active && documentVisible;
   useEffect(() => () => {
     for (const job of inlineJobs.current.values()) job.abort();
     inlineJobs.current.clear();
     for (const retry of inlineRetries.current.values()) clearTimeout(retry.timer);
     inlineRetries.current.clear();
   }, []);
+  const activeInlineAssetRefs = loaded?.inlineAssetRefs ?? message.inlineAssetRefs;
   useEffect(() => {
     if (!mediaEnabled) return;
     const resume = () => {
@@ -113,8 +159,62 @@ export function LiveProviderBody({
       };
       void queueMailInlineImage(job.signal, async () => {
         if (inlineBytes.current >= 12 * 1024 * 1024) return null;
+        const normalizedTarget = cid.trim().replace(/^<|>$/g, '');
+        const matchingRefs = (activeInlineAssetRefs ?? []).filter(
+          (item) => item.cid.trim().replace(/^<|>$/g, '') === normalizedTarget,
+        );
+        const caseInsensitiveRefs =
+          matchingRefs.length > 0
+            ? matchingRefs
+            : (activeInlineAssetRefs ?? []).filter(
+                (item) => item.cid.trim().replace(/^<|>$/g, '').toLowerCase() === normalizedTarget.toLowerCase(),
+              );
+        const uniqueAssetRefs = new Set(caseInsensitiveRefs.map((item) => item.assetRef));
+        // Reject ambiguous multi-part CID matches; only use local cache when uniquely identified.
+        const inlineMeta = uniqueAssetRefs.size === 1 ? caseInsensitiveRefs[0] : undefined;
+        const inlineGen = inlineMeta?.authGeneration;
+        if (isDesktopRuntime() && inlineMeta && typeof inlineGen === 'number' && inlineGen > 0) {
+          try {
+            const cached = await desktopPlatform.readAttachmentCache({
+              mailbox: account,
+              assetId: inlineMeta.assetRef,
+              sourceRevision: inlineMeta.sourceRevision,
+              variant: 'original',
+              authGeneration: inlineGen,
+            });
+            if (job.signal.aborted) return null;
+            if (cached && cached.byteLength > 0 && cached.byteLength <= 1024 * 1024) {
+              return uint8ArrayToDataUrl(cached, detectImageMimeFromMagic(cached));
+            }
+          } catch {
+            // Fall through to online read on local cache miss/error.
+          }
+        }
         const result = await readMailInlineImage(account, thread, message.id, cid, job.signal) as { url?: unknown };
-        return typeof result.url === 'string' ? result.url : null;
+        if (job.signal.aborted) return null;
+        const url = typeof result.url === 'string' ? result.url : null;
+        if (url && isDesktopRuntime() && inlineMeta && typeof inlineGen === 'number' && inlineGen > 0 && url.startsWith('data:')) {
+          const comma = url.indexOf(',');
+          const semi = url.indexOf(';');
+          if (comma > 5 && semi > 5) {
+            const mimeType = url.slice(5, semi);
+            const raw = atob(url.slice(comma + 1));
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+            void desktopPlatform.writeAttachmentCache({
+              mailbox: account,
+              assetId: inlineMeta.assetRef,
+              sourceRevision: inlineMeta.sourceRevision,
+              variant: 'original',
+              partKind: 'cid',
+              messageId: message.id,
+              authGeneration: inlineGen,
+              mimeType,
+              bytes,
+            }).catch(() => {});
+          }
+        }
+        return url;
       }).then(save, (error: unknown) => {
         if (job.signal.aborted || inlineJobs.current.get(cid) !== job) return;
         if (!transientMailReadError(error)) {
@@ -140,13 +240,84 @@ export function LiveProviderBody({
     }
   }, [account, thread, message.id, inlineDemand, mediaEnabled, retryEpoch]);
 
+  const activeAttachments = loaded?.attachments ?? message.attachments;
+  const fullOriginalIds = useMemo(() => new Set<string>(), [account, thread, message.id]);
+  const loadManagedAttachment = async (
+    id: string,
+    signal: AbortSignal,
+    maxBytes?: number,
+    preview?: 'thumb',
+  ): Promise<Blob> => {
+    const meta = activeAttachments?.find((item) => item.id === id);
+    const metaGen = meta?.authGeneration;
+    if (isDesktopRuntime() && meta?.assetRef && meta.sourceRevision && typeof metaGen === 'number' && metaGen > 0) {
+      try {
+        // Prefer thumb cache when requested, falling back to original cache so original-fallback is never stored twice.
+        const identity = {
+          mailbox: account,
+          assetId: meta.assetRef,
+          sourceRevision: meta.sourceRevision,
+          authGeneration: metaGen,
+        };
+        const thumbnail = preview === 'thumb'
+          ? await desktopPlatform.readAttachmentCache({ ...identity, variant: 'thumb' })
+          : null;
+        const cached = thumbnail ?? await desktopPlatform.readAttachmentCache({ ...identity, variant: 'original' });
+        signal.throwIfAborted();
+        if (cached && (maxBytes === undefined || cached.byteLength <= maxBytes)) {
+          if (thumbnail) fullOriginalIds.delete(id);
+          else fullOriginalIds.add(id);
+          return new Blob([cached.buffer as ArrayBuffer], { type: thumbnail ? 'image/webp' : meta.contentType || 'application/octet-stream' });
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') throw err;
+        // Fall through to online fetch.
+      }
+    }
+    const { blob, originalFallback } = await readMailAttachmentWithVariant(
+      account,
+      thread,
+      message.id,
+      id,
+      signal,
+      maxBytes,
+      preview,
+    );
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (preview !== 'thumb' || originalFallback) {
+      fullOriginalIds.add(id);
+    }
+    if (isDesktopRuntime() && meta?.assetRef && meta.sourceRevision && typeof metaGen === 'number' && metaGen > 0) {
+      const targetVariant = preview === 'thumb' && !originalFallback ? 'thumb' : 'original';
+      void blob.arrayBuffer().then((buf) => {
+        if (signal.aborted) return;
+        return desktopPlatform.writeAttachmentCache({
+          mailbox: account,
+          assetId: meta.assetRef!,
+          sourceRevision: meta.sourceRevision!,
+          variant: targetVariant,
+          partKind: 'att',
+          messageId: message.id,
+          authGeneration: metaGen,
+          mimeType: meta.contentType || 'application/octet-stream',
+          bytes: new Uint8Array(buf),
+        });
+      }).catch(() => {});
+    }
+    return blob;
+  };
+
   const attachments = (
     <MailFiles
       readOnly
       automaticPreviews={mediaEnabled && (!message.bodyMissing || Boolean(loaded && !loaded.bodyMissing))}
       files={loaded?.files ?? message.files}
-      providerAttachments={loaded?.attachments ?? message.attachments}
-      loadAttachment={(id, signal, maxBytes) => readMailAttachment(account, thread, message.id, id, signal, maxBytes)}
+      providerAttachments={activeAttachments}
+      loadAttachment={(id, signal, maxBytes) => loadManagedAttachment(id, signal, maxBytes)}
+      loadThumbnail={(id, signal, maxBytes) => loadManagedAttachment(id, signal, maxBytes, 'thumb')}
+      isThumbnailCachedOriginal={(id) => fullOriginalIds.has(id)}
       pdfPreviewHref={isDesktopRuntime() ? undefined : (id) => mailPdfPreviewHref(account, thread, message.id, id)}
       loadPdfPreview={isDesktopRuntime() ? (id, signal) => readMailPdfPreview(account, thread, message.id, id, signal) : undefined}
     />

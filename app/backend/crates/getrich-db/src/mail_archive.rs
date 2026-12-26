@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::pool::DbError;
@@ -27,46 +27,6 @@ impl MailArchiveStore {
         &self.pool
     }
 
-    pub async fn claim_clean_batch(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        lease: Uuid,
-        batch_size: i32,
-    ) -> Result<Vec<String>, DbError> {
-        Ok(sqlx::query_scalar(
-            "SELECT provider_ref FROM facai.claim_local_mail_clean_batch($1,$2,$3,$4,$5)",
-        )
-        .bind(app_id)
-        .bind(region)
-        .bind(grant_id)
-        .bind(lease)
-        .bind(batch_size)
-        .fetch_all(&self.pool)
-        .await?)
-    }
-
-    pub async fn finish_clean_body(
-        &self,
-        scope: (&str, &str, &str),
-        provider_ref: &str,
-        lease: Uuid,
-        cleaned_text: &str,
-    ) -> Result<bool, DbError> {
-        Ok(
-            sqlx::query_scalar("SELECT facai.finish_local_mail_clean($1,$2,$3,$4,$5,$6)")
-                .bind(scope.0)
-                .bind(scope.1)
-                .bind(scope.2)
-                .bind(provider_ref)
-                .bind(lease)
-                .bind(cleaned_text)
-                .fetch_one(&self.pool)
-                .await?,
-        )
-    }
-
     async fn compatible(
         &self,
         query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
@@ -81,68 +41,6 @@ impl MailArchiveStore {
             }
             Err(err) => Err(DbError::Sqlx(err)),
         }
-    }
-
-    pub async fn list_threads(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        view: &str,
-        before_sort_at: Option<i64>,
-        before_local_id: Option<&str>,
-    ) -> Result<Option<Value>, DbError> {
-        let before_at = before_sort_at
-            .map(|ms| {
-                DateTime::from_timestamp_millis(ms)
-                    .ok_or_else(|| DbError::InvalidInput("Invalid cursor timestamp".to_string()))
-            })
-            .transpose()?;
-        let before_id = before_local_id
-            .map(|raw| {
-                Uuid::parse_str(raw)
-                    .map_err(|_| DbError::InvalidInput("Invalid cursor identity".to_string()))
-            })
-            .transpose()?;
-        let q = sqlx::query("SELECT facai.list_local_mail_threads($1,$2,$3,$4,$5,$6) AS value")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(view)
-            .bind(before_at)
-            .bind(before_id);
-        self.compatible(q).await
-    }
-
-    pub async fn thread_page(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        thread_id: &str,
-        before_sort_at: Option<i64>,
-        before_local_id: Option<&str>,
-    ) -> Result<Option<Value>, DbError> {
-        let before_at = before_sort_at
-            .map(|ms| {
-                DateTime::from_timestamp_millis(ms)
-                    .ok_or_else(|| DbError::InvalidInput("Invalid cursor timestamp".to_string()))
-            })
-            .transpose()?;
-        let before_id = before_local_id
-            .map(|raw| {
-                Uuid::parse_str(raw)
-                    .map_err(|_| DbError::InvalidInput("Invalid cursor identity".to_string()))
-            })
-            .transpose()?;
-        let q = sqlx::query("SELECT facai.read_local_mail_thread_page($1,$2,$3,$4,$5,$6) AS value")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(thread_id)
-            .bind(before_at)
-            .bind(before_id);
-        self.compatible(q).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -175,138 +73,6 @@ impl MailArchiveStore {
         .bind(parsed_cursor_id)
         .bind(batch_limit);
         self.compatible(q).await
-    }
-
-    /// Records positive read-back evidence; absent rows never mean send failure.
-    pub async fn confirm_synced_sent_copies(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        exact_message: Option<&str>,
-    ) -> Result<i64, DbError> {
-        Ok(
-            sqlx::query_scalar("SELECT facai.confirm_synced_mail_sent_copies($1,$2,$3,$4)")
-                .bind(app_id)
-                .bind(region)
-                .bind(grant_id)
-                .bind(exact_message)
-                .fetch_one(&self.pool)
-                .await?,
-        )
-    }
-
-    pub async fn save_folder_roles(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        roles_json: &Value,
-    ) -> Result<(), DbError> {
-        let q =
-            sqlx::query("SELECT facai.save_local_mail_folder_roles($1,$2,$3,$4::jsonb) AS value")
-                .bind(app_id)
-                .bind(region)
-                .bind(grant_id)
-                .bind(roles_json);
-        let _ = self.compatible(q).await?;
-        Ok(())
-    }
-
-    pub async fn read_folder_roles(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-    ) -> Result<Option<Value>, DbError> {
-        let q = sqlx::query("SELECT facai.read_local_mail_folder_roles($1,$2,$3) AS value")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id);
-        let row = self.compatible(q).await?;
-        Ok(row)
-    }
-
-    pub async fn patch_thread_unread(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        thread_id: &str,
-        observed: DateTime<Utc>,
-        unread: bool,
-    ) -> Result<(), DbError> {
-        sqlx::query("SELECT facai.patch_local_mail_thread($1,$2,$3,$4,$5,$6,NULL::text)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(thread_id)
-            .bind(observed)
-            .bind(unread)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    pub async fn patch_thread_starred(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        thread_id: &str,
-        observed: DateTime<Utc>,
-        starred: bool,
-    ) -> Result<(), DbError> {
-        sqlx::query("SELECT facai.patch_local_mail_thread_starred($1,$2,$3,$4,$5,$6)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(thread_id)
-            .bind(observed)
-            .bind(starred)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn patch_message_unread(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        thread_id: &str,
-        message_id: &str,
-        observed: DateTime<Utc>,
-        unread: bool,
-    ) -> Result<(), DbError> {
-        sqlx::query("SELECT facai.patch_local_mail_message_unread($1,$2,$3,$4,$5,$6,$7)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(thread_id)
-            .bind(message_id)
-            .bind(observed)
-            .bind(unread)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    pub async fn visible_total(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-    ) -> Result<Option<u64>, DbError> {
-        let count: Option<i64> =
-            sqlx::query_scalar("SELECT facai.local_mail_archive_visible_total($1,$2,$3)")
-                .bind(app_id)
-                .bind(region)
-                .bind(grant_id)
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(count.and_then(|value| u64::try_from(value).ok()))
     }
 
     pub async fn inbox_conversation_total(
@@ -553,193 +319,6 @@ impl MailArchiveStore {
         Ok(recorded)
     }
 
-    pub async fn claim(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        token: &str,
-    ) -> Result<Option<Value>, DbError> {
-        let row = sqlx::query("SELECT facai.claim_local_mail_archive($1,$2,$3,$4) AS value")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(token)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.and_then(|r| r.try_get::<Option<Value>, _>("value").ok().flatten()))
-    }
-
-    pub async fn commit(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        token: &str,
-        state: &Value,
-    ) -> Result<bool, DbError> {
-        let row = sqlx::query("SELECT facai.commit_local_mail_archive($1,$2,$3,$4,$5) AS value")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(token)
-            .bind(state)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.and_then(|r| r.try_get::<Option<bool>, _>("value").ok().flatten()) == Some(true))
-    }
-
-    pub async fn claim_with_network_resume(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        token: &str,
-        read_ok_at: Option<DateTime<Utc>>,
-    ) -> Result<Option<Value>, DbError> {
-        Ok(sqlx::query_scalar(
-            "SELECT facai.claim_local_mail_archive_network_resume($1,$2,$3,$4,$5)",
-        )
-        .bind(app_id)
-        .bind(region)
-        .bind(grant_id)
-        .bind(token)
-        .bind(read_ok_at)
-        .fetch_one(&self.pool)
-        .await?)
-    }
-
-    pub async fn retry(&self, app_id: &str, region: &str, grant_id: &str) -> Result<(), DbError> {
-        sqlx::query("SELECT facai.retry_local_mail_archive($1,$2,$3)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    pub async fn request_repair(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-    ) -> Result<bool, DbError> {
-        let row = sqlx::query("SELECT facai.request_local_mail_archive_repair($1,$2,$3) AS value")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.and_then(|r| r.try_get::<Option<bool>, _>("value").ok().flatten()) == Some(true))
-    }
-
-    pub async fn existing(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        refs: &[String],
-    ) -> Result<HashSet<String>, DbError> {
-        let rows = sqlx::query("SELECT facai.local_mail_archive_message_refs($1,$2,$3,$4) AS ref")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(refs)
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| r.try_get::<String, _>("ref").ok())
-            .collect())
-    }
-
-    pub async fn missing(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        sweep: &str,
-        after_ref: Option<&str>,
-    ) -> Result<Vec<String>, DbError> {
-        let rows = sqlx::query(
-            "SELECT facai.page_local_mail_archive_missing($1,$2,$3,$4::text::timestamptz,$5) AS ref",
-        )
-        .bind(app_id)
-        .bind(region)
-        .bind(grant_id)
-        .bind(sweep)
-        .bind(after_ref)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| r.try_get::<String, _>("ref").ok())
-            .collect())
-    }
-
-    pub async fn confirmed_absences(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        message_refs: &[String],
-    ) -> Result<HashMap<String, DateTime<Utc>>, DbError> {
-        let rows = sqlx::query_as::<_, (String, DateTime<Utc>)>(
-            "SELECT message_ref, confirmed_at FROM facai.local_mail_confirmed_absences($1,$2,$3,$4)",
-        )
-        .bind(app_id)
-        .bind(region)
-        .bind(grant_id)
-        .bind(message_refs)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().collect())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn patch_verified_archive_members(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        thread_id: &str,
-        inbox: &str,
-        destination: Option<&str>,
-        proofs: &Value,
-    ) -> Result<(), DbError> {
-        sqlx::query("SELECT facai.patch_verified_mail_archive_members($1,$2,$3,$4,$5,$6,$7)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(thread_id)
-            .bind(inbox)
-            .bind(destination)
-            .bind(proofs)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    pub async fn mark_missing(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        msg_ref: &str,
-        observed: DateTime<Utc>,
-    ) -> Result<(), DbError> {
-        sqlx::query("SELECT facai.mark_local_mail_archive_missing($1,$2,$3,$4,$5)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(msg_ref)
-            .bind(observed)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     pub async fn resolve_message_id(
         &self,
         app_id: &str,
@@ -758,26 +337,6 @@ impl MailArchiveStore {
                 .fetch_one(&self.pool)
                 .await?;
         Ok(provider_id)
-    }
-
-    pub async fn find_local_message_id(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        thread_id: &str,
-        message_id: &str,
-    ) -> Result<Option<Uuid>, DbError> {
-        Ok(
-            sqlx::query_scalar("SELECT facai.find_local_mail_message_id($1,$2,$3,$4,$5)")
-                .bind(app_id)
-                .bind(region)
-                .bind(grant_id)
-                .bind(thread_id)
-                .bind(message_id)
-                .fetch_one(&self.pool)
-                .await?,
-        )
     }
 
     pub async fn read_message(
@@ -799,63 +358,27 @@ impl MailArchiveStore {
         Ok(row.and_then(|r| r.try_get::<Option<Value>, _>("value").ok().flatten()))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn write_message(
-        &self,
-        app_id: &str,
-        region: &str,
-        grant_id: &str,
-        account_email: Option<&str>,
-        raw_message: &Value,
-        observed: DateTime<Utc>,
-        sweep: Option<&str>,
-    ) -> Result<bool, DbError> {
-        let row_json = sanitize_archive_message_row(raw_message, account_email)?;
-        let archive_changed: bool = sqlx::query_scalar(
-            "SELECT facai.write_local_mail_archive_with_change($1,$2,$3,$4,$5,$6::text::timestamptz)",
-        )
-        .bind(app_id)
-        .bind(region)
-        .bind(grant_id)
-        .bind(row_json)
-        .bind(observed)
-        .bind(sweep)
-        .fetch_one(&self.pool)
-        .await?;
-        let linked =
-            sqlx::query_scalar::<_, i32>("SELECT facai.reconcile_pending_mail_links($1,$2,$3)")
-                .bind(app_id)
-                .bind(region)
-                .bind(grant_id)
-                .fetch_one(&self.pool)
-                .await;
-        // Preserve existing role separation; non-permission errors are unknown
-        // and retain conservative invalidation.
-        let links_changed = match linked {
-            Ok(changed) => changed > 0,
-            Err(sqlx::Error::Database(err)) if err.code().as_deref() == Some("42501") => false,
-            Err(_) => true,
-        };
-        Ok(archive_changed || links_changed)
-    }
-
     /// 仅补齐已存在且未删除邮件的正文，不覆盖 folders、unread、starred 或 deleted_at。
     pub async fn write_message_body_only(
         &self,
-        scope: (&str, &str, &str),
+        scope: (Uuid, Uuid, i32, &str, &str),
         thread_id: &str,
         msg_id: &str,
         observed: DateTime<Utc>,
+        history_id: Option<u64>,
         body_html: &str,
     ) -> Result<MailArchiveBodyFill, DbError> {
         let outcome: String =
-            sqlx::query_scalar("SELECT facai.fill_local_mail_archive_body($1,$2,$3,$4,$5,$6,$7)")
+            sqlx::query_scalar("SELECT facai.gmail_fill_message_body_guarded($1,$2,$3,$4,$5,$6,$7,$8,$9::text::numeric,$10)")
                 .bind(scope.0)
                 .bind(scope.1)
                 .bind(scope.2)
+                .bind(scope.3)
+                .bind(scope.4)
                 .bind(thread_id)
                 .bind(msg_id)
                 .bind(observed)
+                .bind(history_id.map(|id| id.to_string()))
                 .bind(body_html.replace('\0', ""))
                 .fetch_one(&self.pool)
                 .await?;

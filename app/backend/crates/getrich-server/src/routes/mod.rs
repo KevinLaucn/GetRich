@@ -98,6 +98,7 @@ pub fn build_openapi_router(
                 mail_translation::get_preferences,
                 mail_translation::put_preferences
             ))
+            .routes(routes!(mail_translation::post_text))
             .routes(routes!(
                 mail_translation::get_message,
                 mail_translation::post_message

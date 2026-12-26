@@ -190,6 +190,10 @@ impl DesktopPaths {
         self.data_root.join("temp")
     }
 
+    pub fn temp_attachments_dir(&self, scope: &str) -> PathBuf {
+        self.temp_dir().join("attachments").join(scope)
+    }
+
     pub fn account_dir(&self, scope: &str) -> PathBuf {
         self.accounts_dir().join(scope)
     }
@@ -280,21 +284,99 @@ impl DesktopPaths {
             free_disk_bytes: available_disk_space(&self.data_root),
         }
     }
+}
 
-    pub fn clear_attachments_cache(&self, scope: &str) -> Result<u64, PathError> {
-        let mut removed = 0u64;
-        for dir in [
-            self.account_attachments_dir(scope),
-            self.account_thumbnails_dir(scope),
-        ] {
-            if dir.exists() {
-                removed += dir_size_bytes(&dir);
-                fs::remove_dir_all(&dir)?;
-                fs::create_dir_all(&dir)?;
+pub fn sanitize_cache_id(raw: &str) -> Result<String, PathError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.starts_with('.')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(PathError::PathTraversal(raw.to_string()));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Resolve a managed relative path inside `root`, rejecting absolute paths, `..`, prefixes,
+/// and symlinks/junctions anywhere along the traversed path.
+/// Verify `root` and every existing ancestor up to filesystem root contains no symlink/reparse point.
+pub fn verify_managed_root_boundary(root: &Path) -> Result<Option<PathBuf>, PathError> {
+    if root.as_os_str().is_empty() {
+        return Err(PathError::EmptyPath);
+    }
+    for ancestor in root.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp")) {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if is_link_or_reparse(&meta) => {
+                return Err(PathError::PathTraversal(root.display().to_string()));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(fs::canonicalize(root).ok())
+}
+
+/// Resolve a managed relative path inside `root`, rejecting absolute paths, `..`, prefixes,
+/// and symlinks/junctions anywhere along `root` ancestors or the traversed subpath.
+pub fn safe_managed_cache_subpath(root: &Path, relative_path: &str) -> Result<PathBuf, PathError> {
+    let rel = Path::new(relative_path);
+    if rel.is_absolute() || relative_path.trim().is_empty() {
+        return Err(PathError::PathTraversal(relative_path.to_string()));
+    }
+    let canon_root = verify_managed_root_boundary(root)?;
+    let mut current = root.to_path_buf();
+    for component in rel.components() {
+        match component {
+            Component::Normal(seg) => {
+                current.push(seg);
+                match fs::symlink_metadata(&current) {
+                    Ok(meta) if is_link_or_reparse(&meta) => {
+                        return Err(PathError::PathTraversal(relative_path.to_string()));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(PathError::PathTraversal(relative_path.to_string()));
             }
         }
-        Ok(removed)
     }
+    if let (Some(canon_root), Ok(canon_target)) = (canon_root, fs::canonicalize(&current))
+        && !canon_target.starts_with(&canon_root)
+    {
+        return Err(PathError::PathTraversal(relative_path.to_string()));
+    }
+    Ok(current)
 }
 
 pub fn default_windows_install_root() -> PathBuf {
@@ -483,7 +565,16 @@ pub fn verify_directory_rw_rename_delete(dir: &Path) -> Result<(), PathError> {
 }
 
 fn paths_overlap(a: &Path, b: &Path) -> bool {
-    a == b || a.starts_with(b) || b.starts_with(a)
+    #[cfg(windows)]
+    {
+        let a = PathBuf::from(a.to_string_lossy().to_lowercase());
+        let b = PathBuf::from(b.to_string_lossy().to_lowercase());
+        a == b || a.starts_with(&b) || b.starts_with(&a)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b || a.starts_with(b) || b.starts_with(a)
+    }
 }
 
 fn normalize_for_comparison(path: &Path) -> PathBuf {
@@ -572,13 +663,21 @@ fn is_protected_or_root_path(path: &Path) -> bool {
 
 /// 从旧版「安装目录跟随式存储」一次性安全迁移至独立 `data_root`：
 /// 1. 仅当 `install_root != data_root`，旧版存在 `data/` 或 `config/`，且新 `data_root` 尚未存在业务数据时触发；
-/// 2. 先完整复制并校验每个文件大小一致，确认无误后再将旧目录重命名为 `*.migrated-backup`，不在验证前删除原数据。
+/// 2. 先完整复制并校验每个SHA-256 内容一致，确认无误后再将旧目录重命名为 `*.migrated-backup`，不在验证前删除原数据。
 pub fn migrate_legacy_data_if_needed(
     install_root: &Path,
     data_root: &Path,
 ) -> Result<bool, PathError> {
-    if normalize_for_comparison(install_root) == normalize_for_comparison(data_root) {
+    let norm_install = normalize_for_comparison(install_root);
+    let norm_data = normalize_for_comparison(data_root);
+    if norm_install == norm_data {
         return Ok(false);
+    }
+    if paths_overlap(&norm_install, &norm_data) {
+        return Err(PathError::OverlappingPaths {
+            install_root: install_root.to_path_buf(),
+            data_root: data_root.to_path_buf(),
+        });
     }
 
     let legacy_data = install_root.join("data");
@@ -586,17 +685,48 @@ pub fn migrate_legacy_data_if_needed(
     let legacy_logs = install_root.join("logs");
 
     let has_legacy = legacy_data.exists() || legacy_config.exists();
-    if !has_legacy {
-        return Ok(false);
-    }
-
-    let target_has_data = data_root.join("data").join("accounts").exists()
-        || data_root.join("config").join("servers.json").exists();
-    if target_has_data {
-        return Ok(false);
-    }
-
+    // An installer-created empty directory is not migrated business data.
+    // A marker makes interrupted copies resumable without replacing files that
+    // already exist with different content.
+    verify_managed_root_boundary(install_root)?;
+    verify_managed_root_boundary(data_root)?;
     fs::create_dir_all(data_root)?;
+    let marker = data_root.join(".getrich-legacy-migration-in-progress");
+    let marker_source = norm_install.to_string_lossy();
+    let in_progress = match fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.is_file() && !is_link_or_reparse(&meta) => {
+            if fs::read_to_string(&marker)? != marker_source {
+                return Err(PathError::MigrationFailed {
+                    from: install_root.to_path_buf(),
+                    to: data_root.to_path_buf(),
+                    reason: "既有迁移记录属于其他安装目录，未覆盖任何文件".into(),
+                });
+            }
+            true
+        }
+        Ok(_) => return Err(PathError::PathTraversal(marker.display().to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if !has_legacy {
+        if in_progress {
+            fs::remove_file(&marker)?;
+        }
+        return Ok(false);
+    }
+    if !in_progress {
+        let target_has_data = contains_regular_files(&data_root.join("data"))?
+            || contains_regular_files(&data_root.join("config"))?;
+        if target_has_data {
+            return Ok(false);
+        }
+        let mut marker_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)?;
+        marker_file.write_all(marker_source.as_bytes())?;
+        marker_file.sync_all()?;
+    }
 
     for (src, name) in [
         (&legacy_data, "data"),
@@ -626,29 +756,126 @@ pub fn migrate_legacy_data_if_needed(
         }
     }
 
+    fs::remove_file(marker)?;
     Ok(true)
 }
 
+fn contains_regular_files(root: &Path) -> Result<bool, PathError> {
+    let meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    if is_link_or_reparse(&meta) {
+        return Err(PathError::PathTraversal(root.display().to_string()));
+    }
+    if meta.is_file() {
+        return Ok(true);
+    }
+    if !meta.is_dir() {
+        return Err(PathError::PathTraversal(root.display().to_string()));
+    }
+    for entry in fs::read_dir(root)? {
+        if contains_regular_files(&entry?.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn digest_file(path: &Path) -> Result<Vec<u8>, String> {
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut digest = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+    }
+    Ok(digest.finalize().to_vec())
+}
+
+fn publish_migration_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+        let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        // MoveFileW on the same volume fails when destination exists, and also
+        // works on filesystems without hard links, e.g. exFAT.
+        if unsafe { MoveFileW(source.as_ptr(), destination.as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::hard_link(source, destination)
+    }
+}
+
 fn copy_dir_verified(src: &Path, dst: &Path) -> Result<(), String> {
+    verify_managed_root_boundary(src).map_err(|e| e.to_string())?;
+    verify_managed_root_boundary(dst).map_err(|e| e.to_string())?;
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
-        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        let meta = fs::symlink_metadata(&src_path).map_err(|e| e.to_string())?;
+        if is_link_or_reparse(&meta) {
+            return Err("legacy migration refuses symbolic links or reparse points".into());
+        }
         if meta.is_dir() {
             copy_dir_verified(&src_path, &dst_path)?;
         } else if meta.is_file() {
-            fs::copy(&src_path, &dst_path).map_err(|e| e.to_string())?;
-            let dst_len = fs::metadata(&dst_path).map_err(|e| e.to_string())?.len();
-            if dst_len != meta.len() {
-                return Err(format!(
-                    "copied file size mismatch for {}: {} != {}",
-                    dst_path.display(),
-                    dst_len,
-                    meta.len()
-                ));
+            match fs::symlink_metadata(&dst_path) {
+                Ok(existing) => {
+                    if is_link_or_reparse(&existing)
+                        || !existing.is_file()
+                        || existing.len() != meta.len()
+                        || digest_file(&src_path)? != digest_file(&dst_path)?
+                    {
+                        return Err(format!(
+                            "existing destination conflicts with legacy source: {}",
+                            dst_path.display()
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let tmp =
+                        dst_path.with_extension(format!("migration-part-{}", uuid::Uuid::new_v4()));
+                    let result = (|| -> Result<(), String> {
+                        // A new exclusive file avoids copying source ACL/read-only state.
+                        let mut input = fs::File::open(&src_path).map_err(|e| e.to_string())?;
+                        let mut output = fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&tmp)
+                            .map_err(|e| e.to_string())?;
+                        std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+                        output.sync_all().map_err(|e| e.to_string())?;
+                        drop(output);
+                        if digest_file(&src_path)? != digest_file(&tmp)? {
+                            return Err("legacy copy checksum mismatch".into());
+                        }
+                        publish_migration_file(&tmp, &dst_path).map_err(|e| e.to_string())?;
+                        Ok(())
+                    })();
+                    let _ = fs::remove_file(&tmp);
+                    result?;
+                }
+                Err(e) => return Err(e.to_string()),
             }
+        } else {
+            return Err("unsupported legacy filesystem entry".into());
         }
     }
     Ok(())
@@ -840,6 +1067,58 @@ mod tests {
     }
 
     #[test]
+    fn legacy_migration_refuses_nested_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("install");
+        fs::create_dir_all(root.join("data/accounts")).unwrap();
+        assert!(matches!(
+            migrate_legacy_data_if_needed(&root, &root.join("data/destination")),
+            Err(PathError::OverlappingPaths { .. })
+        ));
+    }
+
+    #[test]
+    fn interrupted_legacy_migration_resumes_without_overwriting_conflicts() {
+        let t = tempfile::tempdir().unwrap();
+        let install = t.path().join("install");
+        let target = t.path().join("target");
+        fs::create_dir_all(install.join("data/accounts")).unwrap();
+        fs::create_dir_all(target.join("data/accounts")).unwrap();
+        fs::write(install.join("data/accounts/known.sqlite"), b"known").unwrap();
+        fs::write(install.join("data/accounts/new.sqlite"), b"new").unwrap();
+        fs::write(
+            target.join(".getrich-legacy-migration-in-progress"),
+            normalize_for_comparison(&install)
+                .to_string_lossy()
+                .as_bytes(),
+        )
+        .unwrap();
+        fs::write(target.join("data/accounts/known.sqlite"), b"different").unwrap();
+        assert!(migrate_legacy_data_if_needed(&install, &target).is_err());
+        assert_eq!(
+            fs::read(target.join("data/accounts/known.sqlite")).unwrap(),
+            b"different"
+        );
+        assert!(install.join("data/accounts/known.sqlite").exists());
+        fs::write(target.join("data/accounts/known.sqlite"), b"known").unwrap();
+        assert!(migrate_legacy_data_if_needed(&install, &target).unwrap());
+        assert_eq!(
+            fs::read(target.join("data/accounts/new.sqlite")).unwrap(),
+            b"new"
+        );
+        assert!(
+            install
+                .join("data.migrated-backup/accounts/known.sqlite")
+                .exists()
+        );
+        assert!(
+            !target
+                .join(".getrich-legacy-migration-in-progress")
+                .exists()
+        );
+    }
+
+    #[test]
     fn migrates_legacy_install_dir_data_safely() {
         let temp = tempdir().unwrap();
         let install_dir = temp.path().join("OldInstall");
@@ -855,6 +1134,7 @@ mod tests {
         .unwrap();
         fs::write(old_paths.account_db_path(&scope), b"sqlite-bytes").unwrap();
 
+        fs::create_dir_all(data_dir.join("data/accounts")).unwrap();
         let migrated = migrate_legacy_data_if_needed(&install_dir, &data_dir).unwrap();
         assert!(migrated);
         assert_eq!(

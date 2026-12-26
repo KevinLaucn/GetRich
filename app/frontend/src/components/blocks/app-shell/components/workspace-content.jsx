@@ -6,15 +6,15 @@ import { Skeleton } from '@/components/ui/skeleton';
 export const SLOT =
   'rounded-[calc(var(--radius)+12px)] border border-(--shell-line) bg-(--shell-sheet) shadow-none ring-0';
 
-// app-shell-28's fill laid over the sheet's own colour, so it reads the same
+// Skeleton fill laid over the sheet's own colour, so it reads the same
 // on the assistant's tinted surfaces as it does on these white slots.
 export const BAR =
   'bg-(--shell-sheet) bg-linear-to-r from-input/50 to-input/50 dark:from-input/30 dark:to-input/30';
 
 /** Four metric slots: one per row on phones, the design's 2x2 cluster from sm. */
-const METRIC_SLOTS = ['uptime', 'delay', 'volume', 'battery'];
+const METRIC_SLOTS = ['metric-1', 'metric-2', 'metric-3', 'metric-4'];
 
-// The taller slots take app-shell-28's fill whole: a pair of short lines over
+// Taller slots use a pair of short lines over
 // one block.
 function FilledSlot({ className }) {
   return (

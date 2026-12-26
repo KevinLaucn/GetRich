@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Paperclip } from 'lucide-react';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
+import { Button } from '@/components/ui/button';
 import { cleanRichHtml } from './safe-rich-html';
 import { wholeRichLink } from './rich-text-auto-link';
 import { $generateNodesFromDOM } from '@lexical/html';
@@ -33,6 +36,51 @@ export function isImageData(src: unknown): src is string {
 }
 
 export type SerializedRichImageNode = Spread<{ src: string }, SerializedLexicalNode>;
+
+export const RichTextMailImageSourceContext = createContext(false);
+
+function RichImageDecorator({ src }: { src: string }) {
+  const showMailImageSource = useContext(RichTextMailImageSourceContext);
+  const image = (
+    <img
+      className="mx-compose-pasted-image"
+      src={src}
+      alt="粘贴的图片"
+      draggable={false}
+    />
+  );
+  if (!showMailImageSource) return image;
+  return (
+    <span className="group/mail-image relative inline-block max-w-full align-bottom">
+      {image}
+      <span
+        contentEditable={false}
+        className="pointer-events-auto absolute top-1.5 right-1.5 z-10 select-none"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <ActionTooltip
+          label="将以 CID 随信发送"
+          side="top"
+          trigger={
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-xs"
+              className="size-5 rounded-md bg-popover/90 text-foreground shadow-sm hover:bg-popover"
+              aria-label="将以 CID 随信发送"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+              }}
+            >
+              <Paperclip className="size-3.5" aria-hidden="true" />
+            </Button>
+          }
+        />
+      </span>
+    </span>
+  );
+}
 
 export class RichImageNode extends DecoratorNode<ReactNode> {
   __src: string;
@@ -76,14 +124,7 @@ export class RichImageNode extends DecoratorNode<ReactNode> {
     return this.__src.length;
   }
   decorate(): ReactNode {
-    return this.__src ? (
-      <img
-        className="mx-compose-pasted-image"
-        src={this.__src}
-        alt="粘贴的图片"
-        draggable={false}
-      />
-    ) : null;
+    return this.__src ? <RichImageDecorator src={this.__src} /> : null;
   }
 }
 

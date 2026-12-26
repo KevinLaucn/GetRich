@@ -1,7 +1,8 @@
 import VaultWorker from '@getrich/vault-sdk-worker?worker';
 import { desktopPlatform, getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
 import { getMemoryCacheScope } from '@/lib/query-client';
-import { VAULTWARDEN_SESSION_CLEAR } from '@/services/integrations/vaultwarden-capability';
+import { VAULTWARDEN_SESSION_CLEAR, VaultwardenChangeEvent, publishVaultwardenChange } from '@/services/integrations/vaultwarden-capability';
+import { readAccountSession } from '@/services/auth/account-session';
 
 type DesktopTransport = { desktopTransport:'request'; transportId:number; kind:'vault'|'account'; request:{url:string;method:string;headers:Record<string,string>;body?:string} };
 type Reply = {id:number;ok:boolean;result:unknown;error?:string;conflict?:boolean;uncertain?:boolean;status?:number};
@@ -14,6 +15,32 @@ export class VaultClient {
   private readonly desktopServer = isDesktopRuntime() ? getActiveDesktopServer() : null;
   private readonly scope = getMemoryCacheScope();
   private desktopVaultOrigin: string | null = null;
+  private lifecycleOrigin: string | null = null;
+  private lifecycleOwner: string | null = null;
+  private lifecycleCheck: Promise<void> | null = null;
+  /** Only an active GetRich vault session is gated; explicit setup/test
+   * candidates can still verify credentials before committing configuration. */
+  bindLifecycle(origin:string, owner:string){this.lifecycleOrigin=origin.replace(/\/$/,'');this.lifecycleOwner=owner.slice(owner.lastIndexOf('::')+2).toLowerCase();return this;}
+  checkLifecycle():Promise<void>{
+    if(!this.lifecycleOrigin)return Promise.resolve();
+    if(this.terminated)return Promise.reject(Object.assign(new Error('保险库已关闭。'),{workerClosed:true}));
+    if(this.lifecycleCheck)return this.lifecycleCheck;
+    const origin=this.lifecycleOrigin;
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),10_000);
+    this.lifecycleCheck=readAccountSession(controller.signal).then(session=>{
+      if(this.terminated||getMemoryCacheScope()!==this.scope||session.email.toLowerCase()!==this.lifecycleOwner)throw Error('保险库会话已变化。');
+      if(session.vaultwardenOrigin?.replace(/\/$/,'')!==origin){
+        this.close('保险库服务已停用或配置已变化。',true);
+        publishVaultwardenChange(new VaultwardenChangeEvent());
+        throw Error('保险库服务已停用或配置已变化。');
+      }
+    }).catch(error=>{
+      if(!this.terminated)this.close('无法验证保险库服务状态，请重新连接。',true);
+      throw Object.assign(error instanceof Error?error:new Error('保险库服务不可用'),{workerClosed:true});
+    }).finally(()=>{clearTimeout(timeout);this.lifecycleCheck=null;});
+    return this.lifecycleCheck;
+  }
   constructor(){
     this.worker.onmessage=({data:msg}:MessageEvent<Reply|DesktopTransport>)=>{
       if('desktopTransport' in msg){void this.handleDesktopTransport(msg);return;}
@@ -49,7 +76,10 @@ export class VaultClient {
       if(!this.terminated)this.worker.postMessage({desktopTransport:'response',transportId,ok:false});
     }
   }
-  rpc<T>(kind:string,...args:unknown[]):Promise<T>{
+  async rpc<T>(kind:string,...args:unknown[]):Promise<T>{
+    // TOTP is local-only and must not make one network request per second.
+    // The open page separately revalidates the capability periodically.
+    if(kind!=='totpBatch')await this.checkLifecycle();
     return new Promise((resolve,reject)=>{
       if(this.terminated){reject(Object.assign(new Error('保险库已关闭。'),{workerClosed:true}));return;}
       if(this.desktopServer&&['login','loginVerified','autoLogin'].includes(kind)){

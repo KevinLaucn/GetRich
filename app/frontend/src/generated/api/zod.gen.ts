@@ -815,10 +815,13 @@ export const zMailArchivedResponse = z.object({
 });
 
 export const zMailAttachmentMeta = z.object({
+    assetRef: z.string().nullish(),
+    authGeneration: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
     byteSize: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
     contentType: z.string(),
     filename: z.string(),
-    id: z.string()
+    id: z.string(),
+    sourceRevision: z.string().nullish()
 });
 
 export const zMailAttachmentQuery = z.object({
@@ -833,43 +836,6 @@ export const zMailAttachmentQuery = z.object({
 export const zMailContact = z.object({
     email: z.string(),
     name: z.string()
-});
-
-export const zDesktopMailSyncItem = z.object({
-    attachments: z.array(zMailAttachmentMeta),
-    bcc: z.array(zMailContact),
-    body: z.string().nullish(),
-    bodyMissing: z.boolean(),
-    cacheMessageId: z.string(),
-    cc: z.array(zMailContact),
-    conversationId: z.string().nullish(),
-    customSubject: z.string().nullish(),
-    deletedAt: z.string().nullish(),
-    files: z.array(z.string()),
-    folders: z.array(z.string()),
-    from: z.array(zMailContact),
-    inlineIds: z.array(z.string()),
-    messageId: z.string(),
-    replyTo: z.array(zMailContact),
-    snippet: z.string(),
-    starred: z.boolean(),
-    subject: z.string(),
-    threadId: z.string(),
-    threadLastActivityAt: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
-    threadSubject: z.string(),
-    timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
-    to: z.array(zMailContact),
-    truncated: z.boolean(),
-    unread: z.boolean()
-});
-
-export const zDesktopMailSyncResponse = z.object({
-    archiveReady: z.boolean(),
-    hasMore: z.boolean(),
-    items: z.array(zDesktopMailSyncItem),
-    nextCursorId: z.string().nullish(),
-    nextCursorTs: z.string().nullish(),
-    serverTime: z.string()
 });
 
 export const zDraftContent = z.object({
@@ -1017,6 +983,51 @@ export const zMailConnectionTestResponse = z.object({
     checkedAt: z.string(),
     readable: z.boolean(),
     state: zMailHealthState
+});
+
+export const zMailInlineAssetRef = z.object({
+    assetRef: z.string(),
+    authGeneration: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    cid: z.string(),
+    sourceRevision: z.string()
+});
+
+export const zDesktopMailSyncItem = z.object({
+    attachments: z.array(zMailAttachmentMeta),
+    bcc: z.array(zMailContact),
+    body: z.string().nullish(),
+    bodyMissing: z.boolean(),
+    cacheMessageId: z.string(),
+    cc: z.array(zMailContact),
+    conversationId: z.string().nullish(),
+    customSubject: z.string().nullish(),
+    deletedAt: z.string().nullish(),
+    files: z.array(z.string()),
+    folders: z.array(z.string()),
+    from: z.array(zMailContact),
+    inlineAssetRefs: z.array(zMailInlineAssetRef).nullish(),
+    inlineIds: z.array(z.string()),
+    messageId: z.string(),
+    replyTo: z.array(zMailContact),
+    snippet: z.string(),
+    starred: z.boolean(),
+    subject: z.string(),
+    threadId: z.string(),
+    threadLastActivityAt: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    threadSubject: z.string(),
+    timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    to: z.array(zMailContact),
+    truncated: z.boolean(),
+    unread: z.boolean()
+});
+
+export const zDesktopMailSyncResponse = z.object({
+    archiveReady: z.boolean(),
+    hasMore: z.boolean(),
+    items: z.array(zDesktopMailSyncItem),
+    nextCursorId: z.string().nullish(),
+    nextCursorTs: z.string().nullish(),
+    serverTime: z.string()
 });
 
 export const zMailInlineImagePurpose = z.enum(['forward']);
@@ -1292,6 +1303,7 @@ export const zMailSyncStatus = z.object({
     lastCompletedAt: z.string().nullish(),
     lastManualCompletedAt: z.string().nullish(),
     lastObservedAt: z.string().nullish(),
+    lastReceivedAt: z.string().nullish(),
     lastSyncedAt: z.string().nullish(),
     observedLatestHistoryId: z.string().nullish(),
     processedHistoryId: z.string().nullish(),
@@ -1359,6 +1371,7 @@ export const zMailMessageDetail = z.object({
     files: z.array(z.string()),
     from: z.array(zMailContact),
     id: z.string(),
+    inlineAssetRefs: z.array(zMailInlineAssetRef).nullish(),
     inlineIds: z.array(z.string()),
     originalThreadId: z.string().nullish(),
     replyTo: z.array(zMailContact),
@@ -2286,6 +2299,19 @@ export const zTaskSummaryResponse = z.object({
     overdueCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     total: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     waitingCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+});
+
+/**
+ * Manual translation for authorized text in chat and other views.
+ */
+export const zTextTranslationRequest = z.object({
+    text: z.string()
+});
+
+export const zTextTranslationResponse = z.object({
+    provider: zMailTranslationProvider,
+    targetLanguage: z.string(),
+    translatedText: z.string()
 });
 
 export const zToolsSettingsResponse = z.object({
@@ -3532,6 +3558,13 @@ export const zShippingToolQuoteRatesBody = zShippingToolQuoteRequest;
  */
 export const zShippingToolQuoteRatesResponse = zShippingRateQuoteResponse;
 
+export const zTranslationTextRunBody = zTextTranslationRequest;
+
+/**
+ * Translated text using shared preferences
+ */
+export const zTranslationTextRunResponse = zTextTranslationResponse;
+
 /**
  * Gmail integration configuration
  */
@@ -3684,6 +3717,10 @@ export const zMailConversationUnlinkBody = zMailConversationUnlinkRequest;
  */
 export const zMailConversationUnlinkResponse2 = zMailConversationUnlinkResponse;
 
+export const zMailDesktopSyncHeaders = z.object({
+    'X-GetRich-Mail-Assets': z.string().nullish()
+});
+
 export const zMailDesktopSyncQuery = z.object({
     account: z.string(),
     sinceAt: z.string().nullish(),
@@ -3778,7 +3815,8 @@ export const zMailInlineImageQuery2 = z.object({
 export const zMailInlineImageResponse2 = zMailInlineImageResponse;
 
 export const zMailMessageHeaders = z.object({
-    'X-GetRich-Mail-Sent': z.string().nullish()
+    'X-GetRich-Mail-Sent': z.string().nullish(),
+    'X-GetRich-Mail-Assets': z.string().nullish()
 });
 
 export const zMailMessageQuery2 = z.object({
@@ -3975,7 +4013,8 @@ export const zMailSyncBatchQuery = z.object({
 export const zMailSyncBatchResponse2 = zMailSyncBatchResponse;
 
 export const zMailThreadHeaders = z.object({
-    'X-GetRich-Mail-Sent': z.string().nullish()
+    'X-GetRich-Mail-Sent': z.string().nullish(),
+    'X-GetRich-Mail-Assets': z.string().nullish()
 });
 
 export const zMailThreadQuery2 = z.object({

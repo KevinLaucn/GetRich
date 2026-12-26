@@ -427,7 +427,9 @@ pub async fn put_zernio(
     else {
         return invalid();
     };
-    // A different credential may belong to a different Zernio workspace.
+    // A different credential may belong to a different Zernio workspace, but
+    // replacing a key must not silently reactivate a paused integration.
+    let enabled = row.as_ref().is_none_or(|(_, config)| config.enabled);
     let old = row
         .filter(|(_, old)| old.api_key == api_key)
         .map(|(_, old)| old);
@@ -450,7 +452,6 @@ pub async fn put_zernio(
             .and_then(|config| config.webhook_generation)
             .unwrap_or_else(Uuid::new_v4)
     });
-    let enabled = old.as_ref().is_none_or(|config| config.enabled);
     let (inbox_accounts, channel_settings) = match old {
         Some(config) => (config.inbox_accounts, config.channel_settings),
         None => (Vec::new(), std::collections::BTreeMap::new()),
@@ -463,7 +464,7 @@ pub async fn put_zernio(
         inbox_accounts,
         channel_settings,
     };
-    let error = match if explicitly_disable_webhook {
+    let error = match if explicitly_disable_webhook || !candidate.enabled {
         None
     } else {
         Some(probe_zernio(&state, admin, &candidate.api_key).await)
@@ -682,6 +683,11 @@ pub async fn get_lifecycle_list(
         .is_some_and(|sessions| sessions.is_super_admin(&session.email));
     let mut integrations = Vec::new();
     if is_super_admin && let Some(admin) = state.integrations.as_ref() {
+        let vault = match admin.store.read_vaultwarden().await {
+            Ok(config) => config,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(super::vaultwarden::lifecycle_summary(&vault));
         let gmail_row = match admin
             .store
             .read::<SavedGmailSettings>(Provider::Gmail)
@@ -873,6 +879,7 @@ pub async fn get_lifecycle_list(
         (status = 403, description = "Same-origin administrator required", body = ApiErrorResponse),
         (status = 404, description = "Unknown integration provider", body = ApiErrorResponse),
         (status = 409, description = "Configuration changed or not configured", body = ApiErrorResponse),
+        (status = 502, description = "Configured provider could not be verified", body = ApiErrorResponse),
         (status = 503, description = "Storage unavailable", body = ApiErrorResponse)
     )
 )]
@@ -890,6 +897,7 @@ pub async fn patch_integration_enabled(
     };
 
     match provider_id.as_str() {
+        "vaultwarden" => super::vaultwarden::toggle_enabled(&state, &headers, &uri, req).await,
         "gmail" => {
             let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
                 Ok(value) => value,
@@ -986,6 +994,7 @@ pub async fn patch_integration_enabled(
                 Ok(value) => value,
                 Err(error) => return error,
             };
+            let _guard = admin.codex_write.lock().await;
             let existing = match admin
                 .store
                 .read::<crate::codex_provider::SavedCodexSettings>(Provider::OpenAiCodex)

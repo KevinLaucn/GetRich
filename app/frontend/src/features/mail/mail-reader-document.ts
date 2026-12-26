@@ -153,6 +153,53 @@ export function mailReaderInlineRefs(html: string, ids: readonly string[], inclu
   return mailReaderPartInlineRefs([...visible, ...history], ids);
 }
 
+export type MailImageSourceKind = 'cid' | 'external' | 'data';
+
+export interface MailImageSourceMeta {
+  kind: MailImageSourceKind;
+  host?: string;
+  cid?: string;
+}
+
+export function isMailImageSourceEnabled(): boolean {
+  try {
+    const flag = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_MAIL_IMAGE_SOURCE;
+    return flag !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function resolveMailImageSourceMeta(rawSrc: string): MailImageSourceMeta | null {
+  const src = rawSrc.trim();
+  if (!src) return null;
+  if (/^cid:/i.test(src)) {
+    const cid = inlineKey(src);
+    return { kind: 'cid', ...(cid ? { cid } : {}) };
+  }
+  if (isInlineMailImage(src)) {
+    return { kind: 'data' };
+  }
+  const safeUrl = safeExternalImage(src);
+  if (safeUrl) {
+    try {
+      const host = new URL(safeUrl).hostname.toLowerCase();
+      return { kind: 'external', ...(host ? { host } : {}) };
+    } catch {
+      return { kind: 'external' };
+    }
+  }
+  return null;
+}
+
+export function getMailReaderImageSource(
+  source: MailReaderSource | null | undefined,
+  mediaKeyValue: string | null | undefined,
+): MailImageSourceMeta | null {
+  if (!source || !mediaKeyValue) return null;
+  return readerSources.get(source)?.mediaSources.get(mediaKeyValue) ?? null;
+}
+
 export function mailReaderPartInlineRefs(
   refs: readonly string[],
   availableIds: readonly string[],
@@ -493,6 +540,7 @@ interface ReaderSourceState {
   blockTrackers: boolean;
   css: Partial<Record<ReaderPart, string>>;
   mediaKeys: WeakMap<Element, string>;
+  mediaSources: Map<string, MailImageSourceMeta>;
   inlineSources: Map<string, Element>;
   mediaSequence: number;
 }
@@ -548,6 +596,7 @@ export function parseMailReaderSource(
   const source = Object.freeze({ hasHistory });
   readerSources.set(source, {
     raw, historyRoots, visibleStyles: [...visibleStyles], blockTrackers, css: {}, mediaKeys: new WeakMap(),
+    mediaSources: new Map(),
     inlineSources: new Map(),
     mediaSequence: 0,
   });
@@ -582,6 +631,10 @@ function mediaKey(state: ReaderSourceState, source: Element, target: HTMLElement
   }
   target.setAttribute('data-mail-media-key', key);
   const original = (source.getAttribute('src') ?? '').trim();
+  if (!state.mediaSources.has(key)) {
+    const meta = resolveMailImageSourceMeta(original);
+    if (meta) state.mediaSources.set(key, meta);
+  }
   const cid = /^cid:/i.test(original) ? inlineKey(original) : '';
   if (cid) {
     state.inlineSources.set(key, source);

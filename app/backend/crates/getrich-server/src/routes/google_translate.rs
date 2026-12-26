@@ -221,37 +221,41 @@ pub async fn put_google_translate(
         return invalid();
     }
 
-    let test_outcome = translate_v2(
-        &state.http_client,
-        admin.google_translate_origin_override.as_deref(),
-        &api_key,
-        &[SYNTHETIC_TEST_TEXT.to_owned()],
-        None,
-        &default_target_language,
-    )
-    .await;
-
-    let now = Utc::now().to_rfc3339();
-    let (last_health, last_error) = match &test_outcome {
-        Ok(_) => (Some("healthy".to_owned()), None),
-        Err(err) => {
-            // Do not save an unverified new API key if verification explicitly rejects it.
-            if matches!(
-                err,
-                GoogleTranslateError::InvalidKey | GoogleTranslateError::InsufficientAccess
-            ) {
-                return json_error(StatusCode::BAD_REQUEST, err.code());
+    let enabled = prev_cfg.is_none_or(|old| old.enabled);
+    let (last_health, last_error, last_checked_at) = if enabled {
+        let outcome = translate_v2(
+            &state.http_client,
+            admin.google_translate_origin_override.as_deref(),
+            &api_key,
+            &[SYNTHETIC_TEST_TEXT.to_owned()],
+            None,
+            &default_target_language,
+        )
+        .await;
+        let (health, error) = match outcome {
+            Ok(_) => (Some("healthy".to_owned()), None),
+            Err(err) => {
+                if matches!(
+                    err,
+                    GoogleTranslateError::InvalidKey | GoogleTranslateError::InsufficientAccess
+                ) {
+                    return json_error(StatusCode::BAD_REQUEST, err.code());
+                }
+                (Some("error".to_owned()), Some(err.message()))
             }
-            (Some("error".to_owned()), Some(err.message()))
-        }
+        };
+        (health, error, Some(Utc::now().to_rfc3339()))
+    } else {
+        // A normal edit while paused must never consume translation quota.
+        // An explicit administrator Test is still allowed.
+        (None, None, None)
     };
-
     let candidate = SavedGoogleTranslateSettings {
-        enabled: prev_cfg.is_none_or(|old| old.enabled),
+        enabled,
         api_key,
         default_target_language,
         last_health,
-        last_checked_at: Some(now),
+        last_checked_at,
         last_error,
     };
 

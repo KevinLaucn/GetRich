@@ -2,13 +2,45 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, backup::Backup, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashSet};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
+use uuid::Uuid;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 8;
+use crate::paths::{
+    DesktopPaths, PathError, safe_managed_cache_subpath, sanitize_cache_id,
+    verify_managed_root_boundary,
+};
+
+pub const CURRENT_SCHEMA_VERSION: i64 = 9;
+const ATTACHMENT_CACHE_TTL_SECS: i64 = 30 * 24 * 3600;
+const TEMP_ATTACHMENT_TTL_SECS: i64 = 7 * 24 * 3600;
+const STALE_PART_FILE_TTL_SECS: i64 = 24 * 3600;
+pub const ATTACHMENT_EVICTION_INTERVAL_SECS: i64 = 24 * 3600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachmentEvictionReport {
+    pub executed: bool,
+    pub freed_bytes: u64,
+    pub had_locked_failures: bool,
+}
+
+static EVICTION_SCOPE_LOCKS: OnceLock<StdMutex<HashMap<String, Arc<StdMutex<()>>>>> =
+    OnceLock::new();
+
+fn eviction_lock_for_scope(scope: &str) -> Arc<StdMutex<()>> {
+    let map = EVICTION_SCOPE_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap();
+    guard
+        .entry(scope.to_string())
+        .or_insert_with(|| Arc::new(StdMutex::new(())))
+        .clone()
+}
 const NATIVE_THREAD_PAGE_SIZE: usize = 15;
 const NATIVE_THREAD_PAGE_BYTES: usize = 384 * 1024;
 
@@ -22,6 +54,10 @@ pub enum StorageError {
     IntegrityFailed(String),
     #[error("服务器未提供有效的邮件同步标识，请更新服务器后重新同步")]
     MissingMailCacheIdentity,
+    #[error("不能通过通用缓存修改受管附件内部状态")]
+    ReservedCacheKey,
+    #[error("缓存路径校验失败: {0}")]
+    Path(#[from] PathError),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +107,22 @@ pub struct DesktopMailSyncAttachment {
     pub filename: String,
     pub content_type: String,
     pub byte_size: Option<u64>,
+    #[serde(default)]
+    pub asset_ref: Option<String>,
+    #[serde(default)]
+    pub source_revision: Option<String>,
+    #[serde(default)]
+    pub auth_generation: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInlineAssetRef {
+    pub cid: String,
+    pub asset_ref: String,
+    pub source_revision: String,
+    #[serde(default)]
+    pub auth_generation: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +154,8 @@ pub struct DesktopMailSyncItemPayload {
     pub truncated: bool,
     pub folders: Vec<String>,
     pub inline_ids: Vec<String>,
+    #[serde(default)]
+    pub inline_asset_refs: Option<Vec<DesktopInlineAssetRef>>,
     pub attachments: Vec<DesktopMailSyncAttachment>,
     pub files: Vec<String>,
 }
@@ -374,7 +428,8 @@ impl LocalDatabase {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.pragma_update(None, "cache_size", -16384i64)?;
+        conn.pragma_update(None, "cache_size", -8192i64)?;
+        conn.pragma_update(None, "journal_size_limit", 8_388_608i64)?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "wal_autocheckpoint", 1000i64)?;
         conn.busy_timeout(Duration::from_millis(5000))?;
@@ -738,6 +793,39 @@ impl LocalDatabase {
                     [Utc::now().to_rfc3339()],
                 )?;
             }
+            if current < 9 {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS attachment_cache_entries (
+                        scope TEXT NOT NULL,
+                        mailbox TEXT NOT NULL,
+                        asset_id TEXT NOT NULL,
+                        source_revision TEXT NOT NULL,
+                        variant TEXT NOT NULL CHECK (variant IN ('original', 'thumb')),
+                        part_kind TEXT NOT NULL CHECK (part_kind IN ('att', 'cid', 'chat_att')),
+                        message_id TEXT NOT NULL,
+                        auth_generation INTEGER NOT NULL,
+                        relative_path TEXT NOT NULL UNIQUE,
+                        byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+                        digest TEXT NOT NULL,
+                        mime_type TEXT NOT NULL,
+                        cached_at INTEGER NOT NULL,
+                        expires_at INTEGER NOT NULL,
+                        last_accessed_at INTEGER NOT NULL,
+                        pending_delete INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (scope, mailbox, asset_id, source_revision, variant)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_att_cache_expires
+                      ON attachment_cache_entries(expires_at);
+                    CREATE INDEX IF NOT EXISTS idx_att_cache_lru
+                      ON attachment_cache_entries(scope, last_accessed_at ASC);
+                    CREATE INDEX IF NOT EXISTS idx_att_cache_msg
+                      ON attachment_cache_entries(scope, mailbox, message_id);",
+                )?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?1)",
+                    [Utc::now().to_rfc3339()],
+                )?;
+            }
             tx.commit()?;
         }
 
@@ -781,6 +869,9 @@ impl LocalDatabase {
         cache_key: &str,
         payload_json: &str,
     ) -> Result<(), StorageError> {
+        if namespace == "attachment-cache-meta" || cache_key.starts_with("attachment_cache:") {
+            return Err(StorageError::ReservedCacheKey);
+        }
         const MAX_KV_PAYLOAD_BYTES: usize = 512 * 1024;
         if payload_json.len() > MAX_KV_PAYLOAD_BYTES {
             return Ok(());
@@ -791,7 +882,8 @@ impl LocalDatabase {
              ON CONFLICT(cache_key) DO UPDATE SET
                namespace = excluded.namespace,
                payload_json = excluded.payload_json,
-               updated_at = excluded.updated_at",
+               updated_at = excluded.updated_at
+             WHERE kv_cache.namespace <> 'attachment-cache-meta'",
         )?;
         stmt.execute(params![
             cache_key,
@@ -803,9 +895,12 @@ impl LocalDatabase {
     }
 
     pub fn get_kv(&self, cache_key: &str) -> Result<Option<String>, StorageError> {
+        if cache_key.starts_with("attachment_cache:") {
+            return Err(StorageError::ReservedCacheKey);
+        }
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT payload_json FROM kv_cache WHERE cache_key = ?1")?;
+            .prepare_cached("SELECT payload_json FROM kv_cache WHERE cache_key = ?1 AND namespace <> 'attachment-cache-meta'")?;
         let row = stmt
             .query_row(params![cache_key], |row| row.get(0))
             .optional()?;
@@ -896,8 +991,11 @@ impl LocalDatabase {
     }
 
     pub fn delete_kv(&self, cache_key: &str) -> Result<(), StorageError> {
+        if cache_key.starts_with("attachment_cache:") {
+            return Err(StorageError::ReservedCacheKey);
+        }
         self.conn.execute(
-            "DELETE FROM kv_cache WHERE cache_key = ?1",
+            "DELETE FROM kv_cache WHERE cache_key = ?1 AND namespace <> 'attachment-cache-meta'",
             params![cache_key],
         )?;
         Ok(())
@@ -940,11 +1038,12 @@ impl LocalDatabase {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// 清理可重建缓存；邮件缓存与其同步进度一同重置，保留待执行队列。
+    /// 清理可重建缓存；邮件缓存与其同步进度一同重置，保留待执行队列与权威代次元数据。
     pub fn clear_rebuildable_cache(&mut self) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
         tx.execute_batch(
-            "DELETE FROM kv_cache;
+            "DELETE FROM kv_cache WHERE namespace <> 'attachment-cache-meta';
+             UPDATE attachment_cache_entries SET pending_delete = 1;
              DELETE FROM mail_threads_cache;
              DELETE FROM mail_message_fts;
              DELETE FROM mail_messages_cache;
@@ -1088,6 +1187,29 @@ impl LocalDatabase {
                     invalidated_threads.insert(conversation.clone());
                 }
                 invalidate_list_snapshots = true;
+                let previous_handle = prev
+                    .as_ref()
+                    .and_then(|(_, _, payload)| {
+                        payload.as_deref().and_then(|json| {
+                            serde_json::from_str::<DesktopMailSyncItemPayload>(json).ok()
+                        })
+                    })
+                    .map(|previous| previous.message_id);
+                for handle in
+                    std::iter::once(item.message_id.as_str()).chain(previous_handle.as_deref())
+                {
+                    tx.execute(
+                        "INSERT INTO kv_cache (cache_key, namespace, payload_json, updated_at)
+                         VALUES (?1, 'attachment-cache-meta', 'true', ?2)
+                         ON CONFLICT(cache_key) DO UPDATE SET payload_json='true', updated_at=excluded.updated_at",
+                        params![format!("attachment_cache:deleted_message:{mail_account_id}:{handle}"), now],
+                    )?;
+                    tx.execute(
+                        "UPDATE attachment_cache_entries SET pending_delete = 1
+                         WHERE mailbox = ?1 AND message_id = ?2",
+                        params![mail_account_id, handle],
+                    )?;
+                }
                 tx.execute(
                     "DELETE FROM mail_message_fts WHERE rowid IN (
                         SELECT rowid FROM mail_messages_cache WHERE account_id = ?1 AND cache_message_id = ?2
@@ -1102,6 +1224,38 @@ impl LocalDatabase {
                 continue;
             }
 
+            tx.execute(
+                "DELETE FROM kv_cache WHERE cache_key=?1 AND namespace='attachment-cache-meta'",
+                [format!(
+                    "attachment_cache:deleted_message:{mail_account_id}:{}",
+                    item.message_id
+                )],
+            )?;
+            let observed_generation = item
+                .attachments
+                .iter()
+                .filter_map(|a| a.auth_generation)
+                .chain(
+                    item.inline_asset_refs
+                        .iter()
+                        .flatten()
+                        .filter_map(|a| a.auth_generation),
+                )
+                .filter(|generation| *generation > 0)
+                .max();
+            if let Some(generation) = observed_generation {
+                tx.execute(
+                    "INSERT INTO kv_cache(cache_key, namespace, payload_json, updated_at)
+                     VALUES (?1,'attachment-cache-meta',?2,?3)
+                     ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json,updated_at=excluded.updated_at
+                     WHERE CAST(kv_cache.payload_json AS INTEGER)<CAST(excluded.payload_json AS INTEGER)",
+                    params![format!("attachment_cache:mailbox_auth_gen:{mail_account_id}"), generation.to_string(), now],
+                )?;
+                tx.execute(
+                    "UPDATE attachment_cache_entries SET pending_delete=1 WHERE mailbox=?1 AND auth_generation<?2",
+                    params![mail_account_id,generation],
+                )?;
+            }
             let payload_json = serde_json::to_string(item).unwrap_or_else(|_| "{}".to_string());
             let row_id: i64 = tx.query_row(
                 "INSERT INTO mail_messages_cache (account_id, cache_message_id, thread_id, message_handle, conversation_id, payload_json, updated_at, sort_ts, body_present, metadata_json)
@@ -1548,6 +1702,7 @@ impl LocalDatabase {
                     "sent": m.folders.iter().any(|folder| canonical_mail_folder(folder) == "sent"),
                     "truncated": m.truncated,
                     "inlineIds": m.inline_ids,
+                    "inlineAssetRefs": m.inline_asset_refs,
                     "attachments": m.attachments,
                     "files": m.files,
                     "originalThreadId": m.thread_id,
@@ -1630,11 +1785,713 @@ impl LocalDatabase {
                 "sent": m.folders.iter().any(|folder| canonical_mail_folder(folder) == "sent"),
                 "truncated": m.truncated,
                 "inlineIds": m.inline_ids,
+                "inlineAssetRefs": m.inline_asset_refs,
                 "attachments": m.attachments,
                 "files": m.files,
             }
         })))
     }
+
+    pub fn build_managed_cache_rel_path(
+        part_kind: &str,
+        mailbox: &str,
+        asset_id: &str,
+        source_revision: &str,
+        variant: &str,
+    ) -> Result<String, StorageError> {
+        let acct = sanitize_cache_id(mailbox)?;
+        let asset = sanitize_cache_id(asset_id)?;
+        let rev = sanitize_cache_id(source_revision)?;
+        let rel = match (part_kind, variant) {
+            ("att", "original") => format!("attachments/mail/att/{acct}/{asset}/{rev}.bin"),
+            ("cid", "original") => format!("attachments/mail/cid/{acct}/{asset}/{rev}.bin"),
+            ("chat_att", "original") => format!("attachments/chat/att/{acct}/{asset}/{rev}.bin"),
+            ("att" | "cid", "thumb") => {
+                format!("thumbnails/mail/th/{acct}/{asset}/{rev}/s320-v1.webp")
+            }
+            _ => {
+                return Err(StorageError::Path(PathError::PathTraversal(format!(
+                    "{part_kind}:{variant}"
+                ))));
+            }
+        };
+        Ok(rel)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_attachment_cache_entry(
+        &mut self,
+        paths: &DesktopPaths,
+        scope: &str,
+        mailbox: &str,
+        asset_id: &str,
+        source_revision: &str,
+        variant: &str,
+        part_kind: &str,
+        message_id: &str,
+        auth_generation: i64,
+        mime_type: &str,
+        bytes: &[u8],
+        limit_bytes: u64,
+        now_secs: i64,
+    ) -> Result<bool, StorageError> {
+        let byte_size = bytes.len() as u64;
+        if limit_bytes > 0 && byte_size > limit_bytes {
+            return Ok(false);
+        }
+        // Refuse writing for deleted messages or stale auth generations.
+        let is_deleted: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM kv_cache WHERE cache_key=?3 AND namespace='attachment-cache-meta')
+                 OR EXISTS(
+                    SELECT 1 FROM mail_messages_cache
+                    WHERE account_id = ?1 AND message_handle = ?2
+                      AND json_extract(payload_json, '$.deletedAt') IS NOT NULL
+                )",
+                params![mailbox, message_id, format!("attachment_cache:deleted_message:{mailbox}:{message_id}")],
+                |r| r.get(0),
+            )?;
+        if is_deleted {
+            return Ok(false);
+        }
+        if let Some(known_gen) = self.mailbox_auth_generation(mailbox)?
+            && auth_generation < known_gen
+        {
+            return Ok(false);
+        }
+        let rel = Self::build_managed_cache_rel_path(
+            part_kind,
+            mailbox,
+            asset_id,
+            source_revision,
+            variant,
+        )?;
+        let account_root = paths.account_dir(scope);
+        let dest = safe_managed_cache_subpath(&account_root, &rel)?;
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let digest = hex::encode(Sha256::digest(bytes));
+        let part_path = dest.with_extension(format!("part.{}", Uuid::new_v4().simple()));
+        {
+            let mut f = fs::File::create(&part_path)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+        }
+        if let Err(err) = fs::rename(&part_path, &dest) {
+            let _ = fs::remove_file(&part_path);
+            return Err(StorageError::Io(err));
+        }
+        let expires_at = now_secs + ATTACHMENT_CACHE_TTL_SECS;
+        self.conn.execute(
+            "INSERT INTO attachment_cache_entries (
+                scope, mailbox, asset_id, source_revision, variant, part_kind,
+                message_id, auth_generation, relative_path, byte_size, digest,
+                mime_type, cached_at, expires_at, last_accessed_at, pending_delete
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?13, 0)
+            ON CONFLICT (scope, mailbox, asset_id, source_revision, variant) DO UPDATE SET
+                auth_generation = excluded.auth_generation,
+                relative_path = excluded.relative_path,
+                byte_size = excluded.byte_size,
+                digest = excluded.digest,
+                mime_type = excluded.mime_type,
+                cached_at = excluded.cached_at,
+                expires_at = excluded.expires_at,
+                last_accessed_at = excluded.last_accessed_at,
+                pending_delete = 0",
+            params![
+                scope,
+                mailbox,
+                asset_id,
+                source_revision,
+                variant,
+                part_kind,
+                message_id,
+                auth_generation,
+                rel,
+                byte_size as i64,
+                digest,
+                mime_type,
+                now_secs,
+                expires_at,
+            ],
+        )?;
+        if limit_bytes > 0 {
+            let _ = self.run_attachment_cache_eviction(paths, scope, limit_bytes, now_secs);
+        }
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_attachment_cache_entry(
+        &mut self,
+        paths: &DesktopPaths,
+        scope: &str,
+        mailbox: &str,
+        asset_id: &str,
+        source_revision: &str,
+        variant: &str,
+        auth_generation: i64,
+        now_secs: i64,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let row: Option<(String, i64, String, i64, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT relative_path, byte_size, digest, auth_generation, expires_at, pending_delete
+                 FROM attachment_cache_entries
+                 WHERE scope = ?1 AND mailbox = ?2 AND asset_id = ?3 AND source_revision = ?4 AND variant = ?5",
+                params![scope, mailbox, asset_id, source_revision, variant],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((rel, expected_size, expected_digest, row_gen, expires_at, pending_delete)) = row
+        else {
+            return Ok(None);
+        };
+        if pending_delete != 0 || row_gen != auth_generation || expires_at <= now_secs {
+            let _ = self.mark_attachment_cache_pending_delete(
+                scope,
+                mailbox,
+                asset_id,
+                source_revision,
+                variant,
+            );
+            return Ok(None);
+        }
+        let account_root = paths.account_dir(scope);
+        let full_path = match safe_managed_cache_subpath(&account_root, &rel) {
+            Ok(p) => p,
+            Err(_) => {
+                let _ = self.delete_attachment_cache_row(
+                    scope,
+                    mailbox,
+                    asset_id,
+                    source_revision,
+                    variant,
+                );
+                return Ok(None);
+            }
+        };
+        let Ok(file_meta) = fs::metadata(&full_path) else {
+            let _ = self.delete_attachment_cache_row(
+                scope,
+                mailbox,
+                asset_id,
+                source_revision,
+                variant,
+            );
+            return Ok(None);
+        };
+        if file_meta.len() > 32 * 1024 * 1024 || file_meta.len() as i64 != expected_size {
+            let _ = fs::remove_file(&full_path);
+            let _ = self.delete_attachment_cache_row(
+                scope,
+                mailbox,
+                asset_id,
+                source_revision,
+                variant,
+            );
+            return Ok(None);
+        }
+        let Ok(bytes) = fs::read(&full_path) else {
+            let _ = self.delete_attachment_cache_row(
+                scope,
+                mailbox,
+                asset_id,
+                source_revision,
+                variant,
+            );
+            return Ok(None);
+        };
+        if bytes.len() as i64 != expected_size
+            || hex::encode(Sha256::digest(&bytes)) != expected_digest
+        {
+            let _ = fs::remove_file(&full_path);
+            let _ = self.delete_attachment_cache_row(
+                scope,
+                mailbox,
+                asset_id,
+                source_revision,
+                variant,
+            );
+            return Ok(None);
+        }
+        // Only update LRU access time; never refresh cached_at or expires_at.
+        let _ = self.conn.execute(
+            "UPDATE attachment_cache_entries SET last_accessed_at = ?6
+             WHERE scope = ?1 AND mailbox = ?2 AND asset_id = ?3 AND source_revision = ?4 AND variant = ?5",
+            params![scope, mailbox, asset_id, source_revision, variant, now_secs],
+        );
+        Ok(Some(bytes))
+    }
+
+    fn mark_attachment_cache_pending_delete(
+        &self,
+        scope: &str,
+        mailbox: &str,
+        asset_id: &str,
+        source_revision: &str,
+        variant: &str,
+    ) -> Result<(), StorageError> {
+        self.conn.execute(
+            "UPDATE attachment_cache_entries SET pending_delete = 1
+             WHERE scope = ?1 AND mailbox = ?2 AND asset_id = ?3 AND source_revision = ?4 AND variant = ?5",
+            params![scope, mailbox, asset_id, source_revision, variant],
+        )?;
+        Ok(())
+    }
+
+    fn delete_attachment_cache_row(
+        &self,
+        scope: &str,
+        mailbox: &str,
+        asset_id: &str,
+        source_revision: &str,
+        variant: &str,
+    ) -> Result<(), StorageError> {
+        self.conn.execute(
+            "DELETE FROM attachment_cache_entries
+             WHERE scope = ?1 AND mailbox = ?2 AND asset_id = ?3 AND source_revision = ?4 AND variant = ?5",
+            params![scope, mailbox, asset_id, source_revision, variant],
+        )?;
+        Ok(())
+    }
+
+    pub fn invalidate_attachment_cache_for_message(
+        &self,
+        scope: &str,
+        mailbox: &str,
+        message_id: &str,
+    ) -> Result<usize, StorageError> {
+        let count = self.conn.execute(
+            "UPDATE attachment_cache_entries SET pending_delete = 1
+             WHERE scope = ?1 AND mailbox = ?2 AND message_id = ?3",
+            params![scope, mailbox, message_id],
+        )?;
+        Ok(count)
+    }
+
+    pub fn invalidate_attachment_cache_for_auth(
+        &self,
+        scope: &str,
+        mailbox: &str,
+        max_invalid_generation: i64,
+    ) -> Result<usize, StorageError> {
+        let count = self.conn.execute(
+            "UPDATE attachment_cache_entries SET pending_delete = 1
+             WHERE scope = ?1 AND mailbox = ?2 AND auth_generation <= ?3",
+            params![scope, mailbox, max_invalid_generation],
+        )?;
+        Ok(count)
+    }
+
+    pub fn mailbox_auth_generation(&self, mailbox: &str) -> Result<Option<i64>, StorageError> {
+        let key = format!("attachment_cache:mailbox_auth_gen:{mailbox}");
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM kv_cache WHERE cache_key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| s.trim().parse::<i64>().ok()))
+    }
+
+    /// Observe an authoritative `auth_generation` for `mailbox` using an atomic monotonic CAS.
+    /// Returns `Ok(true)` if `auth_generation` matches or advances the known generation (invalidating older entries);
+    /// returns `Ok(false)` if `auth_generation` is stale (`<` known) or invalid (`<= 0`).
+    pub fn observe_mailbox_auth_generation(
+        &mut self,
+        scope: &str,
+        mailbox: &str,
+        auth_generation: i64,
+    ) -> Result<bool, StorageError> {
+        if auth_generation <= 0 {
+            return Ok(false);
+        }
+        let key = format!("attachment_cache:mailbox_auth_gen:{mailbox}");
+        let now = Utc::now().timestamp();
+        let changed = self.conn.execute(
+            "INSERT INTO kv_cache (cache_key, namespace, payload_json, updated_at)
+             VALUES (?1, 'attachment-cache-meta', ?2, ?3)
+             ON CONFLICT (cache_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+             WHERE CAST(kv_cache.payload_json AS INTEGER) < CAST(excluded.payload_json AS INTEGER)",
+            params![key, auth_generation.to_string(), now],
+        )?;
+        let current = self.mailbox_auth_generation(mailbox)?;
+        if let Some(known) = current {
+            if auth_generation < known {
+                return Ok(false);
+            }
+            if changed > 0 && auth_generation > 1 {
+                let _ =
+                    self.invalidate_attachment_cache_for_auth(scope, mailbox, auth_generation - 1)?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn last_attachment_eviction_at(&self, scope: &str) -> Result<Option<i64>, StorageError> {
+        let key = format!("attachment_cache:last_eviction_at:{scope}");
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM kv_cache WHERE cache_key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| s.trim().parse::<i64>().ok()))
+    }
+
+    pub fn record_attachment_eviction_at(
+        &self,
+        scope: &str,
+        now_secs: i64,
+    ) -> Result<(), StorageError> {
+        let key = format!("attachment_cache:last_eviction_at:{scope}");
+        self.conn.execute(
+            "INSERT INTO kv_cache (cache_key, namespace, payload_json, updated_at)
+             VALUES (?1, 'attachment-cache-meta', ?2, ?3)
+             ON CONFLICT (cache_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at",
+            params![key, now_secs.to_string(), now_secs],
+        )?;
+        Ok(())
+    }
+
+    /// Run attachment cache eviction only when `force` is true or >= 24h elapsed since last success.
+    /// Uses per-scope concurrency exclusion so overlapping triggers never run duplicate scans.
+    pub fn run_attachment_cache_eviction_if_due(
+        &mut self,
+        paths: &DesktopPaths,
+        scope: &str,
+        limit_bytes: u64,
+        now_secs: i64,
+        force: bool,
+    ) -> Result<AttachmentEvictionReport, StorageError> {
+        if !force
+            && let Some(last) = self.last_attachment_eviction_at(scope)?
+            && now_secs.saturating_sub(last) < ATTACHMENT_EVICTION_INTERVAL_SECS
+        {
+            return Ok(AttachmentEvictionReport {
+                executed: false,
+                freed_bytes: 0,
+                had_locked_failures: false,
+            });
+        }
+
+        let lock = eviction_lock_for_scope(scope);
+        let Ok(_guard) = lock.try_lock() else {
+            return Ok(AttachmentEvictionReport {
+                executed: false,
+                freed_bytes: 0,
+                had_locked_failures: false,
+            });
+        };
+
+        let report =
+            self.run_attachment_cache_eviction_inner(paths, scope, limit_bytes, now_secs)?;
+        if !report.had_locked_failures {
+            let _ = self.record_attachment_eviction_at(scope, now_secs);
+        }
+        Ok(report)
+    }
+
+    pub fn run_attachment_cache_eviction(
+        &mut self,
+        paths: &DesktopPaths,
+        scope: &str,
+        limit_bytes: u64,
+        now_secs: i64,
+    ) -> Result<u64, StorageError> {
+        let lock = eviction_lock_for_scope(scope);
+        let Ok(_guard) = lock.try_lock() else {
+            return Ok(0);
+        };
+        let report =
+            self.run_attachment_cache_eviction_inner(paths, scope, limit_bytes, now_secs)?;
+        Ok(report.freed_bytes)
+    }
+
+    fn run_attachment_cache_eviction_inner(
+        &mut self,
+        paths: &DesktopPaths,
+        scope: &str,
+        limit_bytes: u64,
+        now_secs: i64,
+    ) -> Result<AttachmentEvictionReport, StorageError> {
+        let account_root = paths.account_dir(scope);
+        let mut freed = 0u64;
+        let mut had_locked_failures = false;
+
+        // 1. Reclaim pending_delete and expired entries first.
+        let mut stmt = self.conn.prepare(
+            "SELECT mailbox, asset_id, source_revision, variant, relative_path, byte_size
+             FROM attachment_cache_entries
+             WHERE scope = ?1 AND (pending_delete <> 0 OR expires_at <= ?2)",
+        )?;
+        let expired: Vec<(String, String, String, String, String, i64)> = stmt
+            .query_map(params![scope, now_secs], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        for (mailbox, asset_id, rev, variant, rel, byte_size) in expired {
+            if let Ok(full_path) = safe_managed_cache_subpath(&account_root, &rel)
+                && full_path.exists()
+            {
+                if fs::remove_file(&full_path).is_err() {
+                    had_locked_failures = true;
+                    let _ = self.mark_attachment_cache_pending_delete(
+                        scope, &mailbox, &asset_id, &rev, &variant,
+                    );
+                    continue;
+                }
+                freed += byte_size.max(0) as u64;
+            }
+            let _ = self.delete_attachment_cache_row(scope, &mailbox, &asset_id, &rev, &variant);
+        }
+
+        // 2. Clean stale temp/attachments files (>7d) and orphaned .part files (>24h).
+        let temp_att_dir = paths.temp_attachments_dir(scope);
+        if temp_att_dir.exists() {
+            freed += cleanup_stale_files_in_dir(&temp_att_dir, now_secs, TEMP_ATTACHMENT_TTL_SECS);
+        }
+        let att_dir = paths.account_attachments_dir(scope);
+        if att_dir.exists() {
+            freed += cleanup_stale_part_files_in_dir(&att_dir, now_secs, STALE_PART_FILE_TTL_SECS);
+        }
+        let thumb_dir = paths.account_thumbnails_dir(scope);
+        if thumb_dir.exists() {
+            freed +=
+                cleanup_stale_part_files_in_dir(&thumb_dir, now_secs, STALE_PART_FILE_TTL_SECS);
+        }
+
+        // 3. Enforce capacity cap using LRU (oldest last_accessed_at first).
+        if limit_bytes > 0 {
+            let mut total_bytes: i64 = self.conn.query_row(
+                "SELECT COALESCE(SUM(byte_size), 0) FROM attachment_cache_entries
+                 WHERE scope = ?1 AND pending_delete = 0",
+                params![scope],
+                |r| r.get(0),
+            )?;
+            if total_bytes as u64 > limit_bytes {
+                let mut lru_stmt = self.conn.prepare(
+                    "SELECT mailbox, asset_id, source_revision, variant, relative_path, byte_size
+                     FROM attachment_cache_entries
+                     WHERE scope = ?1 AND pending_delete = 0
+                     ORDER BY last_accessed_at ASC, cached_at ASC",
+                )?;
+                let candidates: Vec<(String, String, String, String, String, i64)> = lru_stmt
+                    .query_map(params![scope], |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(lru_stmt);
+
+                for (mailbox, asset_id, rev, variant, rel, byte_size) in candidates {
+                    if (total_bytes as u64) <= limit_bytes {
+                        break;
+                    }
+                    if let Ok(full_path) = safe_managed_cache_subpath(&account_root, &rel)
+                        && full_path.exists()
+                        && fs::remove_file(&full_path).is_err()
+                    {
+                        had_locked_failures = true;
+                        let _ = self.mark_attachment_cache_pending_delete(
+                            scope, &mailbox, &asset_id, &rev, &variant,
+                        );
+                        continue;
+                    }
+                    let _ = self
+                        .delete_attachment_cache_row(scope, &mailbox, &asset_id, &rev, &variant);
+                    total_bytes = (total_bytes - byte_size).max(0);
+                    freed += byte_size.max(0) as u64;
+                }
+            }
+        }
+        Ok(AttachmentEvictionReport {
+            executed: true,
+            freed_bytes: freed,
+            had_locked_failures,
+        })
+    }
+
+    pub fn clear_managed_attachment_cache(
+        &mut self,
+        paths: &DesktopPaths,
+        scope: &str,
+    ) -> Result<u64, StorageError> {
+        let lock = eviction_lock_for_scope(scope);
+        let _guard = lock.lock().unwrap();
+        let account_root = paths.account_dir(scope);
+        let mut stmt = self.conn.prepare(
+            "SELECT mailbox, asset_id, source_revision, variant, relative_path, byte_size
+             FROM attachment_cache_entries WHERE scope = ?1",
+        )?;
+        let entries: Vec<(String, String, String, String, String, i64)> = stmt
+            .query_map(params![scope], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut removed = 0u64;
+        let mut had_locked_failures = false;
+        for (mailbox, asset_id, rev, variant, rel, byte_size) in entries {
+            if let Ok(full_path) = safe_managed_cache_subpath(&account_root, &rel)
+                && full_path.exists()
+            {
+                if fs::remove_file(&full_path).is_err() {
+                    had_locked_failures = true;
+                    let _ = self.mark_attachment_cache_pending_delete(
+                        scope, &mailbox, &asset_id, &rev, &variant,
+                    );
+                    continue;
+                }
+                removed += byte_size.max(0) as u64;
+            }
+            let _ = self.delete_attachment_cache_row(scope, &mailbox, &asset_id, &rev, &variant);
+        }
+        if !had_locked_failures {
+            let _ = self.record_attachment_eviction_at(scope, Utc::now().timestamp());
+        }
+        Ok(removed)
+    }
+}
+
+fn cleanup_stale_files_in_dir(dir: &Path, now_secs: i64, max_age_secs: i64) -> u64 {
+    let Ok(Some(canon_root)) = verify_managed_root_boundary(dir) else {
+        return 0;
+    };
+    cleanup_stale_files_in_dir_inner(dir, &canon_root, now_secs, max_age_secs)
+}
+
+fn cleanup_stale_files_in_dir_inner(
+    dir: &Path,
+    canon_root: &Path,
+    now_secs: i64,
+    max_age_secs: i64,
+) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut freed = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if let Ok(canon_path) = fs::canonicalize(&path)
+                && !canon_path.starts_with(canon_root)
+            {
+                continue;
+            }
+            if meta.is_dir() {
+                freed +=
+                    cleanup_stale_files_in_dir_inner(&path, canon_root, now_secs, max_age_secs);
+            } else if meta.is_file()
+                && let Ok(modified) = meta.modified()
+                && let Ok(elapsed) = modified.duration_since(std::time::UNIX_EPOCH)
+                && (now_secs - elapsed.as_secs() as i64) >= max_age_secs
+                && fs::remove_file(&path).is_ok()
+            {
+                freed += meta.len();
+            }
+        }
+    }
+    freed
+}
+
+fn cleanup_stale_part_files_in_dir(dir: &Path, now_secs: i64, max_age_secs: i64) -> u64 {
+    let Ok(Some(canon_root)) = verify_managed_root_boundary(dir) else {
+        return 0;
+    };
+    cleanup_stale_part_files_in_dir_inner(dir, &canon_root, now_secs, max_age_secs)
+}
+
+fn cleanup_stale_part_files_in_dir_inner(
+    dir: &Path,
+    canon_root: &Path,
+    now_secs: i64,
+    max_age_secs: i64,
+) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut freed = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if let Ok(canon_path) = fs::canonicalize(&path)
+                && !canon_path.starts_with(canon_root)
+            {
+                continue;
+            }
+            if meta.is_dir() {
+                freed += cleanup_stale_part_files_in_dir_inner(
+                    &path,
+                    canon_root,
+                    now_secs,
+                    max_age_secs,
+                );
+            } else if meta.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains(".part."))
+                && let Ok(modified) = meta.modified()
+                && let Ok(elapsed) = modified.duration_since(std::time::UNIX_EPOCH)
+                && (now_secs - elapsed.as_secs() as i64) >= max_age_secs
+                && fs::remove_file(&path).is_ok()
+            {
+                freed += meta.len();
+            }
+        }
+    }
+    freed
 }
 
 /// 打开数据库并在损坏时保留副本后重建干净缓存库。
@@ -1838,11 +2695,15 @@ mod tests {
             truncated: false,
             folders: vec!["inbox".into()],
             inline_ids: vec![],
+            inline_asset_refs: None,
             attachments: vec![DesktopMailSyncAttachment {
                 id: "att-1".into(),
                 filename: "invoice.pdf".into(),
                 content_type: "application/pdf".into(),
                 byte_size: Some(1024),
+                asset_ref: None,
+                source_revision: None,
+                auth_generation: None,
             }],
             files: vec!["invoice.pdf".into()],
         };
@@ -1963,6 +2824,28 @@ mod tests {
             "{\"desktopCacheAbsent\":1}",
         )
         .unwrap();
+        let cache_paths =
+            DesktopPaths::from_roots(temp.path().join("install"), temp.path().join("data"));
+        let cache_scope = "test-scope";
+        cache_paths.ensure_account_initialized(cache_scope).unwrap();
+        assert!(
+            db.put_attachment_cache_entry(
+                &cache_paths,
+                cache_scope,
+                "acc-1",
+                "asset-test",
+                "rev-1",
+                "original",
+                "att",
+                &msg1.message_id,
+                1,
+                "application/pdf",
+                b"%PDF-test",
+                1024,
+                1_700_000_100
+            )
+            .unwrap()
+        );
         let mut msg1_deleted = msg1;
         msg1_deleted.message_id = "handle-after-another-restart".into();
         msg1_deleted.deleted_at = Some("2026-12-16T00:00:00Z".into());
@@ -1971,6 +2854,45 @@ mod tests {
             .unwrap();
         assert_eq!(stats_after_del.synced_threads, 0);
         assert_eq!(stats_after_del.synced_bodies, 0);
+        assert!(
+            db.get_attachment_cache_entry(
+                &cache_paths,
+                cache_scope,
+                "acc-1",
+                "asset-test",
+                "rev-1",
+                "original",
+                1,
+                1_700_000_101
+            )
+            .unwrap()
+            .is_none()
+        );
+        for stale_handle in [
+            "handle-after-server-restart",
+            "handle-after-another-restart",
+        ] {
+            assert!(
+                !db.put_attachment_cache_entry(
+                    &cache_paths,
+                    cache_scope,
+                    "acc-1",
+                    "asset-test",
+                    "rev-1",
+                    "original",
+                    "att",
+                    stale_handle,
+                    1,
+                    "application/pdf",
+                    b"%PDF-test",
+                    1024,
+                    1_700_000_102
+                )
+                .unwrap(),
+                "late cache completion must not resurrect a deleted mail"
+            );
+        }
+
         assert!(
             db.get_kv("mail:thread:acc-1:thr-1:conversation:first")
                 .unwrap()
@@ -2025,6 +2947,7 @@ mod tests {
             truncated: false,
             folders: vec!["inbox".into()],
             inline_ids: vec![],
+            inline_asset_refs: None,
             attachments: vec![],
             files: vec![],
         }
@@ -2448,6 +3371,9 @@ mod tests {
                 filename: "f".repeat(255),
                 content_type: "application/pdf".into(),
                 byte_size: Some(100),
+                asset_ref: None,
+                source_revision: None,
+                auth_generation: None,
             })
             .collect();
         db.apply_mail_sync_batch("acc", &[item], "acc:all", None)
@@ -2616,5 +3542,447 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(inbox_split["threads"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn managed_attachment_cache_enforces_ttl_lru_and_path_safety() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::from_roots(dir.path().join("install"), dir.path().join("data"));
+        let scope = "ws1_user1";
+        paths.ensure_account_initialized(scope).unwrap();
+        let mut db = LocalDatabase::open(&paths.account_db_path(scope)).unwrap();
+
+        let t0 = 1_700_000_000i64;
+        let payload_a = b"hello-attachment-a";
+        let payload_b = b"hello-attachment-b-larger";
+        assert!(
+            db.put_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-1",
+                "asset-a",
+                "rev-1",
+                "original",
+                "att",
+                "msg-1",
+                1,
+                "application/pdf",
+                payload_a,
+                1024,
+                t0,
+            )
+            .unwrap()
+        );
+        assert!(
+            db.put_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-1",
+                "asset-b",
+                "rev-1",
+                "original",
+                "cid",
+                "msg-2",
+                1,
+                "image/png",
+                payload_b,
+                1024,
+                t0 + 10,
+            )
+            .unwrap()
+        );
+
+        // Reading updates last_accessed_at without extending cached_at or expires_at.
+        let hit = db
+            .get_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-1",
+                "asset-a",
+                "rev-1",
+                "original",
+                1,
+                t0 + 500,
+            )
+            .unwrap();
+        assert_eq!(hit.as_deref(), Some(payload_a.as_slice()));
+        let (cached_at, last_accessed_at): (i64, i64) = db
+            .conn
+            .query_row(
+                "SELECT cached_at, last_accessed_at FROM attachment_cache_entries WHERE asset_id = 'asset-a'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cached_at, t0);
+        assert_eq!(last_accessed_at, t0 + 500);
+
+        // LRU eviction with cap 30 bytes evicts asset-b (least recently accessed) and keeps asset-a.
+        let _ = db
+            .run_attachment_cache_eviction(&paths, scope, 30, t0 + 600)
+            .unwrap();
+        assert!(
+            db.get_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-1",
+                "asset-a",
+                "rev-1",
+                "original",
+                1,
+                t0 + 601
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            db.get_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-1",
+                "asset-b",
+                "rev-1",
+                "original",
+                1,
+                t0 + 601
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        // 30-day logical expiry rejects asset-a at t0 + 30d.
+        let expired_read = db
+            .get_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-1",
+                "asset-a",
+                "rev-1",
+                "original",
+                1,
+                t0 + ATTACHMENT_CACHE_TTL_SECS,
+            )
+            .unwrap();
+        assert!(expired_read.is_none());
+
+        // Path traversal is rejected.
+        assert!(
+            LocalDatabase::build_managed_cache_rel_path("att", "../escape", "a", "r", "original")
+                .is_err()
+        );
+        assert!(safe_managed_cache_subpath(&paths.account_dir(scope), "../outside.bin").is_err());
+
+        // User-saved file outside managed cache is untouched by clear_managed_attachment_cache.
+        let user_download = dir.path().join("user-save.pdf");
+        fs::write(&user_download, b"user-copy").unwrap();
+        let _ = db.clear_managed_attachment_cache(&paths, scope).unwrap();
+        assert!(user_download.exists());
+    }
+
+    #[test]
+    fn background_eviction_skips_frequent_restarts_handles_24h_wake_and_account_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::from_roots(dir.path().join("install"), dir.path().join("data"));
+        let scope_a = "ws1_user_a";
+        let scope_b = "ws1_user_b";
+        paths.ensure_account_initialized(scope_a).unwrap();
+        paths.ensure_account_initialized(scope_b).unwrap();
+
+        let t0 = 1_700_000_000i64;
+        let mut db_a = LocalDatabase::open(&paths.account_db_path(scope_a)).unwrap();
+        db_a.put_attachment_cache_entry(
+            &paths,
+            scope_a,
+            "acct-1",
+            "asset-a",
+            "rev-1",
+            "original",
+            "att",
+            "msg-1",
+            1,
+            "application/pdf",
+            b"data-a",
+            1024,
+            t0,
+        )
+        .unwrap();
+
+        // First scheduled eviction runs and persists last_eviction_at = t0 + 100.
+        let r1 = db_a
+            .run_attachment_cache_eviction_if_due(&paths, scope_a, 1024, t0 + 100, false)
+            .unwrap();
+        assert!(r1.executed);
+        assert_eq!(
+            db_a.last_attachment_eviction_at(scope_a).unwrap(),
+            Some(t0 + 100)
+        );
+        drop(db_a);
+
+        // Frequent restarts (re-opening DB within 24h without new attachments) skip scanning.
+        let mut db_a_restarted = LocalDatabase::open(&paths.account_db_path(scope_a)).unwrap();
+        let r2 = db_a_restarted
+            .run_attachment_cache_eviction_if_due(&paths, scope_a, 1024, t0 + 3600, false)
+            .unwrap();
+        assert!(!r2.executed);
+
+        // Long tray run or sleep wake after >= 24h (here +30d) executes and clears expired files.
+        let r3 = db_a_restarted
+            .run_attachment_cache_eviction_if_due(
+                &paths,
+                scope_a,
+                1024,
+                t0 + ATTACHMENT_CACHE_TTL_SECS + 1,
+                false,
+            )
+            .unwrap();
+        assert!(r3.executed);
+        assert!(r3.freed_bytes >= 6);
+
+        // Switching to account B has independent eviction state.
+        let mut db_b = LocalDatabase::open(&paths.account_db_path(scope_b)).unwrap();
+        assert_eq!(db_b.last_attachment_eviction_at(scope_b).unwrap(), None);
+        let rb = db_b
+            .run_attachment_cache_eviction_if_due(&paths, scope_b, 1024, t0 + 3600, false)
+            .unwrap();
+        assert!(rb.executed);
+
+        // Concurrency exclusion: holding scope lock prevents overlapping run.
+        let lock = eviction_lock_for_scope(scope_a);
+        let _held = lock.lock().unwrap();
+        let r_concurrent = db_a_restarted
+            .run_attachment_cache_eviction_if_due(&paths, scope_a, 1024, t0 + 999_999_999, true)
+            .unwrap();
+        assert!(!r_concurrent.executed);
+    }
+
+    #[test]
+    fn benchmark_100_mails_50_images_and_binary_ipc_vs_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::from_roots(dir.path().join("install"), dir.path().join("data"));
+        let scope = "bench_scope";
+        paths.ensure_account_initialized(scope).unwrap();
+        let mut db = LocalDatabase::open(&paths.account_db_path(scope)).unwrap();
+
+        // 1. Sync & switch 100 mails.
+        let t_sync = std::time::Instant::now();
+        let items: Vec<DesktopMailSyncItemPayload> = (0..100)
+            .map(|i| DesktopMailSyncItemPayload {
+                cache_message_id: Some(Uuid::new_v4().to_string()),
+                message_id: format!("msg-{i}"),
+                thread_id: format!("thr-{i}"),
+                conversation_id: None,
+                custom_subject: None,
+                thread_subject: format!("Subject {i}"),
+                thread_last_activity_at: Some(1_700_000_000 + i),
+                timestamp: Some(1_700_000_000 + i),
+                subject: format!("Subject {i}"),
+                snippet: "Snippet preview".into(),
+                from: vec![DesktopMailSyncContact {
+                    name: Some("Sender".into()),
+                    email: "sender@example.test".into(),
+                }],
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                reply_to: vec![],
+                unread: i % 2 == 0,
+                starred: false,
+                deleted_at: None,
+                body: Some("<p>Body</p>".into()),
+                body_missing: false,
+                truncated: false,
+                folders: vec!["inbox".into()],
+                inline_ids: vec![],
+                inline_asset_refs: None,
+                attachments: vec![],
+                files: vec![],
+            })
+            .collect();
+        db.apply_mail_sync_batch("acct-bench", &items, "acct-bench:days90", None)
+            .unwrap();
+        for i in 0..100 {
+            let page = db
+                .read_mail_thread_local("acct-bench", &format!("thr-{i}"))
+                .unwrap();
+            assert!(page.is_some());
+        }
+        let sync_read_100_ms = t_sync.elapsed().as_millis();
+
+        // 2. Write & read 50 images (64 KiB each) with 2 MiB LRU cap.
+        let t_img = std::time::Instant::now();
+        let img = vec![0xABu8; 64 * 1024];
+        let t0 = 1_700_000_000i64;
+        for i in 0..50 {
+            db.put_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-bench",
+                &format!("asset-{i}"),
+                "rev-1",
+                "original",
+                "cid",
+                &format!("msg-{i}"),
+                1,
+                "image/png",
+                &img,
+                2 * 1024 * 1024,
+                t0 + i as i64,
+            )
+            .unwrap();
+        }
+        let img_50_ms = t_img.elapsed().as_millis();
+
+        // 3. Compare 1 MiB binary payload: raw IPC bytes vs JSON Vec<u8> serialization.
+        let payload = vec![137u8; 1024 * 1024];
+        let t_json = std::time::Instant::now();
+        let json_bytes = serde_json::to_vec(&payload).unwrap();
+        let json_ms = t_json.elapsed().as_micros();
+        assert!(json_bytes.len() > payload.len() * 3);
+        eprintln!(
+            "BENCHMARK(macOS): 100_mails_sync_read={}ms, 50_images_lru={}ms, 1MiB_json_bytes={} vs raw_bytes={} (json_encode={}us)",
+            sync_read_100_ms,
+            img_50_ms,
+            json_bytes.len(),
+            payload.len(),
+            json_ms
+        );
+    }
+
+    #[test]
+    fn renderer_kv_cannot_reset_attachment_authority() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = LocalDatabase::open(&temp.path().join("cache.sqlite")).unwrap();
+        assert!(
+            db.observe_mailbox_auth_generation("scope", "mailbox", 5)
+                .unwrap()
+        );
+        let key = "attachment_cache:mailbox_auth_gen:mailbox";
+        assert!(matches!(
+            db.put_kv("mail", key, "1"),
+            Err(StorageError::ReservedCacheKey)
+        ));
+        assert!(matches!(
+            db.put_kv("attachment-cache-meta", "ordinary", "1"),
+            Err(StorageError::ReservedCacheKey)
+        ));
+        assert!(matches!(
+            db.delete_kv(key),
+            Err(StorageError::ReservedCacheKey)
+        ));
+        assert!(matches!(
+            db.get_kv(key),
+            Err(StorageError::ReservedCacheKey)
+        ));
+        assert_eq!(db.mailbox_auth_generation("mailbox").unwrap(), Some(5));
+    }
+
+    #[test]
+    fn desktop_auth_generation_upgrade_invalidates_old_entries_and_blocks_stale_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::from_roots(dir.path().join("install"), dir.path().join("data"));
+        let scope = "ws1_auth";
+        paths.ensure_account_initialized(scope).unwrap();
+        let mut db = LocalDatabase::open(&paths.account_db_path(scope)).unwrap();
+        let t0 = 1_700_000_000i64;
+
+        assert!(
+            db.observe_mailbox_auth_generation(scope, "acct-1", 1)
+                .unwrap()
+        );
+        assert!(
+            db.put_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-1",
+                "asset-1",
+                "r_abc_4",
+                "original",
+                "cid",
+                "msg-1",
+                1,
+                "image/png",
+                b"gen1",
+                1024,
+                t0,
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            db.get_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-1",
+                "asset-1",
+                "r_abc_4",
+                "original",
+                1,
+                t0 + 5
+            )
+            .unwrap()
+            .as_deref(),
+            Some(b"gen1".as_slice())
+        );
+
+        // Generation advances 1 -> 2: gen1 entry is marked pending_delete and stale gen1 calls are rejected.
+        assert!(
+            db.observe_mailbox_auth_generation(scope, "acct-1", 2)
+                .unwrap()
+        );
+        assert!(
+            !db.observe_mailbox_auth_generation(scope, "acct-1", 1)
+                .unwrap()
+        );
+        assert!(
+            !db.observe_mailbox_auth_generation(scope, "acct-1", 0)
+                .unwrap()
+        );
+        assert!(
+            db.get_attachment_cache_entry(
+                &paths,
+                scope,
+                "acct-1",
+                "asset-1",
+                "r_abc_4",
+                "original",
+                1,
+                t0 + 6
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn eviction_rejects_ancestor_and_child_symlinks_leaving_outside_user_files_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside_dir = dir.path().join("user_downloads");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let outside_file = outside_dir.join("important.pdf");
+        fs::write(&outside_file, b"keep-me").unwrap();
+
+        let data_root = dir.path().join("data_root");
+        let paths = DesktopPaths::from_roots(dir.path().join("install"), &data_root);
+        let scope = "ws_sym";
+        paths.ensure_account_initialized(scope).unwrap();
+
+        let temp_scope = paths.temp_attachments_dir(scope);
+        fs::create_dir_all(&temp_scope).unwrap();
+        let escape_link = temp_scope.join("escape");
+        std::os::unix::fs::symlink(&outside_dir, &escape_link).unwrap();
+
+        let sym_parent = dir.path().join("sym_parent");
+        std::os::unix::fs::symlink(&outside_dir, &sym_parent).unwrap();
+        assert!(verify_managed_root_boundary(&sym_parent.join("nested")).is_err());
+        assert!(safe_managed_cache_subpath(&sym_parent.join("nested"), "a.bin").is_err());
+
+        let mut db = LocalDatabase::open(&paths.account_db_path(scope)).unwrap();
+        let _ = db
+            .run_attachment_cache_eviction(&paths, scope, 1024, 2_000_000_000)
+            .unwrap();
+        assert!(
+            outside_file.exists(),
+            "user file outside managed root must never be deleted"
+        );
     }
 }

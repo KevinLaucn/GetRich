@@ -1,6 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
-import { zEmptyObject, zMailContact, zMailThread, zMailTrackingState } from './validation-schema-common.gen.ts';
+import { zEmptyObject, zMailContact, zMailThread, zMailTrackingState, zMailTranslationProvider } from './validation-schema-common.gen.ts';
 import { zMailAccountsResponse } from './validation-schema-core.gen.ts';
 
 export const zBaseThread = z.object({
@@ -37,47 +37,13 @@ export const zMailArchivedResponse = z.object({
 });
 
 export const zMailAttachmentMeta = z.object({
+    assetRef: z.string().nullish(),
+    authGeneration: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
     byteSize: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
     contentType: z.string(),
     filename: z.string(),
-    id: z.string()
-});
-
-export const zDesktopMailSyncItem = z.object({
-    attachments: z.array(zMailAttachmentMeta),
-    bcc: z.array(zMailContact),
-    body: z.string().nullish(),
-    bodyMissing: z.boolean(),
-    cacheMessageId: z.string(),
-    cc: z.array(zMailContact),
-    conversationId: z.string().nullish(),
-    customSubject: z.string().nullish(),
-    deletedAt: z.string().nullish(),
-    files: z.array(z.string()),
-    folders: z.array(z.string()),
-    from: z.array(zMailContact),
-    inlineIds: z.array(z.string()),
-    messageId: z.string(),
-    replyTo: z.array(zMailContact),
-    snippet: z.string(),
-    starred: z.boolean(),
-    subject: z.string(),
-    threadId: z.string(),
-    threadLastActivityAt: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
-    threadSubject: z.string(),
-    timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
-    to: z.array(zMailContact),
-    truncated: z.boolean(),
-    unread: z.boolean()
-});
-
-export const zDesktopMailSyncResponse = z.object({
-    archiveReady: z.boolean(),
-    hasMore: z.boolean(),
-    items: z.array(zDesktopMailSyncItem),
-    nextCursorId: z.string().nullish(),
-    nextCursorTs: z.string().nullish(),
-    serverTime: z.string()
+    id: z.string(),
+    sourceRevision: z.string().nullish()
 });
 
 export const zDraftContent = z.object({
@@ -220,6 +186,51 @@ export const zMailConnectionTestResponse = z.object({
     checkedAt: z.string(),
     readable: z.boolean(),
     state: zMailHealthState
+});
+
+export const zMailInlineAssetRef = z.object({
+    assetRef: z.string(),
+    authGeneration: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    cid: z.string(),
+    sourceRevision: z.string()
+});
+
+export const zDesktopMailSyncItem = z.object({
+    attachments: z.array(zMailAttachmentMeta),
+    bcc: z.array(zMailContact),
+    body: z.string().nullish(),
+    bodyMissing: z.boolean(),
+    cacheMessageId: z.string(),
+    cc: z.array(zMailContact),
+    conversationId: z.string().nullish(),
+    customSubject: z.string().nullish(),
+    deletedAt: z.string().nullish(),
+    files: z.array(z.string()),
+    folders: z.array(z.string()),
+    from: z.array(zMailContact),
+    inlineAssetRefs: z.array(zMailInlineAssetRef).nullish(),
+    inlineIds: z.array(z.string()),
+    messageId: z.string(),
+    replyTo: z.array(zMailContact),
+    snippet: z.string(),
+    starred: z.boolean(),
+    subject: z.string(),
+    threadId: z.string(),
+    threadLastActivityAt: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    threadSubject: z.string(),
+    timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    to: z.array(zMailContact),
+    truncated: z.boolean(),
+    unread: z.boolean()
+});
+
+export const zDesktopMailSyncResponse = z.object({
+    archiveReady: z.boolean(),
+    hasMore: z.boolean(),
+    items: z.array(zDesktopMailSyncItem),
+    nextCursorId: z.string().nullish(),
+    nextCursorTs: z.string().nullish(),
+    serverTime: z.string()
 });
 
 export const zMailInlineImageResponse = z.object({
@@ -477,6 +488,7 @@ export const zMailSyncStatus = z.object({
     lastCompletedAt: z.string().nullish(),
     lastManualCompletedAt: z.string().nullish(),
     lastObservedAt: z.string().nullish(),
+    lastReceivedAt: z.string().nullish(),
     lastSyncedAt: z.string().nullish(),
     observedLatestHistoryId: z.string().nullish(),
     processedHistoryId: z.string().nullish(),
@@ -526,6 +538,7 @@ export const zMailMessageDetail = z.object({
     files: z.array(z.string()),
     from: z.array(zMailContact),
     id: z.string(),
+    inlineAssetRefs: z.array(zMailInlineAssetRef).nullish(),
     inlineIds: z.array(z.string()),
     originalThreadId: z.string().nullish(),
     replyTo: z.array(zMailContact),
@@ -566,8 +579,6 @@ export const zMailTranslationMessageRequest = z.object({
 });
 
 export const zMailTranslationMode = z.enum(['manual', 'automatic']);
-
-export const zMailTranslationProvider = z.enum(['google', 'ai']);
 
 export const zMailTranslationPreferences = z.object({
     aiModelId: z.string().nullish(),
