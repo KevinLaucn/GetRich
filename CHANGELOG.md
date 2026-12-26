@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.63] - 2026-12-26
+
+### 修复
+
+- 修复邮件浏览器回归测试结束时，未完成的模拟请求与浏览器关闭发生竞态导致 CI 误失败的问题。保留所有业务断言及真实错误检查。
+
 ## [0.1.62] - 2026-12-26
 
 ### 改善

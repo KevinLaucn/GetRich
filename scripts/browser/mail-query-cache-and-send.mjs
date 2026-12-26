@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { isNavigationContextError, navigateDocument } from './document-ready.mjs';
+import { createCdpFixtureTasks } from './cdp-fixture-tasks.mjs';
 
 const preview = process.env.GETRICH_PREVIEW_URL && new URL(process.env.GETRICH_PREVIEW_URL);
 if (preview) assert.ok(
@@ -83,6 +84,8 @@ const chatOnly = process.argv.includes('--chat-only');
 const receipts = [];
 let previewRequests = 0;
 let browser;
+let testFailed = false;
+const fixtureTasks = createCdpFixtureTasks();
 regression: try {
   browser = await startIsolatedChromium({ prefix: 'getrich-mail-p2-' });
   const ws = browser.socket;
@@ -176,8 +179,7 @@ regression: try {
   await call('Page.enable');
   await call('Fetch.enable', { patterns: [{ urlPattern: `${BASE_URL}/api/*` }] });
 
-  listeners.add(async (msg) => {
-    if (msg.method !== 'Fetch.requestPaused') return;
+  const handleFixture = async (msg) => {
     const { requestId, request } = msg.params;
     const url = new URL(request.url);
     const path = url.pathname;
@@ -515,6 +517,9 @@ regression: try {
       });
     }
     return reply(200, {});
+  };
+  listeners.add(msg => {
+    if (msg.method === 'Fetch.requestPaused') fixtureTasks.run(() => handleFixture(msg));
   });
 
   if (chatOnly) {
@@ -1323,7 +1328,19 @@ regression: try {
     sendPollCount,
     domRowCount1000,
   }));
+} catch (error) {
+  testFailed = true;
+  throw error;
 } finally {
-  try { await browser?.close(); } finally { vite?.kill('SIGKILL'); }
+  try {
+    // Assertions may finish while a foreground refetch is replying over CDP.
+    // Drain admitted fixture replies before closing the WebSocket.
+    await fixtureTasks.drain();
+  } catch (error) {
+    if (!testFailed) throw error;
+    console.error('Additional fixture failure during cleanup:', error);
+  } finally {
+    try { await browser?.close(); } finally { vite?.kill('SIGKILL'); }
+  }
 }
 process.exit(0);
