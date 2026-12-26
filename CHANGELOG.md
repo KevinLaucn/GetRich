@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [0.1.71] - 2026-12-26
+
+### 修复
+
+- 隔离集成测试的数据库环境，避免不同用例共享数据导致 Gmail 连接测试结果被前置数据干扰。
+
+
 ## [0.1.70] - 2026-12-26
 
 ### 新增

@@ -88,6 +88,8 @@ start_fixture mail_r2_cache_fixture
 mail_r2_cache_address="$fixture_address"
 start_fixture mail_translation_fixture
 translation_address="$fixture_address"
+start_fixture crm_fixture
+crm_address="$fixture_address"
 
 GETRICH_PROVIDER_SETTINGS_SYNC_DB_URL="postgres://getrich_mail_sync:$sync_password@$provider_address/provider_settings_fixture" \
 GETRICH_PROVIDER_SETTINGS_WEBHOOK_DB_URL="postgres://getrich_mail_webhook:$webhook_password@$provider_address/provider_settings_fixture" \
@@ -100,6 +102,8 @@ GETRICH_PROVIDER_SETTINGS_OWNER_DB_URL="postgres://facai_owner:$owner_password@$
   GETRICH_MAIL_R2_CACHE_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$mail_r2_cache_address/mail_r2_cache_fixture" \
   GETRICH_MAIL_R2_CACHE_OWNER_DB_URL="postgres://facai_owner:$owner_password@$mail_r2_cache_address/mail_r2_cache_fixture" \
   GETRICH_MAIL_TRANSLATION_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$translation_address/mail_translation_fixture" \
+  GETRICH_CRM_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$crm_address/crm_fixture" \
+  GETRICH_CRM_OWNER_DB_URL="postgres://facai_owner:$owner_password@$crm_address/crm_fixture" \
   GETRICH_RECONCILE_FIXTURE_OWNER="postgres://facai_owner:$owner_password@$reconciliation_address/reconciliation_fixture" \
   GETRICH_RECONCILE_FIXTURE_SYNC="postgres://getrich_mail_sync:$sync_password@$reconciliation_address/reconciliation_fixture" \
   GETRICH_PUSH_TEST_OWNER_URL="postgres://facai_owner:$owner_password@$push_address/getrich_push_test" \

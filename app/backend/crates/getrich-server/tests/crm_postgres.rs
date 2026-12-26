@@ -10,8 +10,9 @@ use uuid::Uuid;
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL fixture via app/backend/tests/run-rust-postgres.sh"]
 async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() {
-    let db_url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL")
-        .expect("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL must be set");
+    let db_url = std::env::var("GETRICH_CRM_TEST_DB_URL")
+        .or_else(|_| std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL"))
+        .expect("GETRICH_CRM_TEST_DB_URL or GETRICH_PROVIDER_SETTINGS_TEST_DB_URL must be set");
     let pool = open_url_pool(&db_url, 5).await.expect("open fixture pool");
     let store = CrmStore::new(pool.clone());
     let subject = "crm-pg-test@example.test";
@@ -537,13 +538,17 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
 async fn crm_mail_projections_are_accessible_to_app_role_but_scoped_to_owned_record_and_shared_gmail()
  {
     let app = open_url_pool(
-        &std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL").unwrap(),
+        &std::env::var("GETRICH_CRM_TEST_DB_URL")
+            .or_else(|_| std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL"))
+            .unwrap(),
         5,
     )
     .await
     .unwrap();
     let owner = open_url_pool(
-        &std::env::var("GETRICH_PROVIDER_SETTINGS_OWNER_DB_URL").unwrap(),
+        &std::env::var("GETRICH_CRM_OWNER_DB_URL")
+            .or_else(|_| std::env::var("GETRICH_PROVIDER_SETTINGS_OWNER_DB_URL"))
+            .unwrap(),
         2,
     )
     .await
