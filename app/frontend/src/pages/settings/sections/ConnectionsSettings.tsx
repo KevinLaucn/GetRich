@@ -320,6 +320,23 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
     navigateTo(location.pathname + location.search + location.hash, { replace: true });
   }, [isSuperAdmin, live, oauthOutcome, targetService]);
 
+  useEffect(() => {
+    const outcome = new URLSearchParams(search).get('meta');
+    if (!live || !isSuperAdmin || !outcome) return;
+    if (outcome === 'facebook_pending_verification' || outcome === 'instagram_pending_verification') {
+      notify.info({ id: 'meta-oauth-result', title: 'Meta 授权已完成；等待消息接入验证。' });
+    } else if (outcome === 'facebook_connected' || outcome === 'instagram_connected') {
+      notify.success({ id: 'meta-oauth-result', title: 'Meta 授权已完成，请核对连接状态。' });
+    } else {
+      const reason = outcome === 'denied' ? '授权已取消。'
+        : ['expired', 'invalid_state', 'configuration_changed'].includes(outcome)
+          ? '授权请求已过期或配置已变更，请重新发起。'
+          : '授权或消息订阅验证失败，请检查配置后重试。';
+      notify.error({ id: 'meta-oauth-result', title: 'Meta：' + reason });
+    }
+    navigateTo(settingsSectionPath('chat'), { replace: true });
+  }, [isSuperAdmin, live, search]);
+
   const selected = integrationCategoryFromLocation(section, search);
   const allApps: IntegrationAppSummary[] = listIntegrationCatalog().map((app: { id: string }) =>
     summarizeIntegration(

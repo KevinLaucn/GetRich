@@ -5,6 +5,7 @@ import { mailNotificationContent, recoveredMailSummaryContent } from '../../../.
 import { appQueryClient, broadcastQueryInvalidation, queryKeys, getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope, readSessionAuxiliaryStorage, sessionAuxiliaryStorageKey, subscribeCacheScope, writeSessionAuxiliaryStorage } from '@/lib/query-client';
 import { invalidatePagedListHeads } from '@/lib/list/head-refresh';
 import { invalidateTaskQueries } from '@/lib/task-cache';
+import { invalidateChatNotification } from '@/services/chat/cache';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
   acknowledgeForegroundMail,
@@ -71,6 +72,10 @@ function resolveNotificationPath(event: WorkspaceNotificationPayload): string {
   if (target.type === 'chat_conversation') {
     const conv = `${target.accountId}:${target.conversationId}`;
     return target.conversationId ? `/app/chat?conversation=${encodeURIComponent(conv)}` : '/app/chat';
+  }
+  if (target.type === 'chat_connection_conversation') {
+    const conv = `${target.connectionId}:${target.externalThreadKey}`;
+    return target.externalThreadKey ? `/app/chat?conversation=${encodeURIComponent(conv)}` : '/app/chat';
   }
   if (target.type === 'chat_inbox') {
     return '/app/chat';
@@ -350,8 +355,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       if (event.kind === 'mail_new' && !isSendFailure && event.path !== '/app/settings/mail') {
         invalidateAccountMail(event.sourceAccountId, event.target.type === 'mail_thread' && isMailThreadId(event.target.threadId) ? [event.target.threadId] : []);
       } else if (event.kind === 'chat_message') {
-        void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.all });
-        broadcastQueryInvalidation(queryKeys.social.all);
+        invalidateChatNotification(event.target);
       } else if (event.kind === 'task_reminder') {
         invalidateTaskQueries();
       }

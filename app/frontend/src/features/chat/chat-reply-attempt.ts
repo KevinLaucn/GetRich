@@ -17,17 +17,23 @@ export async function chatReplyFingerprint(storageKey: string, text: string): Pr
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function loadChatReplyAttempts(storageKey: string): Map<string, string> {
+export interface ChatReplyAttempt {
+  key: string;
+  authGeneration?: string;
+}
+
+export function loadChatReplyLedger(storageKey: string): Map<string, ChatReplyAttempt> {
   try {
     const raw = globalThis.sessionStorage.getItem(storageKey);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     if (!Array.isArray(parsed)) return new Map();
-    const attempts = new Map<string, string>();
+    const attempts = new Map<string, ChatReplyAttempt>();
     for (const entry of parsed) {
-      if (Array.isArray(entry) && entry.length === 2 &&
+      if (Array.isArray(entry) && (entry.length === 2 || entry.length === 3) &&
           typeof entry[0] === 'string' && DIGEST.test(entry[0]) &&
-          typeof entry[1] === 'string' && UUID_V4.test(entry[1])) {
-        attempts.set(entry[0], entry[1]);
+          typeof entry[1] === 'string' && UUID_V4.test(entry[1]) &&
+          (entry.length === 2 || (typeof entry[2] === 'string' && UUID_V4.test(entry[2])))) {
+        attempts.set(entry[0], { key: entry[1], ...(entry[2] ? { authGeneration: entry[2] } : {}) });
       }
     }
     return attempts;
@@ -36,10 +42,11 @@ export function loadChatReplyAttempts(storageKey: string): Map<string, string> {
   }
 }
 
-export function saveChatReplyAttempts(storageKey: string, attempts: ReadonlyMap<string, string>): boolean {
+export function saveChatReplyLedger(storageKey: string, attempts: ReadonlyMap<string, ChatReplyAttempt>): boolean {
   try {
     if (attempts.size) {
-      globalThis.sessionStorage.setItem(storageKey, JSON.stringify([...attempts]));
+      globalThis.sessionStorage.setItem(storageKey, JSON.stringify([...attempts].map(([digest, attempt]) =>
+        attempt.authGeneration ? [digest, attempt.key, attempt.authGeneration] : [digest, attempt.key])));
     } else {
       globalThis.sessionStorage.removeItem(storageKey);
     }
@@ -48,4 +55,13 @@ export function saveChatReplyAttempts(storageKey: string, attempts: ReadonlyMap<
     // A session can still keep retry metadata in memory when storage is unavailable.
     return false;
   }
+}
+
+// Legacy v2 callers only persisted scoped fingerprints and provider UUIDs.
+export function loadChatReplyAttempts(storageKey: string): Map<string, string> {
+  return new Map([...loadChatReplyLedger(storageKey)].map(([digest, attempt]) => [digest, attempt.key]));
+}
+
+export function saveChatReplyAttempts(storageKey: string, attempts: ReadonlyMap<string, string>): boolean {
+  return saveChatReplyLedger(storageKey, new Map([...attempts].map(([digest, key]) => [digest, { key }])));
 }

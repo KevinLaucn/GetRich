@@ -117,6 +117,9 @@ function ChatMessageMeta({
   const labels: Record<string, string> = {
     queued: '待发送',
     pending: '待发送',
+    sending: '提交中',
+    accepted: '已受理',
+    unknown: '待核对',
     sent: '已发送',
     delivered: '已送达',
     read: '已读',

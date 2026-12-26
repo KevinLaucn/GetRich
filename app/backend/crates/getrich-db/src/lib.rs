@@ -1,6 +1,7 @@
 pub mod account;
 pub mod agent;
 pub mod bootstrap;
+pub mod chat;
 pub mod crm;
 pub mod frankfurter;
 pub mod gmail;

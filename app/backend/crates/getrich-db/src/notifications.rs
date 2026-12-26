@@ -74,6 +74,26 @@ impl UnifiedNotificationStore {
         Self { pool }
     }
 
+    /// Stale normalized chat deliveries must not expose a previously authorized
+    /// account's preview after that connection was disabled or reauthorized.
+    pub async fn chat_generation_current(
+        &self,
+        connection_id: Uuid,
+        generation: Uuid,
+    ) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM facai.chat_connections
+             WHERE connection_id=$1 AND auth_generation=$2 AND enabled
+               AND ((authorization_state='authorized' AND connection_state IN ('connected','pending_verification'))
+                    OR (provider='meta' AND channel='instagram' AND authorization_state='expired'
+                        AND connection_state<>'disabled')))",
+        )
+        .bind(connection_id)
+        .bind(generation)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub fn job_queue(&self) -> BackgroundJobQueue {
         BackgroundJobQueue::new(self.pool.clone(), SYSTEM_WORKSPACE_ID, NOTIFICATION_QUEUE)
             .expect("valid notification queue")
@@ -87,7 +107,11 @@ impl UnifiedNotificationStore {
             "INSERT INTO facai.notification_events (
                 event_key, kind, workspace_scope, recipient_subject, source_account_id,
                 channel, target_type, target_payload, sender_label, title_label, preview_snippet
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+             ) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
+             WHERE NOT EXISTS (
+               SELECT 1 FROM facai.background_jobs
+               WHERE workspace_id=$12 AND queue=$13 AND job_type=$14 AND dedupe_key=$1
+             )
              ON CONFLICT (event_key) DO NOTHING
              RETURNING id",
         )
@@ -102,6 +126,11 @@ impl UnifiedNotificationStore {
         .bind(&event.sender_label)
         .bind(&event.title_label)
         .bind(&event.preview_snippet)
+        // Terminal delivery jobs outlive the preview/event retention window;
+        // their dedupe key remains the durable proof a notice was already queued.
+        .bind(SYSTEM_WORKSPACE_ID)
+        .bind(NOTIFICATION_QUEUE)
+        .bind(NOTIFICATION_JOB_TYPE)
         .fetch_optional(&mut **tx)
         .await?;
 

@@ -3,7 +3,11 @@ import { PlugZap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { chatChannelNames } from '@/config/chat-channels';
-import { socialInboxError, useSocialInboxConfiguration } from '@/features/chat/useSocialInbox';
+import {
+  socialInboxError,
+  useChatConnections,
+  useSocialInboxConfiguration,
+} from '@/features/chat/useSocialInbox';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { navigateTo } from '@/lib/browser-navigation';
 import { usesAccountApi } from '@/services/auth/account-session';
@@ -16,6 +20,7 @@ import { integrationStatuses } from '@/services/integrations/connection-state';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 import { integrationSettingsPath } from '../settings-sections';
 import { ChannelConfigurationDialog, type ChannelMeta } from './ChannelConfigurationDialog';
+import { MetaChannelDialog, type MetaChannelKind } from './MetaChannelDialog';
 
 const channelDirectory: Array<{
   id: 'web' | SocialInboxChannel | 'wechat';
@@ -79,7 +84,16 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     commitConfig,
     reload: reloadCachedConfig,
   } = useSocialInboxConfiguration(managed && !needsZernioSetup);
+  const {
+    connections,
+    reload: reloadConnections,
+    loading: connectionsLoading,
+    error: connectionsError,
+  } = useChatConnections(managed);
+  const [nativeBusy, setNativeBusy] = useState(false);
+  const [nativeError, setNativeError] = useState('');
   const [activeChannel, setActiveChannel] = useState<ChannelMeta | null>(null);
+  const [metaDialogChannel, setMetaDialogChannel] = useState<MetaChannelKind | null>(null);
   const [toggleBusy, setToggleBusy] = useState<Partial<Record<SocialInboxChannel, boolean>>>({});
   const [toggleError, setToggleError] = useState<Partial<Record<SocialInboxChannel, string>>>({});
 
@@ -95,7 +109,8 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
   const handleUpdated = useCallback((next: SocialInboxConfiguration) => {
     commitConfig(next);
     void integrationStatuses.refresh('zernio');
-  }, [commitConfig]);
+    void reloadConnections();
+  }, [commitConfig, reloadConnections]);
 
   async function handleToggleChannel(channelId: SocialInboxChannel, nextEnabled: boolean) {
     if (!config?.revision || toggleBusy[channelId]) return;
@@ -145,6 +160,20 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     }
   }
 
+  async function handleNativeToggle(enabled: boolean) {
+    if (nativeBusy) return;
+    setNativeBusy(true);
+    setNativeError('');
+    try {
+      await requestAccountOperation('putNativeWebsiteConnection', { body: { enabled } });
+      await reloadConnections();
+    } catch {
+      setNativeError('无法更新独立站聊天状态，请刷新后重试。');
+    } finally {
+      setNativeBusy(false);
+    }
+  }
+
   return (
     <div className="@container grid min-w-0 gap-4">
       {needsZernioSetup ? (
@@ -173,6 +202,38 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
 
       <div className="grid grid-cols-1 gap-5 @sm:grid-cols-2 @2xl:grid-cols-3">
         {channelDirectory.map((channel) => {
+          if (channel.id === 'web') {
+            const nativeWebsiteConn = connections.find(
+              (c) => c.channel === 'website' && c.provider === 'native_website',
+            );
+            const webReady = managed && Boolean(nativeWebsiteConn?.enabled &&
+              nativeWebsiteConn.authorizationState === 'authorized' && nativeWebsiteConn.connectionState === 'connected');
+            return (
+              <IntegrationCard
+                key={channel.id}
+                app={{
+                  ...channel,
+                  connectionStatus: connectionsError ? 'error' : webReady ? 'healthy' : nativeWebsiteConn ? 'disabled' : 'not_connected',
+                }}
+                statusLabel={connectionsError ? '暂时无法读取' : connectionsLoading ? '正在读取' : webReady ? '已启用' : '未启用'}
+                statusDetail={
+                  webReady
+                    ? '已启用同源消息 API，外部网站聊天组件尚未接入'
+                    : '启用同源消息 API；独立站聊天组件需另行接入'
+                }
+                connectionControls={
+                  <>
+                    <Button size="sm" type="button" variant="outline" disabled={!managed}
+                      onClick={() => void reloadConnections()}>刷新状态</Button>
+                    <Switch aria-label="启用独立站聊天" checked={Boolean(nativeWebsiteConn?.enabled)}
+                      disabled={!managed || nativeBusy || connectionsLoading || Boolean(connectionsError)}
+                      onCheckedChange={(enabled: boolean) => void handleNativeToggle(enabled)} />
+                    {nativeError && <small role="alert" className="text-destructive">{nativeError}</small>}
+                  </>
+                }
+              />
+            );
+          }
           if (!channel.zernio || !isSocialInboxChannel(channel.id)) {
             return (
               <IntegrationCard
@@ -188,7 +249,7 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                     <Button size="sm" type="button" variant="outline" disabled>
                       连接
                     </Button>
-                    <Switch disabled checked={false} aria-label={`启用 ${channel.name}`} />
+                    <Switch disabled checked={false} aria-label={`启用 Zernio ${channel.name}`} />
                   </>
                 }
               />
@@ -196,6 +257,10 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
           }
 
           const channelId = channel.id;
+          const metaConnections = connections.filter(
+            (c) => c.channel === channelId && c.provider === 'meta',
+          );
+          const supportsMetaOfficial = channelId === 'facebook' || channelId === 'instagram';
           const channelAccounts = (config?.accounts ?? []).filter(
             (account) => account.channel === channelId,
           );
@@ -275,6 +340,25 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                 ? `${selectedCount} / ${connectedCount} 个收件账号 · 含 ${reconnect} 个异常`
                 : `${selectedCount} / ${connectedCount} 个收件账号`;
           }
+          if (supportsMetaOfficial && metaConnections.length > 0) {
+            const enabledCount = metaConnections.filter((c) => c.enabled && c.authorizationState === 'authorized' &&
+              c.connectionState === 'connected').length;
+            const metaLabel = enabledCount ? `已启用 ${enabledCount} 个`
+              : metaConnections.some((c) => c.enabled) ? '待验证或重新授权' : '已暂停';
+            statusDetail = `Zernio：${statusDetail ?? statusLabel} · Meta 官方：${metaLabel}`;
+            if (enabledCount) {
+              connectionStatus = 'healthy';
+              statusLabel = '已启用';
+            } else if (connectionStatus === 'not_connected' && metaConnections.some((c) => c.enabled)) {
+              connectionStatus = 'unverified';
+              statusLabel = '待验证';
+            }
+          }
+
+          if (supportsMetaOfficial && managed && !metaConnections.length) {
+            const metaLabel = connectionsError ? '暂时无法读取' : connectionsLoading ? '正在读取' : '尚未授权';
+            statusDetail = `Zernio：${statusDetail ?? statusLabel} · Meta 官方：${metaLabel}`;
+          }
 
           const showConfigure =
             managed && !needsZernioSetup && (hasChannelPresence || Boolean(config?.accountsUnavailable));
@@ -312,7 +396,7 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                           })
                         }
                       >
-                        配置
+                        配置 Zernio
                       </Button>
                     ) : managed && !needsZernioSetup ? (
                       <Button
@@ -324,7 +408,7 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                           <a href="https://zernio.com" target="_blank" rel="noopener noreferrer" />
                         }
                       >
-                        连接
+                        连接 Zernio
                       </Button>
                     ) : (
                       <Button
@@ -345,15 +429,25 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                           ) : undefined
                         }
                       >
-                        连接
+                        连接 Zernio
                       </Button>
                     )}
 
+                    {supportsMetaOfficial && managed ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setMetaDialogChannel(channelId)}
+                      >
+                        Meta 官方
+                      </Button>
+                    ) : null}
                     <Switch
                       checked={configuredEnabled}
                       disabled={!canToggle}
                       onCheckedChange={(on: boolean) => void handleToggleChannel(channelId, on)}
-                      aria-label={`启用 ${channel.name}`}
+                      aria-label={`启用 Zernio ${channel.name}`}
                     />
                   </div>
                   {rowError ? (
@@ -384,6 +478,16 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
           }
           onReload={reloadConfig}
           onUpdated={handleUpdated}
+        />
+      ) : null}
+      {metaDialogChannel ? (
+        <MetaChannelDialog
+          open={Boolean(metaDialogChannel)}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setMetaDialogChannel(null);
+          }}
+          channel={metaDialogChannel}
+          onSaved={() => void reloadConnections()}
         />
       ) : null}
     </div>

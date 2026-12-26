@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod chat;
 pub mod contracts;
 pub mod crm_contracts;
 pub mod crypto;

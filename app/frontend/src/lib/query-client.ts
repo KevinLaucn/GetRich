@@ -938,7 +938,16 @@ export const queryKeys = {
   },
   social: {
     all: ['social'] as const,
+    connections: (scope: string, memoryScope?: string) => ['social', 'connections', scope, ...(memoryScope ? [memoryScope] : [])] as const,
     config: (scope: string) => ['social', 'config', scope] as const,
+    connectionInboxScope: (scope: string, connectionId?: string) =>
+      ['social', 'connectionInbox', scope, ...(connectionId ? [connectionId] : [])] as const,
+    connectionInbox: (scope: string, connectionId: string, identity: string, archived: boolean, memoryScope: string) =>
+      ['social', 'connectionInbox', scope, connectionId, identity, archived, memoryScope] as const,
+    connectionMessagesScope: (scope: string, connectionId?: string, thread?: string) =>
+      ['social', 'connectionMessages', scope, ...(connectionId ? [connectionId] : []), ...(thread ? [thread] : [])] as const,
+    connectionMessages: (scope: string, connectionId: string, thread: string, identity: string, memoryScope: string) =>
+      ['social', 'connectionMessages', scope, connectionId, thread, identity, memoryScope] as const,
     inbox: (scope: string) => ['social', 'inbox', scope] as const,
     messageScope: (scope: string) => ['social', 'messages', scope] as const,
     messages: (scope: string, accountId: string, conversationId: string, cursor?: string) =>
@@ -1099,7 +1108,17 @@ function ensureSyncChannel(): BroadcastChannel | null {
         removeSessionAuxiliaryEntries(undefined, false, true);
         for (const listener of peerClearListeners) listener();
       } else if (event.data?.type === 'invalidate' && isSafeQueryKey(event.data.key)) {
-        void appQueryClient.invalidateQueries({ queryKey: event.data.key });
+        const key = event.data.key;
+        const memoryScope = getMemoryCacheScope();
+        if (key[0] === 'social') {
+          // A chat event can arrive during the initial provider read; retire
+          // that response before initiating a fresh read in this tab.
+          void appQueryClient.cancelQueries({ queryKey: key }).then(() => {
+            if (getMemoryCacheScope() === memoryScope) return appQueryClient.invalidateQueries({ queryKey: key });
+          });
+        } else {
+          void appQueryClient.invalidateQueries({ queryKey: key });
+        }
       }
     });
   }

@@ -125,6 +125,7 @@ audit: try {
         window.fetch = (input, options) => {
           const path = new URL(input instanceof Request ? input.url : input, location.origin).pathname;
           if (path === '/api/account/session') return Promise.resolve(Response.json({ email: 'dialog-test@example.test', isSuperAdmin: true }));
+          if (path === '/api/account/chat/connections') return Promise.resolve(Response.json({error:'not_found'},{status:404}));
           if (path === '/api/account/chat/inbox/webhook-status') return Promise.resolve(Response.json({configured:true,changeToken:'1:0'}));
           const kind = path === '/api/account/chat/inbox/page' ? 'inbox'
             : path === '/api/account/chat/inbox/messages' ? 'messages' : null;
@@ -1488,7 +1489,7 @@ audit: try {
     await openPath('/app/chat');
     await check("!!document.querySelector('.cx-detail') && !document.querySelector('.cx-row')");
     assert.ok(await evaluate("!document.body.textContent.includes('浏览器旧版本留言')"));
-    assert.equal(await evaluate("!!document.querySelector('[aria-label=社媒账号筛选]')"), false);
+    assert.equal(await evaluate("!!document.querySelector('[aria-label=聊天账号筛选]')"), false);
     assert.deepEqual(await evaluate("[...document.querySelectorAll('[aria-label=会话分类] [data-workspace-row]')].map(row=>row.dataset.workspaceRow)"), ['all','unread','archived']);
     console.log('Chat example legacy data, reload persistence, lightbox and live-mode isolation verified.');
     break audit;

@@ -372,6 +372,268 @@
         }
       }
     },
+    "/api/account/chat/connections": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "getConnections",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatConnectionsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/conversations": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "postConnectionConversations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatConnectionConversationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatConnectionConversationsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/messages": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "postConnectionMessages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatConnectionMessagesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatConnectionMessagesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/native-website": {
+      "put": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "putNativeWebsiteConnection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeWebsiteConnectionUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelConnection"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/native-website/mark-read": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "postNativeWebsiteMarkRead",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeWebsiteMarkReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeWebsiteMarkReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/send": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "postConnectionSend",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatConnectionSendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatConnectionSendResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/send-intent": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "postConnectionSendIntent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatSendIntentQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSendIntentStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/send-intent/resolve": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "postConnectionResolveSendIntent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatResolveSendIntentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResolveSendIntentResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/{connection_id}/capabilities": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "getConnectionCapabilities",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "description": "Channel connection ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderCapabilities"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/chat/inbox": {
       "get": {
         "operationId": "socialInboxRead",
@@ -3693,6 +3955,142 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/facebook/configuration": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "getMetaFacebookConfig",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaIntegrationConfigurationResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "putMetaFacebookConfig",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetaIntegrationConfigurationUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaIntegrationConfigurationResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/facebook/oauth/start": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "startMetaFacebookOauth",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaOAuthStartResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/instagram/configuration": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "getMetaInstagramConfig",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaIntegrationConfigurationResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "putMetaInstagramConfig",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetaIntegrationConfigurationUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaIntegrationConfigurationResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/instagram/oauth/start": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "startMetaInstagramOauth",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaOAuthStartResponse"
                 }
               }
             }
@@ -8782,6 +9180,382 @@
         }
       }
     },
+    "/api/public/website-chat/heartbeat": {
+      "post": {
+        "tags": [
+          "website-chat"
+        ],
+        "operationId": "postWebsiteHeartbeat",
+        "parameters": [
+          {
+            "name": "X-Visitor-Token",
+            "in": "header",
+            "description": "Signed guest session credential",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebsiteHeartbeatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds limit"
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/public/website-chat/messages": {
+      "get": {
+        "tags": [
+          "website-chat"
+        ],
+        "operationId": "getWebsiteMessages",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          },
+          {
+            "name": "X-Visitor-Token",
+            "in": "header",
+            "description": "Signed guest session credential",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebsiteMessagesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "website-chat"
+        ],
+        "operationId": "postWebsiteMessage",
+        "parameters": [
+          {
+            "name": "X-Visitor-Token",
+            "in": "header",
+            "description": "Signed guest session credential",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebsiteSendMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebsitePublicMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds limit"
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/public/website-chat/session": {
+      "post": {
+        "tags": [
+          "website-chat"
+        ],
+        "operationId": "postWebsiteSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebsiteSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebsiteSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds limit"
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/system/capabilities": {
       "get": {
         "operationId": "systemCapabilities",
@@ -10007,6 +10781,18 @@
         },
         "additionalProperties": false
       },
+      "AuthorizationState": {
+        "type": "string",
+        "description": "授权状态（与连接绑定状态、启用状态分离）。",
+        "enum": [
+          "authorized",
+          "unconfigured",
+          "expired",
+          "insufficient_permissions",
+          "billing_limited",
+          "unavailable"
+        ]
+      },
       "BaseThread": {
         "type": "object",
         "required": [
@@ -10110,6 +10896,682 @@
           },
           "status": {
             "$ref": "#/components/schemas/AgentRunStatus"
+          }
+        }
+      },
+      "ChannelConnection": {
+        "type": "object",
+        "description": "统一 Channel Connection 模型。\n\n每个实际授权并绑定的消息账号对应一个稳定连接，路由严格依据 `connection_id`，\n禁止将 Zernio Account ID 或渠道名称当作通用路由键。",
+        "required": [
+          "connectionId",
+          "workspaceId",
+          "channel",
+          "provider",
+          "providerIntegrationRef",
+          "providerAccountId",
+          "displayName",
+          "enabled",
+          "authorizationState",
+          "connectionState",
+          "authGeneration",
+          "configurationRevision",
+          "capabilities",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "accountSubject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid",
+            "description": "授权代次，密钥轮换或重新授权时递增，使旧代次缓存与事件立即失效。"
+          },
+          "authorizationState": {
+            "$ref": "#/components/schemas/AuthorizationState"
+          },
+          "avatarUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/ProviderCapabilities"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/ChatChannel"
+          },
+          "configurationRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionState": {
+            "$ref": "#/components/schemas/ConnectionState"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "nativeAccountRef": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "原生平台账号引用（例如 Meta Page ID / IG User ID，可验证时填写）。"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ChatProviderKind"
+          },
+          "providerAccountId": {
+            "type": "string",
+            "description": "服务商侧账号 ID（不可用于跨 Provider 合并）。"
+          },
+          "providerIntegrationRef": {
+            "type": "string",
+            "description": "所属 Provider 集成配置标识（例如 `zernio` / `meta_facebook` / `meta_instagram` / `native_website`）。"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "workspaceId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ChatAttachmentMeta": {
+        "type": "object",
+        "description": "统一聊天附件元数据。",
+        "required": [
+          "id",
+          "mediaType",
+          "filename"
+        ],
+        "properties": {
+          "byteSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "filename": {
+            "type": "string"
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "thumbnailUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ChatChannel": {
+        "type": "string",
+        "description": "业务渠道标识（消息实际来自哪个业务渠道）。\n\nChannel 与 Provider 完全分离：同一 Channel 可由官方 API 或第三方聚合服务接入。",
+        "enum": [
+          "website",
+          "facebook",
+          "instagram",
+          "whatsapp"
+        ]
+      },
+      "ChatConnectionConversationsRequest": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "authGeneration",
+          "configurationRevision"
+        ],
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "configurationRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
+        }
+      },
+      "ChatConnectionConversationsResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatConversation"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ChatConnectionMessagesRequest": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "authGeneration",
+          "configurationRevision",
+          "externalThreadKey"
+        ],
+        "properties": {
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "configurationRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "externalThreadKey": {
+            "type": "string"
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
+        }
+      },
+      "ChatConnectionMessagesResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ChatConnectionSendRequest": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "authGeneration",
+          "configurationRevision",
+          "externalThreadKey",
+          "text",
+          "idempotencyKey"
+        ],
+        "properties": {
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "configurationRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "externalThreadKey": {
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatConnectionSendResponse": {
+        "type": "object",
+        "required": [
+          "externalThreadKey",
+          "deliveryStatus"
+        ],
+        "properties": {
+          "deliveryStatus": {
+            "$ref": "#/components/schemas/MessageDeliveryStatus"
+          },
+          "externalMessageId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "externalThreadKey": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatConnectionsResponse": {
+        "type": "object",
+        "required": [
+          "connections"
+        ],
+        "properties": {
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelConnection"
+            }
+          }
+        }
+      },
+      "ChatConversation": {
+        "type": "object",
+        "description": "统一会话模型。\n\n严格区分内部 `connection_id` / `conversation_id` / `display_number` 与\n外部 `external_account_id` / `external_thread_key`：\n不同连接的同值外部 ID 绝不合并。",
+        "required": [
+          "connectionId",
+          "channel",
+          "provider",
+          "externalAccountId",
+          "externalThreadKey",
+          "updatedAt",
+          "archived",
+          "unreadCount"
+        ],
+        "properties": {
+          "accountDisplayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/ChatChannel"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "displayNumber": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "externalAccountId": {
+            "type": "string"
+          },
+          "externalThreadKey": {
+            "type": "string"
+          },
+          "lastMessagePreview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "participantAvatar": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "participantName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "participantUsername": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "presence": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PresenceStatus"
+              }
+            ]
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ChatProviderKind"
+          },
+          "unreadCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatMessage": {
+        "type": "object",
+        "description": "统一消息模型。",
+        "required": [
+          "connectionId",
+          "externalMessageId",
+          "externalThreadKey",
+          "channel",
+          "provider",
+          "direction",
+          "visibility",
+          "text",
+          "sentAt",
+          "deliveryStatus",
+          "attachments"
+        ],
+        "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatAttachmentMeta"
+            }
+          },
+          "channel": {
+            "$ref": "#/components/schemas/ChatChannel"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deliveryStatus": {
+            "$ref": "#/components/schemas/MessageDeliveryStatus"
+          },
+          "direction": {
+            "$ref": "#/components/schemas/MessageDirection"
+          },
+          "externalMessageId": {
+            "type": "string"
+          },
+          "externalThreadKey": {
+            "type": "string"
+          },
+          "messageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ChatProviderKind"
+          },
+          "sentAt": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/MessageVisibility"
+          }
+        }
+      },
+      "ChatProviderKind": {
+        "type": "string",
+        "description": "接入服务商标识（通过什么接入方式访问渠道）。",
+        "enum": [
+          "native_website",
+          "meta",
+          "zernio"
+        ]
+      },
+      "ChatResolveSendIntentRequest": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "authGeneration",
+          "configurationRevision",
+          "externalThreadKey",
+          "text",
+          "requestId",
+          "resolution"
+        ],
+        "properties": {
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "configurationRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "externalThreadKey": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/ChatSendIntentResolution"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatResolveSendIntentResponse": {
+        "type": "object",
+        "required": [
+          "resolved"
+        ],
+        "properties": {
+          "resolved": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ChatSendIntentQuery": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "authGeneration",
+          "configurationRevision",
+          "externalThreadKey",
+          "text"
+        ],
+        "properties": {
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "configurationRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "externalThreadKey": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatSendIntentResolution": {
+        "type": "string",
+        "enum": [
+          "user_confirmed_sent",
+          "user_confirmed_not_sent"
+        ]
+      },
+      "ChatSendIntentStatusResponse": {
+        "type": "object",
+        "properties": {
+          "exactResolution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exactStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "intent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatUnresolvedSendIntent"
+              }
+            ]
+          }
+        }
+      },
+      "ChatUnresolvedSendIntent": {
+        "type": "object",
+        "required": [
+          "requestId",
+          "authGeneration",
+          "createdAt",
+          "status",
+          "canResolve"
+        ],
+        "properties": {
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "canResolve": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -10351,6 +11813,16 @@
           "na",
           "eu",
           "fe"
+        ]
+      },
+      "ConnectionState": {
+        "type": "string",
+        "description": "账号连接状态。",
+        "enum": [
+          "connected",
+          "disconnected",
+          "disabled",
+          "pending_verification"
         ]
       },
       "CreateAgentSessionRequest": {
@@ -16883,6 +18355,130 @@
         },
         "additionalProperties": false
       },
+      "MessageDeliveryStatus": {
+        "type": "string",
+        "description": "统一消息投递生命周期。\nHTTP 成功不等于已送达，平台未提供时保持 `Unknown`。",
+        "enum": [
+          "pending",
+          "sending",
+          "accepted",
+          "sent",
+          "delivered",
+          "read",
+          "failed",
+          "unknown"
+        ]
+      },
+      "MessageDirection": {
+        "type": "string",
+        "description": "消息方向与类型。",
+        "enum": [
+          "inbound",
+          "outbound",
+          "system",
+          "internal_note"
+        ]
+      },
+      "MessageVisibility": {
+        "type": "string",
+        "description": "消息可见性：私人便签绝对不可下发给访客或外部渠道。",
+        "enum": [
+          "public",
+          "internal"
+        ]
+      },
+      "MetaIntegrationConfigurationResponse": {
+        "type": "object",
+        "required": [
+          "configured",
+          "enabled",
+          "hasAppSecret",
+          "hasAccessToken",
+          "webhookUrl",
+          "connectedAccounts"
+        ],
+        "properties": {
+          "appId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "connectedAccounts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hasAccessToken": {
+            "type": "boolean"
+          },
+          "hasAppSecret": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "webhookUrl": {
+            "type": "string"
+          }
+        }
+      },
+      "MetaIntegrationConfigurationUpdate": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "appId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "appSecret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "verifyToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MetaOAuthStartResponse": {
+        "type": "object",
+        "required": [
+          "authorizeUrl"
+        ],
+        "properties": {
+          "authorizeUrl": {
+            "type": "string"
+          }
+        }
+      },
       "ModelCapabilities": {
         "type": "object",
         "required": [
@@ -16929,6 +18525,61 @@
           },
           "vision": {
             "type": "boolean"
+          }
+        }
+      },
+      "NativeWebsiteConnectionUpdateRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "NativeWebsiteMarkReadRequest": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "authGeneration",
+          "configurationRevision",
+          "externalThreadKey",
+          "seenMessageId"
+        ],
+        "properties": {
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "configurationRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "externalThreadKey": {
+            "type": "string"
+          },
+          "seenMessageId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "NativeWebsiteMarkReadResponse": {
+        "type": "object",
+        "required": [
+          "unreadCount"
+        ],
+        "properties": {
+          "unreadCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -17013,6 +18664,33 @@
           {
             "type": "object",
             "required": [
+              "connectionId",
+              "externalThreadKey",
+              "channel",
+              "type"
+            ],
+            "properties": {
+              "channel": {
+                "$ref": "#/components/schemas/ChatChannel"
+              },
+              "connectionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "externalThreadKey": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "chat_connection_conversation"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "taskId",
               "type"
             ],
@@ -17029,6 +18707,70 @@
             }
           }
         ]
+      },
+      "PresenceStatus": {
+        "type": "string",
+        "description": "仅独立站原生实时聊天使用的在线状态。社媒或未知来源保持 `None`。",
+        "enum": [
+          "online",
+          "offline"
+        ]
+      },
+      "ProviderCapabilities": {
+        "type": "object",
+        "description": "公共聊天能力声明。\n\n仅表达当前 UI、业务编排与测试实际需要的功能；未来需要扩展时再增量增加。",
+        "required": [
+          "textReply",
+          "initiateConversation",
+          "historyPagination",
+          "imageAttachments",
+          "fileAttachments",
+          "readReceipts",
+          "editMessage",
+          "unsendMessage",
+          "archiveConversation",
+          "internalNotes",
+          "presence",
+          "replyWindowEnforced"
+        ],
+        "properties": {
+          "archiveConversation": {
+            "type": "boolean"
+          },
+          "editMessage": {
+            "type": "boolean"
+          },
+          "fileAttachments": {
+            "type": "boolean"
+          },
+          "historyPagination": {
+            "type": "boolean"
+          },
+          "imageAttachments": {
+            "type": "boolean"
+          },
+          "initiateConversation": {
+            "type": "boolean"
+          },
+          "internalNotes": {
+            "type": "boolean"
+          },
+          "presence": {
+            "type": "boolean"
+          },
+          "readReceipts": {
+            "type": "boolean"
+          },
+          "replyWindowEnforced": {
+            "type": "boolean"
+          },
+          "textReply": {
+            "type": "boolean"
+          },
+          "unsendMessage": {
+            "type": "boolean"
+          }
+        }
       },
       "ProviderHealth": {
         "type": "object",
@@ -19271,6 +21013,142 @@
         },
         "additionalProperties": false
       },
+      "WebsiteHeartbeatRequest": {
+        "type": "object",
+        "required": [
+          "presence"
+        ],
+        "properties": {
+          "presence": {
+            "type": "string"
+          }
+        }
+      },
+      "WebsiteMessagesResponse": {
+        "type": "object",
+        "required": [
+          "messages",
+          "hasMore"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "displayNumber": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebsitePublicMessage"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "WebsitePublicMessage": {
+        "type": "object",
+        "required": [
+          "id",
+          "senderKind",
+          "text",
+          "sentAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "senderKind": {
+            "type": "string"
+          },
+          "sentAt": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "WebsiteSendMessageRequest": {
+        "type": "object",
+        "required": [
+          "text",
+          "idempotencyKey"
+        ],
+        "properties": {
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "WebsiteSessionRequest": {
+        "type": "object",
+        "properties": {
+          "existingToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visitorName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "WebsiteSessionResponse": {
+        "type": "object",
+        "required": [
+          "visitorToken",
+          "connectionId"
+        ],
+        "properties": {
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "No conversation is created simply by opening the widget."
+          },
+          "displayNumber": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "visitorToken": {
+            "type": "string"
+          }
+        }
+      },
       "WorkspaceNotificationEvent": {
         "type": "object",
         "required": [
@@ -19294,7 +21172,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/SocialInboxChannel"
+                "$ref": "#/components/schemas/ChatChannel"
               }
             ]
           },

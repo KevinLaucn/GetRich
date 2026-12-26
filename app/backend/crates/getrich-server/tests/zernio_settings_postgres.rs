@@ -320,7 +320,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         Some(&crypto),
         "gmail:gmail-fixture@example.test",
     );
-    let app = build_router(Arc::new(AppState {
+    let state = Arc::new(AppState {
         config,
         crypto: Some(crypto),
         sessions: Some(sessions),
@@ -341,7 +341,10 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
             picture_cache: Default::default(),
         })),
         push: None,
-        notifications: None,
+        notifications: Some(Arc::new(getrich_server::state::NotificationRuntime {
+            store: getrich_db::notifications::UnifiedNotificationStore::new(pool.clone()),
+            foreground: Arc::new(getrich_server::state::MailForegroundHub::new()),
+        })),
         tasks: None,
         integrations: Some(admin),
         codex,
@@ -349,7 +352,8 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         agent_runtime,
         agent_store: None,
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
-    }));
+    });
+    let app = build_router(Arc::clone(&state));
 
     // Admin auth & Origin checks
     assert_eq!(
@@ -846,6 +850,82 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         json!({"id":id,"apiVersion":2,"type":"message.received",
         "data":{"object":{"accountId":account,"platform":"whatsapp","message":"never persist fixture private text"}}})
     };
+    // The app role must report a transient failure if durable enqueue fails,
+    // not commit a receipt that can suppress notification on redelivery.
+    let owner_pool = open_url_pool(
+        &std::env::var("GETRICH_PROVIDER_SETTINGS_OWNER_DB_URL")
+            .expect("isolated owner fixture URL"),
+        1,
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE FUNCTION facai.test_fail_chat_notification() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind='chat_message' THEN RAISE EXCEPTION 'fixture enqueue failure'; END IF; RETURN NEW; END $$").execute(&owner_pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER test_fail_chat_notification BEFORE INSERT ON facai.notification_events FOR EACH ROW EXECUTE FUNCTION facai.test_fail_chat_notification()").execute(&owner_pool).await.unwrap();
+    assert_eq!(
+        deliver_social(&app, "ev-retry", event("ev-retry", "wa-1"), 0, false).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.social_inbox_webhook_receipts WHERE event_id='ev-retry'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 0);
+    sqlx::query("DROP TRIGGER test_fail_chat_notification ON facai.notification_events")
+        .execute(&owner_pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION facai.test_fail_chat_notification()")
+        .execute(&owner_pool)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            deliver_social(&app, "ev-retry", event("ev-retry", "wa-1"), 0, false).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.social_inbox_webhook_receipts WHERE event_id='ev-retry'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM facai.notification_events WHERE kind='chat_message' AND source_account_id='wa-1'").fetch_one(&pool).await.unwrap();
+    assert_eq!(events, 1);
+    // Real retention pruning leaves the terminal queue's dedupe key behind.
+    // The legacy receipt used to permit retries before the notification existed,
+    // so durable job proof (not receipt alone) must suppress a later re-delivery.
+    let old_key: String = sqlx::query_scalar("SELECT event_key FROM facai.notification_events WHERE kind='chat_message' AND source_account_id='wa-1'").fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE facai.background_jobs SET status='succeeded' WHERE queue='notifications' AND dedupe_key=$1")
+        .bind(&old_key).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE facai.notification_events SET created_at=now()-interval '15 days' WHERE event_key=$1")
+        .bind(&old_key).execute(&pool).await.unwrap();
+    state
+        .notifications
+        .as_ref()
+        .unwrap()
+        .store
+        .prune()
+        .await
+        .unwrap();
+    assert_eq!(
+        deliver_social(&app, "ev-retry", event("ev-retry", "wa-1"), 0, false).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.notification_events WHERE event_key=$1"
+        )
+        .bind(&old_key)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.background_jobs WHERE queue='notifications' AND dedupe_key=$1").bind(&old_key).fetch_one(&pool).await.unwrap(), 1);
     for (id, account, skew, tamper, expected) in [
         ("ev-bad-sig", "wa-1", 0, true, StatusCode::UNAUTHORIZED),
         ("ev-stale", "wa-1", -600, false, StatusCode::UNAUTHORIZED),
@@ -1020,5 +1100,228 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
                 .iter()
                 .any(|key| value.contains(key))
     }));
+    // A real signed Meta event must finish while the same lock used by an
+    // outbound Meta network request is held. No real provider network is used.
+    use getrich_core::chat::{AuthorizationState, ChatChannel, ChatProviderKind, ConnectionState};
+    use getrich_db::chat::{ChatConnectionStore, UpsertChatConnection};
+    use getrich_db::integration_settings::Provider;
+    use getrich_server::integration_settings::SavedMetaFacebookSettings;
+    let secret = "fixture-meta-webhook";
+    let meta = SavedMetaFacebookSettings {
+        enabled: true,
+        app_secret: Some(secret.into()),
+        page_tokens: [("100".to_owned(), "fixture-token".to_owned())]
+            .into_iter()
+            .collect(),
+        webhook_generation: Some(uuid::Uuid::new_v4()),
+        ..Default::default()
+    };
+    verification_settings
+        .write(Provider::MetaFacebook, None, &meta)
+        .await
+        .unwrap()
+        .unwrap();
+    let conn_store = ChatConnectionStore::new(pool.clone());
+    let workspace = conn_store.studio_workspace_id().await.unwrap().unwrap();
+    let conn = conn_store
+        .upsert(&UpsertChatConnection {
+            workspace_id: workspace,
+            account_subject: None,
+            channel: ChatChannel::Facebook,
+            provider: ChatProviderKind::Meta,
+            provider_integration_ref: "meta-facebook",
+            provider_account_id: "100",
+            native_account_ref: Some("100"),
+            display_name: "fixture",
+            avatar_url: None,
+            enabled: true,
+            authorization_state: AuthorizationState::Authorized,
+            connection_state: ConnectionState::PendingVerification,
+        })
+        .await
+        .unwrap();
+    let payload = json!({"object":"page","entry":[{"id":"100","messaging":[{"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"fixture-meta-1","text":"hello"}}]}]}).to_string();
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(payload.as_bytes());
+    let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+    let deliver_meta = || {
+        app.clone().oneshot(
+            Request::post("/webhooks/meta/facebook")
+                .header("host", HOST)
+                .header("content-type", "application/json")
+                .header("x-hub-signature-256", &sig)
+                .body(Body::from(payload.clone()))
+                .unwrap(),
+        )
+    };
+    {
+        let _simulated_slow_send = state.integrations.as_ref().unwrap().meta_write.lock().await;
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), deliver_meta())
+            .await
+            .expect("Meta webhook must not wait for outbound provider lock")
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert_eq!(
+        conn_store
+            .get_by_id(workspace, conn.connection_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .connection_state,
+        ConnectionState::Connected
+    );
+    let event_key: String = sqlx::query_scalar(
+        "SELECT event_key FROM facai.notification_events WHERE source_account_id=$1",
+    )
+    .bind(conn.connection_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE facai.background_jobs SET status='succeeded' WHERE queue='notifications' AND dedupe_key=$1")
+        .bind(&event_key).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE facai.notification_events SET created_at=now()-interval '15 days' WHERE event_key=$1")
+        .bind(&event_key).execute(&pool).await.unwrap();
+    state
+        .notifications
+        .as_ref()
+        .unwrap()
+        .store
+        .prune()
+        .await
+        .unwrap();
+
+    // Same-generation replay is receipt-deduplicated. Reauthorization of the
+    // same native account changes the authorization fence, not message identity.
+    assert_eq!(deliver_meta().await.unwrap().status(), StatusCode::OK);
+    sqlx::query("UPDATE facai.chat_connections SET auth_generation=gen_random_uuid(),configuration_revision=gen_random_uuid() WHERE connection_id=$1")
+        .bind(conn.connection_id).execute(&pool).await.unwrap();
+    assert_eq!(deliver_meta().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.notification_events WHERE source_account_id=$1"
+        )
+        .bind(conn.connection_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.background_jobs WHERE queue='notifications' AND dedupe_key=$1")
+        .bind(&event_key).fetch_one(&pool).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.chat_webhook_receipts WHERE event_id='message:100:fixture-meta-1'")
+        .fetch_one(&pool).await.unwrap(), 2);
+    // A signed Instagram webhook remains trustworthy when its separate read/send
+    // access token expires. It cannot promote PendingVerification or resurrect
+    // a revoked connection, but still publishes a notice for its bound identity.
+    let ig = getrich_server::integration_settings::SavedMetaInstagramSettings {
+        enabled: true,
+        app_secret: Some(secret.into()),
+        access_token: Some("expired-fixture-token".into()),
+        ig_user_id: Some("300".into()),
+        access_token_expires_at_ms: Some(1),
+        webhook_generation: Some(uuid::Uuid::new_v4()),
+        ..Default::default()
+    };
+    verification_settings
+        .write(Provider::MetaInstagram, None, &ig)
+        .await
+        .unwrap()
+        .unwrap();
+    let ig_conn = conn_store
+        .upsert(&UpsertChatConnection {
+            workspace_id: workspace,
+            account_subject: None,
+            channel: ChatChannel::Instagram,
+            provider: ChatProviderKind::Meta,
+            provider_integration_ref: "meta-instagram",
+            provider_account_id: "300",
+            native_account_ref: Some("300"),
+            display_name: "fixture IG",
+            avatar_url: None,
+            enabled: true,
+            authorization_state: AuthorizationState::Authorized,
+            connection_state: ConnectionState::PendingVerification,
+        })
+        .await
+        .unwrap();
+    let deliver_ig = |mid: &str| {
+        let payload = json!({"object":"instagram","entry":[{"id":"300","messaging":[{"sender":{"id":"400"},"recipient":{"id":"300"},"message":{"mid":mid,"text":"hello"}}]}]}).to_string();
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(payload.as_bytes());
+        let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+        app.clone().oneshot(
+            Request::post("/webhooks/meta/instagram")
+                .header("host", HOST)
+                .header("content-type", "application/json")
+                .header("x-hub-signature-256", sig)
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        deliver_ig("expired-1").await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        conn_store
+            .get_by_id(workspace, ig_conn.connection_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .connection_state,
+        ConnectionState::PendingVerification
+    );
+    // The lifecycle worker may already have persisted expiry and disconnected state.
+    sqlx::query("UPDATE facai.chat_connections SET authorization_state='expired',connection_state='disconnected',auth_generation=gen_random_uuid(),configuration_revision=gen_random_uuid() WHERE connection_id=$1")
+        .bind(ig_conn.connection_id).execute(&pool).await.unwrap();
+    assert_eq!(
+        deliver_ig("expired-2").await.unwrap().status(),
+        StatusCode::OK
+    );
+    let expired = conn_store
+        .get_by_id(workspace, ig_conn.connection_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(expired.authorization_state, AuthorizationState::Expired);
+    assert_eq!(expired.connection_state, ConnectionState::Disconnected);
+    assert!(
+        state
+            .notifications
+            .as_ref()
+            .unwrap()
+            .store
+            .chat_generation_current(expired.connection_id, expired.auth_generation)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE facai.chat_connections SET authorization_state='unavailable', connection_state='disconnected',auth_generation=gen_random_uuid(),configuration_revision=gen_random_uuid() WHERE connection_id=$1")
+        .bind(ig_conn.connection_id).execute(&pool).await.unwrap();
+    assert_eq!(
+        deliver_ig("revoked-3").await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(
+        !state
+            .notifications
+            .as_ref()
+            .unwrap()
+            .store
+            .chat_generation_current(expired.connection_id, expired.auth_generation)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.notification_events WHERE source_account_id=$1"
+        )
+        .bind(ig_conn.connection_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        2
+    );
     task.abort();
 }

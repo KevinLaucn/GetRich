@@ -138,6 +138,7 @@ integrationAudit: try {
         if(pathname==='/api/account/session') return Promise.resolve(sessionStorage.getItem('fixture-session-expired')
           ? Response.json({error:'login_required'},{status:401}) : Response.json({email,isSuperAdmin:true,vaultwardenOrigin:window.vaultwarden.enabled?'https://vault.example.test/vault':undefined}));
         if(pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({}));
+        if(pathname==='/api/account/chat/connections') return Response.json({error:'not_found'},{status:404});
         if(pathname==='/api/account/chat/inbox/configuration'){
           if(method==='PUT'){
             const input=await readBody();
@@ -506,7 +507,7 @@ integrationAudit: try {
   await check('window.inboxBound');
   await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('1 / 1 个收件账号')");
   await goTo('/app/chat');
-  await check("!!document.querySelector('[aria-label=\"社媒账号筛选\"] img')");
+  await check("!!document.querySelector('[aria-label=\"聊天账号筛选\"] img')");
   await check("!!document.querySelector('.cx-row')");
   await evaluate("document.querySelector('.cx-row')?.click()");
   await check("!!document.querySelector('.cx-detail') && document.body.textContent.includes('Current inbox text <img src=no>')");

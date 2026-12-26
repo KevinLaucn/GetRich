@@ -182,6 +182,42 @@ export const zToolsSettingsUpdateRequest = z.object({
     revision: z.string().nullish()
 });
 
+export const zWebsiteHeartbeatRequest = z.object({
+    presence: z.string()
+});
+
+export const zWebsitePublicMessage = z.object({
+    id: z.uuid(),
+    senderKind: z.string(),
+    sentAt: z.string(),
+    text: z.string()
+});
+
+export const zWebsiteMessagesResponse = z.object({
+    conversationId: z.uuid().nullish(),
+    displayNumber: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    hasMore: z.boolean(),
+    messages: z.array(zWebsitePublicMessage),
+    nextCursor: z.string().nullish()
+});
+
+export const zWebsiteSendMessageRequest = z.object({
+    idempotencyKey: z.string(),
+    text: z.string()
+});
+
+export const zWebsiteSessionRequest = z.object({
+    existingToken: z.string().nullish(),
+    visitorName: z.string().nullish()
+});
+
+export const zWebsiteSessionResponse = z.object({
+    connectionId: z.uuid(),
+    conversationId: z.uuid().nullish(),
+    displayNumber: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    visitorToken: z.string()
+});
+
 export const zDesktopSessionRefreshResponse = zSessionResponse;
 
 export const zAccountLoginBody = zLoginRequest;
@@ -231,5 +267,19 @@ export const zShippingToolQuoteRatesResponse = zShippingRateQuoteResponse;
 export const zTranslationTextRunBody = zTextTranslationRequest;
 
 export const zTranslationTextRunResponse = zTextTranslationResponse;
+
+export const zPostWebsiteHeartbeatBody = zWebsiteHeartbeatRequest;
+
+export const zPostWebsiteHeartbeatResponse = z.void();
+
+export const zGetWebsiteMessagesResponse = zWebsiteMessagesResponse;
+
+export const zPostWebsiteMessageBody = zWebsiteSendMessageRequest;
+
+export const zPostWebsiteMessageResponse = zWebsitePublicMessage;
+
+export const zPostWebsiteSessionBody = zWebsiteSessionRequest;
+
+export const zPostWebsiteSessionResponse = zWebsiteSessionResponse;
 
 export const zSystemCapabilitiesResponse2 = zSystemCapabilitiesResponse;

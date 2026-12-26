@@ -73,6 +73,43 @@ audit: try {
   };
 
   const inboxPageRequests = [];
+  const partialProviderAudit = process.argv.includes('--partial-provider');
+  const gapAudit = process.argv.includes('--non-overlap');
+  const providerAudit = process.argv.includes('--provider-connections') || partialProviderAudit || gapAudit;
+  let partialBlank = true;
+  let gapStage = 'initial';
+  const unifiedRequests = [];
+  const responses = [
+    ['11111111-1111-4111-8111-111111111111', 'zernio', 'instagram', 'Zernio Studio'],
+    ['22222222-2222-4222-8222-222222222222', 'meta', 'instagram', 'Meta Studio'],
+    ['33333333-3333-4333-8333-333333333333', 'native_website', 'website', 'Website Studio'],
+    ['44444444-4444-4444-8444-444444444444', 'meta', 'facebook', 'Read-only Meta'],
+    ['55555555-5555-4555-8555-555555555555', 'meta', 'facebook', 'Disabled Meta'],
+  ];
+  let nativeRevision = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  let nativeDisabled = false;
+  let nativeRead = false;
+  let remoteIntent;
+  let resolvedIntent;
+  const intentResolutions = [];
+  let metaRevision = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  let metaAuthGeneration = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const connectionFixture = () => responses.map(([connectionId, provider, channel, displayName], index) => ({
+    connectionId, provider, channel, displayName,
+    accountSubject: null, workspaceId: '99999999-9999-4999-8999-999999999999',
+    providerAccountId: 'same-account', providerIntegrationRef: provider,
+    nativeAccountRef: index === 0 || index === 1 ? 'verified-same-business' : null,
+    avatarUrl: null, authGeneration: index === 1 ? metaAuthGeneration : 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', configurationRevision: index === 2 ? nativeRevision : index === 1 ? metaRevision : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    enabled: index !== 4 && !(index === 2 && nativeDisabled), authorizationState: 'authorized',
+    connectionState: index === 4 || (index === 2 && nativeDisabled) ? 'disabled' : 'connected',
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    capabilities: {
+      textReply: index !== 3, historyPagination: true,
+      archiveConversation: false, editMessage: false, fileAttachments: false, imageAttachments: false,
+      initiateConversation: false, internalNotes: false, presence: index === 2, readReceipts: false,
+      replyWindowEnforced: false, unsendMessage: false,
+    },
+  }));
   const deepLinkRetryAudit = process.argv.includes('--deep-link-retry');
   let failNextPage = deepLinkRetryAudit;
   const stalePaginationAudit = process.argv.includes('--stale-pagination');
@@ -115,6 +152,10 @@ audit: try {
           { name: 'cache-control', value: 'no-store' },
         ],
         body: Buffer.from(json).toString('base64'),
+      }).catch((error) => {
+        // Precise event invalidation can cancel the intercepted request before
+        // Chromium processes our synthetic response.
+        if (!/Invalid (?:InterceptionId|requestId)|No resource with given identifier|Invalid state for continue intercepting/i.test(error?.message ?? '')) throw error;
       });
     };
 
@@ -129,6 +170,97 @@ audit: try {
           { providerId: 'frankfurter', enabled: true, configured: true, health: 'healthy', connectedAccounts: 0 },
         ],
       });
+    }
+    if (path === '/api/account/chat/connections') return providerAudit
+      ? reply(200, { connections: connectionFixture() })
+      : reply(404, { error: 'not_found' });
+    if (providerAudit && path.startsWith('/api/account/chat/connections/')) {
+      const body = request.postData ? JSON.parse(request.postData) : {};
+      unifiedRequests.push({ path, body });
+      const connection = connectionFixture().find((c) => c.connectionId === body.connectionId);
+      if (!connection?.enabled) return reply(409, { error: 'integration_disabled' });
+      assert.equal(body.authGeneration, connection.authGeneration, 'request is fenced to observed authorization');
+      assert.equal(body.configurationRevision, connection.configurationRevision, 'request is fenced to observed configuration');
+      if (path.endsWith('/conversations')) {
+        if (partialProviderAudit) {
+          if (connection.provider === 'meta' && !body.archived) return reply(503, { error: 'provider_unavailable' });
+          if (partialBlank) return reply(200, { items: [], hasMore: false, nextCursor: null });
+        }
+        if (gapAudit) {
+          if (connection.provider !== 'native_website' || body.archived) return reply(200, { items: [], hasMore: false, nextCursor: null });
+          const page = gapStage === 'initial'
+            ? body.cursor ? ['base-1', null] : ['base-2', 'old-tail']
+            : body.cursor === 'bridge-tail' ? ['base-2', null]
+              : body.cursor === 'new-tail' ? ['new-1', 'bridge-tail']
+                : body.cursor === 'old-tail' ? ['WRONG-old-tail', null] : ['new-2', 'new-tail'];
+          return reply(200, { items: [{
+            connectionId: connection.connectionId, provider: connection.provider, channel: connection.channel,
+            externalAccountId: connection.providerAccountId, externalThreadKey: page[0],
+            archived: false, participantName: page[0], lastMessagePreview: 'preview',
+            unreadCount: 0, updatedAt: page[0] === 'new-2' ? '2026-03-04T00:00:00Z'
+              : page[0] === 'new-1' ? '2026-03-03T00:00:00Z' : page[0] === 'base-2' ? '2026-03-02T00:00:00Z' : '2026-03-01T00:00:00Z',
+          }], hasMore: Boolean(page[1]), nextCursor: page[1] });
+        }
+        assert.ok(!body.cursor || body.cursor === connection.connectionId + '-tail', 'each source keeps its own cursor');
+        const externalThreadKey = body.cursor ? 'old-thread' : body.archived ? 'archived-thread' : 'same-thread';
+        return reply(200, { items: [{
+          connectionId: connection.connectionId, provider: connection.provider, channel: connection.channel,
+          externalAccountId: connection.providerAccountId, externalThreadKey,
+          archived: Boolean(body.archived), participantName: connection.displayName + ' ' + externalThreadKey,
+          lastMessagePreview: 'preview ' + connection.displayName,
+          unreadCount: body.archived || (connection.provider === 'native_website' && nativeRead) ? 0 : 1,
+          presence: connection.provider === 'native_website' ? 'online' : null,
+          updatedAt: body.cursor ? '2025-01-01T00:00:00Z' : '2026-01-01T00:00:00Z',
+        }], hasMore: !body.archived && !body.cursor,
+        nextCursor: !body.archived && !body.cursor ? connection.connectionId + '-tail' : null });
+      }
+      if (path.endsWith('/messages') && gapAudit) {
+        const page = gapStage === 'initial' ? body.cursor ? ['msg1', null] : ['msg2', 'old-msg']
+          : body.cursor === 'bridge-msg' ? ['msg1', null] : body.cursor === 'new-msg' ? ['msg3', 'bridge-msg']
+            : body.cursor === 'old-msg' ? ['WRONG-msg', null] : ['msg4', 'new-msg'];
+        return reply(200, { items: [{
+          connectionId: connection.connectionId, provider: connection.provider, channel: connection.channel,
+          externalThreadKey: body.externalThreadKey, externalMessageId: page[0], text: page[0],
+          sentAt: '2026-03-0' + (page[0].at(-1) || '1') + 'T00:00:00Z',
+          attachments: [], deliveryStatus: 'delivered', direction: 'inbound', visibility: 'public',
+        }], hasMore: Boolean(page[1]), nextCursor: page[1] });
+      }
+      if (path.endsWith('/messages')) return reply(200, { items: [{
+        connectionId: connection.connectionId, channel: connection.channel, provider: connection.provider,
+        externalThreadKey: body.externalThreadKey, externalMessageId: 'same-message',
+        messageId: connection.provider === 'native_website' ? '66666666-6666-4666-8666-666666666666' : null,
+        text: 'History from ' + connection.displayName, attachments: [], deliveryStatus: 'delivered',
+        direction: 'inbound', visibility: 'public', sentAt: '2026-01-01T00:00:00Z',
+      }], hasMore: false, nextCursor: null });
+      if (path.endsWith('/mark-read')) {
+        assert.equal(body.connectionId, responses[2][0]);
+        assert.equal(body.seenMessageId, '66666666-6666-4666-8666-666666666666');
+        nativeRead = true;
+        return reply(200, { unreadCount: 0 });
+      }
+      if (path.endsWith('/send-intent/resolve')) {
+        assert.equal(body.requestId, remoteIntent?.requestId);
+        assert.equal(body.text, remoteIntent?.text);
+        intentResolutions.push(body);
+        resolvedIntent = { requestId: body.requestId, resolution: body.resolution };
+        remoteIntent = null;
+        return reply(200, { resolved: true });
+      }
+      if (path.endsWith('/send-intent')) {
+        const intent = remoteIntent?.text === body.text ? remoteIntent : null;
+        const exact = resolvedIntent?.requestId === body.requestId ? resolvedIntent : null;
+        return reply(200, {
+          intent: intent ? { requestId: intent.requestId, authGeneration: intent.authGeneration,
+            createdAt: '2026-01-01T00:00:00Z', status: 'uncertain', canResolve: true } : null,
+          exactStatus: exact ? 'resolved' : null, exactResolution: exact?.resolution ?? null,
+        });
+      }
+      if (path.endsWith('/send')) {
+        chatReplyRequests.push(body);
+        return chatReplyFail
+          ? reply(502, { error: 'inbox_reply_unconfirmed' })
+          : reply(200, { externalThreadKey: body.externalThreadKey, externalMessageId: 'reply', deliveryStatus: 'accepted' });
+      }
     }
     if (path === '/api/account/chat/inbox/page') {
       const body = request.postData ? JSON.parse(request.postData) : {};
@@ -214,6 +346,177 @@ audit: try {
     return reply(200, {});
   });
 
+  if (partialProviderAudit || gapAudit) {
+    const until = async (condition) => {
+      for (let i = 0; i < 200; i++) {
+        if (await evaluate(condition)) return;
+        await wait(60);
+      }
+      throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body.innerText.slice(-1000)'));
+    };
+    await call('Page.navigate', { url: BASE_URL + '/app/chat' });
+    if (partialProviderAudit) {
+      await until("document.body.innerText.includes('无法确认列表为空')");
+      assert.equal(await evaluate("document.body.innerText.includes('暂无会话')"), false);
+      partialBlank = false;
+      await call('Page.navigate', { url: BASE_URL + '/app/chat?conversation=' + encodeURIComponent(responses[2][0] + ':old-thread') });
+      await until("document.body.innerText.includes('History from Website Studio')");
+      assert.ok(unifiedRequests.some(({ body }) => body.connectionId === responses[2][0] && body.cursor));
+      assert.ok(!unifiedRequests.some(({ body }) => body.connectionId === responses[0][0] && body.cursor),
+        'an independent notification deep link must page only the target healthy connection');
+      console.log('Partial provider failure cannot masquerade as an empty inbox or block another connection’s deep link.');
+      break audit;
+    }
+    const loadList = async () => {
+      await until("[...document.querySelectorAll('button')].some(b => b.textContent.trim()==='加载更多')");
+      await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='加载更多').click()");
+    };
+    await until("document.body.innerText.includes('base-2')");
+    await loadList();
+    await until("document.body.innerText.includes('base-1')");
+    gapStage = 'new';
+    await evaluate("document.querySelector('[aria-label=刷新会话]').click()");
+    await until("document.body.innerText.includes('new-2')");
+    await loadList();
+    await until("document.body.innerText.includes('new-1')");
+    assert.ok(unifiedRequests.some(({ body }) => body.cursor === 'new-tail'));
+    assert.ok(!await evaluate("document.body.innerText.includes('WRONG-old-tail')"));
+    // Test the same gap independently for message history.
+    gapStage = 'initial';
+    await call('Page.navigate', { url: BASE_URL + '/app/chat?conversation=' + encodeURIComponent(responses[2][0] + ':base-2') });
+    await until("document.body.innerText.includes('msg2')");
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='加载更早消息').click()");
+    await until("document.body.innerText.includes('msg1')");
+    gapStage = 'new';
+    await evaluate(`import('/src/services/chat/cache.ts').then(m => m.refreshChatConnection(${JSON.stringify(responses[2][0])}, 'base-2'))`);
+    // This fixture's refreshed list no longer includes base-2 initially, so
+    // drive its link through the missing gap and restore the exact target.
+    await until("document.body.innerText.includes('msg4')");
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='加载更早消息').click()");
+    await until("document.body.innerText.includes('msg3')");
+    assert.ok(unifiedRequests.some(({ body }) => body.cursor === 'new-msg'));
+    console.log('Non-overlapping list/history head resets to fresh cursor and fills intermediate gap.');
+    break audit;
+  }
+
+  if (providerAudit) {
+    const until = async (condition) => {
+      for (let i = 0; i < 200; i++) {
+        if (await evaluate(condition)) return;
+        await wait(60);
+      }
+      throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body.innerText.slice(-1500)'));
+    };
+    const zernio = responses[0][0], meta = responses[1][0], native = responses[2][0];
+    await call('Page.navigate', { url: BASE_URL + '/app/chat' });
+    await until(`[...${JSON.stringify([zernio, meta, native])}].every(id => !!document.querySelector('[data-chat-row-key="' + id + ':same-thread"]'))`);
+    assert.equal(inboxPageRequests.length, 0, 'new UI never falls through to legacy routes when connection API succeeds (even identical verified native business identities retain distinct connections)');
+    assert.ok(!unifiedRequests.some(({ body }) => body.connectionId === responses[4][0]), 'disabled connections never load');
+    const openRow = async (id) => {
+      await evaluate(`document.querySelector('[data-chat-row-key="' + ${JSON.stringify(id)} + ':same-thread"]').click()`);
+      await until(`document.body.innerText.includes(${JSON.stringify('History from ' + responses.find((r) => r[0] === id)[3])})`);
+    };
+    await openRow(responses[3][0]);
+    assert.equal(await evaluate("!!document.querySelector('[aria-label=输入回复]')"), false, 'capability false must hide reply');
+    await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+    const inputReply = async () => {
+      await until('!!document.querySelector("[aria-label=输入回复]")');
+      await evaluate(`(() => {
+        const input = document.querySelector('[aria-label=输入回复]');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'synthetic unified reply');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await until('!document.querySelector("[aria-label=发送回复]")?.disabled');
+      await evaluate('document.querySelector("[aria-label=发送回复]").click()');
+    };
+    // Simulate upgrading a browser with an unresolved old-route attempt.
+    await evaluate(`Promise.all([import('/src/lib/query-client.ts'), import('/src/features/chat/chat-reply-attempt.ts')])
+      .then(async ([cache, attempts]) => {
+        const key = attempts.chatReplyAttemptStorageKey(cache.getActiveCacheScopeKey(), 'same-account', 'same-thread');
+        const digest = await attempts.chatReplyFingerprint(key, 'synthetic unified reply');
+        return attempts.saveChatReplyAttempts(key, new Map([[digest, '77777777-7777-4777-8777-777777777777']]));
+      })`);
+    await call('Page.navigate', { url: BASE_URL + '/app/chat?conversation=' + encodeURIComponent('same-account:same-thread') });
+    await until("document.body.innerText.includes('History from Zernio Studio')");
+    chatReplyFail = false;
+    await inputReply();
+    await until("document.body.innerText.includes('已提交，送达状态以平台回执为准')");
+    assert.equal(chatReplyRequests[0].connectionId, zernio);
+    assert.equal(chatReplyRequests[0].idempotencyKey, '77777777-7777-4777-8777-777777777777',
+      'legacy unresolved reply retains provider idempotency key after upgrade');
+    assert.equal(await evaluate("Object.keys(sessionStorage).filter(key => key.startsWith('getrich:chat-reply-attempt:')).length"), 0);
+    chatReplyRequests.length = 0;
+    chatReplyFail = true;
+    await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+    await openRow(meta);
+    await inputReply();
+    await until("document.body.innerText.includes('原文重试会沿用同一发送编号')");
+    chatReplyFail = false;
+    metaRevision = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    await call('Page.reload');
+    await until("document.body.innerText.includes('History from Meta Studio')");
+    await inputReply();
+    await until("document.body.innerText.includes('已提交，送达状态以平台回执为准')");
+    assert.equal(chatReplyRequests.length, 2);
+    assert.equal(chatReplyRequests[0].idempotencyKey, chatReplyRequests[1].idempotencyKey);
+    assert.ok(chatReplyRequests.every((body) => body.connectionId === meta && body.externalThreadKey === 'same-thread'));
+    assert.notEqual(chatReplyRequests[0].configurationRevision, chatReplyRequests[1].configurationRevision);
+    chatReplyFail = true;
+    await inputReply();
+    await until("document.body.innerText.includes('原文重试会沿用同一发送编号')");
+    assert.equal(chatReplyRequests.length, 3);
+    metaAuthGeneration = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    await call('Page.reload');
+    await until("document.body.innerText.includes('History from Meta Studio')");
+    await inputReply();
+    await until("document.body.innerText.includes('账号已重新授权')");
+    await wait(300);
+    assert.equal(chatReplyRequests.length, 3, 'generation change must not issue another provider request for unresolved reply');
+    // A durable unresolved attempt discovered on the server must not mint a
+    // second UUID, even when a different browser has no stored marker.
+    remoteIntent = { requestId: '88888888-8888-4888-8888-888888888888',
+      authGeneration: metaAuthGeneration, text: 'synthetic unified reply' };
+    await evaluate("Object.keys(sessionStorage).filter(key => key.startsWith('getrich:chat-reply-attempt:')).forEach(key => sessionStorage.removeItem(key))");
+    await call('Page.reload');
+    await until("document.body.innerText.includes('History from Meta Studio')");
+    await inputReply();
+    await until("document.body.innerText.includes('发现尚未确认的相同回复')");
+    assert.equal(chatReplyRequests.length, 3);
+    await evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='核对发送结果').click()");
+    await until("document.body.innerText.includes('核对聊天回复的发送结果')");
+    await evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='我已核实：未发送').click()");
+    await until("document.body.innerText.includes('已记录人工核实未发送')");
+    assert.equal(intentResolutions.length, 1);
+    assert.equal(chatReplyRequests.length, 3, 'confirmation must not itself send');
+    assert.equal(await evaluate("document.querySelector('[aria-label=输入回复]').value"), 'synthetic unified reply');
+    chatReplyFail = false;
+    await evaluate('document.querySelector("[aria-label=发送回复]").click()');
+    await until("document.body.innerText.includes('已提交，送达状态以平台回执为准')");
+    assert.equal(chatReplyRequests.length, 4);
+    assert.notEqual(chatReplyRequests[3].idempotencyKey, intentResolutions[0].requestId);
+    assert.ok(await evaluate("document.body.innerText.includes('synthetic unified reply') && document.body.innerText.includes('已受理')"),
+      'accepted receipt immediately echoes exact message without claiming delivery');
+    await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+    await openRow(native);
+    assert.ok(!await evaluate("document.body.innerText.includes('History from Meta Studio')"));
+    assert.ok(await evaluate("!!document.querySelector('[data-presence=online]')"), 'native provider-supplied presence is rendered');
+    if (!await evaluate('document.hasFocus()')) assert.equal(nativeRead, false, 'unfocused isolated browser must not mark unread history');
+    await call('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await evaluate("window.dispatchEvent(new Event('focus'))");
+    await until("document.hasFocus()");
+    for (let i = 0; i < 50 && !nativeRead; i++) await wait(100);
+    assert.ok(nativeRead, 'visible native message should be marked read against actual message UUID');
+    nativeDisabled = true;
+    nativeRevision = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    await evaluate(`import('/src/lib/query-client.ts').then(m => m.appQueryClient.invalidateQueries({ queryKey: m.queryKeys.social.all }))`);
+    await until("!document.body.innerText.includes('History from Website Studio')");
+    await call('Page.navigate', { url: BASE_URL + '/app/chat?conversation=' + encodeURIComponent(meta + ':old-thread') });
+    await until("document.body.innerText.includes('History from Meta Studio')");
+    assert.ok(unifiedRequests.some(({ body }) => body.cursor === meta + '-tail'));
+    assert.equal(inboxPageRequests.length, 0);
+    console.log('Mixed providers: colliding external IDs remain separate; capability gate, upgraded Zernio idempotency, Meta revision-safe retry, reauthorization block, durable discovery/resolution+accepted echo, native presence/read, disable and pagination passed.');
+    break audit;
+  }
   if (process.argv.includes('--reply-attempt-storage')) {
     const conversation = 'acc-ig-1:conv-0';
     const content = 'Secret synthetic chat reply 中文';

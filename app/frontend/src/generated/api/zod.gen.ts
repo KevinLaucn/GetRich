@@ -69,6 +69,18 @@ export const zApiErrorResponse = z.object({
     retryAfter: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 
+/**
+ * 授权状态（与连接绑定状态、启用状态分离）。
+ */
+export const zAuthorizationState = z.enum([
+    'authorized',
+    'unconfigured',
+    'expired',
+    'insufficient_permissions',
+    'billing_limited',
+    'unavailable'
+]);
+
 export const zBaseThread = z.object({
     id: z.string(),
     starred: z.boolean(),
@@ -86,6 +98,107 @@ export const zCancelAgentRunResponse = z.object({
     cancelled: z.boolean(),
     runId: z.uuid(),
     status: zAgentRunStatus
+});
+
+/**
+ * 统一聊天附件元数据。
+ */
+export const zChatAttachmentMeta = z.object({
+    byteSize: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    filename: z.string(),
+    height: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    id: z.string(),
+    mediaType: z.string(),
+    thumbnailUrl: z.string().nullish(),
+    url: z.string().nullish(),
+    width: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
+});
+
+/**
+ * 业务渠道标识（消息实际来自哪个业务渠道）。
+ *
+ * Channel 与 Provider 完全分离：同一 Channel 可由官方 API 或第三方聚合服务接入。
+ */
+export const zChatChannel = z.enum([
+    'website',
+    'facebook',
+    'instagram',
+    'whatsapp'
+]);
+
+export const zChatConnectionConversationsRequest = z.object({
+    archived: z.boolean().optional(),
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    cursor: z.string().nullish(),
+    limit: z.int().gte(0).nullish()
+});
+
+export const zChatConnectionMessagesRequest = z.object({
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    cursor: z.string().nullish(),
+    externalThreadKey: z.string(),
+    limit: z.int().gte(0).nullish()
+});
+
+export const zChatConnectionSendRequest = z.object({
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    externalThreadKey: z.string(),
+    idempotencyKey: z.string(),
+    text: z.string()
+});
+
+/**
+ * 接入服务商标识（通过什么接入方式访问渠道）。
+ */
+export const zChatProviderKind = z.enum([
+    'native_website',
+    'meta',
+    'zernio'
+]);
+
+export const zChatResolveSendIntentResponse = z.object({
+    resolved: z.boolean()
+});
+
+export const zChatSendIntentQuery = z.object({
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    externalThreadKey: z.string(),
+    requestId: z.uuid().nullish(),
+    text: z.string()
+});
+
+export const zChatSendIntentResolution = z.enum(['user_confirmed_sent', 'user_confirmed_not_sent']);
+
+export const zChatResolveSendIntentRequest = z.object({
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    externalThreadKey: z.string(),
+    requestId: z.uuid(),
+    resolution: zChatSendIntentResolution,
+    text: z.string()
+});
+
+export const zChatUnresolvedSendIntent = z.object({
+    authGeneration: z.uuid(),
+    canResolve: z.boolean(),
+    createdAt: z.string(),
+    requestId: z.uuid(),
+    status: z.string()
+});
+
+export const zChatSendIntentStatusResponse = z.object({
+    exactResolution: z.string().nullish(),
+    exactStatus: z.string().nullish(),
+    intent: zChatUnresolvedSendIntent.nullish()
 });
 
 export const zCodexAccountSummary = z.object({
@@ -196,6 +309,16 @@ export const zAmazonSpApiUpdateRequest = z.object({
     revision: z.string().nullish(),
     selectedMarketplaceId: z.string().nullish()
 });
+
+/**
+ * 账号连接状态。
+ */
+export const zConnectionState = z.enum([
+    'connected',
+    'disconnected',
+    'disabled',
+    'pending_verification'
+]);
 
 export const zCrmBulkPatchRequest = z.object({
     ids: z.array(z.string()),
@@ -1651,11 +1774,198 @@ export const zMedusaUpdateRequest = z.object({
     selectedStoreId: z.string().nullish()
 });
 
+/**
+ * 统一消息投递生命周期。
+ * HTTP 成功不等于已送达，平台未提供时保持 `Unknown`。
+ */
+export const zMessageDeliveryStatus = z.enum([
+    'pending',
+    'sending',
+    'accepted',
+    'sent',
+    'delivered',
+    'read',
+    'failed',
+    'unknown'
+]);
+
+export const zChatConnectionSendResponse = z.object({
+    deliveryStatus: zMessageDeliveryStatus,
+    externalMessageId: z.string().nullish(),
+    externalThreadKey: z.string()
+});
+
+/**
+ * 消息方向与类型。
+ */
+export const zMessageDirection = z.enum([
+    'inbound',
+    'outbound',
+    'system',
+    'internal_note'
+]);
+
+/**
+ * 消息可见性：私人便签绝对不可下发给访客或外部渠道。
+ */
+export const zMessageVisibility = z.enum(['public', 'internal']);
+
+/**
+ * 统一消息模型。
+ */
+export const zChatMessage = z.object({
+    attachments: z.array(zChatAttachmentMeta),
+    channel: zChatChannel,
+    connectionId: z.uuid(),
+    deliveryStatus: zMessageDeliveryStatus,
+    direction: zMessageDirection,
+    externalMessageId: z.string(),
+    externalThreadKey: z.string(),
+    messageId: z.uuid().nullish(),
+    provider: zChatProviderKind,
+    sentAt: z.string(),
+    text: z.string(),
+    visibility: zMessageVisibility
+});
+
+export const zChatConnectionMessagesResponse = z.object({
+    hasMore: z.boolean(),
+    items: z.array(zChatMessage),
+    nextCursor: z.string().nullish()
+});
+
+export const zMetaIntegrationConfigurationResponse = z.object({
+    appId: z.string().nullish(),
+    configured: z.boolean(),
+    connectedAccounts: z.int().gte(0),
+    enabled: z.boolean(),
+    hasAccessToken: z.boolean(),
+    hasAppSecret: z.boolean(),
+    revision: z.uuid().nullish(),
+    webhookUrl: z.string()
+});
+
+export const zMetaIntegrationConfigurationUpdate = z.object({
+    appId: z.string().nullish(),
+    appSecret: z.string().nullish(),
+    enabled: z.boolean(),
+    expectedRevision: z.uuid().nullish(),
+    verifyToken: z.string().nullish()
+});
+
+export const zMetaOAuthStartResponse = z.object({
+    authorizeUrl: z.string()
+});
+
+export const zNativeWebsiteConnectionUpdateRequest = z.object({
+    enabled: z.boolean()
+});
+
+export const zNativeWebsiteMarkReadRequest = z.object({
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    externalThreadKey: z.string(),
+    seenMessageId: z.uuid()
+});
+
+export const zNativeWebsiteMarkReadResponse = z.object({
+    unreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+});
+
 export const zNotificationKind = z.enum([
     'mail_new',
     'chat_message',
     'task_reminder'
 ]);
+
+/**
+ * 仅独立站原生实时聊天使用的在线状态。社媒或未知来源保持 `None`。
+ */
+export const zPresenceStatus = z.enum(['online', 'offline']);
+
+/**
+ * 统一会话模型。
+ *
+ * 严格区分内部 `connection_id` / `conversation_id` / `display_number` 与
+ * 外部 `external_account_id` / `external_thread_key`：
+ * 不同连接的同值外部 ID 绝不合并。
+ */
+export const zChatConversation = z.object({
+    accountDisplayName: z.string().nullish(),
+    archived: z.boolean(),
+    channel: zChatChannel,
+    connectionId: z.uuid(),
+    conversationId: z.uuid().nullish(),
+    displayNumber: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    externalAccountId: z.string(),
+    externalThreadKey: z.string(),
+    lastMessagePreview: z.string().nullish(),
+    participantAvatar: z.string().nullish(),
+    participantName: z.string().nullish(),
+    participantUsername: z.string().nullish(),
+    presence: zPresenceStatus.nullish(),
+    provider: zChatProviderKind,
+    unreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    updatedAt: z.string()
+});
+
+export const zChatConnectionConversationsResponse = z.object({
+    hasMore: z.boolean(),
+    items: z.array(zChatConversation),
+    nextCursor: z.string().nullish()
+});
+
+/**
+ * 公共聊天能力声明。
+ *
+ * 仅表达当前 UI、业务编排与测试实际需要的功能；未来需要扩展时再增量增加。
+ */
+export const zProviderCapabilities = z.object({
+    archiveConversation: z.boolean(),
+    editMessage: z.boolean(),
+    fileAttachments: z.boolean(),
+    historyPagination: z.boolean(),
+    imageAttachments: z.boolean(),
+    initiateConversation: z.boolean(),
+    internalNotes: z.boolean(),
+    presence: z.boolean(),
+    readReceipts: z.boolean(),
+    replyWindowEnforced: z.boolean(),
+    textReply: z.boolean(),
+    unsendMessage: z.boolean()
+});
+
+/**
+ * 统一 Channel Connection 模型。
+ *
+ * 每个实际授权并绑定的消息账号对应一个稳定连接，路由严格依据 `connection_id`，
+ * 禁止将 Zernio Account ID 或渠道名称当作通用路由键。
+ */
+export const zChannelConnection = z.object({
+    accountSubject: z.string().nullish(),
+    authGeneration: z.uuid(),
+    authorizationState: zAuthorizationState,
+    avatarUrl: z.string().nullish(),
+    capabilities: zProviderCapabilities,
+    channel: zChatChannel,
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    connectionState: zConnectionState,
+    createdAt: z.iso.datetime(),
+    displayName: z.string(),
+    enabled: z.boolean(),
+    nativeAccountRef: z.string().nullish(),
+    provider: zChatProviderKind,
+    providerAccountId: z.string(),
+    providerIntegrationRef: z.string(),
+    updatedAt: z.iso.datetime(),
+    workspaceId: z.uuid()
+});
+
+export const zChatConnectionsResponse = z.object({
+    connections: z.array(zChannelConnection)
+});
 
 export const zProviderHealthState = z.enum([
     'not_installed',
@@ -2024,6 +2334,12 @@ export const zNotificationTarget = z.union([
     z.object({
         channel: zSocialInboxChannel.nullish(),
         type: z.enum(['chat_inbox'])
+    }),
+    z.object({
+        channel: zChatChannel,
+        connectionId: z.uuid(),
+        externalThreadKey: z.string(),
+        type: z.enum(['chat_connection_conversation'])
     }),
     z.object({
         taskId: z.string(),
@@ -2593,8 +2909,44 @@ export const zVaultwardenUpdateRequest = z.object({
     vaultEmail: z.string().nullish()
 });
 
+export const zWebsiteHeartbeatRequest = z.object({
+    presence: z.string()
+});
+
+export const zWebsitePublicMessage = z.object({
+    id: z.uuid(),
+    senderKind: z.string(),
+    sentAt: z.string(),
+    text: z.string()
+});
+
+export const zWebsiteMessagesResponse = z.object({
+    conversationId: z.uuid().nullish(),
+    displayNumber: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    hasMore: z.boolean(),
+    messages: z.array(zWebsitePublicMessage),
+    nextCursor: z.string().nullish()
+});
+
+export const zWebsiteSendMessageRequest = z.object({
+    idempotencyKey: z.string(),
+    text: z.string()
+});
+
+export const zWebsiteSessionRequest = z.object({
+    existingToken: z.string().nullish(),
+    visitorName: z.string().nullish()
+});
+
+export const zWebsiteSessionResponse = z.object({
+    connectionId: z.uuid(),
+    conversationId: z.uuid().nullish(),
+    displayNumber: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    visitorToken: z.string()
+});
+
 export const zWorkspaceNotificationEvent = z.object({
-    channel: zSocialInboxChannel.nullish(),
+    channel: zChatChannel.nullish(),
     createdAt: z.string(),
     description: z.string(),
     id: z.string(),
@@ -2820,6 +3172,42 @@ export const zAgentMessagesListResponse = zAgentMessageListResponse;
  * Agent 用量统计
  */
 export const zAgentUsageReadResponse = zAgentUsageSummaryResponse;
+
+export const zGetConnectionsResponse = zChatConnectionsResponse;
+
+export const zPostConnectionConversationsBody = zChatConnectionConversationsRequest;
+
+export const zPostConnectionConversationsResponse = zChatConnectionConversationsResponse;
+
+export const zPostConnectionMessagesBody = zChatConnectionMessagesRequest;
+
+export const zPostConnectionMessagesResponse = zChatConnectionMessagesResponse;
+
+export const zPutNativeWebsiteConnectionBody = zNativeWebsiteConnectionUpdateRequest;
+
+export const zPutNativeWebsiteConnectionResponse = zChannelConnection;
+
+export const zPostNativeWebsiteMarkReadBody = zNativeWebsiteMarkReadRequest;
+
+export const zPostNativeWebsiteMarkReadResponse = zNativeWebsiteMarkReadResponse;
+
+export const zPostConnectionSendBody = zChatConnectionSendRequest;
+
+export const zPostConnectionSendResponse = zChatConnectionSendResponse;
+
+export const zPostConnectionSendIntentBody = zChatSendIntentQuery;
+
+export const zPostConnectionSendIntentResponse = zChatSendIntentStatusResponse;
+
+export const zPostConnectionResolveSendIntentBody = zChatResolveSendIntentRequest;
+
+export const zPostConnectionResolveSendIntentResponse = zChatResolveSendIntentResponse;
+
+export const zGetConnectionCapabilitiesPath = z.object({
+    connection_id: z.uuid()
+});
+
+export const zGetConnectionCapabilitiesResponse = zProviderCapabilities;
 
 /**
  * Latest conversations for bound accounts
@@ -3243,6 +3631,22 @@ export const zMedusaConfigTestBody = zMedusaTestRequest;
  * Medusa v2 Admin read-only verification
  */
 export const zMedusaConfigTestResponse = zMedusaTestResponse;
+
+export const zGetMetaFacebookConfigResponse = zMetaIntegrationConfigurationResponse;
+
+export const zPutMetaFacebookConfigBody = zMetaIntegrationConfigurationUpdate;
+
+export const zPutMetaFacebookConfigResponse = zMetaIntegrationConfigurationResponse;
+
+export const zStartMetaFacebookOauthResponse = zMetaOAuthStartResponse;
+
+export const zGetMetaInstagramConfigResponse = zMetaIntegrationConfigurationResponse;
+
+export const zPutMetaInstagramConfigBody = zMetaIntegrationConfigurationUpdate;
+
+export const zPutMetaInstagramConfigResponse = zMetaIntegrationConfigurationResponse;
+
+export const zStartMetaInstagramOauthResponse = zMetaOAuthStartResponse;
 
 export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
 
@@ -4179,5 +4583,36 @@ export const zMailWebhookStatusQuery = z.object({
  * mailWebhookStatus
  */
 export const zMailWebhookStatusResponse2 = zMailWebhookStatusResponse;
+
+export const zPostWebsiteHeartbeatBody = zWebsiteHeartbeatRequest;
+
+export const zPostWebsiteHeartbeatHeaders = z.object({
+    'X-Visitor-Token': z.string()
+});
+
+export const zPostWebsiteHeartbeatResponse = z.void();
+
+export const zGetWebsiteMessagesHeaders = z.object({
+    'X-Visitor-Token': z.string()
+});
+
+export const zGetWebsiteMessagesPath = z.object({
+    cursor: z.string().nullable(),
+    limit: z.int().gte(0).nullable()
+});
+
+export const zGetWebsiteMessagesResponse = zWebsiteMessagesResponse;
+
+export const zPostWebsiteMessageBody = zWebsiteSendMessageRequest;
+
+export const zPostWebsiteMessageHeaders = z.object({
+    'X-Visitor-Token': z.string()
+});
+
+export const zPostWebsiteMessageResponse = zWebsitePublicMessage;
+
+export const zPostWebsiteSessionBody = zWebsiteSessionRequest;
+
+export const zPostWebsiteSessionResponse = zWebsiteSessionResponse;
 
 export const zSystemCapabilitiesResponse2 = zSystemCapabilitiesResponse;

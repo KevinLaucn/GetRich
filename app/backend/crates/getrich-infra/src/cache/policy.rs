@@ -9,6 +9,9 @@ pub enum CachePolicyId {
     MailInboxFirstPage,
     MailThreadFirstPage,
     MailDraftSummary,
+    ChatConnectionList,
+    ChatInboxFirstPage,
+    ChatMessagesFirstPage,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +62,24 @@ impl CachePolicy {
                 domain: "mail_draft_summary",
                 ttl: Duration::from_secs(300),
                 jitter_pct: 10,
+            },
+            CachePolicyId::ChatConnectionList => Self {
+                id,
+                domain: "chat_connections",
+                ttl: Duration::from_secs(30),
+                jitter_pct: 10,
+            },
+            CachePolicyId::ChatInboxFirstPage => Self {
+                id,
+                domain: "chat_inbox",
+                ttl: Duration::from_secs(20),
+                jitter_pct: 15,
+            },
+            CachePolicyId::ChatMessagesFirstPage => Self {
+                id,
+                domain: "chat_messages",
+                ttl: Duration::from_secs(30),
+                jitter_pct: 15,
             },
         }
     }

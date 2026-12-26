@@ -1,5 +1,17 @@
 const mailThread = /^\/app\/mail\?thread=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const chatConversation = /^\/app\/chat\?conversation=[A-Za-z0-9_.:-]+$/;
+function safeConnectionConversation(path) {
+  const prefix = '/app/chat?conversation=';
+  if (!path.startsWith(prefix) || path.length > 1800 || /[&#\s]/.test(path)) return false;
+  // Strictly one local query parameter; decode the thread as an opaque value.
+  // A UUID connection ID cannot be mistaken for a legacy provider account ID.
+  const value = path.slice(prefix.length);
+  if (!/^[A-Za-z0-9_.~!$'()*+,:;%\-]+$/.test(value)) return false;
+  try {
+    const decoded = decodeURIComponent(value.replace(/\+/g, ' '));
+    return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}:[^\u0000-\u001f\u007f]{1,512}$/i.test(decoded);
+  } catch { return false; }
+}
 const taskDetail = /^\/app\/tasks(?:\?task=[A-Za-z0-9-]+)?$/;
 const chatInbox = '/app/chat';
 const tasksRoot = '/app/tasks';
@@ -11,6 +23,7 @@ function safePath(path, kind) {
     if (
       mailThread.test(path) ||
       chatConversation.test(path) ||
+      safeConnectionConversation(path) ||
       taskDetail.test(path) ||
       path === chatInbox ||
       path === mailSettings ||

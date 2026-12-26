@@ -17,6 +17,10 @@ test('service worker safePath allows mail threads, chat conversations and reject
   assert.equal(safePath(`/app/mail?thread=${validUuid}`, 'mail'), `/app/mail?thread=${validUuid}`);
   assert.equal(safePath('/app/chat?conversation=acc_1:conv_2', 'chat'), '/app/chat?conversation=acc_1:conv_2');
   assert.equal(safePath('/app/chat', 'chat'), '/app/chat');
+  const connectionPath = `/app/chat?conversation=${encodeURIComponent(validUuid + ':opaque/a?b&c')}`;
+  assert.equal(safePath(connectionPath, 'chat'), connectionPath);
+  assert.equal(safePath('/app/chat?conversation=' + validUuid + '%3A%0A', 'chat'), '/app/chat');
+  assert.equal(safePath(connectionPath + '&redirect=https://evil.test', 'chat'), '/app/chat');
 
   // External URLs, javascript: and unverified paths must fall back cleanly
   assert.equal(safePath('https://evil.example.test/phish', 'chat'), '/app/chat');

@@ -9,7 +9,7 @@ import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { chatChannelIcons, type ChatChannel } from '@/components/common/ChatChannelIcons';
 import { chatStates } from './chat-state';
 import type { ChatStateKey } from '@/lib/chat-record';
-import type { SocialInboxAccount } from '@/services/http-client';
+import type { WorkspaceChatAccount } from './useSocialInbox';
 
 const brandLogoByChannel: Partial<Record<ChatChannel, string>> = {
   instagram: instagramLogo,
@@ -49,7 +49,7 @@ export interface ChatSidebarProps {
   onFilterChange: (next: ChatNavFilter) => void;
   query: string;
   onSearchChange: (next: string) => void;
-  accounts: SocialInboxAccount[];
+  accounts: WorkspaceChatAccount[];
   selectedAccountId: string;
   onAccountChange: (accountId: string) => void;
   loadedUnreadCount: number;
@@ -119,7 +119,7 @@ export function ChatSidebar({
         <div className="cx-account-section">
           <div className="cx-nav-heading">账号</div>
           <WorkspaceNavigation
-            label="社媒账号筛选"
+            label="聊天账号筛选"
             current={selectedAccountId}
             onSelect={onAccountChange}
             rows={[

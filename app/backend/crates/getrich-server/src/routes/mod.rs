@@ -1,5 +1,6 @@
 pub mod account;
 pub mod agent;
+pub mod chat;
 pub mod codex;
 pub mod commerce_integrations;
 pub mod crm;
@@ -10,12 +11,15 @@ pub mod mail;
 pub mod mail_conversations;
 pub(crate) mod mail_drafts;
 mod mail_translation;
+pub mod meta_auth;
+mod meta_webhook;
 pub mod shipping_integrations;
 mod social_inbox;
 mod social_webhook;
 pub mod static_spa;
 pub mod tasks;
 mod vaultwarden;
+pub mod website_chat;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -86,7 +90,25 @@ pub fn build_openapi_router(
     mail_enabled: bool,
 ) -> OpenApiRouter<Arc<AppState>> {
     let mut router = OpenApiRouter::with_openapi(GetRichApiDoc::openapi())
-        .routes(routes!(account::get_system_capabilities));
+        .routes(routes!(account::get_system_capabilities))
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(website_chat::post_website_session))
+                .layer(DefaultBodyLimit::max(website_chat::SESSION_BODY_LIMIT)),
+        )
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(
+                    website_chat::get_website_messages,
+                    website_chat::post_website_message
+                ))
+                .layer(DefaultBodyLimit::max(website_chat::MESSAGE_BODY_LIMIT)),
+        )
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(website_chat::post_website_heartbeat))
+                .layer(DefaultBodyLimit::max(website_chat::HEARTBEAT_BODY_LIMIT)),
+        );
 
     if account_enabled {
         router = router
@@ -186,6 +208,25 @@ pub fn build_openapi_router(
             .routes(routes!(social_inbox::post_messages))
             .routes(routes!(social_inbox::post_reply))
             .routes(routes!(social_inbox::get_webhook_status))
+            .routes(routes!(chat::get_connections))
+            .routes(routes!(chat::put_native_website))
+            .routes(routes!(chat::post_native_website_mark_read))
+            .routes(routes!(chat::get_connection_capabilities))
+            .routes(routes!(chat::post_connection_conversations))
+            .routes(routes!(chat::post_connection_messages))
+            .routes(routes!(chat::post_connection_send))
+            .routes(routes!(chat::post_connection_send_intent))
+            .routes(routes!(chat::post_connection_resolve_send_intent))
+            .routes(routes!(
+                meta_auth::get_meta_facebook_config,
+                meta_auth::put_meta_facebook_config
+            ))
+            .routes(routes!(meta_auth::start_meta_facebook_oauth))
+            .routes(routes!(
+                meta_auth::get_meta_instagram_config,
+                meta_auth::put_meta_instagram_config
+            ))
+            .routes(routes!(meta_auth::start_meta_instagram_oauth))
             .routes(routes!(
                 account::get_frankfurter,
                 account::patch_frankfurter
@@ -351,10 +392,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             axum::routing::get(gmail::gmail_oauth_callback),
         )
         .route(
+            meta_auth::META_FB_CALLBACK_PATH,
+            axum::routing::get(meta_auth::meta_facebook_oauth_callback),
+        )
+        .route(
+            meta_auth::META_IG_CALLBACK_PATH,
+            axum::routing::get(meta_auth::meta_instagram_oauth_callback),
+        )
+        .route(
             "/api/account/crm/files/{id}/content",
             axum::routing::get(crm::crm_download_file),
         )
         .merge(social_webhook::router())
+        .merge(meta_webhook::router())
         // Fallback: API 404 or SPA/Static
         .fallback(static_spa::handle_request)
         .with_state(state)

@@ -90,7 +90,18 @@ start_fixture mail_translation_fixture
 translation_address="$fixture_address"
 start_fixture crm_fixture
 crm_address="$fixture_address"
+# Native chat mutates its own connection registry and messages. Keep those
+# records out of every other fixture and run through the least-privileged app role.
+start_fixture chat_core_fixture
+chat_core_address="$fixture_address"
+# Public HTTP authorization and guest lifecycle tests get their own mutable native connection.
+start_fixture website_chat_http_fixture
+website_chat_http_address="$fixture_address"
+GETRICH_CHAT_CORE_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$chat_core_address/chat_core_fixture" \
+  cargo test --locked -p getrich-db --test chat_core_scope --test chat_send_intents --test chat_native_read -- --ignored
 
+
+GETRICH_WEBSITE_CHAT_HTTP_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$website_chat_http_address/website_chat_http_fixture" \
 GETRICH_PROVIDER_SETTINGS_SYNC_DB_URL="postgres://getrich_mail_sync:$sync_password@$provider_address/provider_settings_fixture" \
 GETRICH_PROVIDER_SETTINGS_WEBHOOK_DB_URL="postgres://getrich_mail_webhook:$webhook_password@$provider_address/provider_settings_fixture" \
 GETRICH_PROVIDER_SETTINGS_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$provider_address/provider_settings_fixture" \

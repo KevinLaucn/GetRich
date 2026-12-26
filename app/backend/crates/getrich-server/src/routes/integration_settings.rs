@@ -430,6 +430,7 @@ pub async fn put_zernio(
     // A different credential may belong to a different Zernio workspace, but
     // replacing a key must not silently reactivate a paused integration.
     let enabled = row.as_ref().is_none_or(|(_, config)| config.enabled);
+    let key_changed = row.as_ref().is_some_and(|(_, old)| old.api_key != api_key);
     let old = row
         .filter(|(_, old)| old.api_key == api_key)
         .map(|(_, old)| old);
@@ -479,15 +480,47 @@ pub async fn put_zernio(
     if let Some(error) = error {
         return json_error(StatusCode::UNPROCESSABLE_ENTITY, error);
     }
+    // A credential replacement clears the authoritative binding list. Retire
+    // old connection generations in the same transaction before exposing the new key.
+    let retire_workspace = if key_changed {
+        let store = getrich_db::chat::ChatConnectionStore::new(admin.store.pool().clone());
+        match store.studio_workspace_id().await {
+            Ok(Some(id)) => Some(id),
+            _ => return unavailable(),
+        }
+    } else {
+        None
+    };
+    let mut tx = match admin.store.pool().begin().await {
+        Ok(tx) => tx,
+        Err(_) => return unavailable(),
+    };
     match admin
         .store
-        .write(Provider::Zernio, expected_revision, &candidate)
+        .write_within_tx(&mut tx, Provider::Zernio, expected_revision, &candidate)
         .await
     {
-        Ok(Some(new_revision)) => json_ok(
-            StatusCode::OK,
-            &zernio_public(&state, &origin, Some((new_revision, &candidate))),
-        ),
+        Ok(Some(new_revision)) => {
+            if let Some(workspace_id) = retire_workspace
+                && getrich_db::chat::ChatConnectionStore::disable_missing_within_tx(
+                    &mut tx,
+                    workspace_id,
+                    "zernio",
+                    &[],
+                )
+                .await
+                .is_err()
+            {
+                return unavailable();
+            }
+            if tx.commit().await.is_err() {
+                return unavailable();
+            }
+            json_ok(
+                StatusCode::OK,
+                &zernio_public(&state, &origin, Some((new_revision, &candidate))),
+            )
+        }
         Ok(None) => changed(),
         Err(_) => unavailable(),
     }

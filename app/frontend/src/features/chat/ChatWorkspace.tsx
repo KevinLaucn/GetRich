@@ -10,6 +10,8 @@ import {
   WorkspaceSplitMain,
 } from '@/components/common/WorkspaceSplit';
 import { Button } from '@/components/ui/button';
+import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Message, MessageAvatar, MessageContent } from '@/components/ui/message';
 import {
@@ -76,6 +78,8 @@ import type { ChatStateKey } from '@/lib/chat-record';
 import { ChatStatusMenu } from './ChatStatusMenu';
 import { ChatSidebar, type ChatNavFilter } from './ChatSidebar';
 import {
+  connectionIdentity,
+  connectionPrecondition,
   socialReplyFailure,
   useSocialInboxMessages,
   type SocialInboxState,
@@ -84,14 +88,17 @@ import { chatTime } from '@/lib/chat-time';
 import {
   chatReplyAttemptStorageKey,
   chatReplyFingerprint,
-  loadChatReplyAttempts,
-  saveChatReplyAttempts,
+  loadChatReplyLedger,
+  saveChatReplyLedger,
+  type ChatReplyAttempt,
 } from './chat-reply-attempt';
 import { useDateTimeState } from '@/lib/datetime/index';
 import { dayKey } from '@/lib/local-date';
 import { chatChannelNames, type ChatChannelKey } from '@/config/chat-channels';
 import { workspacePaths } from '@/config/page-paths';
-import { requestAccountOperation } from '@/services/http-client';
+import { requestAccountOperation, type ChatUnresolvedSendIntent, type ChatSendIntentResolution } from '@/services/http-client';
+import { inspectConnectionSendIntent, markNativeWebsiteRead, resolveConnectionSendIntent, sendConnectionMessage } from '@/services/chat';
+import { refreshChatConnection } from '@/services/chat/cache';
 import './chat-workspace.css';
 
 function readChatConversationRoute(): string | null {
@@ -116,7 +123,7 @@ function formatSocialHandle(handle: string | undefined, channel: string, display
   if (displayName && displayName.trim().replace(/^@/, '').toLowerCase() === bare) {
     return undefined;
   }
-  if (channel !== 'whatsapp' && channel !== 'website' && !clean.startsWith('@') && !clean.startsWith('+') && !clean.includes('@')) {
+  if (channel !== 'whatsapp' && channel !== 'web' && !clean.startsWith('@') && !clean.startsWith('+') && !clean.includes('@')) {
     return `@${clean}`;
   }
   return clean;
@@ -166,6 +173,9 @@ export function ChatWorkspace({
     return (inbox?.data?.conversations ?? []).map((row) => ({
       row,
       id: `${row.accountId}:${row.id}`,
+      accountId: row.accountId,
+      displayNumber: row.displayNumber,
+      presence: row.presence,
       from: row.name,
       avatarUrl: row.participantPicture ?? undefined,
       handle: row.participantUsername ?? undefined,
@@ -206,6 +216,12 @@ export function ChatWorkspace({
   useEffect(() => {
     setUiViewState('chat:accountId', selectedAccountId);
   }, [selectedAccountId]);
+  useEffect(() => {
+    const accounts = inbox?.data?.accounts;
+    if (example || !accounts || selectedAccountId === 'all' || accounts.some((a) => a.id === selectedAccountId)) return;
+    const legacy = accounts.find((a) => a.legacyId === selectedAccountId);
+    setSelectedAccountId(legacy?.id ?? 'all');
+  }, [example, inbox?.data?.accounts, selectedAccountId]);
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
   const [notice, setNotice] = useState('');
   const [fileDrafts, setFileDrafts] = useState<Record<string, ChatAttachmentEntry[]>>({});
@@ -213,10 +229,14 @@ export function ChatWorkspace({
   const [fileNotices, setFileNotices] = useState<Record<string, string>>({});
   const [taskDialogDraft, setTaskDialogDraft] = useState<QuickTaskDraft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [resolutionCandidate, setResolutionCandidate] = useState<{
+    draftKey: string; text: string; intent: ChatUnresolvedSendIntent;
+  } | null>(null);
+  const [resolutionOpen, setResolutionOpen] = useState(false);
   const sending = useRef(false);
   const replyAttempts = useRef({
     generation: getCacheSessionGeneration(),
-    byConversation: new Map<string, Map<string, string>>(),
+    byConversation: new Map<string, Map<string, ChatReplyAttempt>>(),
   });
   const itemsRef = useRef<ChatConversationRecord[]>(items);
   const scroll = useRef<HTMLDivElement | null>(null);
@@ -234,7 +254,8 @@ export function ChatWorkspace({
     return sourceList.filter((item) => {
       if (!example && selectedAccountId !== 'all') {
         const liveAccountId = (item as { row?: { accountId: string } }).row?.accountId;
-        if (liveAccountId !== selectedAccountId) return false;
+        if (liveAccountId !== selectedAccountId && !inbox?.data?.accounts.some((account) =>
+          account.id === liveAccountId && account.legacyId === selectedAccountId)) return false;
       }
       if (filter === 'unread' && !item.unread) return false;
       if (statusArg !== 'all') {
@@ -247,23 +268,26 @@ export function ChatWorkspace({
         matchesChat(item, channel, 'resolved', q)
       );
     });
-  }, [channel, example, filter, q, selectedAccountId, sourceList]);
+  }, [channel, example, filter, q, selectedAccountId, sourceList, inbox?.data?.accounts]);
 
   const loadedUnreadCount = useMemo(
     () =>
       sourceList.filter((item) => {
         if (!example && selectedAccountId !== 'all') {
           const liveAccountId = (item as { row?: { accountId: string } }).row?.accountId;
-          if (liveAccountId !== selectedAccountId) return false;
+          if (liveAccountId !== selectedAccountId && !inbox?.data?.accounts.some((account) =>
+          account.id === liveAccountId && account.legacyId === selectedAccountId)) return false;
         }
         return Boolean(item.unread) && (channel === 'all' || item.channel === channel);
       }).length,
-    [channel, example, selectedAccountId, sourceList],
+    [channel, example, selectedAccountId, sourceList, inbox?.data?.accounts],
   );
 
-  const current = useMemo(
-    () => (openedId ? (visible.find((x) => x.id === openedId) ?? null) : null),
-    [openedId, visible],
+  const current = useMemo<ChatConversationRecord | null>(
+    () => (openedId ? (sourceList.find((x) => x.id === openedId) ??
+      (!example ? liveItems.find((x) => x.row.connection?.provider === 'zernio' &&
+        `${x.row.connection.providerAccountId}:${x.row.id}` === openedId) : undefined) ?? null) : null),
+    [example, liveItems, openedId, sourceList],
   );
   const liveRow = useMemo(
     () =>
@@ -274,11 +298,27 @@ export function ChatWorkspace({
   );
 
   // Only fetch conversation message history when a conversation is explicitly opened!
-  const history = useSocialInboxMessages(liveRow?.accountId, liveRow?.id);
-  const loadingConversations = !example && Boolean(inbox?.loading && !inbox.data);
+  const history = useSocialInboxMessages(liveRow?.accountId, liveRow?.id, liveRow?.connection);
+  const liveConnectionsRef = useRef(inbox?.data?.conversations);
+  liveConnectionsRef.current = inbox?.data?.conversations;
+  const loadingConversations = !example && Boolean(inbox?.loading && !inbox.data?.conversations.length);
   const loadingHistory = Boolean(liveRow && history.initialLoading);
+  const routePrefix = openedId?.split(':', 1)[0] ?? '';
+  const targetPage = !example && openedId && routePrefix ? inbox?.getConnectionPage?.(routePrefix) : undefined;
+  const targetNextPageError = targetPage ? targetPage.error : inbox?.nextPageError;
+  const targetRequiresRefresh = targetPage ? targetPage.requiresRefresh : inbox?.nextPageRequiresRefresh;
+  const targetHasNextPage = targetPage ? targetPage.hasNextPage : Boolean(inbox?.hasNextPage);
+  const selectedPage = selectedAccountId === 'all' ? undefined : inbox?.getConnectionPage?.(selectedAccountId);
+  const listHasNextPage = selectedPage ? selectedPage.hasNextPage : Boolean(inbox?.hasNextPage);
+  const listNextPageError = selectedPage ? selectedPage.error : inbox?.nextPageError;
+  const listNextPageRequiresRefresh = selectedPage ? selectedPage.requiresRefresh : inbox?.nextPageRequiresRefresh;
   const linkError = !example && openedId && !current
-    ? (linkFailure?.id === openedId ? linkFailure.message : inbox?.nextPageError)
+    ? (linkFailure?.id === openedId ? linkFailure.message : targetNextPageError ??
+      (targetPage
+        ? !targetPage.loading && !targetPage.available ? '此会话所属连接未启用或不可访问，请重新检查连接。'
+          : !targetPage.hasNextPage && targetPage.partialFailure && !targetPage.loading
+            ? '此连接暂时未能完整读取，无法确认会话是否存在。' : undefined
+        : inbox?.data?.failedAccountIds.length ? '有渠道暂时未能读取，无法确认此会话是否存在。' : undefined))
     : undefined;
 
   const openConversation = useCallback((id: string) => {
@@ -299,23 +339,33 @@ export function ChatWorkspace({
     }
     if (!openedId || loadingConversations || current) return;
     if (!example && inbox) {
-      if (inbox.isFetching) return;
-      if (inbox.nextPageError) {
-        // A failed cursor is not an exhausted inbox. Even a successful
-        // background head refresh must not silently restart this lookup.
-        if (linkFailure?.id !== openedId) {
-          setLinkFailure({ id: openedId, message: inbox.nextPageError });
+      if (targetPage) {
+        if (targetPage.loading || inbox.isFetchingNextPage) return;
+        if (targetNextPageError) {
+          if (linkFailure?.id !== openedId) setLinkFailure({ id: openedId, message: targetNextPageError });
+          return;
         }
-        return;
-      }
-      if (linkFailure?.id === openedId || (!inbox.data && inbox.error)) return;
-      if (inbox.hasNextPage) {
-        void inbox.fetchNextPage();
-        return;
+        if (linkFailure?.id === openedId || !targetPage.available) return;
+        if (targetPage.hasNextPage) {
+          void inbox.fetchNextPage(targetPage.connectionId);
+          return;
+        }
+        if (targetPage.partialFailure) return;
+      } else {
+        if (inbox.isFetching) return;
+        if (inbox.nextPageError) {
+          if (linkFailure?.id !== openedId) setLinkFailure({ id: openedId, message: inbox.nextPageError });
+          return;
+        }
+        if (linkFailure?.id === openedId || inbox.error || inbox.data?.failedAccountIds.length) return;
+        if (inbox.hasNextPage) {
+          void inbox.fetchNextPage();
+          return;
+        }
       }
     }
     navigateTo(chatLocation(null), { replace: true });
-  }, [current, example, inbox, linkFailure, loadingConversations, openedId]);
+  }, [current, example, inbox, linkFailure, loadingConversations, openedId, targetPage, targetNextPageError]);
 
   // Esc returns from conversation detail to list.
   useEffect(() => {
@@ -351,7 +401,7 @@ export function ChatWorkspace({
       })), [exampleConversation, example, history.messages, prefs, today]);
 
   const displayNumber = formatChatConversationNumber(current?.displayNumber);
-  const presence = example ? exampleChatVisitorSession(current)?.presence : undefined;
+  const presence = example ? exampleChatVisitorSession(current)?.presence : liveRow?.presence;
 
   const selectedContact = useMemo(
     () => !example && current
@@ -370,14 +420,20 @@ export function ChatWorkspace({
   const canReply = !!(
     current &&
     chatStates[currentStatus]?.replyable &&
-    (example || globalThis.isSecureContext)
+    (example || (globalThis.isSecureContext && (!liveRow?.connection || liveRow.connection.capabilities.textReply)))
   );
   const currentId = current?.id ?? '';
   const composeMode: ChatComposerMode = canReply ? (composeModes[currentId] ?? 'reply') : 'note';
-  const draftKey = currentId + ':' + composeMode;
+  const draftKey = (example ? '' : JSON.stringify([getActiveCacheScopeKey(), getCacheSessionGeneration()]) + ':') +
+    (liveRow?.connection ? connectionIdentity(liveRow.connection) + ':' : '') + currentId + ':' + composeMode;
   const draft = drafts[draftKey] ?? {};
   const attachments = fileDrafts[draftKey] ?? [];
   const fileNotice = fileNotices[currentId] ?? '';
+  const activeResolution = resolutionCandidate?.draftKey === draftKey &&
+    resolutionCandidate.text === draft.body?.trim() ? resolutionCandidate : null;
+  useEffect(() => {
+    if (!activeResolution) setResolutionOpen(false);
+  }, [activeResolution]);
 
   function patch(
     id: string,
@@ -457,7 +513,7 @@ export function ChatWorkspace({
       return;
     const id = current.id;
     if (!example) {
-      if (!liveRow || liveRow.archived || !value || !globalThis.isSecureContext) return;
+      if (!liveRow || liveRow.archived || !canReply || !value || !globalThis.isSecureContext) return;
       const scope = getActiveCacheScopeKey();
       const generation = getCacheSessionGeneration();
       if (!scope) {
@@ -465,8 +521,11 @@ export function ChatWorkspace({
         return;
       }
       const isCurrent = () =>
-        scope === getActiveCacheScopeKey() && generation === getCacheSessionGeneration();
-      const attemptStorageKey = chatReplyAttemptStorageKey(scope, liveRow.accountId, liveRow.id);
+        scope === getActiveCacheScopeKey() && generation === getCacheSessionGeneration() &&
+        (!liveRow.connection || liveConnectionsRef.current?.some((row) => row.connection &&
+          connectionIdentity(row.connection) === connectionIdentity(liveRow.connection!)));
+      const attemptStorageKey = chatReplyAttemptStorageKey(scope,
+        liveRow.connection ? 'connection:' + liveRow.connection.connectionId : liveRow.accountId, liveRow.id);
       // Reserve the submit slot before the asynchronous digest: repeated clicks
       // must never create two distinct keys for the same reply.
       sending.current = true;
@@ -479,42 +538,122 @@ export function ChatWorkspace({
           replyAttempts.current = { generation, byConversation: new Map() };
         }
         const byConversation = replyAttempts.current.byConversation;
-        const attempts = byConversation.get(attemptStorageKey) ?? loadChatReplyAttempts(attemptStorageKey);
-        const existingKey = attempts.get(digest);
-        const key = existingKey ?? crypto.randomUUID();
-        attempts.set(digest, key);
-        byConversation.set(attemptStorageKey, attempts);
-        const persisted = saveChatReplyAttempts(attemptStorageKey, attempts);
-        function settle() {
+        const attempts = byConversation.get(attemptStorageKey) ?? loadChatReplyLedger(attemptStorageKey);
+        // An uncertain reply prepared before upgrading the UI used the
+        // legacy Zernio account ID. Keep the provider idempotency key when
+        // transitioning that exact account/thread/text to the common route.
+        const legacyStorageKey = liveRow.connection?.provider === 'zernio'
+          ? chatReplyAttemptStorageKey(scope, liveRow.connection.providerAccountId, liveRow.id) : null;
+        const legacyAttempts = legacyStorageKey ? loadChatReplyLedger(legacyStorageKey) : null;
+        const legacyDigest = legacyStorageKey && legacyAttempts?.size
+          ? await chatReplyFingerprint(legacyStorageKey, value) : null;
+        if (!isCurrent()) return;
+        const legacyAttempt = legacyDigest ? legacyAttempts?.get(legacyDigest) : undefined;
+        const existingAttempt = attempts.get(digest) ?? legacyAttempt;
+        const authGeneration = liveRow.connection?.authGeneration;
+        const settleAttempt = () => {
           if (!isCurrent()) return;
           attempts.delete(digest);
           if (!attempts.size) byConversation.delete(attemptStorageKey);
-          saveChatReplyAttempts(attemptStorageKey, attempts);
-        }
-        try {
-          await requestAccountOperation('socialInboxReply', {
-            body: {
-              accountId: liveRow.accountId,
-              conversationId: liveRow.id,
-              text: value,
-              idempotencyKey: key,
-            },
+          saveChatReplyLedger(attemptStorageKey, attempts);
+          if (legacyAttempt && legacyDigest && legacyStorageKey && legacyAttempts) {
+            legacyAttempts.delete(legacyDigest);
+            saveChatReplyLedger(legacyStorageKey, legacyAttempts);
+          }
+          setResolutionCandidate(null);
+        };
+        async function inspectMetaIntent(requestId?: string): Promise<boolean> {
+          if (liveRow?.connection?.provider !== 'meta') return false;
+          const result = await inspectConnectionSendIntent({
+            ...connectionPrecondition(liveRow.connection), externalThreadKey: liveRow.id,
+            text: value, requestId: requestId ?? undefined,
           });
+          if (!isCurrent()) return true;
+          const exactTerminal = result.exactStatus === 'accepted' || result.exactStatus === 'refused' ||
+            result.exactStatus === 'resolved';
+          if (result.intent && !(exactTerminal && requestId === result.intent.requestId)) {
+            const intent = result.intent;
+            attempts.set(digest, { key: intent.requestId, authGeneration: intent.authGeneration });
+            byConversation.set(attemptStorageKey, attempts);
+            saveChatReplyLedger(attemptStorageKey, attempts);
+            setResolutionCandidate({ draftKey, text: value, intent });
+            setFileNotice(id, intent.canResolve
+              ? '发现尚未确认的相同回复。请先到原平台核对发送结果，系统不会再次发送。'
+              : '发现正在处理的相同回复，请稍后重新检查；系统不会再次发送。');
+            return true;
+          }
+          if (result.exactStatus === 'accepted' ||
+            (result.exactStatus === 'resolved' && result.exactResolution === 'user_confirmed_sent')) {
+            settleAttempt();
+            setDrafts((previous) => ({ ...previous, [draftKey]: {} }));
+            setFileNotice(id, '该回复已确认受理或已核实发送，不再重复提交。');
+            refreshChatConnection(liveRow.connection.connectionId, liveRow.id);
+            return true;
+          }
+          if (result.exactStatus === 'refused' ||
+            (result.exactStatus === 'resolved' && result.exactResolution === 'user_confirmed_not_sent')) {
+            settleAttempt();
+            setFileNotice(id, '已确认此前未发送。如需发送，请再点击发送按钮。');
+            return true;
+          }
+          return false;
+        }
+        // A different tab/device might have claimed the same content, even
+        // when no local fingerprint exists. Check the authoritative ledger
+        // before minting a Meta request ID.
+        if (await inspectMetaIntent(existingAttempt?.key)) return;
+        if (!isCurrent()) return;
+        if (existingAttempt?.authGeneration && existingAttempt.authGeneration !== authGeneration) {
+          setFileNotice(id, '上次发送结果尚未确认，而账号已重新授权。请先核对原会话，系统不会自动再次发送。');
+          return;
+        }
+        const existingKey = existingAttempt?.key;
+        const key = existingKey ?? crypto.randomUUID();
+        attempts.set(digest, { key, authGeneration });
+        byConversation.set(attemptStorageKey, attempts);
+        const persisted = saveChatReplyLedger(attemptStorageKey, attempts);
+        const settle = settleAttempt;
+        try {
+          if (liveRow.connection) {
+            const receipt = await sendConnectionMessage({
+              ...connectionPrecondition(liveRow.connection), externalThreadKey: liveRow.id,
+              text: value, idempotencyKey: key,
+            });
+            if (receipt.deliveryStatus === 'unknown' || receipt.deliveryStatus === 'pending' ||
+                receipt.deliveryStatus === 'sending') throw { code: 'inbox_reply_unconfirmed' };
+            if (receipt.deliveryStatus === 'failed') throw { code: 'inbox_reply_refused' };
+            if (isCurrent() && receipt.externalMessageId) history.recordAccepted({
+              id: receipt.externalMessageId, text: value, outgoing: true,
+              sentAt: new Date().toISOString(), deliveryStatus: receipt.deliveryStatus,
+            });
+          } else {
+            await requestAccountOperation('socialInboxReply', {
+              body: { accountId: liveRow.accountId, conversationId: liveRow.id, text: value, idempotencyKey: key },
+            });
+          }
           if (!isCurrent()) return;
           settle();
           setDrafts((previous) => ({ ...previous, [draftKey]: {} }));
           setFileNotice(id, '已提交，送达状态以平台回执为准。');
-          inbox?.refresh();
+          if (liveRow.connection) refreshChatConnection(liveRow.connection.connectionId, liveRow.id);
+          else inbox?.refresh();
         } catch (error: unknown) {
           if (!isCurrent()) return;
           const failure = socialReplyFailure(error);
-          if (!existingKey && failure.definitelyNotSent) settle();
+          if ((error as { code?: string } | null)?.code === 'inbox_reply_terminal_refused' ||
+            (!existingKey && failure.definitelyNotSent)) settle();
+          if (!failure.definitelyNotSent && liveRow.connection?.provider === 'meta') {
+            // An ambiguous response may already have a durable intent; expose
+            // that status immediately rather than inviting a blind resend.
+            try { if (await inspectMetaIntent(key)) return; } catch { /* preserve uncertain local marker */ }
+          }
+          if (!isCurrent()) return;
           setFileNotice(id, failure.message + (!failure.definitelyNotSent && !persisted
             ? ' 浏览器无法保存重试凭据，刷新后请先核对聊天记录，避免重复发送。'
             : ''));
         }
       } catch {
-        if (isCurrent()) setFileNotice(id, '无法安全准备回复，请稍后重试。');
+        if (isCurrent()) setFileNotice(id, '暂时无法确认回复准备状态，请稍后重试；本次没有再次发送。');
       } finally {
         sending.current = false;
         setBusy(false);
@@ -579,6 +718,56 @@ export function ChatWorkspace({
     }
   }
 
+  async function resolveReplyIntent(resolution: ChatSendIntentResolution) {
+    const connection = liveRow?.connection;
+    const candidate = activeResolution;
+    if (!connection || connection.provider !== 'meta' || !candidate?.intent.canResolve ||
+        sending.current || !liveRow || !current) return;
+    const scope = getActiveCacheScopeKey();
+    if (!scope) return;
+    const generation = getCacheSessionGeneration();
+    const identity = connectionIdentity(connection);
+    const id = current.id;
+    const thread = liveRow.id;
+    const stillCurrent = () => scope === getActiveCacheScopeKey() &&
+      generation === getCacheSessionGeneration() &&
+      liveConnectionsRef.current?.some((row) => row.connection && connectionIdentity(row.connection) === identity);
+    sending.current = true;
+    setBusy(true);
+    try {
+      const response = await resolveConnectionSendIntent({
+        ...connectionPrecondition(connection), externalThreadKey: thread, text: candidate.text,
+        requestId: candidate.intent.requestId, resolution,
+      });
+      if (!response.resolved || !stillCurrent()) return;
+      const key = chatReplyAttemptStorageKey(scope, 'connection:' + connection.connectionId, thread);
+      const digest = await chatReplyFingerprint(key, candidate.text);
+      if (!stillCurrent()) return;
+      const entries = replyAttempts.current.byConversation.get(key) ?? loadChatReplyLedger(key);
+      if (entries.get(digest)?.key === candidate.intent.requestId) entries.delete(digest);
+      if (entries.size) replyAttempts.current.byConversation.set(key, entries);
+      else replyAttempts.current.byConversation.delete(key);
+      saveChatReplyLedger(key, entries);
+      setResolutionCandidate(null);
+      setResolutionOpen(false);
+      if (resolution === 'user_confirmed_sent') {
+        setDrafts((previous) => ({ ...previous, [candidate.draftKey]: {} }));
+        setFileNotice(id, '已记录人工核实发送结果，不会再次提交；这不代表对方已读或已送达。');
+      } else {
+        setFileNotice(id, '已记录人工核实未发送。如需发送，请再点击发送按钮。');
+      }
+      refreshChatConnection(connection.connectionId, thread);
+    } catch {
+      if (stillCurrent()) {
+        setResolutionOpen(false);
+        setFileNotice(id, '暂时无法保存核对结果，系统不会重复发送，请重新检查。');
+      }
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+
   const repliesLength = Array.isArray(current?.replies) ? current.replies.length : 0;
   const internalNotesLength = Array.isArray(current?.internalNotes)
     ? current.internalNotes.length
@@ -602,6 +791,58 @@ export function ChatWorkspace({
     }
     previousLive.current = { conversation: current?.id, first: firstLiveMessage };
   }, [liveRow, current?.id, firstLiveMessage]);
+
+  const seenRead = useRef<{ key: string; pending: boolean; complete: boolean } | null>(null);
+  const latestNativeMessageId = history.latestAuthoritativeMessageId;
+  useEffect(() => {
+    const connection = liveRow?.connection;
+    const viewport = scroll.current;
+    if (connection?.provider !== 'native_website' || !liveRow?.unread || !latestNativeMessageId ||
+        !viewport || history.loading || history.refreshing) return;
+    const scope = getActiveCacheScopeKey();
+    const generation = getCacheSessionGeneration();
+    const identity = connectionIdentity(connection);
+    const key = JSON.stringify([scope, generation, identity, liveRow.id, latestNativeMessageId]);
+    if (seenRead.current?.key !== key) seenRead.current = { key, pending: false, complete: false };
+    const record = seenRead.current;
+    let frame = 0;
+    const consider = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (record !== seenRead.current || record.pending || record.complete || document.hidden ||
+            !document.hasFocus() || scroll.current !== viewport ||
+            viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 8) return;
+        record.pending = true;
+        void markNativeWebsiteRead({
+          ...connectionPrecondition(connection), externalThreadKey: liveRow.id, seenMessageId: latestNativeMessageId,
+        }).then(() => {
+          record.complete = true;
+          if (scope === getActiveCacheScopeKey() && generation === getCacheSessionGeneration() &&
+              liveConnectionsRef.current?.some((row) => row.connection && connectionIdentity(row.connection) === identity)) {
+            // The authoritative store confirmed the observed read cursor. Do
+            // not zero an unread badge optimistically; a newer message may
+            // have arrived while this request was in flight.
+            refreshChatConnection(connection.connectionId);
+          }
+        }).catch(() => {
+          // Keep the real unread state; another visibility or scroll event can retry.
+        }).finally(() => { record.pending = false; });
+      });
+    };
+    viewport.addEventListener('scroll', consider, { passive: true });
+    document.addEventListener('visibilitychange', consider);
+    window.addEventListener('focus', consider);
+    const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(consider) : null;
+    resize?.observe(viewport);
+    consider();
+    return () => {
+      cancelAnimationFrame(frame);
+      resize?.disconnect();
+      viewport.removeEventListener('scroll', consider);
+      document.removeEventListener('visibilitychange', consider);
+      window.removeEventListener('focus', consider);
+    };
+  }, [liveRow, latestNativeMessageId, history.loading, history.refreshing]);
 
   useScrollTopFade(listScrollRef, current?.id);
   useScrollTopFade(scroll, current?.id);
@@ -786,8 +1027,8 @@ export function ChatWorkspace({
                     links: [
                       {
                         entityType: 'chat_conversation',
-                        entityRef: current.id,
-                        sourceAccountRef: typeof current.accountId === 'string' ? current.accountId : '',
+                        entityRef: liveRow?.id ?? current.id,
+                        sourceAccountRef: liveRow?.accountId ?? '',
                         label: current.name,
                         subtitle: current.channel,
                       },
@@ -870,7 +1111,7 @@ export function ChatWorkspace({
                   </MessageScroller>
                 </MessageScrollerProvider>
               </ResizablePanel>
-              {(example || (liveRow && !liveRow.archived)) && (
+              {(example || (liveRow && !liveRow.archived && canReply)) && (
                 <>
                   <ResizableHandle
                     withHandle
@@ -886,7 +1127,7 @@ export function ChatWorkspace({
                   >
                     <div className="cx-bottom workspace-content-width" data-content-width="reading">
                       <ChatComposer
-                        key={current.id}
+                        key={draftKey}
                         recipient={current.from}
                         mode={composeMode}
                         canReply={canReply}
@@ -911,6 +1152,12 @@ export function ChatWorkspace({
                           {notice || fileNotice}
                         </p>
                       )}
+                      {activeResolution && (
+                        <Button type="button" variant="outline" size="sm" disabled={busy}
+                          onClick={() => activeResolution.intent.canResolve ? setResolutionOpen(true) : void submit()}>
+                          {activeResolution.intent.canResolve ? '核对发送结果' : '重新检查发送状态'}
+                        </Button>
+                      )}
                     </div>
                   </ResizablePanel>
                 </>
@@ -928,7 +1175,7 @@ export function ChatWorkspace({
                   size="icon-xs"
                   aria-label="刷新会话"
                   disabled={inbox.loading}
-                  onClick={inbox.refresh}
+                  onClick={() => inbox.refresh(selectedPage?.connectionId)}
                 >
                   <RefreshCw aria-hidden="true" />
                 </Button>
@@ -952,12 +1199,12 @@ export function ChatWorkspace({
                     scrollTop: el.scrollTop,
                     clientHeight: el.clientHeight,
                     thresholdPx: LIST_DEFAULTS.prefetchDistancePx,
-                    hasNextPage: Boolean(inbox.hasNextPage),
+                    hasNextPage: listHasNextPage,
                     isFetchingNextPage: Boolean(inbox.isFetching),
-                    hasError: Boolean(inbox.error || linkError),
+                    hasError: Boolean(inbox.error || linkError || listNextPageError),
                   })
                 ) {
-                  void inbox.fetchNextPage();
+                  void inbox.fetchNextPage(selectedPage?.connectionId);
                 }
               }}
             >
@@ -968,20 +1215,22 @@ export function ChatWorkspace({
                   message={linkError}
                   onRetry={() => {
                     if (!inbox) return;
-                    if (inbox.hasNextPage && !inbox.nextPageRequiresRefresh) {
-                      void inbox.fetchNextPage().then(() => setLinkFailure((failure) =>
+                    if (targetNextPageError && targetHasNextPage && !targetRequiresRefresh) {
+                      void inbox.fetchNextPage(targetPage?.connectionId).then(() => setLinkFailure((failure) =>
                         failure?.id === openedId ? null : failure));
                     } else {
                       setLinkFailure(null);
-                      inbox.refresh();
+                      inbox.refresh(targetPage?.connectionId);
                     }
                   }}
                 />
               )}
               {loadingConversations && !visible.length ? (
                 <ListSkeleton rows={8} />
-              ) : !linkError && !loadingConversations && inbox?.error && !visible.length ? (
-                <ListError message={inbox.error} onRetry={inbox.refresh} />
+              ) : !linkError && !loadingConversations && !visible.length &&
+                (inbox?.error || inbox?.data?.failedAccountIds.length) ? (
+                <ListError message={inbox?.error || '有账号的会话未能读取，无法确认列表为空。'}
+                  onRetry={() => inbox?.refresh(selectedPage?.connectionId)} />
               ) : !visible.length && !linkError ? (
                 <ListEmpty
                   centered={!q.trim()}
@@ -1003,9 +1252,9 @@ export function ChatWorkspace({
                 />
               ) : (
                 <>
-                  {Boolean(inbox?.data?.failedAccountIds.length) && (
+                  {(Boolean(inbox?.data?.failedAccountIds.length) || inbox?.error) && (
                     <p className="px-3 py-2 text-xs text-muted-foreground" role="status">
-                      有账号的会话未能读取，请检查 Zernio 私信权限后刷新。
+                      {inbox?.error || '有账号的会话未能读取，请检查对应渠道连接及私信权限后刷新。'}
                     </p>
                   )}
                   <VirtualList
@@ -1043,6 +1292,7 @@ export function ChatWorkspace({
                             channel={x.channel}
                             providerAvatarUrl={avatarUrl}
                             displayName={x.from}
+                            presence={x.presence === 'online' || x.presence === 'offline' ? x.presence : undefined}
                           />
                           <span className="cx-row-body">
                             <span className="cx-row-head">
@@ -1078,20 +1328,21 @@ export function ChatWorkspace({
                   />
                 </>
               )}
-              {inbox && !linkError && (visible.length > 0 || inbox.hasNextPage) ? (
-                inbox.nextPageError ? (
+              {inbox && !linkError && (visible.length > 0 || listHasNextPage) ? (
+                listNextPageError ? (
                   <ListError
                     title="加载下一页失败"
-                    message={inbox.nextPageError}
-                    retryLabel={inbox.nextPageRequiresRefresh ? '刷新列表' : '重试'}
-                    onRetry={inbox.nextPageRequiresRefresh ? inbox.refresh : () => void inbox.fetchNextPage()}
+                    message={listNextPageError}
+                    retryLabel={listNextPageRequiresRefresh ? '刷新列表' : '重试'}
+                    onRetry={listNextPageRequiresRefresh ? () => inbox.refresh(selectedPage?.connectionId)
+                      : () => void inbox.fetchNextPage(selectedPage?.connectionId)}
                   />
                 ) : (
                   <ListLoadingMore
-                    hasNextPage={Boolean(inbox.hasNextPage)}
+                    hasNextPage={listHasNextPage}
                     isFetchingNextPage={Boolean(inbox.isFetching)}
                     isError={Boolean(inbox.error) && visible.length > 0}
-                    onLoadMore={() => void inbox.fetchNextPage()}
+                    onLoadMore={() => void inbox.fetchNextPage(selectedPage?.connectionId)}
                   />
                 )
               ) : null}
@@ -1099,6 +1350,27 @@ export function ChatWorkspace({
           </>
         )}
       </WorkspaceSplitMain>
+      <AlertDialog open={resolutionOpen && Boolean(activeResolution)} onOpenChange={(open: boolean) => {
+        if (!open && !busy) setResolutionOpen(false);
+      }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>核对聊天回复的发送结果</AlertDialogTitle>
+            <AlertDialogDescription>
+              请在原来的 Meta 平台账号中打开对应会话，核实这条回复是否确实发出。
+              选择未发送可能允许下一次重新提交，只有在确定原消息未发出时才能选择。
+              本操作只记录核实结果，不直接发送消息。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => setResolutionOpen(false)}>稍后核对</Button>
+            <Button type="button" variant="outline" disabled={busy}
+              onClick={() => void resolveReplyIntent('user_confirmed_sent')}>我已核实：已发送</Button>
+            <Button type="button" variant="outline" disabled={busy}
+              onClick={() => void resolveReplyIntent('user_confirmed_not_sent')}>我已核实：未发送</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <QuickTaskDialog
         open={Boolean(taskDialogDraft)}
         onOpenChange={(open) => {

@@ -10,7 +10,7 @@ use getrich_integrations::gmail::GmailSettings;
 use getrich_integrations::shipping::ShippingTokenCache;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     future::Future,
     sync::{Arc, Weak},
 };
@@ -138,6 +138,41 @@ impl SavedGmailSettings {
 pub struct SavedSocialChannelSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedMetaFacebookSettings {
+    pub enabled: bool,
+    pub app_id: Option<String>,
+    pub app_secret: Option<String>,
+    pub verify_token: Option<String>,
+    pub user_access_token: Option<String>,
+    pub user_access_token_expires_at_ms: Option<i64>,
+    pub page_tokens: BTreeMap<String, String>,
+    pub webhook_generation: Option<Uuid>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedMetaInstagramSettings {
+    pub enabled: bool,
+    pub app_id: Option<String>,
+    pub app_secret: Option<String>,
+    pub verify_token: Option<String>,
+    pub access_token: Option<String>,
+    pub ig_user_id: Option<String>,
+    pub access_token_expires_at_ms: Option<i64>,
+    pub webhook_generation: Option<Uuid>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingMetaOAuth {
+    pub provider: getrich_db::integration_settings::Provider,
+    pub origin: String,
+    pub session_binding: String,
+    pub configuration_revision: Uuid,
+    pub expires_ms: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -425,6 +460,8 @@ pub struct IntegrationAdministration {
     pub gmail: watch::Sender<Option<SavedGmailSettings>>,
     pub gmail_write: Arc<Mutex<()>>,
     pub zernio_write: Mutex<()>,
+    pub meta_write: Mutex<()>,
+    pub meta_oauth_states: Mutex<HashMap<String, PendingMetaOAuth>>,
     pub codex_write: Mutex<()>,
     pub google_translate_write: Mutex<()>,
     pub amazon_sp_write: Mutex<()>,
@@ -498,6 +535,8 @@ impl IntegrationAdministration {
             gmail: watch::channel(gmail).0,
             gmail_write: Arc::new(Mutex::new(())),
             zernio_write: Mutex::new(()),
+            meta_write: Mutex::new(()),
+            meta_oauth_states: Mutex::new(HashMap::new()),
             codex_write: Mutex::new(()),
             google_translate_write: Mutex::new(()),
             amazon_sp_write: Mutex::new(()),

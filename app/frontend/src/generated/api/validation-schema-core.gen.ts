@@ -1,6 +1,13 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
 
+export const zChatChannel = z.enum([
+    'website',
+    'facebook',
+    'instagram',
+    'whatsapp'
+]);
+
 export const zMailbox = z.object({
     aliases: z.array(z.string()).nullish(),
     authStatus: z.string().nullish(),
@@ -53,6 +60,12 @@ export const zNotificationTarget = z.union([
         type: z.enum(['chat_inbox'])
     }),
     z.object({
+        channel: zChatChannel,
+        connectionId: z.uuid(),
+        externalThreadKey: z.string(),
+        type: z.enum(['chat_connection_conversation'])
+    }),
+    z.object({
         taskId: z.string(),
         type: z.enum(['task_detail'])
     })
@@ -82,7 +95,7 @@ export const zSocialInboxConfiguration = z.object({
 });
 
 export const zWorkspaceNotificationEvent = z.object({
-    channel: zSocialInboxChannel.nullish(),
+    channel: zChatChannel.nullish(),
     createdAt: z.string(),
     description: z.string(),
     id: z.string(),

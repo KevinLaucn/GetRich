@@ -484,6 +484,11 @@ async fn main() {
     let _infra_jobs = getrich_server::infra_jobs::start(&state, stop_rx.clone());
     let _notification_worker = notifications::start(&state, stop_rx.clone());
     let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());
+    let _instagram_token_worker =
+        getrich_server::chat::service::start_meta_instagram_token_maintenance(
+            &state,
+            stop_rx.clone(),
+        );
     let translation_worker = getrich_server::mail_translation::start(&state, stop_rx.clone());
     let bind_ip = if config.is_docker() {
         [0, 0, 0, 0]

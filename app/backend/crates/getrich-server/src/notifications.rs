@@ -5,6 +5,7 @@ use crate::state::{
     push_encryption_workspace,
 };
 use futures::{StreamExt, stream};
+use getrich_core::chat::ChatChannel;
 use getrich_core::contracts::{
     MailAccountHealthSummary, NotificationDeliveryAdapter, NotificationDeliveryEndpoint,
     NotificationDeliveryOutcome, NotificationKind, NotificationTarget, SocialInboxChannel,
@@ -120,6 +121,16 @@ fn parse_channel(raw: Option<&str>) -> Option<SocialInboxChannel> {
     }
 }
 
+fn parse_chat_channel(raw: Option<&str>) -> Option<ChatChannel> {
+    match raw? {
+        "website" => Some(ChatChannel::Website),
+        "instagram" => Some(ChatChannel::Instagram),
+        "facebook" => Some(ChatChannel::Facebook),
+        "whatsapp" => Some(ChatChannel::Whatsapp),
+        _ => None,
+    }
+}
+
 fn resolve_target_and_path(stored: &StoredNotificationEvent) -> (NotificationTarget, String) {
     if stored.event_key.starts_with("mail_health:") {
         let path = stored
@@ -149,6 +160,43 @@ fn resolve_target_and_path(stored: &StoredNotificationEvent) -> (NotificationTar
             (NotificationTarget::MailThread { thread_id }, path)
         }
         "chat_conversation" => {
+            if let Some(connection) = stored.target_payload.get("connectionId") {
+                let normalized = connection
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .zip(
+                        stored
+                            .target_payload
+                            .get("conversationId")
+                            .and_then(|value| value.as_str())
+                            .filter(|id| {
+                                !id.is_empty()
+                                    && id.len() <= 512
+                                    && !id.chars().any(char::is_control)
+                            }),
+                    )
+                    .zip(parse_chat_channel(stored.channel.as_deref()));
+                if let Some(((connection_id, thread), channel)) = normalized {
+                    let conversation = format!("{connection_id}:{thread}");
+                    let query = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("conversation", &conversation)
+                        .finish();
+                    return (
+                        NotificationTarget::ChatConnectionConversation {
+                            connection_id,
+                            external_thread_key: thread.to_owned(),
+                            channel,
+                        },
+                        format!("/app/chat?{query}"),
+                    );
+                }
+                return (
+                    NotificationTarget::ChatInbox {
+                        channel: parse_channel(stored.channel.as_deref()),
+                    },
+                    "/app/chat".to_owned(),
+                );
+            }
             let account_id = stored
                 .target_payload
                 .get("accountId")
@@ -271,7 +319,7 @@ pub fn build_event_for_target(
         generic_copy(kind)
     };
     let (target, path) = resolve_target_and_path(stored);
-    let channel = parse_channel(stored.channel.as_deref());
+    let channel = parse_chat_channel(stored.channel.as_deref());
 
     let event_id = if let Some(job_id) = failed_send.or(failed_mutation) {
         job_id.simple().to_string()
@@ -361,6 +409,31 @@ pub async fn deliver_stored_event(
     stored: &StoredNotificationEvent,
     attempt: i16,
 ) -> Result<bool, getrich_db::pool::DbError> {
+    // A queued notification can outlive an account's authorization. New
+    // normalized events carry the canonical connection and authorization generation;
+    // preserve delivery semantics of historical Zernio notifications without them.
+    let current_chat_generation = if stored.kind == "chat_message"
+        && let Some(connection) = stored.target_payload.get("connectionId")
+        && let Some(generation) = stored.target_payload.get("authGeneration")
+    {
+        match (
+            connection
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok()),
+            generation
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok()),
+        ) {
+            (Some(connection), Some(generation)) => {
+                store
+                    .chat_generation_current(connection, generation)
+                    .await?
+            }
+            _ => false,
+        }
+    } else {
+        true
+    };
     let targets = store
         .list_pending_targets(stored.id, &stored.recipient_subject)
         .await?;
@@ -372,7 +445,7 @@ pub async fn deliver_stored_event(
             let adapter = &adapter;
             async move {
                 let device_str = target.device_id.to_string();
-                if !target_allows_event(&target, stored) {
+                if !current_chat_generation || !target_allows_event(&target, stored) {
                     store
                         .record_delivery(stored.id, target.device_id, "suppressed", attempt, None)
                         .await?;
@@ -924,6 +997,53 @@ pub fn start(state: &AppState, stop_rx: watch::Receiver<bool>) -> Option<JoinHan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalized_website_notification_preserves_channel_and_opaque_thread_key() {
+        let connection = Uuid::new_v4();
+        let stored = StoredNotificationEvent {
+            id: Uuid::new_v4(),
+            event_key: "fixture-chat-message".into(),
+            kind: "chat_message".into(),
+            workspace_scope: "fixture".into(),
+            recipient_subject: "fixture-owner".into(),
+            source_account_id: connection.to_string(),
+            channel: Some("website".into()),
+            target_type: "chat_conversation".into(),
+            target_payload: json!({"connectionId": connection, "conversationId": "opaque/a?b&c", "channel": "website"}),
+            sender_label: None,
+            title_label: None,
+            preview_snippet: None,
+            created_at: "2026-12-26T00:00:00Z".into(),
+        };
+        let event = build_event_for_target(&stored, false);
+        assert_eq!(event.channel, Some(ChatChannel::Website));
+        assert_eq!(
+            event.target,
+            NotificationTarget::ChatConnectionConversation {
+                connection_id: connection,
+                external_thread_key: "opaque/a?b&c".into(),
+                channel: ChatChannel::Website,
+            }
+        );
+        let query = event.path.split_once('?').unwrap().1;
+        assert_eq!(
+            url::form_urlencoded::parse(query.as_bytes())
+                .next()
+                .unwrap()
+                .1,
+            format!("{connection}:opaque/a?b&c")
+        );
+        let mut legacy = stored;
+        legacy.channel = Some("whatsapp".into());
+        legacy.target_payload = json!({"accountId": "wa-1", "conversationId": "thread-1"});
+        let event = build_event_for_target(&legacy, false);
+        assert_eq!(event.path, "/app/chat?conversation=wa-1:thread-1");
+        assert!(matches!(
+            event.target,
+            NotificationTarget::ChatConversation { .. }
+        ));
+    }
 
     #[test]
     fn terminal_mutation_warning_is_truthful_without_previews_and_links_to_local_thread() {

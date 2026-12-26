@@ -1,5 +1,6 @@
 mod ai_translation;
 pub mod auth;
+pub mod chat;
 pub mod codex_provider;
 pub mod config;
 pub mod gmail_auth;

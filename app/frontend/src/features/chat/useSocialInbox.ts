@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useInfiniteList } from '@/hooks/list';
 import {
   cachePolicies,
@@ -15,13 +15,75 @@ import {
   isValidSocialInboxConfiguration,
   requestAccountOperation,
   type ApiContractError,
+  type ChannelConnection,
+  type ChatConversation,
+  type ChatChannel,
   type SocialInboxConfiguration,
   type SocialInboxConversation,
   type SocialInboxList,
   type SocialInboxMessage,
   type SocialInboxMessages,
 } from '@/services/http-client';
+import { fetchChatConnections, fetchConnectionConversations, fetchConnectionMessages } from '@/services/chat';
+import { refreshChatKeys } from '@/services/chat/cache';
 import { integrationStatuses } from '@/services/integrations/connection-state';
+
+const EMPTY_CONNECTIONS: ChannelConnection[] = [];
+
+export function useChatConnections(enabled = true) {
+  const memoryScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
+  const scopeKey = getActiveCacheScopeKey() || 'default';
+  const queryClient = useQueryClient();
+  const queryKey = useMemo(() => queryKeys.social.connections(scopeKey, memoryScope), [scopeKey, memoryScope]);
+  const query = useQuery<ChannelConnection[]>({
+    queryKey,
+    enabled,
+    staleTime: cachePolicies.integrationLifecycle.staleTime,
+    gcTime: cachePolicies.integrationLifecycle.gcTime,
+    refetchOnWindowFocus: false,
+    refetchInterval: enabled ? 30000 : false,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      try {
+        const res = await fetchChatConnections(signal);
+        signal.throwIfAborted();
+        const previous = queryClient.getQueryData<ChannelConnection[]>(queryKey) ?? EMPTY_CONNECTIONS;
+        const retired = previous.filter((old) => connectionUsable(old) && !res.connections.some((current) =>
+          connectionUsable(current) && connectionIdentity(current) === connectionIdentity(old)));
+        // Remove old-authority data, rather than merely hiding it behind a
+        // disabled connection selector. Never remove the incoming scope.
+        for (const connection of retired) {
+          const keys = [
+            queryKeys.social.connectionInboxScope(scopeKey, connection.connectionId),
+            queryKeys.social.connectionMessagesScope(scopeKey, connection.connectionId),
+          ];
+          await Promise.all(keys.map((queryKey) => queryClient.cancelQueries({ queryKey })));
+          signal.throwIfAborted();
+          if (getMemoryCacheScope() !== memoryScope) throw new DOMException('Chat scope changed', 'AbortError');
+          keys.forEach((queryKey) => queryClient.removeQueries({ queryKey }));
+        }
+        return res.connections;
+      } catch (error) {
+        if (!signal.aborted && getMemoryCacheScope() === memoryScope && historyUnavailable(error)) {
+          const keys = [queryKeys.social.connectionInboxScope(scopeKey), queryKeys.social.connectionMessagesScope(scopeKey)];
+          await Promise.all(keys.map((queryKey) => queryClient.cancelQueries({ queryKey })));
+          if (!signal.aborted && getMemoryCacheScope() === memoryScope) keys.forEach((queryKey) => queryClient.removeQueries({ queryKey }));
+        }
+        throw error;
+      }
+    },
+  });
+
+  const retired = historyUnavailable(query.error);
+  return {
+    connections: enabled && !retired ? (query.data ?? EMPTY_CONNECTIONS) : EMPTY_CONNECTIONS,
+    loading: enabled && query.isPending,
+    error: enabled ? query.error : null,
+    available: enabled && Boolean(query.data) && !retired,
+    unsupported: enabled && !query.data && (query.error as Partial<ApiContractError> | null)?.status === 404,
+    reload: query.refetch,
+  };
+}
 
 function isValidSocialInboxConfig(payload: unknown): payload is SocialInboxConfiguration {
   return isValidSocialInboxConfiguration(payload);
@@ -94,19 +156,22 @@ export function useSocialInboxConfiguration(enabled = true) {
 
 export function socialInboxError(error: unknown): string {
   const { code } = (error ?? {}) as Partial<ApiContractError>;
-  if (code === 'inbox_access_unavailable') return '无法读取私信，请检查 Zernio 的消息权限。';
+  if (code === 'inbox_access_unavailable') return '无法读取私信，请检查对应渠道服务商的消息权限。';
   if (code === 'integration_changed') return '渠道配置已更新，请刷新后重试。';
   if (code === 'inbox_page_changed') return '分页期间会话列表已变化，请刷新后继续。';
   if (code === 'integration_disabled') return '该服务或聊天渠道已暂停，请先启用后再试。';
-  if (code === 'provider_limit') return 'Zernio 暂时限流，请稍后刷新。';
+  if (code === 'provider_limit') return '渠道服务商暂时限流，请稍后刷新。';
   if (code === 'inbox_conversation_unavailable') return '此会话已不可用，请刷新会话列表。';
   if (code === 'inbox_account_unavailable') return '有账号已不可用或不属于当前渠道，请重新加载后选择。';
   if (code === 'inbox_account_limit_exceeded') return '全局最多只能选择 8 个聊天收件账号。';
   if (code === 'inbox_reply_window_closed') return '已超出平台回复窗口，需要使用已批准的模板。';
   if (code === 'inbox_reply_unconfirmed') return '发送结果未确认。先刷新核对；原文重试会沿用同一发送编号。';
   if (code === 'inbox_reply_conflict') return '上一笔发送仍可能在处理。请刷新核对，再用原文重试。';
+  if (code === 'inbox_reply_terminal_refused') return '平台已明确拒绝这次发送；修改内容或确认限制后可再次发送。';
+  if (code === 'provider_preflight_unavailable') return '暂时无法验证渠道状态，本次未提交发送。';
   if (code === 'inbox_reply_refused') return '平台未接受这条回复，请检查渠道限制后重试。';
-  return '暂时无法读取 Zernio，请重试。';
+  if (code === 'chat_capability_unsupported') return '该渠道暂不支持此操作。';
+  return '暂时无法读取聊天渠道，请重试。';
 }
 
 export function socialReplyFailure(error: unknown): { message: string; definitelyNotSent: boolean } {
@@ -114,12 +179,17 @@ export function socialReplyFailure(error: unknown): { message: string; definitel
   const definitelyNotSent = [
     'inbox_reply_window_closed',
     'inbox_reply_refused',
+    'inbox_reply_terminal_refused',
+    'provider_preflight_unavailable',
     'inbox_conversation_unavailable',
     'inbox_access_unavailable',
     'invalid_request',
     'login_required',
     'request_not_allowed',
     'provider_limit',
+    'chat_capability_unsupported',
+    'chat_unauthorized',
+    'integration_disabled',
   ].includes(code ?? '');
   if (code === 'invalid_request') return { message: '回复格式不符合要求，请检查文字后再发送。', definitelyNotSent };
   const message = definitelyNotSent || code === 'inbox_reply_conflict'
@@ -128,7 +198,7 @@ export function socialReplyFailure(error: unknown): { message: string; definitel
   return { message, definitelyNotSent };
 }
 
-export function useSocialInbox(scope: string | null) {
+function useLegacySocialInbox(scope: string | null) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => queryKeys.social.inbox(scope ?? ''), [scope]);
   const integrationSnapshot = useSyncExternalStore(
@@ -276,32 +346,291 @@ export function useSocialInbox(scope: string | null) {
   };
 }
 
-export type SocialInboxState = ReturnType<typeof useSocialInbox>;
+export type WorkspaceChatChannel = Exclude<ChatChannel, 'website'> | 'web';
+export type WorkspaceChatAccount = { id: string; label: string; channel: WorkspaceChatChannel; legacyId?: string };
+export type WorkspaceChatConversation = Omit<SocialInboxConversation, 'channel'> & {
+  channel: WorkspaceChatChannel;
+  connection?: ChannelConnection;
+  displayNumber?: number;
+  presence?: 'online' | 'offline';
+};
+type WorkspaceInbox = Omit<SocialInboxList, 'accounts' | 'conversations'> & {
+  accounts: WorkspaceChatAccount[];
+  conversations: WorkspaceChatConversation[];
+};
 
+export const connectionIdentity = (connection: ChannelConnection) =>
+  JSON.stringify([connection.connectionId, connection.authGeneration, connection.configurationRevision]);
+export const connectionPrecondition = (connection: ChannelConnection) => ({
+  connectionId: connection.connectionId,
+  authGeneration: connection.authGeneration,
+  configurationRevision: connection.configurationRevision,
+});
+const connectionUsable = (connection: ChannelConnection) => connection.enabled &&
+  connection.connectionState === 'connected' && connection.authorizationState === 'authorized';
+const workspaceChannel = (channel: ChatChannel): WorkspaceChatChannel => channel === 'website' ? 'web' : channel;
+
+interface ConnectionListState {
+  items: ChatConversation[];
+  cursor: string | null;
+  loadedOlder: boolean;
+  seenCursors: string[];
+}
+const timestamp = (value: string) => Date.parse(value) || 0;
+const mergeConversations = (earlier: readonly ChatConversation[], later: readonly ChatConversation[]) => {
+  const rows = new Map(earlier.map((row) => [row.externalThreadKey, row]));
+  later.forEach((row) => rows.set(row.externalThreadKey, row));
+  return [...rows.values()].sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt) ||
+    a.externalThreadKey.localeCompare(b.externalThreadKey));
+};
+
+export function useSocialInbox(scope: string | null) {
+  const conn = useChatConnections(Boolean(scope));
+  // An explicit missing endpoint is the only legacy fallback. Configuration,
+  // authorization and provider errors must not route a reply via another API.
+  const legacy = useLegacySocialInbox(conn.unsupported ? scope : null);
+  const queryClient = useQueryClient();
+  const memoryScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
+  const integrationSnapshot = useSyncExternalStore(integrationStatuses.subscribe, integrationStatuses.getSnapshot);
+  const zernioDisabled = integrationSnapshot.zernio?.data?.state === 'disabled';
+  const active = useMemo(() => conn.connections.filter((connection) => connectionUsable(connection) &&
+    !(connection.provider === 'zernio' && zernioDisabled)), [conn.connections, zernioDisabled]);
+  const streams = useMemo(() => active.flatMap((connection) =>
+    [false, true].map((archived) => ({
+      connection, archived,
+      key: queryKeys.social.connectionInbox(scope ?? '', connection.connectionId, connectionIdentity(connection), archived, memoryScope),
+    }))), [active, memoryScope, scope]);
+  const streamQueries = useQueries({
+    queries: streams.map((stream) => ({
+      queryKey: stream.key,
+      ...cachePolicies.socialInbox,
+      enabled: Boolean(scope && conn.available),
+      retry: false,
+      refetchInterval: 30000,
+      refetchOnWindowFocus: true,
+      queryFn: async ({ signal }: { signal: AbortSignal }): Promise<ConnectionListState> => {
+        try {
+          const page = await fetchConnectionConversations({
+            ...connectionPrecondition(stream.connection), archived: stream.archived,
+          }, signal);
+          signal.throwIfAborted();
+          const previous = queryClient.getQueryData<ConnectionListState>(stream.key);
+          const cursor = page.hasMore ? page.nextCursor ?? null : null;
+          // A refreshed head may have moved by more than an entire page.
+          // Reusing the old tail cursor would permanently skip the unseen gap.
+          const oldIds = new Set(previous?.items.map((item) => item.externalThreadKey));
+          const overlap = page.items.some((item) => oldIds.has(item.externalThreadKey));
+          if (!previous?.loadedOlder || !cursor || !page.items.length || !overlap) {
+            return { items: page.items, cursor, loadedOlder: false, seenCursors: [] };
+          }
+          const boundary = page.items.reduce((oldest, item) => Math.min(timestamp(item.updatedAt), oldest), timestamp(page.items[0].updatedAt));
+          return {
+            items: mergeConversations(previous.items.filter((item) => timestamp(item.updatedAt) <= boundary), page.items),
+            cursor: previous.cursor, loadedOlder: true, seenCursors: previous.seenCursors,
+          };
+        } catch (error) {
+          if (!signal.aborted && historyUnavailable(error)) {
+            queryClient.setQueryData<ConnectionListState>(stream.key, { items: [], cursor: null, loadedOlder: false, seenCursors: [] });
+          }
+          throw error;
+        }
+      },
+    })),
+    combine: (results) => results.map(({ data, error, isError, isFetching, isPending }) =>
+      ({ data, error, isError, isFetching, isPending })),
+  });
+  const [paging, setPaging] = useState<{ scope: string; busy?: boolean; errors?: Record<string, unknown> }>();
+  const pageScope = JSON.stringify([memoryScope, streams.map((stream) => stream.key)]);
+  const pending = useRef<string | null>(null);
+  const pageScopeRef = useRef(pageScope);
+  pageScopeRef.current = pageScope;
+  const pageErrors = paging?.scope === pageScope ? paging.errors : undefined;
+  const nextPageError = Object.values(pageErrors ?? {})[0];
+  const requiresRefresh = (error: unknown) => ['integration_changed', 'inbox_page_changed', 'invalid_request'].includes(
+    (error as Partial<ApiContractError> | undefined)?.code ?? '');
+  const nextPageRequiresRefresh = requiresRefresh(nextPageError);
+  const isFetchingNextPage = paging?.scope === pageScope && Boolean(paging.busy);
+  const fetchNextPage = async (targetConnectionId?: string) => {
+    if (!scope || pending.current === pageScope) return;
+    pending.current = pageScope;
+    setPaging({ scope: pageScope, busy: true, errors: pageErrors });
+    try {
+      const selected = streams.filter((stream) => !targetConnectionId || stream.connection.connectionId === targetConnectionId);
+      const results = await Promise.allSettled(selected.map(async (stream) => {
+        const state = queryClient.getQueryData<ConnectionListState>(stream.key);
+        if (!state?.cursor) return;
+        const cursor = state.cursor;
+        const page = await queryClient.fetchQuery({
+          queryKey: [...stream.key, 'page', cursor],
+          gcTime: 0, staleTime: 0, retry: false,
+          queryFn: ({ signal }) => fetchConnectionConversations({
+            ...connectionPrecondition(stream.connection), archived: stream.archived, cursor,
+          }, signal),
+        }).catch(async (error: unknown) => {
+          if (historyUnavailable(error) && pageScopeRef.current === pageScope && getMemoryCacheScope() === memoryScope) {
+            const related = streams.filter((item) => item.connection.connectionId === stream.connection.connectionId);
+            await Promise.all(related.map((item) => queryClient.cancelQueries({ queryKey: item.key, exact: true })));
+            if (pageScopeRef.current === pageScope && getMemoryCacheScope() === memoryScope) {
+              for (const item of related) queryClient.setQueryData<ConnectionListState>(item.key,
+                { items: [], cursor: null, loadedOlder: false, seenCursors: [] });
+              void conn.reload();
+            }
+          }
+          throw error;
+        });
+        if (pageScopeRef.current !== pageScope || getMemoryCacheScope() !== memoryScope) return;
+        if (page.hasMore && page.nextCursor && state.seenCursors.includes(page.nextCursor)) {
+          throw Object.assign(new Error('Repeated chat page cursor'), { code: 'inbox_page_changed' });
+        }
+        queryClient.setQueryData<ConnectionListState>(stream.key, (current) => {
+          if (!current || current !== state || current.cursor !== cursor) return current;
+          return {
+            items: mergeConversations(page.items, current.items),
+            cursor: page.hasMore ? page.nextCursor ?? null : null,
+            loadedOlder: true, seenCursors: [...current.seenCursors, cursor],
+          };
+        });
+      }));
+      if (pageScopeRef.current === pageScope) {
+        const errors = { ...pageErrors };
+        selected.forEach((stream) => delete errors[stream.connection.connectionId]);
+        results.forEach((result, index) => {
+          if (result.status === 'rejected') errors[selected[index].connection.connectionId] = result.reason;
+        });
+        setPaging({ scope: pageScope, errors });
+      }
+    } finally {
+      if (pending.current === pageScope) pending.current = null;
+    }
+  };
+  const refresh = (targetConnectionId?: string) => {
+    if (!scope) return;
+    void conn.reload();
+    const targetError = targetConnectionId ? pageErrors?.[targetConnectionId] : nextPageError;
+    const listKey = queryKeys.social.connectionInboxScope(scope, targetConnectionId);
+    const historyKey = queryKeys.social.connectionMessagesScope(scope, targetConnectionId);
+    if (requiresRefresh(targetError)) {
+      const errors = { ...pageErrors };
+      if (targetConnectionId) delete errors[targetConnectionId];
+      else Object.keys(errors).forEach((id) => delete errors[id]);
+      setPaging({ scope: pageScope, errors });
+      void queryClient.resetQueries({ queryKey: listKey });
+      void refreshChatKeys([historyKey], queryClient);
+    } else {
+      void refreshChatKeys([listKey, historyKey], queryClient);
+    }
+  };
+  const getConnectionPage = (routePrefix: string): ConnectionPageState => {
+    const connection = conn.connections.find((item) => item.connectionId === routePrefix)
+      ?? conn.connections.find((item) => item.provider === 'zernio' && item.providerAccountId === routePrefix);
+    const id = connection?.connectionId;
+    const queries = streams.flatMap((stream, index) => stream.connection.connectionId === id ? [streamQueries[index]] : []);
+    const pagingError = id && pageErrors?.[id];
+    return {
+      connectionId: id,
+      available: Boolean(connection && active.some((item) => item.connectionId === id)),
+      loading: conn.loading || queries.some((query) => query.isPending || query.isFetching),
+      hasNextPage: queries.some((query) => Boolean(query.data?.cursor)),
+      error: pagingError ? socialInboxError(pagingError) : undefined,
+      requiresRefresh: requiresRefresh(pagingError),
+      partialFailure: queries.some((query) => query.isError),
+    };
+  };
+  const data = useMemo<WorkspaceInbox | undefined>(() => {
+    if (!conn.available) return undefined;
+    const byId = new Map<string, WorkspaceChatConversation>();
+    streams.forEach(({ connection }, index) => {
+      const query = streamQueries[index];
+      if (historyUnavailable(query.error)) return;
+      for (const row of query.data?.items ?? []) {
+        if (row.connectionId !== connection.connectionId || row.provider !== connection.provider || row.channel !== connection.channel) continue;
+        const projected: WorkspaceChatConversation = {
+          accountId: connection.connectionId, id: row.externalThreadKey, connection,
+          name: row.participantName ?? '访客', preview: row.lastMessagePreview ?? '',
+          accountUsername: row.accountDisplayName ?? connection.displayName,
+          archived: row.archived, unread: row.unreadCount > 0, updatedAt: row.updatedAt,
+          channel: workspaceChannel(row.channel), participantPicture: row.participantAvatar,
+          participantUsername: row.participantUsername, displayNumber: row.displayNumber ?? undefined,
+          presence: connection.capabilities.presence ? row.presence ?? undefined : undefined,
+        };
+        const key = JSON.stringify([projected.accountId, projected.id]);
+        const previous = byId.get(key);
+        if (!previous || timestamp(projected.updatedAt) > timestamp(previous.updatedAt) ||
+            (timestamp(projected.updatedAt) === timestamp(previous.updatedAt) && !projected.archived)) {
+          byId.set(key, projected);
+        }
+      }
+    });
+    return {
+      accounts: active.map((connection) => ({
+        id: connection.connectionId, channel: workspaceChannel(connection.channel),
+        label: connection.displayName, legacyId: connection.provider === 'zernio' ? connection.providerAccountId : undefined,
+      })),
+      conversations: [...byId.values()].sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt) ||
+        a.accountId.localeCompare(b.accountId) || a.id.localeCompare(b.id)),
+      truncated: false,
+      failedAccountIds: [...new Set(streams.filter((_, index) => streamQueries[index].isError).map((stream) => stream.connection.connectionId))],
+    };
+  }, [conn.available, active, streams, streamQueries]);
+  if (conn.unsupported) return legacy;
+  const firstError = conn.error ?? (streamQueries.length && streamQueries.every((query) => query.isError) ? streamQueries[0].error : null);
+  return {
+    data,
+    error: scope && firstError ? socialInboxError(firstError) : undefined,
+    loading: Boolean(scope && (conn.loading || streamQueries.some((query) => query.isPending) || isFetchingNextPage)),
+    hasNextPage: streamQueries.some((query) => Boolean(query.data?.cursor)),
+    isFetching: conn.loading || streamQueries.some((query) => query.isFetching) || Boolean(isFetchingNextPage),
+    isFetchingNextPage: Boolean(isFetchingNextPage),
+    nextPageError: nextPageError ? socialInboxError(nextPageError) : undefined,
+    fetchNextPage,
+    nextPageRequiresRefresh,
+    refresh,
+    getConnectionPage,
+  };
+}
+
+export interface ConnectionPageState {
+  connectionId?: string;
+  available: boolean;
+  loading: boolean;
+  hasNextPage: boolean;
+  error?: string;
+  requiresRefresh: boolean;
+  partialFailure: boolean;
+}
+export type SocialInboxState = Omit<ReturnType<typeof useLegacySocialInbox>, 'data' | 'fetchNextPage' | 'refresh'> & {
+  data?: WorkspaceInbox;
+  fetchNextPage(connectionId?: string): Promise<void>;
+  refresh(connectionId?: string): void;
+  getConnectionPage?(routePrefix: string): ConnectionPageState;
+};
+
+type WorkspaceChatMessage = SocialInboxMessage & { messageId?: string | null };
+type WorkspaceChatMessages = Omit<SocialInboxMessages, 'messages'> & { messages: WorkspaceChatMessage[] };
 interface MessagePageState {
-  messages: SocialInboxMessage[];
+  messages: WorkspaceChatMessage[];
   cursor?: string | null;
   loadedOlder: boolean;
 }
 
-const EMPTY_MESSAGES: SocialInboxMessage[] = [];
+const EMPTY_MESSAGES: WorkspaceChatMessage[] = [];
 const historyUnavailable = (error: unknown) => [
   'integration_changed', 'integration_disabled', 'inbox_access_unavailable',
   'inbox_account_unavailable', 'inbox_conversation_unavailable',
-  'login_required', 'request_not_allowed',
+  'login_required', 'request_not_allowed', 'chat_unauthorized',
 ].includes((error as Partial<ApiContractError> | undefined)?.code ?? '');
 
 function combineMessages(
-  older: readonly SocialInboxMessage[],
-  newer: readonly SocialInboxMessage[],
-): SocialInboxMessage[] {
+  older: readonly WorkspaceChatMessage[],
+  newer: readonly WorkspaceChatMessage[],
+): WorkspaceChatMessage[] {
   const messages = new Map(older.map((message) => [message.id, message]));
   for (const message of newer) messages.set(message.id, message);
-  return Array.from(messages.values()).sort((a, b) => (a.sentAt ?? '').localeCompare(b.sentAt ?? ''));
+  return Array.from(messages.values()).sort((a, b) => timestamp(a.sentAt ?? '') - timestamp(b.sentAt ?? '') || a.id.localeCompare(b.id));
 }
 
 function updateMessageHistory(
-  fresh: SocialInboxMessages,
+  fresh: WorkspaceChatMessages,
   previous: MessagePageState | undefined,
   cursor?: string,
 ): MessagePageState {
@@ -315,7 +644,9 @@ function updateMessageHistory(
   }
 
   // A terminal head response covers the whole history and may remove old rows.
-  if (!previous?.loadedOlder || !fresh.nextCursor || !fresh.messages.length) {
+  const oldIds = new Set(previous?.messages.map((item) => item.id));
+  const overlap = fresh.messages.some((item) => oldIds.has(item.id));
+  if (!previous?.loadedOlder || !fresh.nextCursor || !fresh.messages.length || !overlap) {
     return {
       messages: combineMessages(EMPTY_MESSAGES, fresh.messages),
       cursor: fresh.nextCursor,
@@ -327,11 +658,12 @@ function updateMessageHistory(
   // moved beyond the head when new messages arrived is still part of history.
   // Keep ties and unknown timestamps conservatively: the provider's cursor
   // may split equal times; matching fresh IDs still replace old values.
-  const boundary = fresh.messages.reduce<string | undefined>((oldest, item) => {
-    const when = item.sentAt ?? undefined;
-    return when && (!oldest || when < oldest) ? when : oldest;
+  const boundary = fresh.messages.reduce<number | undefined>((oldest, item) => {
+    if (!item.sentAt) return oldest;
+    const when = timestamp(item.sentAt);
+    return oldest === undefined || when < oldest ? when : oldest;
   }, undefined);
-  const preserved = previous.messages.filter((item) => !boundary || !item.sentAt || item.sentAt <= boundary);
+  const preserved = previous.messages.filter((item) => boundary === undefined || !item.sentAt || timestamp(item.sentAt) <= boundary);
   return {
     messages: combineMessages(preserved, fresh.messages),
     cursor: previous.cursor,
@@ -342,31 +674,44 @@ function updateMessageHistory(
 export function useSocialInboxMessages(
   accountId: string | undefined,
   conversationId: string | undefined,
+  connection?: ChannelConnection,
 ) {
   const queryClient = useQueryClient();
   const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const enabled = Boolean(accountId && conversationId && getActiveCacheScopeKey());
   const queryKey = useMemo(
-    () => queryKeys.social.messages(scope, accountId ?? '', conversationId ?? ''),
-    [scope, accountId, conversationId],
+    () => connection
+      ? queryKeys.social.connectionMessages(getActiveCacheScopeKey() ?? '', connection.connectionId, conversationId ?? '', connectionIdentity(connection), scope)
+      : queryKeys.social.messages(scope, accountId ?? '', conversationId ?? ''),
+    [scope, accountId, conversationId, connection],
   );
   const key = JSON.stringify(queryKey);
   const inFlight = useRef<{ key: string; controller: AbortController } | null>(null);
   const [paging, setPaging] = useState<{ key: string; pending: boolean; error?: unknown }>();
   const read = useCallback(async (signal: AbortSignal, cursor?: string) => {
-    const fresh = await requestAccountOperation('socialInboxMessagesRead', {
-      body: { accountId: accountId!, conversationId: conversationId!, cursor },
-      signal,
-    });
+    const fresh: WorkspaceChatMessages = connection
+      ? await fetchConnectionMessages({ ...connectionPrecondition(connection), externalThreadKey: conversationId!, cursor }, signal).then((page) => ({
+          messages: page.items.filter((item) => item.connectionId === connection.connectionId && item.provider === connection.provider &&
+            item.externalThreadKey === conversationId && item.visibility === 'public').map((message) => ({
+              id: message.externalMessageId, messageId: message.messageId, outgoing: message.direction === 'outbound', text: message.text,
+              sentAt: message.sentAt, deliveryStatus: message.deliveryStatus,
+            })),
+          nextCursor: page.hasMore ? page.nextCursor : null,
+        }))
+      : await requestAccountOperation('socialInboxMessagesRead', {
+          body: { accountId: accountId!, conversationId: conversationId!, cursor },
+          signal,
+        });
     signal.throwIfAborted();
     if (getMemoryCacheScope() !== scope) throw new DOMException('Chat cache scope changed', 'AbortError');
     return fresh;
-  }, [accountId, conversationId, scope]);
+  }, [accountId, conversationId, scope, connection]);
   const query = useQuery({
     queryKey,
     enabled,
     ...cachePolicies.socialHistory,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: Boolean(connection),
+    refetchInterval: connection && enabled ? 30000 : false,
     retry: (failures, error) => !historyUnavailable(error) && failures < 1,
     queryFn: async ({ signal }) => {
       try {
@@ -425,13 +770,39 @@ export function useSocialInboxMessages(
   const currentPaging = paging?.key === key ? paging : undefined;
   const error = currentPaging?.error ?? query.error;
   const unavailable = historyUnavailable(error);
+  // Accepted provider receipts are a transient view overlay, not stored
+  // history. Match on the real remote message ID and retire on observation.
+  const [accepted, setAccepted] = useState<Record<string, WorkspaceChatMessage[]>>({});
+  const acceptedAuthority = connection ? connectionIdentity(connection) : accountId;
+  useEffect(() => {
+    setAccepted({});
+  }, [scope, acceptedAuthority]);
+  useEffect(() => {
+    const authoritative = new Set(query.data?.messages.map((message) => message.id));
+    setAccepted((previous) => {
+      const old = previous[key];
+      if (!old) return previous;
+      const next = unavailable ? [] : old.filter((message) => !authoritative.has(message.id));
+      if (next.length === old.length) return previous;
+      return { ...previous, [key]: next };
+    });
+  }, [key, query.data?.messages, unavailable]);
+  const messages = useMemo(() => enabled && !unavailable
+    ? combineMessages(accepted[key] ?? EMPTY_MESSAGES, query.data?.messages ?? EMPTY_MESSAGES)
+    : EMPTY_MESSAGES, [accepted, enabled, key, query.data?.messages, unavailable]);
+  const recordAccepted = (message: WorkspaceChatMessage) => {
+    if (getMemoryCacheScope() !== scope || !enabled || unavailable) return;
+    setAccepted((previous) => ({ ...previous, [key]: combineMessages(previous[key] ?? EMPTY_MESSAGES, [message]) }));
+  };
   return {
-    messages: enabled && !unavailable ? (query.data?.messages ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
+    messages,
+    recordAccepted,
+    latestAuthoritativeMessageId: query.data?.messages.at(-1)?.messageId,
     loading: enabled && (query.isPending || currentPaging?.pending === true),
     initialLoading: enabled && query.isPending,
     refreshing: enabled && query.isFetching && Boolean(query.data),
     error: error ? socialInboxError(error) : undefined,
-    more: enabled && !unavailable && Boolean(query.data?.cursor),
+    more: enabled && !unavailable && (!connection || connection.capabilities.historyPagination) && Boolean(query.data?.cursor),
     loadMore,
     retry: () => {
       if (currentPaging?.error) setPaging(undefined);

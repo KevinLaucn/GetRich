@@ -804,14 +804,20 @@ pub async fn post_reply(
             .verify_reply_target(account, &req.conversation_id)
             .await
             .map_err(upstream_problem)?;
-        let key = hex::encode(Sha256::digest(format!(
-            "getrich-social-reply:{}:{}:{request_id}",
-            account.id, req.conversation_id
-        )));
-        match client
+        let key = getrich_integrations::zernio::chat::reply_idempotency_key(
+            &account.id,
+            &req.conversation_id,
+            &request_id.to_string(),
+        );
+        let result = client
             .send_text_reply(account, &req.conversation_id, text, &key)
-            .await
-        {
+            .await;
+        if matches!(&result, Ok(_) | Err(ZernioSendError::Uncertain)) {
+            crate::chat::service::ChatCoreService::new(&state)
+                .invalidate_zernio_account_cache(&account.id)
+                .await;
+        }
+        match result {
             Ok(reply) => Ok(json_ok(StatusCode::OK, &reply)),
             Err(ZernioSendError::WindowClosed) => Err(json_error(
                 StatusCode::UNPROCESSABLE_ENTITY,

@@ -270,6 +270,11 @@ export type ApiErrorResponse = {
     retryAfter?: number | null;
 };
 
+/**
+ * 授权状态（与连接绑定状态、启用状态分离）。
+ */
+export type AuthorizationState = 'authorized' | 'unconfigured' | 'expired' | 'insufficient_permissions' | 'billing_limited' | 'unavailable';
+
 export type BaseThread = {
     id: string;
     starred: boolean;
@@ -297,6 +302,203 @@ export type CancelAgentRunResponse = {
     cancelled: boolean;
     runId: string;
     status: AgentRunStatus;
+};
+
+/**
+ * 统一 Channel Connection 模型。
+ *
+ * 每个实际授权并绑定的消息账号对应一个稳定连接，路由严格依据 `connection_id`，
+ * 禁止将 Zernio Account ID 或渠道名称当作通用路由键。
+ */
+export type ChannelConnection = {
+    accountSubject?: string | null;
+    /**
+     * 授权代次，密钥轮换或重新授权时递增，使旧代次缓存与事件立即失效。
+     */
+    authGeneration: string;
+    authorizationState: AuthorizationState;
+    avatarUrl?: string | null;
+    capabilities: ProviderCapabilities;
+    channel: ChatChannel;
+    configurationRevision: string;
+    connectionId: string;
+    connectionState: ConnectionState;
+    createdAt: string;
+    displayName: string;
+    enabled: boolean;
+    /**
+     * 原生平台账号引用（例如 Meta Page ID / IG User ID，可验证时填写）。
+     */
+    nativeAccountRef?: string | null;
+    provider: ChatProviderKind;
+    /**
+     * 服务商侧账号 ID（不可用于跨 Provider 合并）。
+     */
+    providerAccountId: string;
+    /**
+     * 所属 Provider 集成配置标识（例如 `zernio` / `meta_facebook` / `meta_instagram` / `native_website`）。
+     */
+    providerIntegrationRef: string;
+    updatedAt: string;
+    workspaceId: string;
+};
+
+/**
+ * 统一聊天附件元数据。
+ */
+export type ChatAttachmentMeta = {
+    byteSize?: number | null;
+    filename: string;
+    height?: number | null;
+    id: string;
+    mediaType: string;
+    thumbnailUrl?: string | null;
+    url?: string | null;
+    width?: number | null;
+};
+
+/**
+ * 业务渠道标识（消息实际来自哪个业务渠道）。
+ *
+ * Channel 与 Provider 完全分离：同一 Channel 可由官方 API 或第三方聚合服务接入。
+ */
+export type ChatChannel = 'website' | 'facebook' | 'instagram' | 'whatsapp';
+
+export type ChatConnectionConversationsRequest = {
+    archived?: boolean;
+    authGeneration: string;
+    configurationRevision: string;
+    connectionId: string;
+    cursor?: string | null;
+    limit?: number | null;
+};
+
+export type ChatConnectionConversationsResponse = {
+    hasMore: boolean;
+    items: Array<ChatConversation>;
+    nextCursor?: string | null;
+};
+
+export type ChatConnectionMessagesRequest = {
+    authGeneration: string;
+    configurationRevision: string;
+    connectionId: string;
+    cursor?: string | null;
+    externalThreadKey: string;
+    limit?: number | null;
+};
+
+export type ChatConnectionMessagesResponse = {
+    hasMore: boolean;
+    items: Array<ChatMessage>;
+    nextCursor?: string | null;
+};
+
+export type ChatConnectionSendRequest = {
+    authGeneration: string;
+    configurationRevision: string;
+    connectionId: string;
+    externalThreadKey: string;
+    idempotencyKey: string;
+    text: string;
+};
+
+export type ChatConnectionSendResponse = {
+    deliveryStatus: MessageDeliveryStatus;
+    externalMessageId?: string | null;
+    externalThreadKey: string;
+};
+
+export type ChatConnectionsResponse = {
+    connections: Array<ChannelConnection>;
+};
+
+/**
+ * 统一会话模型。
+ *
+ * 严格区分内部 `connection_id` / `conversation_id` / `display_number` 与
+ * 外部 `external_account_id` / `external_thread_key`：
+ * 不同连接的同值外部 ID 绝不合并。
+ */
+export type ChatConversation = {
+    accountDisplayName?: string | null;
+    archived: boolean;
+    channel: ChatChannel;
+    connectionId: string;
+    conversationId?: string | null;
+    displayNumber?: number | null;
+    externalAccountId: string;
+    externalThreadKey: string;
+    lastMessagePreview?: string | null;
+    participantAvatar?: string | null;
+    participantName?: string | null;
+    participantUsername?: string | null;
+    presence?: null | PresenceStatus;
+    provider: ChatProviderKind;
+    unreadCount: number;
+    updatedAt: string;
+};
+
+/**
+ * 统一消息模型。
+ */
+export type ChatMessage = {
+    attachments: Array<ChatAttachmentMeta>;
+    channel: ChatChannel;
+    connectionId: string;
+    deliveryStatus: MessageDeliveryStatus;
+    direction: MessageDirection;
+    externalMessageId: string;
+    externalThreadKey: string;
+    messageId?: string | null;
+    provider: ChatProviderKind;
+    sentAt: string;
+    text: string;
+    visibility: MessageVisibility;
+};
+
+/**
+ * 接入服务商标识（通过什么接入方式访问渠道）。
+ */
+export type ChatProviderKind = 'native_website' | 'meta' | 'zernio';
+
+export type ChatResolveSendIntentRequest = {
+    authGeneration: string;
+    configurationRevision: string;
+    connectionId: string;
+    externalThreadKey: string;
+    requestId: string;
+    resolution: ChatSendIntentResolution;
+    text: string;
+};
+
+export type ChatResolveSendIntentResponse = {
+    resolved: boolean;
+};
+
+export type ChatSendIntentQuery = {
+    authGeneration: string;
+    configurationRevision: string;
+    connectionId: string;
+    externalThreadKey: string;
+    requestId?: string | null;
+    text: string;
+};
+
+export type ChatSendIntentResolution = 'user_confirmed_sent' | 'user_confirmed_not_sent';
+
+export type ChatSendIntentStatusResponse = {
+    exactResolution?: string | null;
+    exactStatus?: string | null;
+    intent?: null | ChatUnresolvedSendIntent;
+};
+
+export type ChatUnresolvedSendIntent = {
+    authGeneration: string;
+    canResolve: boolean;
+    createdAt: string;
+    requestId: string;
+    status: string;
 };
 
 export type CodexAccountSummary = {
@@ -358,6 +560,11 @@ export type CodexUsageResponse = {
 };
 
 export type CommerceAmazonRegion = 'na' | 'eu' | 'fe';
+
+/**
+ * 账号连接状态。
+ */
+export type ConnectionState = 'connected' | 'disconnected' | 'disabled' | 'pending_verification';
 
 export type CreateAgentSessionRequest = {
     modelId?: string | null;
@@ -1896,6 +2103,45 @@ export type MedusaUpdateRequest = {
     selectedStoreId?: string | null;
 };
 
+/**
+ * 统一消息投递生命周期。
+ * HTTP 成功不等于已送达，平台未提供时保持 `Unknown`。
+ */
+export type MessageDeliveryStatus = 'pending' | 'sending' | 'accepted' | 'sent' | 'delivered' | 'read' | 'failed' | 'unknown';
+
+/**
+ * 消息方向与类型。
+ */
+export type MessageDirection = 'inbound' | 'outbound' | 'system' | 'internal_note';
+
+/**
+ * 消息可见性：私人便签绝对不可下发给访客或外部渠道。
+ */
+export type MessageVisibility = 'public' | 'internal';
+
+export type MetaIntegrationConfigurationResponse = {
+    appId?: string | null;
+    configured: boolean;
+    connectedAccounts: number;
+    enabled: boolean;
+    hasAccessToken: boolean;
+    hasAppSecret: boolean;
+    revision?: string | null;
+    webhookUrl: string;
+};
+
+export type MetaIntegrationConfigurationUpdate = {
+    appId?: string | null;
+    appSecret?: string | null;
+    enabled: boolean;
+    expectedRevision?: string | null;
+    verifyToken?: string | null;
+};
+
+export type MetaOAuthStartResponse = {
+    authorizeUrl: string;
+};
+
 export type ModelCapabilities = {
     maxContextTokens?: number | null;
     nativeSessions: boolean;
@@ -1906,6 +2152,22 @@ export type ModelCapabilities = {
     tools: boolean;
     usageReporting: boolean;
     vision: boolean;
+};
+
+export type NativeWebsiteConnectionUpdateRequest = {
+    enabled: boolean;
+};
+
+export type NativeWebsiteMarkReadRequest = {
+    authGeneration: string;
+    configurationRevision: string;
+    connectionId: string;
+    externalThreadKey: string;
+    seenMessageId: string;
+};
+
+export type NativeWebsiteMarkReadResponse = {
+    unreadCount: number;
 };
 
 export type NotificationKind = 'mail_new' | 'chat_message' | 'task_reminder';
@@ -1922,8 +2184,38 @@ export type NotificationTarget = {
     channel?: null | SocialInboxChannel;
     type: 'chat_inbox';
 } | {
+    channel: ChatChannel;
+    connectionId: string;
+    externalThreadKey: string;
+    type: 'chat_connection_conversation';
+} | {
     taskId: string;
     type: 'task_detail';
+};
+
+/**
+ * 仅独立站原生实时聊天使用的在线状态。社媒或未知来源保持 `None`。
+ */
+export type PresenceStatus = 'online' | 'offline';
+
+/**
+ * 公共聊天能力声明。
+ *
+ * 仅表达当前 UI、业务编排与测试实际需要的功能；未来需要扩展时再增量增加。
+ */
+export type ProviderCapabilities = {
+    archiveConversation: boolean;
+    editMessage: boolean;
+    fileAttachments: boolean;
+    historyPagination: boolean;
+    imageAttachments: boolean;
+    initiateConversation: boolean;
+    internalNotes: boolean;
+    presence: boolean;
+    readReceipts: boolean;
+    replyWindowEnforced: boolean;
+    textReply: boolean;
+    unsendMessage: boolean;
 };
 
 export type ProviderHealth = {
@@ -2445,8 +2737,47 @@ export type VaultwardenUpdateRequest = {
     vaultEmail?: string | null;
 };
 
+export type WebsiteHeartbeatRequest = {
+    presence: string;
+};
+
+export type WebsiteMessagesResponse = {
+    conversationId?: string | null;
+    displayNumber?: number | null;
+    hasMore: boolean;
+    messages: Array<WebsitePublicMessage>;
+    nextCursor?: string | null;
+};
+
+export type WebsitePublicMessage = {
+    id: string;
+    senderKind: string;
+    sentAt: string;
+    text: string;
+};
+
+export type WebsiteSendMessageRequest = {
+    idempotencyKey: string;
+    text: string;
+};
+
+export type WebsiteSessionRequest = {
+    existingToken?: string | null;
+    visitorName?: string | null;
+};
+
+export type WebsiteSessionResponse = {
+    connectionId: string;
+    /**
+     * No conversation is created simply by opening the widget.
+     */
+    conversationId?: string | null;
+    displayNumber?: number | null;
+    visitorToken: string;
+};
+
 export type WorkspaceNotificationEvent = {
-    channel?: null | SocialInboxChannel;
+    channel?: null | ChatChannel;
     createdAt: string;
     description: string;
     id: string;
@@ -2811,6 +3142,128 @@ export type AgentUsageReadResponses = {
 };
 
 export type AgentUsageReadResponse = AgentUsageReadResponses[keyof AgentUsageReadResponses];
+
+export type GetConnectionsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections';
+};
+
+export type GetConnectionsResponses = {
+    200: ChatConnectionsResponse;
+};
+
+export type GetConnectionsResponse = GetConnectionsResponses[keyof GetConnectionsResponses];
+
+export type PostConnectionConversationsData = {
+    body: ChatConnectionConversationsRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/conversations';
+};
+
+export type PostConnectionConversationsResponses = {
+    200: ChatConnectionConversationsResponse;
+};
+
+export type PostConnectionConversationsResponse = PostConnectionConversationsResponses[keyof PostConnectionConversationsResponses];
+
+export type PostConnectionMessagesData = {
+    body: ChatConnectionMessagesRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/messages';
+};
+
+export type PostConnectionMessagesResponses = {
+    200: ChatConnectionMessagesResponse;
+};
+
+export type PostConnectionMessagesResponse = PostConnectionMessagesResponses[keyof PostConnectionMessagesResponses];
+
+export type PutNativeWebsiteConnectionData = {
+    body: NativeWebsiteConnectionUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/native-website';
+};
+
+export type PutNativeWebsiteConnectionResponses = {
+    200: ChannelConnection;
+};
+
+export type PutNativeWebsiteConnectionResponse = PutNativeWebsiteConnectionResponses[keyof PutNativeWebsiteConnectionResponses];
+
+export type PostNativeWebsiteMarkReadData = {
+    body: NativeWebsiteMarkReadRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/native-website/mark-read';
+};
+
+export type PostNativeWebsiteMarkReadResponses = {
+    200: NativeWebsiteMarkReadResponse;
+};
+
+export type PostNativeWebsiteMarkReadResponse = PostNativeWebsiteMarkReadResponses[keyof PostNativeWebsiteMarkReadResponses];
+
+export type PostConnectionSendData = {
+    body: ChatConnectionSendRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/send';
+};
+
+export type PostConnectionSendResponses = {
+    200: ChatConnectionSendResponse;
+};
+
+export type PostConnectionSendResponse = PostConnectionSendResponses[keyof PostConnectionSendResponses];
+
+export type PostConnectionSendIntentData = {
+    body: ChatSendIntentQuery;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/send-intent';
+};
+
+export type PostConnectionSendIntentResponses = {
+    200: ChatSendIntentStatusResponse;
+};
+
+export type PostConnectionSendIntentResponse = PostConnectionSendIntentResponses[keyof PostConnectionSendIntentResponses];
+
+export type PostConnectionResolveSendIntentData = {
+    body: ChatResolveSendIntentRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/send-intent/resolve';
+};
+
+export type PostConnectionResolveSendIntentResponses = {
+    200: ChatResolveSendIntentResponse;
+};
+
+export type PostConnectionResolveSendIntentResponse = PostConnectionResolveSendIntentResponses[keyof PostConnectionResolveSendIntentResponses];
+
+export type GetConnectionCapabilitiesData = {
+    body?: never;
+    path: {
+        /**
+         * Channel connection ID
+         */
+        connection_id: string;
+    };
+    query?: never;
+    url: '/api/account/chat/connections/{connection_id}/capabilities';
+};
+
+export type GetConnectionCapabilitiesResponses = {
+    200: ProviderCapabilities;
+};
+
+export type GetConnectionCapabilitiesResponse = GetConnectionCapabilitiesResponses[keyof GetConnectionCapabilitiesResponses];
 
 export type SocialInboxReadData = {
     body?: never;
@@ -4729,6 +5182,84 @@ export type MedusaConfigTestResponses = {
 };
 
 export type MedusaConfigTestResponse = MedusaConfigTestResponses[keyof MedusaConfigTestResponses];
+
+export type GetMetaFacebookConfigData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/facebook/configuration';
+};
+
+export type GetMetaFacebookConfigResponses = {
+    200: MetaIntegrationConfigurationResponse;
+};
+
+export type GetMetaFacebookConfigResponse = GetMetaFacebookConfigResponses[keyof GetMetaFacebookConfigResponses];
+
+export type PutMetaFacebookConfigData = {
+    body: MetaIntegrationConfigurationUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/facebook/configuration';
+};
+
+export type PutMetaFacebookConfigResponses = {
+    200: MetaIntegrationConfigurationResponse;
+};
+
+export type PutMetaFacebookConfigResponse = PutMetaFacebookConfigResponses[keyof PutMetaFacebookConfigResponses];
+
+export type StartMetaFacebookOauthData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/facebook/oauth/start';
+};
+
+export type StartMetaFacebookOauthResponses = {
+    200: MetaOAuthStartResponse;
+};
+
+export type StartMetaFacebookOauthResponse = StartMetaFacebookOauthResponses[keyof StartMetaFacebookOauthResponses];
+
+export type GetMetaInstagramConfigData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/instagram/configuration';
+};
+
+export type GetMetaInstagramConfigResponses = {
+    200: MetaIntegrationConfigurationResponse;
+};
+
+export type GetMetaInstagramConfigResponse = GetMetaInstagramConfigResponses[keyof GetMetaInstagramConfigResponses];
+
+export type PutMetaInstagramConfigData = {
+    body: MetaIntegrationConfigurationUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/instagram/configuration';
+};
+
+export type PutMetaInstagramConfigResponses = {
+    200: MetaIntegrationConfigurationResponse;
+};
+
+export type PutMetaInstagramConfigResponse = PutMetaInstagramConfigResponses[keyof PutMetaInstagramConfigResponses];
+
+export type StartMetaInstagramOauthData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/instagram/oauth/start';
+};
+
+export type StartMetaInstagramOauthResponses = {
+    200: MetaOAuthStartResponse;
+};
+
+export type StartMetaInstagramOauthResponse = StartMetaInstagramOauthResponses[keyof StartMetaInstagramOauthResponses];
 
 export type ShippingQuoteRatesData = {
     body: ShippingRateQuoteRequest;
@@ -7338,6 +7869,132 @@ export type MailWebhookStatusResponses = {
 };
 
 export type MailWebhookStatusResponse2 = MailWebhookStatusResponses[keyof MailWebhookStatusResponses];
+
+export type PostWebsiteHeartbeatData = {
+    body: WebsiteHeartbeatRequest;
+    headers: {
+        /**
+         * Signed guest session credential
+         */
+        'X-Visitor-Token': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/public/website-chat/heartbeat';
+};
+
+export type PostWebsiteHeartbeatErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    /**
+     * Request body exceeds limit
+     */
+    413: unknown;
+    429: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type PostWebsiteHeartbeatError = PostWebsiteHeartbeatErrors[keyof PostWebsiteHeartbeatErrors];
+
+export type PostWebsiteHeartbeatResponses = {
+    204: void;
+};
+
+export type PostWebsiteHeartbeatResponse = PostWebsiteHeartbeatResponses[keyof PostWebsiteHeartbeatResponses];
+
+export type GetWebsiteMessagesData = {
+    body?: never;
+    headers: {
+        /**
+         * Signed guest session credential
+         */
+        'X-Visitor-Token': string;
+    };
+    path: {
+        cursor: string | null;
+        limit: number | null;
+    };
+    query?: never;
+    url: '/api/public/website-chat/messages';
+};
+
+export type GetWebsiteMessagesErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    429: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type GetWebsiteMessagesError = GetWebsiteMessagesErrors[keyof GetWebsiteMessagesErrors];
+
+export type GetWebsiteMessagesResponses = {
+    200: WebsiteMessagesResponse;
+};
+
+export type GetWebsiteMessagesResponse = GetWebsiteMessagesResponses[keyof GetWebsiteMessagesResponses];
+
+export type PostWebsiteMessageData = {
+    body: WebsiteSendMessageRequest;
+    headers: {
+        /**
+         * Signed guest session credential
+         */
+        'X-Visitor-Token': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/public/website-chat/messages';
+};
+
+export type PostWebsiteMessageErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    /**
+     * Request body exceeds limit
+     */
+    413: unknown;
+    429: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type PostWebsiteMessageError = PostWebsiteMessageErrors[keyof PostWebsiteMessageErrors];
+
+export type PostWebsiteMessageResponses = {
+    200: WebsitePublicMessage;
+};
+
+export type PostWebsiteMessageResponse = PostWebsiteMessageResponses[keyof PostWebsiteMessageResponses];
+
+export type PostWebsiteSessionData = {
+    body: WebsiteSessionRequest;
+    path?: never;
+    query?: never;
+    url: '/api/public/website-chat/session';
+};
+
+export type PostWebsiteSessionErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    /**
+     * Request body exceeds limit
+     */
+    413: unknown;
+    429: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type PostWebsiteSessionError = PostWebsiteSessionErrors[keyof PostWebsiteSessionErrors];
+
+export type PostWebsiteSessionResponses = {
+    200: WebsiteSessionResponse;
+};
+
+export type PostWebsiteSessionResponse = PostWebsiteSessionResponses[keyof PostWebsiteSessionResponses];
 
 export type SystemCapabilitiesData = {
     body?: never;

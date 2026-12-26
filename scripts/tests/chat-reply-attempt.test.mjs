@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   chatReplyAttemptStorageKey, chatReplyFingerprint,
-  loadChatReplyAttempts, saveChatReplyAttempts,
+  loadChatReplyAttempts, saveChatReplyAttempts, loadChatReplyLedger, saveChatReplyLedger,
 } from '../../app/frontend/src/features/chat/chat-reply-attempt.ts';
 
 test('reply retry metadata uses a scope-bound fingerprint, not message text, and reload preserves the key', async () => {
@@ -39,6 +39,14 @@ test('reply retry metadata uses a scope-bound fingerprint, not message text, and
     assert.ok(saveChatReplyAttempts(a, pending));
     assert.equal(loadChatReplyAttempts(a).size, 1);
     assert.ok(saveChatReplyAttempts(a, new Map()));
+    assert.equal(data.has(a), false);
+    const authGeneration = crypto.randomUUID();
+    assert.ok(saveChatReplyLedger(a, new Map([[digest, { key, authGeneration }]])));
+    assert.deepEqual(loadChatReplyLedger(a).get(digest), { key, authGeneration });
+    assert.equal(loadChatReplyAttempts(a).get(digest), key, 'legacy reader preserves UUID');
+    assert.ok(!JSON.stringify([...data]).includes(text.trim()));
+    assert.equal(loadChatReplyLedger(b).size, 0);
+    assert.ok(saveChatReplyLedger(a, new Map()));
     assert.equal(data.has(a), false);
     data.set(a, JSON.stringify([[digest, 'unsafe'], ['not a hash', key]]));
     assert.equal(loadChatReplyAttempts(a).size, 0);

@@ -2030,6 +2030,7 @@ name = "getrich-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "hex",
@@ -2069,7 +2070,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-core"
-version = "0.1.71"
+version = "0.1.72"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2097,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-updates"
-version = "0.1.71"
+version = "0.1.72"
 dependencies = [
  "chrono",
  "semver",
@@ -2108,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-windows"
-version = "0.1.71"
+version = "0.1.72"
 dependencies = [
  "getrich-desktop-core",
  "getrich-desktop-updates",
@@ -2151,6 +2152,7 @@ name = "getrich-integrations"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "async-trait",
  "base64 0.22.1",
  "bytes",
  "chrono",
@@ -2168,10 +2170,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "thiserror 2.0.24",
  "tokio",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]

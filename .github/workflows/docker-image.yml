@@ -207,6 +207,9 @@ jobs:
           node scripts/browser/focus-audit.mjs --mail-row-context
           node scripts/browser/focus-audit.mjs --mail-mutation-async
           node scripts/browser/chat-workspace-unified.mjs
+          node scripts/browser/chat-workspace-unified.mjs --provider-connections
+          node scripts/browser/chat-workspace-unified.mjs --partial-provider
+          node scripts/browser/chat-workspace-unified.mjs --non-overlap
           node scripts/browser/chat-translation.mjs
 
   build-amd64:

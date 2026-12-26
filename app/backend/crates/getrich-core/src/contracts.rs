@@ -1647,6 +1647,13 @@ pub enum NotificationTarget {
         #[serde(skip_serializing_if = "Option::is_none")]
         channel: Option<SocialInboxChannel>,
     },
+    ChatConnectionConversation {
+        #[serde(rename = "connectionId")]
+        connection_id: uuid::Uuid,
+        #[serde(rename = "externalThreadKey")]
+        external_thread_key: String,
+        channel: crate::chat::ChatChannel,
+    },
     TaskDetail {
         #[serde(rename = "taskId")]
         task_id: String,
@@ -1663,7 +1670,7 @@ pub struct WorkspaceNotificationEvent {
     pub recipient: String,
     pub source_account_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub channel: Option<SocialInboxChannel>,
+    pub channel: Option<crate::chat::ChatChannel>,
     pub created_at: String,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]

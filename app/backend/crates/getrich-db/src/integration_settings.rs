@@ -4,10 +4,12 @@ use serde::{Serialize, de::DeserializeOwned};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Provider {
     Gmail,
     Zernio,
+    MetaFacebook,
+    MetaInstagram,
     OpenAiCodex,
     OpenAiTranslate,
     GoogleTranslate,
@@ -28,6 +30,8 @@ impl Provider {
             record_id: match self {
                 Self::Gmail => "gmail",
                 Self::Zernio => "zernio",
+                Self::MetaFacebook => "meta-facebook",
+                Self::MetaInstagram => "meta-instagram",
                 Self::OpenAiCodex => "openai-codex",
                 Self::OpenAiTranslate => "openai-translate",
                 Self::GoogleTranslate => "google-translate",
@@ -145,6 +149,10 @@ impl IntegrationSettingsStore {
 
     pub fn new(pool: PgPool, crypto: CredentialCrypto) -> Self {
         Self { pool, crypto }
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     /// Public address and metadata. This read never opens the encrypted master password.
@@ -389,6 +397,27 @@ impl IntegrationSettingsStore {
         expected: Option<Uuid>,
         config: &T,
     ) -> Result<Option<Uuid>, IntegrationSettingsError> {
+        self.write_on(&self.pool, provider, expected, config).await
+    }
+
+    /// Allows provider lifecycle rows and credentials to share the same CAS transaction.
+    pub async fn write_within_tx<T: Serialize>(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        provider: Provider,
+        expected: Option<Uuid>,
+        config: &T,
+    ) -> Result<Option<Uuid>, IntegrationSettingsError> {
+        self.write_on(&mut **tx, provider, expected, config).await
+    }
+
+    async fn write_on<'e, T: Serialize>(
+        &self,
+        executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        provider: Provider,
+        expected: Option<Uuid>,
+        config: &T,
+    ) -> Result<Option<Uuid>, IntegrationSettingsError> {
         let context = provider.context();
         let payload =
             serde_json::to_string(config).map_err(|_| IntegrationSettingsError::Unavailable)?;
@@ -415,7 +444,7 @@ impl IntegrationSettingsStore {
             .bind(sealed)
         };
         query
-            .fetch_optional(&self.pool)
+            .fetch_optional(executor)
             .await
             .map_err(|_| IntegrationSettingsError::Unavailable)
     }

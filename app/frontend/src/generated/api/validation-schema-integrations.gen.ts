@@ -419,6 +419,29 @@ export const zMedusaUpdateRequest = z.object({
     selectedStoreId: z.string().nullish()
 });
 
+export const zMetaIntegrationConfigurationResponse = z.object({
+    appId: z.string().nullish(),
+    configured: z.boolean(),
+    connectedAccounts: z.int().gte(0),
+    enabled: z.boolean(),
+    hasAccessToken: z.boolean(),
+    hasAppSecret: z.boolean(),
+    revision: z.uuid().nullish(),
+    webhookUrl: z.string()
+});
+
+export const zMetaIntegrationConfigurationUpdate = z.object({
+    appId: z.string().nullish(),
+    appSecret: z.string().nullish(),
+    enabled: z.boolean(),
+    expectedRevision: z.uuid().nullish(),
+    verifyToken: z.string().nullish()
+});
+
+export const zMetaOAuthStartResponse = z.object({
+    authorizeUrl: z.string()
+});
+
 export const zCodexTestResponse = z.object({
     message: z.string(),
     ok: z.boolean(),
@@ -773,6 +796,22 @@ export const zMedusaConfigUpdateResponse = zMedusaConfigurationResponse;
 export const zMedusaConfigTestBody = zMedusaTestRequest;
 
 export const zMedusaConfigTestResponse = zMedusaTestResponse;
+
+export const zGetMetaFacebookConfigResponse = zMetaIntegrationConfigurationResponse;
+
+export const zPutMetaFacebookConfigBody = zMetaIntegrationConfigurationUpdate;
+
+export const zPutMetaFacebookConfigResponse = zMetaIntegrationConfigurationResponse;
+
+export const zStartMetaFacebookOauthResponse = zMetaOAuthStartResponse;
+
+export const zGetMetaInstagramConfigResponse = zMetaIntegrationConfigurationResponse;
+
+export const zPutMetaInstagramConfigBody = zMetaIntegrationConfigurationUpdate;
+
+export const zPutMetaInstagramConfigResponse = zMetaIntegrationConfigurationResponse;
+
+export const zStartMetaInstagramOauthResponse = zMetaOAuthStartResponse;
 
 export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
 

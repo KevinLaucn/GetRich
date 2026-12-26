@@ -138,6 +138,16 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
         ),
         ("/api/account/chat/inbox/reply", "POST", "socialInboxReply"),
         (
+            "/api/account/chat/connections/send-intent",
+            "POST",
+            "postConnectionSendIntent",
+        ),
+        (
+            "/api/account/chat/connections/send-intent/resolve",
+            "POST",
+            "postConnectionResolveSendIntent",
+        ),
+        (
             "/api/account/chat/inbox/webhook-status",
             "GET",
             "socialInboxWebhookStatusRead",
@@ -154,6 +164,23 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
         assert_eq!(
             operation.and_then(|op| op.operation_id.as_deref()),
             Some(name)
+        );
+    }
+    let messages = &doc.paths.paths["/api/public/website-chat/messages"];
+    let heartbeat = &doc.paths.paths["/api/public/website-chat/heartbeat"];
+    for op in [&messages.get, &messages.post, &heartbeat.post] {
+        let op = serde_json::to_value(op.as_ref().expect("guest route operation")).unwrap();
+        assert!(
+            op["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|parameter| {
+                    parameter["name"] == "X-Visitor-Token"
+                        && parameter["in"] == "header"
+                        && parameter["required"] == true
+                }),
+            "guest session header must be required: {op}"
         );
     }
     assert!(!doc.paths.paths.contains_key("/webhooks/zernio"));
@@ -571,6 +598,8 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         gmail: tx,
         gmail_write: Default::default(),
         zernio_write: Mutex::default(),
+        meta_write: Mutex::default(),
+        meta_oauth_states: Mutex::default(),
         codex_write: Mutex::default(),
         google_translate_write: Mutex::default(),
         amazon_sp_write: Mutex::default(),
@@ -1422,4 +1451,499 @@ async fn authenticated_routes_share_crm_tasks_for_the_session_account() {
             .iter()
             .any(|entry| entry["id"] == contact_id)
     );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
+async fn website_chat_guest_http_lifecycle_is_scoped_idempotent_and_revocable() {
+    use axum::Router;
+    use getrich_core::crypto::CredentialCrypto;
+    use getrich_db::{chat::ChatMessageStore, integration_settings::IntegrationSettingsStore};
+    use getrich_server::{
+        integration_settings::IntegrationAdministration,
+        state::{MailForegroundHub, NotificationRuntime},
+    };
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+
+    const HOST: &str = "127.0.0.1:4180";
+    const ORIGIN: &str = "http://127.0.0.1:4180";
+    const NATIVE: &str = "/api/account/chat/connections/native-website";
+    const SESSION: &str = "/api/public/website-chat/session";
+    const MESSAGES: &str = "/api/public/website-chat/messages";
+    const HEARTBEAT: &str = "/api/public/website-chat/heartbeat";
+
+    async fn call(
+        app: &Router,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        data: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                builder
+                    .body(data.map_or_else(Body::empty, |json| Body::from(json.to_string())))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    let url = std::env::var("GETRICH_WEBSITE_CHAT_HTTP_TEST_DB_URL")
+        .expect("disposable website chat fixture URL");
+    let parsed = url::Url::parse(&url).unwrap();
+    assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+    assert!(
+        parsed
+            .port()
+            .is_some_and(|port| port > 1023 && port != 5432)
+    );
+    assert_eq!(parsed.username(), "getrich_mail_app");
+    assert_eq!(parsed.path(), "/website_chat_http_fixture");
+    let pool = getrich_db::pool::open_url_pool(&url, 5).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.chat_connections")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let mut state = test_state(
+        std::env::temp_dir()
+            .join("getrich-website-chat-http")
+            .join(Uuid::new_v4().to_string()),
+    );
+    let crypto =
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+    let sessions = Arc::new(AccountSessionStore::new(
+        Some("000102030405060708090a0b0c0d0e0f:7b598e2e83ccccf734917795a87939b837fff7fc5f29f617c772388a5882e2e6".to_owned()),
+        Some("admin@getrich.example".to_owned()), false, 4180,
+    ));
+    let (admin_token, _) = sessions
+        .authenticate("admin@getrich.example", "correct-horse-battery", None)
+        .await
+        .unwrap();
+    let cookie_header = sessions.cookie_header(&admin_token, 600);
+    let cookie = cookie_header.split(';').next().unwrap();
+    let state_mut = Arc::get_mut(&mut state).unwrap();
+    state_mut.sessions = Some(sessions);
+    state_mut.crypto = Some(crypto.clone());
+    state_mut.integrations = Some(
+        IntegrationAdministration::new(
+            IntegrationSettingsStore::new(pool.clone(), crypto),
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap(),
+    );
+    state_mut.notifications = Some(Arc::new(NotificationRuntime {
+        store: getrich_db::notifications::UnifiedNotificationStore::new(pool.clone()),
+        foreground: Arc::new(MailForegroundHub::new()),
+    }));
+    let app = build_router(state);
+    let origin = [("origin", ORIGIN), ("sec-fetch-site", "same-origin")];
+    let admin = [origin[0], origin[1], ("cookie", cookie)];
+
+    assert_eq!(
+        call(&app, "POST", SESSION, &origin, Some(json!({})))
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        call(&app, "PUT", NATIVE, &origin, Some(json!({"enabled":true})))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, connection) =
+        call(&app, "PUT", NATIVE, &admin, Some(json!({"enabled":true}))).await;
+    assert_eq!(status, StatusCode::OK, "{connection}");
+    let connection_id = connection["connectionId"].as_str().unwrap();
+    let generation = connection["authGeneration"].as_str().unwrap();
+    let revision = connection["configurationRevision"].as_str().unwrap();
+    let ws = Uuid::parse_str(connection["workspaceId"].as_str().unwrap()).unwrap();
+    let cid = Uuid::parse_str(connection_id).unwrap();
+    let auth_generation = Uuid::parse_str(generation).unwrap();
+
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            SESSION,
+            &[("origin", "https://other.example.test")],
+            Some(json!({}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            SESSION,
+            &origin,
+            Some(json!({"visitorName":"x".repeat(4096)}))
+        )
+        .await
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        call(&app, "GET", MESSAGES, &origin, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, first) = call(
+        &app,
+        "POST",
+        SESSION,
+        &origin,
+        Some(json!({"visitorName":"客人A"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert!(first["conversationId"].is_null());
+    let a_token = first["visitorToken"].as_str().unwrap();
+    let a = [origin[0], origin[1], ("x-visitor-token", a_token)];
+    assert_eq!(
+        call(&app, "GET", MESSAGES, &[a[0], a[1], a[2], a[2]], None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(&app, "GET", &format!("{MESSAGES}?limit=bad"), &a, None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            HEARTBEAT,
+            &a,
+            Some(json!({"presence":"online"}))
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.chat_conversations")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let key = Uuid::new_v4().to_string();
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            MESSAGES,
+            &a,
+            Some(json!({"text":"nul\0byte","idempotencyKey":key}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            MESSAGES,
+            &a,
+            Some(json!({"text":"x".repeat(32*1024),"idempotencyKey":key}))
+        )
+        .await
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let duplicate = || {
+        call(
+            &app,
+            "POST",
+            MESSAGES,
+            &a,
+            Some(json!({"text":"hello from A","idempotencyKey":key})),
+        )
+    };
+    let (left, right) = tokio::join!(duplicate(), duplicate());
+    assert_eq!(left.0, StatusCode::OK, "{}", left.1);
+    assert_eq!(right.0, StatusCode::OK, "{}", right.1);
+    assert_eq!(left.1["id"], right.1["id"]);
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            MESSAGES,
+            &a,
+            Some(json!({"text":"changed","idempotencyKey":key}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.notification_events WHERE kind='chat_message'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    let (status, history) = call(&app, "GET", MESSAGES, &a, None).await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["messages"].as_array().unwrap().len(), 1);
+    let conversation = history["conversationId"].as_str().unwrap();
+    let conv = Uuid::parse_str(conversation).unwrap();
+
+    let (status, renewed) = call(
+        &app,
+        "POST",
+        SESSION,
+        &origin,
+        Some(json!({"existingToken":a_token})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+    assert_eq!(renewed["conversationId"], conversation);
+
+    // Staff path uses the public user-facing authenticated endpoint. A private
+    // message is seeded only to prove the guest projection never exposes it.
+    let (status, staff) = call(&app, "POST", "/api/account/chat/connections/send", &admin, Some(json!({
+        "connectionId":connection_id,"authGeneration":generation,"configurationRevision":revision,
+        "externalThreadKey":conversation,"text":"staff reply","idempotencyKey":Uuid::new_v4()
+    }))).await;
+    assert_eq!(status, StatusCode::OK, "{staff}");
+    ChatMessageStore::new(pool.clone())
+        .append_idempotent(
+            ws,
+            conv,
+            cid,
+            "staff",
+            "internal",
+            "private note",
+            &Uuid::new_v4().to_string(),
+            auth_generation,
+        )
+        .await
+        .unwrap();
+    let (status, first_page) = call(&app, "GET", &format!("{MESSAGES}?limit=1"), &a, None).await;
+    assert_eq!(status, StatusCode::OK, "{first_page}");
+    assert_eq!(first_page["messages"][0]["text"], "staff reply");
+    assert_eq!(first_page["hasMore"], true);
+    let cursor = first_page["nextCursor"].as_str().unwrap();
+    let (status, older) = call(
+        &app,
+        "GET",
+        &format!("{MESSAGES}?cursor={cursor}&limit=1"),
+        &a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{older}");
+    assert_eq!(older["messages"][0]["text"], "hello from A");
+    assert_eq!(older["hasMore"], false);
+
+    let (status, second) = call(
+        &app,
+        "POST",
+        SESSION,
+        &origin,
+        Some(json!({"visitorName":"B"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let b_token = second["visitorToken"].as_str().unwrap();
+    let b = [origin[0], origin[1], ("x-visitor-token", b_token)];
+    let (_, empty) = call(
+        &app,
+        "GET",
+        &format!("{MESSAGES}?cursor={cursor}"),
+        &b,
+        None,
+    )
+    .await;
+    assert!(empty["conversationId"].is_null());
+    assert_eq!(empty["messages"].as_array().unwrap().len(), 0);
+    let (status, b_message) = call(
+        &app,
+        "POST",
+        MESSAGES,
+        &b,
+        Some(json!({"text":"from B","idempotencyKey":key})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{b_message}");
+    assert_ne!(left.1["id"], b_message["id"]);
+    let (_, b_history) = call(&app, "GET", MESSAGES, &b, None).await;
+    assert_ne!(b_history["conversationId"], conversation);
+    assert_eq!(b_history["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(b_history["messages"][0]["text"], "from B");
+
+    let (status, marked) = call(&app, "POST", &format!("{NATIVE}/mark-read"), &admin, Some(json!({
+        "connectionId":connection_id,"authGeneration":generation,"configurationRevision":revision,
+        "externalThreadKey":conversation,"seenMessageId":left.1["id"]
+    }))).await;
+    assert_eq!(status, StatusCode::OK, "{marked}");
+    assert_eq!(marked["unreadCount"], 0);
+
+    assert_eq!(
+        call(&app, "PUT", NATIVE, &admin, Some(json!({"enabled":false})))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "GET", MESSAGES, &a, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, enabled_again) =
+        call(&app, "PUT", NATIVE, &admin, Some(json!({"enabled":true}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(enabled_again["authGeneration"], generation);
+    assert_eq!(
+        call(&app, "GET", MESSAGES, &a, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            SESSION,
+            &origin,
+            Some(json!({"existingToken":a_token}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            MESSAGES,
+            &a,
+            Some(json!({"text":"stale","idempotencyKey":Uuid::new_v4()}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            HEARTBEAT,
+            &b,
+            Some(json!({"presence":"online"}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Deterministically interleave a committed revocation with an already started
+    // guest GET and renewal. A separate fixture transaction holds the connection
+    // UPDATE; both HTTP readers must queue on FOR SHARE, and neither may disclose
+    // history or renew the old token once the update commits.
+    let (status, fresh_session) = call(&app, "POST", SESSION, &origin, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let fresh_token = fresh_session["visitorToken"].as_str().unwrap().to_owned();
+    let fresh_headers = [
+        origin[0],
+        origin[1],
+        ("x-visitor-token", fresh_token.as_str()),
+    ];
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            MESSAGES,
+            &fresh_headers,
+            Some(json!({
+                "text":"must not disclose during revocation","idempotencyKey":Uuid::new_v4()
+            }))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    let mut disable = pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE facai.chat_connections SET enabled=false, connection_state='disabled', auth_generation=gen_random_uuid()
+         WHERE workspace_id=$1 AND connection_id=$2"
+    ).bind(ws).bind(cid).execute(&mut *disable).await.unwrap();
+    let read_app = app.clone();
+    let read_token = fresh_token.clone();
+    let reading = tokio::spawn(async move {
+        call(
+            &read_app,
+            "GET",
+            MESSAGES,
+            &[
+                ("origin", ORIGIN),
+                ("sec-fetch-site", "same-origin"),
+                ("x-visitor-token", read_token.as_str()),
+            ],
+            None,
+        )
+        .await
+    });
+    let renewal = tokio::spawn(async move {
+        call(
+            &app,
+            "POST",
+            SESSION,
+            &origin,
+            Some(json!({"existingToken":fresh_token})),
+        )
+        .await
+    });
+    let both_waiting = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname=current_database() AND usename=current_user AND wait_event_type='Lock'
+                   AND query LIKE '%FROM facai.chat_connections%' AND query LIKE '%FOR SHARE%'"
+            ).fetch_one(&pool).await.unwrap();
+            if count >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }).await;
+    disable.commit().await.unwrap();
+    assert!(
+        both_waiting.is_ok(),
+        "guest reads did not wait on the connection generation lock"
+    );
+    assert_eq!(reading.await.unwrap().0, StatusCode::UNAUTHORIZED);
+    assert_eq!(renewal.await.unwrap().0, StatusCode::UNAUTHORIZED);
 }
