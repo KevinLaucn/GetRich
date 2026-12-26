@@ -110,6 +110,8 @@ const errorText: Record<string, string> = {
   mail_confirmation_mismatch: '请输入当前邮箱的完整地址。',
   login_required: '登录已失效，请重新登录后重试。',
   mail_size_limit: '邮件和附件超过当前可发送的大小。请减少附件。',
+  staged_attachment_removed: '附件已被移除，请重新添加后再发送。',
+  staged_attachment_preparation_changed: '附件准备已被另一次编辑替换，请重新确认草稿后再发送。',
   mail_reply_unavailable: '邮箱服务未返回原邮件的回复标识，无法在线程中回复。',
   mail_recipient_visibility_conflict: '同一邮箱同时出现在公开收件人与密送中，请确认可见范围后再发送。',
   mail_send_alias_unverified: '此发件别名未验证，请选择已验证的别名或使用主邮箱。',
@@ -756,6 +758,144 @@ export async function readMailAttachment(
     preview,
   );
   return blob;
+}
+
+export interface StagedDraftAttachmentMeta {
+  id: string;
+  filename: string;
+  contentType: string;
+  contentId?: string | null;
+  byteSize: number;
+  sha256: string;
+  authGeneration: number;
+}
+
+export async function uploadMailDraftAttachment(
+  account: string,
+  draftLocalId: string,
+  file: Blob,
+  filename: string,
+  options?: {
+    contentType?: string;
+    contentId?: string;
+    sha256?: string;
+    clientUploadKey?: string;
+    signal?: AbortSignal;
+    onProgress?: (loaded: number, total: number) => void;
+  },
+): Promise<StagedDraftAttachmentMeta> {
+  const { uploadBinaryApi } = await import('@/services/http-client');
+  const query: Record<string, string> = {
+    account,
+    draftLocalId,
+    filename,
+  };
+  if (options?.contentType) query.contentType = options.contentType;
+  if (options?.contentId) query.contentId = options.contentId;
+  if (options?.sha256) query.sha256 = options.sha256;
+  if (options?.clientUploadKey) query.clientUploadKey = options.clientUploadKey;
+  return uploadBinaryApi<StagedDraftAttachmentMeta>(
+    'mailDraftAttachmentUpload',
+    query,
+    file,
+    {
+      contentType: options?.contentType || file.type || 'application/octet-stream',
+      signal: options?.signal,
+      onProgress: options?.onProgress,
+    },
+  );
+}
+
+export async function stageMailDraftAttachmentFromMessage(
+  body: {
+    account: string;
+    draftLocalId: string;
+    thread: string;
+    message: string;
+    partType: 'attachment' | 'cid';
+    partId: string;
+    clientUploadKey?: string;
+  },
+  signal?: AbortSignal,
+): Promise<StagedDraftAttachmentMeta> {
+  return request<StagedDraftAttachmentMeta>(
+    'mailDraftAttachmentStageFromMessage',
+    undefined,
+    body,
+    signal,
+  );
+}
+
+export async function listMailDraftAttachments(
+  account: string,
+  draftLocalId: string,
+  signal?: AbortSignal,
+): Promise<StagedDraftAttachmentMeta[]> {
+  const res = await request<{ attachments: StagedDraftAttachmentMeta[] }>(
+    'mailDraftAttachmentList',
+    { account, draftLocalId },
+    null,
+    signal,
+  );
+  return res.attachments ?? [];
+}
+
+export async function deleteMailDraftAttachment(
+  account: string,
+  draftLocalId: string,
+  attachmentId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const res = await request<{ deleted: boolean }>(
+    'mailDraftAttachmentDelete',
+    { account, draftLocalId, attachmentId },
+    null,
+    signal,
+  );
+  return Boolean(res.deleted);
+}
+
+/** Revoke a user-removed file selection even when its upload has no response ID yet. */
+export async function revokeMailDraftAttachmentKey(
+  account: string,
+  draftLocalId: string,
+  clientUploadKey: string,
+): Promise<boolean> {
+  const res = await request<{ deleted: boolean }>(
+    'mailDraftAttachmentDelete',
+    { account, draftLocalId, clientUploadKey },
+    null,
+  );
+  return Boolean(res.deleted);
+}
+
+/** Fence disposable CID/forward preparation attempts; never touches selected files or bound jobs. */
+export async function prepareMailDraftAttachments(
+  account: string,
+  draftLocalId: string,
+  prepareKey: string,
+  finishPreparation = false,
+): Promise<boolean> {
+  const res = await requestOnce<{ deleted: boolean }>(
+    'mailDraftAttachmentDelete',
+    { account, draftLocalId, prepareKey, finishPreparation: String(finishPreparation) },
+    null,
+  );
+  return Boolean(res.deleted);
+}
+
+export async function discardMailDraftAttachments(
+  account: string,
+  draftLocalId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const res = await request<{ deleted: boolean }>(
+    'mailDraftAttachmentDelete',
+    { account, draftLocalId },
+    null,
+    signal,
+  );
+  return Boolean(res.deleted);
 }
 
 export const updateMailUnread = (

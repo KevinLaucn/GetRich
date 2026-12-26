@@ -2,7 +2,7 @@ import { readMailAttachment, readMailInlineImage } from '@/services/integrations
 import type { MailSendFile } from '@/services/http-client';
 import type { LiveMailOriginalMessage } from './mail-original-quote';
 
-export const mailSendRawFileLimit = 2_100_000;
+export const mailSendRawFileLimit = 18_000_000;
 const mailSendFileCountLimit = 40;
 const attachmentSizeError = '正文与附件超过当前发送大小限制，邮件未发送。';
 const inlineFormat = /^data:(image\/(?:png|jpeg|gif|webp));base64,([a-z\d+/]+={0,2})$/i;
@@ -20,7 +20,7 @@ export function fileBase64(file: Blob): Promise<string> {
   });
 }
 
-function rawFileBytes(base64: string): number {
+export function rawFileBytes(base64: string): number {
   return (base64.length * 3) / 4 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
 }
 

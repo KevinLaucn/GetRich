@@ -455,6 +455,88 @@ impl DesktopHttpClient {
         Ok(bytes_to_desktop_http_response(status, headers, bytes))
     }
 
+    /// Execute an API request with a raw binary payload (`Vec<u8>`) for staged attachment uploads
+    /// without base64/JSON encoding overhead.
+    pub async fn execute_api_upload_binary(
+        &self,
+        server_url: &str,
+        method: &str,
+        path: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
+        let origin = normalize_server_url(server_url)
+            .map_err(|e| NetworkError::InvalidServer(e.to_string()))?;
+        validate_api_path(path)?;
+        // This IPC path must not bypass the normal session/cookie or Vault
+        // restrictions on arbitrary API writes. Only mail staging accepts raw bytes.
+        if !method.eq_ignore_ascii_case("POST")
+            || path.split('?').next() != Some("/api/mail/drafts/attachments")
+        {
+            return Err(NetworkError::DisallowedPath(path.to_string()));
+        }
+        if bytes.len() > 18_000_000 {
+            return Err(NetworkError::InvalidResponse("mail_size_limit".into()));
+        }
+        let expected_generation = self.sessions.read().unwrap().generation;
+        let http_method = Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
+            .map_err(|_| NetworkError::InvalidResponse("invalid HTTP method".to_string()))?;
+        let full_url = format!("{origin}{path}");
+        let mut builder = self
+            .client
+            .request(http_method, &full_url)
+            .header(header::ORIGIN, &origin)
+            .header(header::REFERER, format!("{origin}/"))
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::CONTENT_LENGTH, bytes.len().to_string());
+        let session_cookie = {
+            let sessions = self.sessions.read().unwrap();
+            if sessions.generation != expected_generation {
+                return Err(NetworkError::InvalidResponse("已切换登录会话".into()));
+            }
+            sessions.request_header(&origin, false)
+        };
+        if let Some(cookie) = session_cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        builder = builder.body(bytes);
+        let mut resp = builder.send().await?;
+        let status = resp.status().as_u16();
+        let mut resp_headers = HashMap::new();
+        for (name, val) in resp.headers() {
+            if let Ok(text) = val.to_str()
+                && !matches!(
+                    name.as_str(),
+                    "content-encoding" | "content-length" | "transfer-encoding" | "set-cookie"
+                )
+            {
+                resp_headers.insert(name.as_str().to_ascii_lowercase(), text.to_string());
+            }
+        }
+        // Staging responses contain only metadata. Never allocate an unbounded
+        // response or expose a previous login session's data after switching.
+        const MAX_STAGING_RESPONSE: usize = 64 * 1024;
+        let mut response_bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if self.sessions.read().unwrap().generation != expected_generation {
+                return Err(NetworkError::InvalidResponse("已切换登录会话".into()));
+            }
+            if response_bytes.len().saturating_add(chunk.len()) > MAX_STAGING_RESPONSE {
+                return Err(NetworkError::InvalidResponse("response_too_large".into()));
+            }
+            response_bytes.extend_from_slice(&chunk);
+        }
+        if self.sessions.read().unwrap().generation != expected_generation {
+            return Err(NetworkError::InvalidResponse("已切换登录会话".into()));
+        }
+        Ok(bytes_to_desktop_http_response(
+            status,
+            resp_headers,
+            response_bytes,
+        ))
+    }
+
     /// Execute an API request and return a packed binary frame `[u32 BE meta_len][meta JSON][raw body]`
     /// for zero-base64 Tauri IPC delivery of attachments, PDFs, and images.
     pub async fn execute_api_binary_frame(
@@ -1520,6 +1602,72 @@ mod tests {
         let latest = evaluate_compatibility("https://a.test", "0.3.0", caps);
         assert!(latest.compatible);
         assert!(!latest.update_recommended);
+    }
+
+    #[tokio::test]
+    async fn mail_staging_upload_is_raw_scoped_and_bounded() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(stream);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /api/mail/drafts/attachments?fixture=1 "));
+            loop {
+                line.clear();
+                socket.read_line(&mut line).await.unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut bytes = vec![0u8; 10_000_000];
+            socket.read_exact(&mut bytes).await.unwrap();
+            assert!(bytes.iter().all(|byte| *byte == 0xAB));
+            let body = r#"{"id":"fixture"}"#;
+            socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        });
+        let client = DesktopHttpClient::new().unwrap();
+        let origin = format!("http://{addr}");
+        assert!(
+            client
+                .execute_api_upload_binary(
+                    &origin,
+                    "POST",
+                    "/api/account/login",
+                    "application/octet-stream",
+                    vec![]
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .execute_api_upload_binary(
+                    &origin,
+                    "POST",
+                    "/api/mail/drafts/attachments",
+                    "application/octet-stream",
+                    vec![0; 18_000_001]
+                )
+                .await
+                .is_err()
+        );
+        let result = client
+            .execute_api_upload_binary(
+                &origin,
+                "POST",
+                "/api/mail/drafts/attachments?fixture=1",
+                "application/octet-stream",
+                vec![0xAB; 10_000_000],
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status, 200);
+        assert_eq!(result.body, r#"{"id":"fixture"}"#);
+        server.await.unwrap();
     }
 
     #[tokio::test]

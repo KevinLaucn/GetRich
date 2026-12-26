@@ -216,6 +216,16 @@ const send = z.strictObject({
     )
     .max(40)
     .optional(),
+  stagedAttachments: z
+    .array(
+      z.strictObject({
+        id: z.uuid(),
+        sha256: s.regex(/^[a-fA-F0-9]{64}$/),
+        byteSize: z.number().int().min(0).max(18_000_000),
+      }),
+    )
+    .max(40)
+    .optional(),
 });
 const view = z.enum(['inbox', 'important', 'other', 'unread', 'starred', 'sent', 'all', 'archive', 'junk', 'trash']);
 const mailSendState = z.enum(['pending', 'running', 'sent', 'cancelled', 'failed', 'unconfirmed']);
@@ -521,6 +531,65 @@ export const routes = Object.freeze({
     z.union([mutationResult('restored'), mutationResult('trashed')]),
   ),
   mailSend: mailWrite('send', send, mailSendResult),
+  mailDraftAttachmentUpload: m('POST', '/drafts/attachments', {
+    query: account.extend({
+      draftLocalId: z.uuid(),
+      filename: s.min(1).max(255),
+      contentType: s.max(255).optional(),
+      contentId: s.max(255).optional(),
+      sha256: s.regex(/^[a-fA-F0-9]{64}$/).optional(),
+      clientUploadKey: s.max(128).optional(),
+    }),
+    response: z.strictObject({
+      id: z.uuid(),
+      filename: s,
+      contentType: s,
+      contentId: nullableText.optional(),
+      byteSize: count,
+      sha256: s,
+      authGeneration: count,
+    }),
+  }),
+  mailDraftAttachmentStageFromMessage: m('POST', '/drafts/attachments/from-message', {
+    body: z.strictObject({
+      account: opaqueId,
+      draftLocalId: z.uuid(),
+      thread: threadId,
+      message: opaqueId,
+      partType: z.enum(['attachment', 'cid']),
+      partId: s.min(1).max(512),
+      clientUploadKey: s.max(128).optional(),
+    }),
+    response: z.strictObject({
+      id: z.uuid(),
+      filename: s,
+      contentType: s,
+      contentId: nullableText.optional(),
+      byteSize: count,
+      sha256: s,
+      authGeneration: count,
+    }),
+  }),
+  mailDraftAttachmentList: m('GET', '/drafts/attachments', {
+    query: account.extend({ draftLocalId: z.uuid() }),
+    response: z.strictObject({
+      attachments: z.array(
+        z.strictObject({
+          id: z.uuid(),
+          filename: s,
+          contentType: s,
+          contentId: nullableText.optional(),
+          byteSize: count,
+          sha256: s,
+          authGeneration: count,
+        }),
+      ),
+    }),
+  }),
+  mailDraftAttachmentDelete: m('DELETE', '/drafts/attachments', {
+    query: account.extend({ draftLocalId: z.uuid(), attachmentId: z.uuid().optional(), clientUploadKey: z.string().min(1).max(128).optional(), prepareKey: z.uuid().optional(), finishPreparation: z.enum(['true', 'false']).optional() }),
+    response: z.strictObject({ deleted: b }),
+  }),
   mailSendHistory: mailRead('send-history', mailSendHistoryResult, account.extend({
     includeThreadRefs: z.enum(['true', 'false']).optional(),
   })),

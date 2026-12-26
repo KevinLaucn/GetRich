@@ -1014,6 +1014,41 @@ async fn desktop_http_binary_request(
     Ok(tauri::ipc::Response::new(frame))
 }
 
+#[tauri::command]
+async fn desktop_http_upload_binary(
+    state: State<'_, Arc<DesktopRuntime>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<DesktopHttpResponse, String> {
+    let header_str = |name: &str| -> Result<String, String> {
+        request
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("missing header {name}"))
+    };
+    let server_url = header_str("x-getrich-server-url")?;
+    let method = header_str("x-getrich-method")?;
+    let path = header_str("x-getrich-path")?;
+    let content_type = request
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
+        tauri::ipc::InvokeBody::Json(_) => return Err("expected raw binary payload".into()),
+    };
+    state
+        .http
+        .execute_api_upload_binary(&server_url, &method, &path, &content_type, bytes)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 fn active_vault_owner(
     state: &DesktopRuntime,
     server_url: &str,
@@ -1959,6 +1994,7 @@ pub fn run() {
             desktop_sign_out,
             desktop_http_request,
             desktop_http_binary_request,
+            desktop_http_upload_binary,
             desktop_vault_http_request,
             desktop_cache_put,
             desktop_cache_get,

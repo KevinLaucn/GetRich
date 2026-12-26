@@ -156,6 +156,33 @@ export const desktopPlatform = {
     return { status: legacy.status, headers: legacy.headers, bodyBytes };
   },
 
+  httpUploadBinary: async (
+    serverUrl: string,
+    request: {
+      method: 'POST' | 'PUT';
+      path: string;
+      contentType: string;
+      bytes: Uint8Array;
+    },
+  ): Promise<{
+    status: number;
+    headers: Record<string, string>;
+    body: string;
+  }> => {
+    return invokeDesktop<{
+      status: number;
+      headers: Record<string, string>;
+      body: string;
+    }>('desktop_http_upload_binary', request.bytes, {
+      headers: {
+        'x-getrich-server-url': serverUrl,
+        'x-getrich-method': request.method,
+        'x-getrich-path': request.path,
+        'content-type': request.contentType || 'application/octet-stream',
+      },
+    });
+  },
+
   vaultHttpRequest: (
     serverUrl: string,
     request: { method: string; path: string; headers?: Record<string, string>; body?: string },

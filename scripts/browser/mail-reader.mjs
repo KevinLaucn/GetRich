@@ -226,7 +226,7 @@ regression: try {
      mailDefaultSendAccount:'primary',mailDefaultReplyMode:'reply',mailUndoSendSeconds:0,mailAutoArchiveOnSend:false,mailBlockedSenders:[]
    }));
    if(u.pathname.endsWith('/mail/accounts'))
-     return Promise.resolve(Response.json({accounts:[{id:account,email:'first@example.test',provider:'google',canWrite:true,signatureHtml:'<p><strong>Signature fixture</strong></p>',defaultNewSignature:sessionStorage.getItem('signature-mode')!=='reply',defaultReplySignature:sessionStorage.getItem('signature-mode')==='reply'},{id:'b'.repeat(64),email:'second@example.test',provider:'google'}]}));
+     return Promise.resolve(Response.json({accounts:[{id:account,email:'first@example.test',provider:'google',canWrite:true,signatureHtml:'<p><strong>Signature fixture</strong></p>',defaultNewSignature:sessionStorage.getItem('signature-mode')!=='reply',defaultReplySignature:sessionStorage.getItem('signature-mode')==='reply'},{id:'b'.repeat(64),email:'second@example.test',provider:'google',canWrite:${process.argv.includes('--compose-staged-sender')}}]}));
    if (u.pathname.endsWith('/mail/star') && ${starOnly}) {
      if (method !== 'POST' || u.searchParams.get('account') !== account) throw Error('Unscoped star update');
      const payload = await readPayload();
@@ -251,6 +251,22 @@ regression: try {
        }
      }
      return Promise.resolve(Response.json(action==='archive'?{archived:true}:{unread:payload.unread}));
+   }
+   if (u.pathname.endsWith('/mail/drafts/attachments') && method === 'DELETE') {
+     if (window.__stagedUploads && u.searchParams.has('clientUploadKey')) {
+       window.__revokedUploadKeys ||= [];
+       window.__revokedUploadKeys.push({account:u.searchParams.get('account'),key:u.searchParams.get('clientUploadKey')});
+       return Response.json({deleted:true});
+     }
+     if (window.__stagedUploads && u.searchParams.has('prepareKey')) {
+       window.__preparationCalls ||= [];
+       window.__preparationCalls.push({
+         key: u.searchParams.get('prepareKey'),
+         finish: u.searchParams.get('finishPreparation') === 'true',
+       });
+       return Response.json({deleted:true});
+     }
+     return Response.json({error:'provider_unavailable'}, {status:405});
    }
    if(u.pathname.endsWith('/mail/send')) {
      if(method!=='POST'||u.searchParams.get('account')!==account) throw Error('Unscoped test send');
@@ -1508,6 +1524,175 @@ regression: try {
     assert.equal(await evaluate("document.querySelector('.mx-thread-trigger').getAttribute('aria-expanded')"), 'true');
     assert.equal(await evaluate("document.querySelector('.mx-thread-card').getAnimations().length"), 0, 'Rapid reversals leave no fixed height');
     console.log('Thread cancellation: leaving aborts cold body; reopen and rapid reversals are safe.');
+    break regression;
+  }
+
+  if (process.argv.some(arg => ['--compose-staged-18mb','--compose-staged-preparation','--compose-staged-sender'].includes(arg))) {
+    const testPreparation = process.argv.includes('--compose-staged-preparation');
+    const testSender = process.argv.includes('--compose-staged-sender');
+    await openPath('/app/mail');
+    await click('.mx-write');
+    const modal = '.mx-mail-compose-dialog[data-open]';
+    await check(`!!document.querySelector('${modal} input[placeholder=主题]')`);
+    await evaluate(`(() => {
+      window.__stagedUploads = [];
+      const NativeXHR = window.XMLHttpRequest;
+      window.XMLHttpRequest = function MockXHR() {
+        const xhr = {
+          upload: {},
+          status: 200,
+          responseText: '',
+          open(method, url) { this._method = method; this._url = new URL(url); },
+          setRequestHeader() {},
+          abort() { this._aborted = true; },
+          send(blob) {
+            if (this._url.pathname.endsWith('/drafts/attachments')) {
+              const idx = window.__stagedUploads.length + 1;
+              const byteSize = blob?.size ?? 0;
+              const filename = this._url.searchParams.get('filename') || 'file.bin';
+              const clientUploadKey = this._url.searchParams.get('clientUploadKey') || '';
+              const contentId = this._url.searchParams.get('contentId');
+              window.__stagedUploads.push({ filename, byteSize, clientUploadKey, contentId, account:this._url.searchParams.get('account') });
+              setTimeout(() => {
+                if (this._aborted) return;
+                this.upload.onprogress?.({ lengthComputable: true, loaded: byteSize, total: byteSize });
+                if (contentId && window.__failNextCid) {
+                  window.__failNextCid = false;
+                  this.status = 503;
+                  this.responseText = JSON.stringify({error:'storage_error'});
+                  this.onload?.();
+                  return;
+                }
+                this.responseText = JSON.stringify({
+                  id: '70000000-0000-4000-8000-' + String(idx).padStart(12, '0'),
+                  filename,
+                  contentType: 'application/octet-stream',
+                  contentId,
+                  byteSize,
+                  sha256: String(idx).repeat(64).slice(0, 64),
+                  authGeneration: 1,
+                });
+                this.onload?.();
+              }, 10);
+              return;
+            }
+            const real = new NativeXHR();
+            return real.send(blob);
+          },
+        };
+        return xhr;
+      };
+    })()`);
+    await evaluate(`(() => {
+      const m = document.querySelector('${modal}');
+      const setVal = (el, v) => {
+        const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
+        d.set.call(el, v);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      const toInput = m.querySelector('input[aria-label="收件人"]');
+      setVal(toInput, 'to@example.test');
+      toInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      setVal(m.querySelector('input[placeholder=主题]'), '18MB staged E2E');
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(10_000_000)], 'part-10mb.bin', { type: 'application/octet-stream' }));
+      if (!${testPreparation || testSender}) dt.items.add(new File([new Uint8Array(8_000_000)], 'part-8mb.bin', { type: 'application/octet-stream' }));
+      const fileInput = m.querySelector('input[type="file"]');
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    if (testSender) {
+      await check('window.__stagedUploads.length === 1');
+      await check(`!document.querySelector('${modal}')?.textContent.includes('正在上传')`);
+      await click(`${modal} button[aria-label^="发件人："]`);
+      await check("[...document.querySelectorAll('[aria-label=选择发件人] [role=menuitemradio]')].some(el=>el.textContent.includes('second@example.test'))");
+      await evaluate("[...document.querySelectorAll('[aria-label=选择发件人] [role=menuitemradio]')].find(el=>el.textContent.includes('second@example.test')).click()");
+      await check('window.__stagedUploads.length === 2 && window.__revokedUploadKeys?.length === 1');
+      await check(`!document.querySelector('${modal}')?.textContent.includes('正在上传')`);
+      const uploads = await evaluate('window.__stagedUploads');
+      const removals = await evaluate('window.__revokedUploadKeys');
+      assert.equal(uploads[0].account, 'a'.repeat(64));
+      assert.equal(uploads[1].account, 'b'.repeat(64));
+      assert.notEqual(uploads[1].clientUploadKey, uploads[0].clientUploadKey);
+      assert.deepEqual(removals[0], {account:uploads[0].account,key:uploads[0].clientUploadKey});
+      assert.equal(uploads[1].byteSize, uploads[0].byteSize);
+      assert.equal(await evaluate('window.signatureSends.length'), 0);
+      console.log('Verified actual composer sender switch revokes old upload and stages identical bytes under new mailbox.');
+      break regression;
+    }
+    if (testPreparation) {
+      await check('window.__stagedUploads.length === 1');
+      const editor = `${modal} [contenteditable=true]`;
+      await evaluate(`document.querySelector('${editor}').focus()`);
+      await call('Input.insertText', { text: 'CID preparation test' });
+      await evaluate(`(() => {
+        const clipboardData = new DataTransfer();
+        const canvas = document.createElement('canvas');
+        canvas.width = 360; canvas.height = 120;
+        const paint = canvas.getContext('2d');
+        paint.fillStyle = '#1f4b54'; paint.fillRect(0,0,360,120);
+        const png = canvas.toDataURL('image/png').split(',')[1];
+        clipboardData.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'screenshot.png', {type:'image/png'}));
+        document.querySelector('${editor}').dispatchEvent(new ClipboardEvent('paste', {clipboardData,bubbles:true,cancelable:true}));
+        window.__failNextCid = true;
+      })()`);
+      await check(`!!document.querySelector('${editor} img')`);
+      await click(`${modal} button[type=submit]:not(:disabled)`);
+      await check('window.__preparationCalls?.length === 2 && !window.__failNextCid');
+      await check(`!!document.querySelector('${modal} button[type=submit]:not(:disabled)')`);
+      const firstCalls = await evaluate('window.__preparationCalls');
+      assert.equal(firstCalls[0].finish, false);
+      assert.deepEqual(firstCalls[1], {...firstCalls[0], finish:true});
+      assert.equal(await evaluate('window.signatureSends.length'), 0);
+      await click(`${modal} button[type=submit]:not(:disabled)`);
+      await check('window.signatureSends.length === 1');
+      const calls = await evaluate('window.__preparationCalls');
+      const uploads = await evaluate('window.__stagedUploads');
+      const outgoing = await evaluate('window.signatureSends[0]');
+      assert.notEqual(calls[2].key, calls[0].key);
+      assert.equal(calls[2].finish, false);
+      assert.equal(uploads.length, 3, 'Selected file stays staged across retry');
+      assert.ok(uploads[1].clientUploadKey.startsWith('prep:' + calls[0].key + ':'));
+      assert.ok(uploads[2].clientUploadKey.startsWith('prep:' + calls[2].key + ':'));
+      assert.ok(outgoing.body.includes('cid:' + uploads[2].contentId));
+      assert.equal(outgoing.files.length, 0);
+      assert.equal(outgoing.stagedAttachments.length, 2, 'Only selected file and current CID are sent');
+      assert.equal(outgoing.stagedAttachments[0].byteSize, 10_000_000);
+      assert.equal(outgoing.stagedAttachments[1].byteSize, uploads[2].byteSize);
+      console.log('Verified compose actual CID upload failure cleanup, new preparation retry, retained regular attachment and exact payload.');
+      break regression;
+    }
+    await check(`window.__stagedUploads.length === 2`);
+    await check(`document.querySelector('${modal}').textContent.includes('18.00 MB')`);
+    // Verify +1 byte (18,000,001 total) is rejected by the compose UI.
+    await evaluate(`(() => {
+      const m = document.querySelector('${modal}');
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(1)], 'plus-one.bin', { type: 'application/octet-stream' }));
+      const fileInput = m.querySelector('input[type="file"]');
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await check(`document.querySelector('${modal}').textContent.includes('18 MB')`);
+    assert.equal(await evaluate(`window.__stagedUploads.length`), 2);
+    // Submit send and verify payload carries small stagedAttachments refs instead of 18MB Base64 JSON.
+    await evaluate(`(() => {
+      const m = document.querySelector('${modal}');
+      const ed = m.querySelector('[contenteditable="true"]');
+      ed.textContent = 'Hello 18MB staged';
+      ed.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await click(`${modal} button[type=submit]:not(:disabled)`);
+    await check(`window.signatureSends.length === 1`);
+    const sentPayload = await evaluate(`window.signatureSends[0]`);
+    assert.equal(sentPayload.files.length, 0);
+    assert.equal(sentPayload.stagedAttachments.length, 2);
+    assert.equal(
+      sentPayload.stagedAttachments.reduce((s, a) => s + a.byteSize, 0),
+      18_000_000,
+    );
+    assert.ok(JSON.stringify(sentPayload).length < 4096);
+    console.log('Verified real 18,000,000-byte compose UI staging, +1 rejection, and small send ref payload.');
     break regression;
   }
 

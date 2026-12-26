@@ -34,6 +34,7 @@ struct MockGmailState {
     history_404_once: AtomicBool,
     sent_messages: Mutex<Vec<Value>>,
     last_query_msgid: Mutex<Option<String>>,
+    last_sent_raw_sha: Mutex<Option<String>>,
 }
 
 async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
@@ -182,6 +183,10 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"message":"expired access token"}})));
                 }
                 let raw_str = body["raw"].as_str().unwrap_or("");
+                {
+                    use sha2::{Digest, Sha256};
+                    *s.last_sent_raw_sha.lock().await = Some(hex::encode(Sha256::digest(raw_str.as_bytes())));
+                }
                 let rfc_id = if let Ok(bytes) = URL_SAFE_NO_PAD.decode(raw_str) {
                     let text = String::from_utf8_lossy(&bytes);
                     text.lines()
@@ -213,7 +218,7 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
                     StatusCode::OK,
                     Json(json!({ "id": "msg-sent-1", "threadId": "th-1", "labelIds": ["SENT"] })),
                 )
-            }),
+            }).layer(axum::extract::DefaultBodyLimit::max(36_000_000)),
         )
         .with_state(mock);
 
@@ -2057,12 +2062,63 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 
     // 6. P0-4 & P0-5 Real HTTP POST /api/mail/send -> supervise_gmail_send -> GET /api/mail/send/{jobId}.
+    // Stage real binary bodies through the authenticated Axum router, not
+    // direct SQL, then exercise the actual send supervisor and Gmail request.
+    let draft_local = Uuid::new_v4();
+    let prep_key = Uuid::new_v4();
+    let stage_uri =
+        format!("/api/mail/drafts/attachments?account={acct_opaque}&draftLocalId={draft_local}");
+    let stage_request = |method: &str, suffix: String, body: Body| {
+        Request::builder()
+            .method(method)
+            .uri(format!("{stage_uri}{suffix}"))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(body)
+            .unwrap()
+    };
+    let begin = app
+        .clone()
+        .oneshot(stage_request(
+            "DELETE",
+            format!("&prepareKey={prep_key}"),
+            Body::empty(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(begin.status(), StatusCode::OK);
+    let mut staged_refs = Vec::new();
+    for (suffix, bytes) in [
+        ("&filename=router-file.bin&clientUploadKey=attachment-router&contentType=application%2Foctet-stream".to_string(), vec![0x41u8; 10_000_000]),
+        (format!("&filename=router-cid.png&clientUploadKey=prep%3A{prep_key}%3A0&contentType=image%2Fpng&contentId=router-cid%40fixture"), vec![0x42u8; 8_000_000]),
+    ] {
+        let res = app.clone().oneshot(stage_request("POST", suffix, Body::from(bytes))).await.unwrap();
+        let status = res.status();
+        let body: Value = serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        staged_refs.push(json!({"id":body["id"], "sha256":body["sha256"], "byteSize":body["byteSize"]}));
+    }
+    let over = app
+        .clone()
+        .oneshot(stage_request(
+            "POST",
+            format!("&filename=over.bin&clientUploadKey=prep%3A{prep_key}%3A1"),
+            Body::from(vec![0u8]),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let send_body = serde_json::json!({
         "kind": "new",
         "subject": "Real Router Send",
-        "body": "<p>Hello via router</p>",
+        "body": "<p>Hello via router</p><img src=\"cid:router-cid@fixture\">",
         "requestKey": "router-send-key-1",
         "to": [{"email": "dest@example.com"}],
+        "draft": {"mailbox":acct_opaque, "localId":draft_local},
+        "stagedAttachments":staged_refs,
         "delaySeconds": 0
     });
     let send_req = Request::builder()
@@ -2080,6 +2136,44 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
     let send_json: Value =
         serde_json::from_slice(&to_bytes(send_res.into_body(), 64 * 1024).await.unwrap()).unwrap();
     let job_id = send_json["jobId"].as_str().unwrap().to_string();
+    let frozen_raw: String = sqlx::query_scalar(
+        "SELECT payload->>'rawMimeB64' FROM facai.background_jobs WHERE id=$1::uuid",
+    )
+    .bind(&job_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    use sha2::{Digest, Sha256};
+    let frozen_sha = hex::encode(Sha256::digest(frozen_raw.as_bytes()));
+    let mime = String::from_utf8(URL_SAFE_NO_PAD.decode(&frozen_raw).unwrap()).unwrap();
+    assert!(mime.contains("Content-ID: <router-cid@fixture>"));
+    assert!(mime.contains("Content-Disposition: inline;"));
+    assert!(mime.contains("Content-Disposition: attachment;"));
+    for (filename, expected_len, expected_byte) in [
+        ("router-file.bin", 10_000_000, 0x41),
+        ("router-cid.png", 8_000_000, 0x42),
+    ] {
+        let disposition = mime
+            .lines()
+            .find(|line| line.starts_with("Content-Disposition:") && line.contains(filename))
+            .unwrap();
+        let section = mime.split_once(disposition).unwrap().1;
+        let base64_data = section
+            .split_once("\r\n\r\n")
+            .unwrap()
+            .1
+            .split("\r\n--")
+            .next()
+            .unwrap()
+            .replace("\r\n", "");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(base64_data)
+            .unwrap();
+        assert_eq!(decoded.len(), expected_len);
+        assert!(decoded.iter().all(|b| *b == expected_byte));
+    }
+    drop(mime);
+    drop(frozen_raw);
 
     // Conflicting content with same requestKey must return 409 Conflict.
     let conflict_body = serde_json::json!({
@@ -2236,6 +2330,11 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
         getrich_server::gmail_mail_ops::gmail_account_opaque_id(Some(&crypto), readonly_grant);
     let mut auth_reject = send_body.clone();
     auth_reject["requestKey"] = json!("router-auth-rejection");
+    auth_reject.as_object_mut().unwrap().remove("draft");
+    auth_reject
+        .as_object_mut()
+        .unwrap()
+        .remove("stagedAttachments");
     let auth_receipt = app
         .clone()
         .oneshot(protocol_send(&readonly_account, &auth_reject, "4"))
@@ -2272,7 +2371,7 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
         stop_rx,
     ));
 
-    let status_json = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    let status_json = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let req = Request::builder()
                 .method("GET")
@@ -2304,7 +2403,25 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
     let _ = sup_handle.await;
 
     assert_eq!(mock.send_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        mock.last_sent_raw_sha.lock().await.as_deref(),
+        Some(frozen_sha.as_str())
+    );
     assert!(status_json["messageId"].as_str().is_some());
+    let released = app
+        .clone()
+        .oneshot(stage_request("GET", String::new(), Body::empty()))
+        .await
+        .unwrap();
+    assert_eq!(released.status(), StatusCode::OK);
+    let released: Value =
+        serde_json::from_slice(&to_bytes(released.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(
+        released["attachments"],
+        json!([]),
+        "SENT confirmation releases staged parts"
+    );
+
     // Sensitive rawMimeB64 must be stripped after terminal completion.
     let persisted_payload: Value =
         sqlx::query_scalar("SELECT payload FROM facai.background_jobs WHERE id = $1::uuid")

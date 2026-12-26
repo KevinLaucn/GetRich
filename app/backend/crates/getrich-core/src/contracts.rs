@@ -2529,6 +2529,64 @@ impl MailSendFile {
     }
 }
 
+pub const MAIL_SEND_MAX_RAW_BYTES: usize = 18_000_000;
+pub const MAIL_SEND_MAX_FILES: usize = 40;
+pub const MAIL_SEND_MAX_MIME_BYTES: usize = 25_500_000;
+pub const MAIL_SEND_MAX_GMAIL_RAW_B64_BYTES: usize = 34_500_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailStagedAttachmentRef {
+    pub id: uuid::Uuid,
+    pub sha256: String,
+    pub byte_size: u64,
+}
+
+impl MailStagedAttachmentRef {
+    pub fn is_valid(&self) -> bool {
+        self.byte_size <= MAIL_SEND_MAX_RAW_BYTES as u64
+            && self.sha256.len() == 64
+            && self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailStagedAttachmentMeta {
+    pub id: uuid::Uuid,
+    pub filename: String,
+    pub content_type: String,
+    pub content_id: Option<String>,
+    pub byte_size: u64,
+    pub sha256: String,
+    pub auth_generation: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailStagedAttachmentListResponse {
+    pub attachments: Vec<MailStagedAttachmentMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MailStageSourcePartType {
+    Attachment,
+    Cid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailDraftAttachmentFromMessageRequest {
+    pub account: String,
+    pub draft_local_id: uuid::Uuid,
+    pub thread: String,
+    pub message: String,
+    pub part_type: MailStageSourcePartType,
+    pub part_id: String,
+    pub client_upload_key: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum MailSendKind {
@@ -2588,6 +2646,12 @@ pub struct MailSendRequest {
     #[serde(rename = "archiveAfterSend")]
     pub archive_after_send: Option<bool>,
     pub files: Option<Vec<MailSendFile>>,
+    #[serde(
+        rename = "stagedAttachments",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub staged_attachments: Option<Vec<MailStagedAttachmentRef>>,
     pub draft: Option<MailSendDraftSource>,
 }
 
@@ -2635,10 +2699,30 @@ impl MailSendRequest {
         {
             return false;
         }
+        let files_count = self.files.as_ref().map_or(0, Vec::len);
+        let staged_count = self.staged_attachments.as_ref().map_or(0, Vec::len);
+        if files_count + staged_count > MAIL_SEND_MAX_FILES {
+            return false;
+        }
         if let Some(ref files) = self.files
-            && (files.len() > 40 || files.iter().any(|f| !f.is_valid()))
+            && files.iter().any(|f| !f.is_valid())
         {
             return false;
+        }
+        if let Some(ref staged) = self.staged_attachments {
+            if !staged.is_empty() && self.draft.is_none() {
+                return false;
+            }
+            let mut total_staged: u64 = 0;
+            for item in staged {
+                if !item.is_valid() {
+                    return false;
+                }
+                total_staged = total_staged.saturating_add(item.byte_size);
+            }
+            if total_staged > MAIL_SEND_MAX_RAW_BYTES as u64 {
+                return false;
+            }
         }
         if let Some(delay) = self.delay_seconds
             && delay > 30
@@ -3388,6 +3472,34 @@ pub mod job_queue {
                 assert_eq!(JobStatus::parse(status.as_str()), Some(status));
             }
             assert_eq!(JobStatus::parse("unknown"), None);
+        }
+
+        #[test]
+        fn mail_send_request_omits_none_staged_attachments_for_legacy_digest_parity() {
+            use crate::contracts::{MailSendKind, MailSendRecipient, MailSendRequest};
+            let req = MailSendRequest {
+                kind: MailSendKind::New,
+                subject: "Hello".to_string(),
+                body: "<p>Body</p>".to_string(),
+                request_key: "1700000000.req-1".to_string(),
+                to: vec![MailSendRecipient {
+                    email: "to@example.test".to_string(),
+                    name: None,
+                }],
+                cc: None,
+                bcc: None,
+                from_email: None,
+                thread: None,
+                message: None,
+                tracking: None,
+                delay_seconds: None,
+                archive_after_send: None,
+                files: None,
+                staged_attachments: None,
+                draft: None,
+            };
+            let json = serde_json::to_string(&req).unwrap();
+            assert!(!json.contains("stagedAttachments"));
         }
     }
 }

@@ -245,8 +245,16 @@ export function MailComposeForm({
   const canSave = Boolean(
     draft.body.trim() || draft.files?.length || (live && draft.kind === 'forward'),
   );
-  const canSend = checkSendStatus || (!sendDisabled && canSave && hasMailAddress(draft.to));
-  const busy = Boolean(draft.imagePending || draft.saving);
+  const hasPendingUpload = Boolean(
+    live && draft.localAttachments?.some((att) => att.staged?.status === 'uploading'),
+  );
+  const hasFailedUpload = Boolean(
+    live && draft.localAttachments?.some((att) => att.staged?.status === 'error'),
+  );
+  const canSend =
+    checkSendStatus ||
+    (!sendDisabled && canSave && !hasPendingUpload && !hasFailedUpload && hasMailAddress(draft.to));
+  const busy = Boolean(draft.imagePending || draft.saving || hasPendingUpload);
 
   function deliver(mode: 'send' | 'draft' | 'schedule', at?: number, archiveAfterSend = false): void {
     if (busy || !(mode === 'draft' ? canSave : canSend)) return;
@@ -268,7 +276,7 @@ export function MailComposeForm({
     if (localBytes + (live ? reservedForwardBytes : 0) > limit) {
       setAttachmentError(
         live
-          ? '附件合计超过当前发送上限（约 2.0 MB），请减少附件后重试。'
+          ? `附件合计超过当前发送上限（${(mailSendRawFileLimit / 1_000_000).toFixed(0)} MB），请减少附件后重试。`
           : '本地附件合计最多 10 MB，请减少附件后重试。',
       );
       return;
@@ -469,7 +477,14 @@ export function MailComposeForm({
               {(() => {
                 const used = (draft.localAttachments ?? []).reduce((s, f) => s + (f.size ?? 0), 0) + reservedForwardBytes;
                 const remaining = Math.max(0, mailSendRawFileLimit - used);
-                return `附件已用 ${(used / (1024 * 1024)).toFixed(2)} MB，剩余可用约 ${(remaining / 1024).toFixed(0)} KB（上限 ${(mailSendRawFileLimit / (1024 * 1024)).toFixed(1)} MB）`;
+                const uploading = (draft.localAttachments ?? []).filter((f) => f.staged?.status === 'uploading');
+                const failed = (draft.localAttachments ?? []).filter((f) => f.staged?.status === 'error');
+                const statusSuffix = uploading.length > 0
+                  ? ` · 正在上传 ${uploading.length} 个附件（${Math.round(uploading[0]?.staged?.progress ?? 0)}%）`
+                  : failed.length > 0
+                    ? ` · ${failed.length} 个附件上传失败，请移除后重试`
+                    : '';
+                return `附件已用 ${(used / 1_000_000).toFixed(2)} MB，剩余可用约 ${(remaining / 1_000_000).toFixed(2)} MB（上限 ${(mailSendRawFileLimit / 1_000_000).toFixed(0)} MB）${statusSuffix}`;
               })()}
             </p>
           )}

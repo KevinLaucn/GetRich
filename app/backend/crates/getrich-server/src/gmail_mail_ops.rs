@@ -2243,12 +2243,17 @@ pub async fn enqueue_gmail_send(
     let rfc_message_id = format!("{}@getrich.mail", Uuid::new_v4());
 
     let mut attachments = Vec::new();
+    let mut total_raw_attachment_bytes: usize = 0;
     if let Some(ref files) = req.files {
         use base64::Engine as _;
         for f in files {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(&f.content)
                 .map_err(|_| "invalid_mail_input")?;
+            total_raw_attachment_bytes = total_raw_attachment_bytes.saturating_add(bytes.len());
+            if total_raw_attachment_bytes > getrich_core::contracts::MAIL_SEND_MAX_RAW_BYTES {
+                return Err("mail_size_limit");
+            }
             attachments.push(OutboundAttachment {
                 filename: f.filename.clone(),
                 content_type: f
@@ -2260,6 +2265,69 @@ pub async fn enqueue_gmail_send(
                 is_inline: f.content_id.is_some(),
             });
         }
+    }
+
+    let mut staged_draft_ids: Option<(Uuid, Vec<Uuid>)> = None;
+    if let Some(ref staged_refs) = req.staged_attachments
+        && !staged_refs.is_empty()
+    {
+        let Some(ref draft_ref) = req.draft else {
+            return Err("invalid_mail_input");
+        };
+        let local_draft_id =
+            Uuid::parse_str(&draft_ref.local_id).map_err(|_| "invalid_mail_input")?;
+        let staged_ids: Vec<Uuid> = staged_refs.iter().map(|s| s.id).collect();
+        type StagedRow = (Uuid, String, String, Option<String>, i64, String, Vec<u8>);
+        let rows: Vec<StagedRow> = sqlx::query_as(
+            "SELECT id, filename, content_type, content_id, byte_size, sha256, content_bytes
+             FROM facai.read_mail_staged_attachments_for_send($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(ws)
+        .bind(account_uuid)
+        .bind(i64::from(auth_gen))
+        .bind(owner_scope)
+        .bind(local_draft_id)
+        .bind(&staged_ids)
+        .fetch_all(store.pool())
+        .await
+        .map_err(|err| {
+            let msg = err.to_string();
+            if msg.contains("identity_changed_reauth_required") {
+                "identity_changed_reauth_required"
+            } else {
+                "invalid_mail_input"
+            }
+        })?;
+
+        for expected in staged_refs {
+            let Some((_, filename, content_type, content_id, byte_size, sha256, bytes)) =
+                rows.iter().find(|r| r.0 == expected.id)
+            else {
+                return Err("invalid_mail_input");
+            };
+            if *byte_size < 0
+                || (*byte_size as u64) != expected.byte_size
+                || bytes.len() != expected.byte_size as usize
+                || !sha256.eq_ignore_ascii_case(&expected.sha256)
+            {
+                return Err("invalid_mail_input");
+            }
+            total_raw_attachment_bytes = total_raw_attachment_bytes.saturating_add(bytes.len());
+            if total_raw_attachment_bytes > getrich_core::contracts::MAIL_SEND_MAX_RAW_BYTES {
+                return Err("mail_size_limit");
+            }
+            attachments.push(OutboundAttachment {
+                filename: filename.clone(),
+                content_type: content_type.clone(),
+                bytes: bytes.clone(),
+                content_id: content_id.clone(),
+                is_inline: content_id.is_some(),
+            });
+        }
+        staged_draft_ids = Some((local_draft_id, staged_ids));
+    }
+    if attachments.len() > getrich_core::contracts::MAIL_SEND_MAX_FILES {
+        return Err("mail_size_limit");
     }
 
     let (from_name, reply_to) = sender_identity_headers(
@@ -2340,7 +2408,12 @@ pub async fn enqueue_gmail_send(
         attachments,
     };
 
-    let (_, raw_mime_b64) = build_outbound_mime(&spec).map_err(|e| e.code)?;
+    let (raw_mime, raw_mime_b64) = build_outbound_mime(&spec).map_err(|e| e.code)?;
+    if raw_mime.len() > getrich_core::contracts::MAIL_SEND_MAX_MIME_BYTES
+        || raw_mime_b64.len() > getrich_core::contracts::MAIL_SEND_MAX_GMAIL_RAW_B64_BYTES
+    {
+        return Err("mail_size_limit");
+    }
     let content_digest = {
         use sha2::{Digest, Sha256};
         let canonical = serde_json::json!({
@@ -2425,13 +2498,26 @@ pub async fn enqueue_gmail_send(
             provider_draft_id: draft.id.clone(),
             provider_revision: draft.revision.clone(),
         };
+        // Even a text-only retry may have disposable generated parts left
+        // behind by a crashed preparation. Fence/clear them in admission,
+        // without touching the user's staged draft files.
+        let staged = getrich_db::jobs::MailDraftStagedBinding {
+            workspace_id: ws,
+            account_id: account_uuid,
+            auth_generation: i64::from(auth_gen),
+            staged_ids: staged_draft_ids
+                .as_ref()
+                .map(|(_, ids)| ids.clone())
+                .unwrap_or_default(),
+        };
         queue
-            .enqueue_mail_from_draft(
+            .enqueue_mail_from_draft_with_staged(
                 &source,
                 &subject_ref,
                 &req.request_key,
                 run_at,
                 &payload_val,
+                Some(&staged),
             )
             .await
             .map_err(|_| "database_unavailable")?

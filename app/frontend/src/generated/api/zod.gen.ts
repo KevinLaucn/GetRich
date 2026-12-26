@@ -942,6 +942,10 @@ export const zMailDisconnectedResponse = z.object({
     disconnected: z.boolean()
 });
 
+export const zMailDraftAttachmentDeleteResponse = z.object({
+    deleted: z.boolean()
+});
+
 export const zMailDraftDiscard = z.object({
     id: z.string(),
     revision: z.string()
@@ -1141,24 +1145,6 @@ export const zMailSendReleaseResponse = z.object({
     released: z.boolean()
 });
 
-export const zMailSendRequest = z.object({
-    archiveAfterSend: z.boolean().nullish(),
-    bcc: z.array(zMailSendRecipient).nullish(),
-    body: z.string(),
-    cc: z.array(zMailSendRecipient).nullish(),
-    delaySeconds: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
-    draft: zMailSendDraftSource.nullish(),
-    files: z.array(zMailSendFile).nullish(),
-    fromEmail: z.string().nullish(),
-    kind: zMailSendKind,
-    message: z.string().nullish(),
-    requestKey: z.string(),
-    subject: z.string(),
-    thread: z.string().nullish(),
-    to: z.array(zMailSendRecipient),
-    tracking: z.boolean().nullish()
-});
-
 export const zMailSendState = z.enum([
     'pending',
     'running',
@@ -1283,6 +1269,57 @@ export const zMailSignatureResponse = z.object({
 export const zMailSpammedResponse = z.object({
     mutationId: z.string().nullish(),
     spammed: z.boolean()
+});
+
+export const zMailStageSourcePartType = z.enum(['attachment', 'cid']);
+
+export const zMailDraftAttachmentFromMessageRequest = z.object({
+    account: z.string(),
+    clientUploadKey: z.string().nullish(),
+    draftLocalId: z.uuid(),
+    message: z.string(),
+    partId: z.string(),
+    partType: zMailStageSourcePartType,
+    thread: z.string()
+});
+
+export const zMailStagedAttachmentMeta = z.object({
+    authGeneration: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    byteSize: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    contentId: z.string().nullish(),
+    contentType: z.string(),
+    filename: z.string(),
+    id: z.uuid(),
+    sha256: z.string()
+});
+
+export const zMailStagedAttachmentListResponse = z.object({
+    attachments: z.array(zMailStagedAttachmentMeta)
+});
+
+export const zMailStagedAttachmentRef = z.object({
+    byteSize: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    id: z.uuid(),
+    sha256: z.string()
+});
+
+export const zMailSendRequest = z.object({
+    archiveAfterSend: z.boolean().nullish(),
+    bcc: z.array(zMailSendRecipient).nullish(),
+    body: z.string(),
+    cc: z.array(zMailSendRecipient).nullish(),
+    delaySeconds: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    draft: zMailSendDraftSource.nullish(),
+    files: z.array(zMailSendFile).nullish(),
+    fromEmail: z.string().nullish(),
+    kind: zMailSendKind,
+    message: z.string().nullish(),
+    requestKey: z.string(),
+    stagedAttachments: z.array(zMailStagedAttachmentRef).nullish(),
+    subject: z.string(),
+    thread: z.string().nullish(),
+    to: z.array(zMailSendRecipient),
+    tracking: z.boolean().nullish()
 });
 
 export const zMailStarRequest = z.object({
@@ -3753,6 +3790,54 @@ export const zListMailDraftsQuery = z.object({
 });
 
 export const zListMailDraftsResponse = zMailDraftList;
+
+export const zMailDraftAttachmentDeleteQuery = z.object({
+    account: z.string(),
+    draftLocalId: z.string(),
+    attachmentId: z.string().nullish(),
+    clientUploadKey: z.string().nullish(),
+    prepareKey: z.uuid().nullish(),
+    finishPreparation: z.boolean().nullish()
+});
+
+/**
+ * mailDraftAttachmentDelete
+ */
+export const zMailDraftAttachmentDeleteResponse2 = zMailDraftAttachmentDeleteResponse;
+
+export const zMailDraftAttachmentListQuery = z.object({
+    account: z.string(),
+    draftLocalId: z.string()
+});
+
+/**
+ * mailDraftAttachmentList
+ */
+export const zMailDraftAttachmentListResponse = zMailStagedAttachmentListResponse;
+
+export const zMailDraftAttachmentUploadBody = z.array(z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }));
+
+export const zMailDraftAttachmentUploadQuery = z.object({
+    account: z.string(),
+    draftLocalId: z.string(),
+    filename: z.string(),
+    contentType: z.string().nullish(),
+    contentId: z.string().nullish(),
+    sha256: z.string().nullish(),
+    clientUploadKey: z.string().nullish()
+});
+
+/**
+ * mailDraftAttachmentUpload
+ */
+export const zMailDraftAttachmentUploadResponse = zMailStagedAttachmentMeta;
+
+export const zMailDraftAttachmentStageFromMessageBody = zMailDraftAttachmentFromMessageRequest;
+
+/**
+ * mailDraftAttachmentStageFromMessage
+ */
+export const zMailDraftAttachmentStageFromMessageResponse = zMailStagedAttachmentMeta;
 
 export const zGetMailDraftQuery = z.object({
     account: z.string(),

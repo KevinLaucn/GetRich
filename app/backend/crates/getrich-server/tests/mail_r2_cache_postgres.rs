@@ -748,4 +748,679 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
             .unwrap(),
         MailArchiveBodyFill::Protected
     );
+
+    // 10. 0151 Durable staged draft attachments: 18,000,000-byte boundary, concurrent 10MB race,
+    // idempotent client_upload_key vs intentional duplicate, cross-scope isolation, exact MIME size, and release.
+    let draft_id = Uuid::new_v4();
+    let part_a = vec![0x41u8; 10_000_000];
+    let part_b = vec![0x42u8; 8_000_000];
+    let sha_a = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&part_a))
+    };
+    let sha_b = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&part_b))
+    };
+    type StageOut = (Uuid, String, String, Option<String>, i64, String, i64);
+    let staged_a: StageOut = sqlx::query_as(
+        "SELECT id, filename, content_type, content_id, byte_size, sha256, auth_generation
+         FROM facai.stage_mail_draft_attachment($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(ws)
+    .bind(acct)
+    .bind(i64::from(new_gen))
+    .bind("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    .bind(draft_id)
+    .bind("key-a")
+    .bind("large-a.bin")
+    .bind("application/octet-stream")
+    .bind(Option::<String>::None)
+    .bind(part_a.len() as i64)
+    .bind(&sha_a)
+    .bind(&part_a)
+    .fetch_one(&app_pool)
+    .await
+    .unwrap();
+    // Idempotent retry with same client_upload_key returns the same row.
+    let staged_a_retry: StageOut = sqlx::query_as(
+        "SELECT id, filename, content_type, content_id, byte_size, sha256, auth_generation
+         FROM facai.stage_mail_draft_attachment($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(ws)
+    .bind(acct)
+    .bind(i64::from(new_gen))
+    .bind("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    .bind(draft_id)
+    .bind("key-a")
+    .bind("large-a.bin")
+    .bind("application/octet-stream")
+    .bind(Option::<String>::None)
+    .bind(part_a.len() as i64)
+    .bind(&sha_a)
+    .bind(&part_a)
+    .fetch_one(&app_pool)
+    .await
+    .unwrap();
+    assert_eq!(staged_a.0, staged_a_retry.0);
+
+    let staged_b: StageOut = sqlx::query_as(
+        "SELECT id, filename, content_type, content_id, byte_size, sha256, auth_generation
+         FROM facai.stage_mail_draft_attachment($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(ws)
+    .bind(acct)
+    .bind(i64::from(new_gen))
+    .bind("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    .bind(draft_id)
+    .bind("key-b")
+    .bind("large-b.bin")
+    .bind("application/octet-stream")
+    .bind(Option::<String>::None)
+    .bind(part_b.len() as i64)
+    .bind(&sha_b)
+    .bind(&part_b)
+    .fetch_one(&app_pool)
+    .await
+    .unwrap();
+    assert_eq!(staged_a.4 + staged_b.4, 18_000_000);
+
+    // 18,000,001 bytes total must be rejected with mail_size_limit.
+    let over_res: Result<(Uuid,), sqlx::Error> = sqlx::query_as(
+        "SELECT id FROM facai.stage_mail_draft_attachment($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(ws)
+    .bind(acct)
+    .bind(i64::from(new_gen))
+    .bind("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    .bind(draft_id)
+    .bind("key-over")
+    .bind("one-byte.bin")
+    .bind("application/octet-stream")
+    .bind(Option::<String>::None)
+    .bind(1_i64)
+    .bind("0000000000000000000000000000000000000000000000000000000000000000")
+    .bind(vec![0x01u8])
+    .fetch_one(&app_pool)
+    .await;
+    assert!(over_res.is_err());
+
+    // Failed send preparation is disposable, selected files are not. A retry
+    // with a changed screenshot must not retain its old byte budget, and a
+    // delayed forwarded-part response must not cross a preparation generation.
+    let prep_draft = Uuid::new_v4();
+    let prep_owner = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let begin = |key: Uuid, finish: bool, owner: &'static str| {
+        let pool = app_pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT facai.prepare_mail_draft_attachments($1,$2,$3,$4,$5,$6,$7)",
+            )
+            .bind(ws)
+            .bind(acct)
+            .bind(i64::from(new_gen))
+            .bind(owner)
+            .bind(prep_draft)
+            .bind(key)
+            .bind(finish)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let add = |key: String, bytes: Vec<u8>, cid: Option<String>| {
+        let pool = app_pool.clone();
+        async move {
+            use sha2::{Digest, Sha256};
+            let hash = hex::encode(Sha256::digest(&bytes));
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM facai.stage_mail_draft_attachment($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+            ).bind(ws).bind(acct).bind(i64::from(new_gen)).bind(prep_owner).bind(prep_draft)
+              .bind(key).bind("fixture.bin").bind("application/octet-stream").bind(cid)
+              .bind(bytes.len() as i64).bind(hash).bind(bytes).fetch_one(&pool).await
+        }
+    };
+    let selected = add("selected-file".into(), part_a.clone(), None)
+        .await
+        .unwrap();
+    let first_key = Uuid::new_v4();
+    let next_key = Uuid::new_v4();
+    assert!(begin(first_key, false, prep_owner).await.unwrap());
+    let first_generated = add(
+        format!("prep:{first_key}:0"),
+        part_b.clone(),
+        Some("first@fixture".into()),
+    )
+    .await
+    .unwrap();
+    // Same begin is idempotent; old generated parts remain until the new attempt.
+    assert!(begin(first_key, false, prep_owner).await.unwrap());
+    assert_eq!(
+        add(
+            format!("prep:{first_key}:0"),
+            part_b.clone(),
+            Some("first@fixture".into())
+        )
+        .await
+        .unwrap(),
+        first_generated
+    );
+    assert!(begin(next_key, false, prep_owner).await.unwrap());
+    // Stale close cannot erase a newer attempt; stale provider response is rejected.
+    assert!(!begin(first_key, true, prep_owner).await.unwrap());
+    let late = add(format!("prep:{first_key}:1"), vec![1], None)
+        .await
+        .unwrap_err();
+    assert!(
+        late.to_string()
+            .contains("staged_attachment_preparation_changed")
+    );
+    let changed = add(
+        format!("prep:{next_key}:0"),
+        part_b.clone(),
+        Some("changed@fixture".into()),
+    )
+    .await
+    .unwrap();
+    assert_ne!(changed, first_generated);
+    let list = || {
+        let pool = app_pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM facai.list_mail_draft_staged_attachments($1,$2,$3,$4,$5)",
+            )
+            .bind(ws)
+            .bind(acct)
+            .bind(i64::from(new_gen))
+            .bind(prep_owner)
+            .bind(prep_draft)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(list().await, vec![selected, changed]);
+    assert!(
+        !begin(
+            next_key,
+            true,
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(list().await, vec![selected, changed]);
+    assert!(begin(next_key, true, prep_owner).await.unwrap());
+    assert_eq!(list().await, vec![selected]);
+    assert!(
+        add(format!("prep:{next_key}:1"), vec![1], None)
+            .await
+            .is_err()
+    );
+
+    let revoke = |key: &'static str| {
+        let pool = app_pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT facai.revoke_mail_draft_attachment_key($1,$2,$3,$4,$5,$6)",
+            )
+            .bind(ws)
+            .bind(acct)
+            .bind(i64::from(new_gen))
+            .bind(prep_owner)
+            .bind(prep_draft)
+            .bind(key)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // Intentional remove wins both before and after an upload commit.
+    assert!(revoke("attachment-removed-before").await);
+    assert!(
+        add("attachment-removed-before".into(), vec![1], None)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("staged_attachment_removed")
+    );
+    let removed = add("attachment-removed-after".into(), vec![2], None)
+        .await
+        .unwrap();
+    assert!(list().await.contains(&removed));
+    assert!(revoke("attachment-removed-after").await);
+    assert_eq!(list().await, vec![selected]);
+    assert!(
+        add("attachment-removed-after".into(), vec![2], None)
+            .await
+            .is_err()
+    );
+
+    // Exact 18,000,000-byte MIME & Gmail Base64URL boundary verification.
+    let mime_spec = getrich_integrations::gmail::mime::OutboundMimeSpec {
+        from_email: email.to_string(),
+        from_name: Some("Fixture".to_string()),
+        to: vec![(None, "to@example.test".to_string())],
+        cc: vec![],
+        bcc: vec![],
+        reply_to: None,
+        subject: "18MB boundary".to_string(),
+        body_html: "<p>body</p>".to_string(),
+        body_text: None,
+        rfc_message_id: format!("{}@getrich.mail", Uuid::new_v4()),
+        in_reply_to: None,
+        references: None,
+        attachments: vec![
+            getrich_integrations::gmail::mime::OutboundAttachment {
+                filename: "large-a.bin".to_string(),
+                content_type: "application/octet-stream".to_string(),
+                bytes: part_a.clone(),
+                content_id: None,
+                is_inline: false,
+            },
+            getrich_integrations::gmail::mime::OutboundAttachment {
+                filename: "large-b.bin".to_string(),
+                content_type: "application/octet-stream".to_string(),
+                bytes: part_b.clone(),
+                content_id: None,
+                is_inline: false,
+            },
+        ],
+    };
+    let (raw_mime, raw_mime_b64) =
+        getrich_integrations::gmail::mime::build_outbound_mime(&mime_spec).unwrap();
+    assert!(raw_mime.len() <= getrich_core::contracts::MAIL_SEND_MAX_MIME_BYTES);
+    assert!(raw_mime_b64.len() <= getrich_core::contracts::MAIL_SEND_MAX_GMAIL_RAW_B64_BYTES);
+
+    // Real two-connection concurrent 10MB barrier: only one can succeed for a fresh draft.
+    let race_draft_id = Uuid::new_v4();
+    let pool_1 = app_pool.clone();
+    let pool_2 = app_pool.clone();
+    let part_1 = part_a.clone();
+    let part_2 = part_a.clone();
+    let sha_1 = sha_a.clone();
+    let sha_2 = sha_a.clone();
+    let (res_1, res_2) = tokio::join!(
+        sqlx::query_as::<_, StageOut>(
+            "SELECT id, filename, content_type, content_id, byte_size, sha256, auth_generation
+             FROM facai.stage_mail_draft_attachment($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(i64::from(new_gen))
+        .bind("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        .bind(race_draft_id)
+        .bind("concurrent-1")
+        .bind("dup.bin")
+        .bind("application/octet-stream")
+        .bind(Option::<String>::None)
+        .bind(part_1.len() as i64)
+        .bind(&sha_1)
+        .bind(&part_1)
+        .fetch_one(&pool_1),
+        sqlx::query_as::<_, StageOut>(
+            "SELECT id, filename, content_type, content_id, byte_size, sha256, auth_generation
+             FROM facai.stage_mail_draft_attachment($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(i64::from(new_gen))
+        .bind("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        .bind(race_draft_id)
+        .bind("concurrent-2")
+        .bind("dup.bin")
+        .bind("application/octet-stream")
+        .bind(Option::<String>::None)
+        .bind(part_2.len() as i64)
+        .bind(&sha_2)
+        .bind(&part_2)
+        .fetch_one(&pool_2)
+    );
+    assert_eq!(
+        usize::from(res_1.is_ok()) + usize::from(res_2.is_ok()),
+        1,
+        "concurrent 10MB uploads must serialize so total never exceeds 18MB"
+    );
+
+    // Cross-owner_scope cannot list owner-1's staged attachments.
+    let other_owner_list: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM facai.list_mail_draft_staged_attachments($1, $2, $3, $4, $5)",
+    )
+    .bind(ws)
+    .bind(acct)
+    .bind(i64::from(new_gen))
+    .bind("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+    .bind(draft_id)
+    .fetch_all(&app_pool)
+    .await
+    .unwrap();
+    assert!(other_owner_list.is_empty());
+
+    // Read for send -> bind to authoritative job_id -> cancel/unbind restores draft -> re-bind -> confirmed-sent release.
+    type ReadStagedRow = (Uuid, String, String, Option<String>, i64, String, Vec<u8>);
+    let read_for_send: Vec<ReadStagedRow> = sqlx::query_as(
+        "SELECT id, filename, content_type, content_id, byte_size, sha256, content_bytes
+         FROM facai.read_mail_staged_attachments_for_send($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(ws)
+    .bind(acct)
+    .bind(i64::from(new_gen))
+    .bind("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    .bind(draft_id)
+    .bind(vec![staged_a.0, staged_b.0])
+    .fetch_all(&app_pool)
+    .await
+    .unwrap();
+    assert_eq!(read_for_send.len(), 2);
+
+    // Exercise the real transactional job queue, not synthetic unbind/release calls.
+    use getrich_db::jobs::{
+        BackgroundJobQueue, MailDraftSendSource, MailDraftStagedBinding, SYSTEM_WORKSPACE_ID,
+    };
+    let queue =
+        BackgroundJobQueue::new(app_pool.clone(), SYSTEM_WORKSPACE_ID, "mail_send").unwrap();
+    let source = MailDraftSendSource {
+        owner_scope: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        app_id: "r2-test-client".into(),
+        region: "fixture".into(),
+        grant_ref: format!("gmail:{email}"),
+        local_draft_id: draft_id,
+        provider_draft_id: None,
+        provider_revision: None,
+    };
+    let binding = MailDraftStagedBinding {
+        workspace_id: ws,
+        account_id: acct,
+        auth_generation: i64::from(new_gen),
+        staged_ids: vec![staged_a.0, staged_b.0],
+    };
+    let payload = serde_json::json!({"provider":"gmail", "owner_scope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "accountUuid":acct,
+        "account_id":format!("gmail:{email}"), "authGeneration":new_gen, "submissionPhase":"pending", "rawMimeB64": "fixture"});
+    let enqueue = |key: &'static str, run_at, binding: &MailDraftStagedBinding| {
+        let queue = queue.clone();
+        let source = source.clone();
+        let payload = payload.clone();
+        let binding = binding.clone();
+        async move {
+            queue
+                .enqueue_mail_from_draft_with_staged(
+                    &source,
+                    "mail/fixture",
+                    key,
+                    run_at,
+                    &payload,
+                    Some(&binding),
+                )
+                .await
+        }
+    };
+    let read = || {
+        let pool = app_pool.clone();
+        let ids = binding.staged_ids.clone();
+        async move {
+            sqlx::query_as::<_, (Uuid,)>(
+                "SELECT id FROM facai.read_mail_staged_attachments_for_send($1,$2,$3,$4,$5,$6)",
+            )
+            .bind(ws)
+            .bind(acct)
+            .bind(i64::from(new_gen))
+            .bind("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .bind(draft_id)
+            .bind(ids)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // Binding failure must roll back BOTH the new job and its claim.
+    let mut bad = binding.clone();
+    bad.staged_ids[0] = Uuid::new_v4();
+    assert!(enqueue("stage-invalid", Utc::now(), &bad).await.is_err());
+    assert!(
+        queue
+            .find_mail_send(None, Some("stage-invalid"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(read().await.len(), 2);
+    let cancelled = enqueue(
+        "stage-cancel",
+        Utc::now() + chrono::Duration::minutes(1),
+        &binding,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .job;
+    assert!(
+        read().await.is_empty(),
+        "job admission atomically binds attachments"
+    );
+    assert!(
+        queue
+            .cancel_unsent_mail(cancelled.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        read().await.len(),
+        2,
+        "cancel transaction restores attachment references"
+    );
+
+    let failed = enqueue(
+        "stage-fail",
+        Utc::now() - chrono::Duration::seconds(1),
+        &binding,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .job;
+    let claimed = queue.claim_mail_send(60_000).await.unwrap().unwrap();
+    assert_eq!(claimed.id, failed.id);
+    let lease = claimed.lease_token.unwrap();
+    // Stale worker cannot unbind; a retry is not terminal failure either.
+    assert!(
+        queue
+            .finish(
+                failed.id,
+                Uuid::new_v4(),
+                "failed",
+                Some("provider_auth"),
+                None
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(read().await.is_empty());
+    let retry = queue
+        .finish(
+            failed.id,
+            lease,
+            "failed",
+            Some("provider_rate_limited"),
+            Some(Utc::now() - chrono::Duration::seconds(1)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.status, "pending");
+    assert!(read().await.is_empty());
+    let claimed = queue.claim_mail_send(60_000).await.unwrap().unwrap();
+    let failed_result = queue
+        .finish(
+            failed.id,
+            claimed.lease_token.unwrap(),
+            "failed",
+            Some("provider_auth"),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed_result.status, "failed");
+    assert_eq!(
+        read().await.len(),
+        2,
+        "definite pre-submission failure restores original attachments"
+    );
+
+    let uncertain = enqueue(
+        "stage-uncertain",
+        Utc::now() - chrono::Duration::seconds(1),
+        &binding,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .job;
+    let claimed = queue.claim_mail_send(60_000).await.unwrap().unwrap();
+    assert_eq!(claimed.id, uncertain.id);
+    let lease = claimed.lease_token.unwrap();
+    assert!(
+        queue
+            .begin_mail_submission(uncertain.id, lease, true)
+            .await
+            .unwrap()
+    );
+    let blocked = queue
+        .finish(
+            uncertain.id,
+            lease,
+            "failed",
+            Some("transport_timeout"),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        blocked.status, "blocked",
+        "uncertain result must not become retryable failure"
+    );
+    assert!(
+        read().await.is_empty(),
+        "blocked send keeps attachments bound"
+    );
+    let bound_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.mail_staged_attachments WHERE bound_send_job_id=$1",
+    )
+    .bind(uncertain.id)
+    .fetch_one(&owner_pool)
+    .await
+    .unwrap();
+    assert_eq!(bound_count, 2);
+    // Fixture-only injection of authoritative SENT evidence after reconciliation.
+    sqlx::query("UPDATE facai.background_jobs SET status='succeeded', payload=payload || jsonb_build_object('sent_copy_confirmed_at', clock_timestamp()) WHERE id=$1")
+        .bind(uncertain.id).execute(&app_pool).await.unwrap();
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.mail_staged_attachments WHERE draft_local_id=$1",
+    )
+    .bind(draft_id)
+    .fetch_one(&owner_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        remaining, 0,
+        "positive SENT confirmation releases staged originals"
+    );
+
+    // Preparation cleanup must not delete bound generated bytes even if the
+    // client lost the send acknowledgement and another tab starts preparation.
+    let bound_key = Uuid::new_v4();
+    assert!(begin(bound_key, false, prep_owner).await.unwrap());
+    let generated = add(
+        format!("prep:{bound_key}:0"),
+        part_b.clone(),
+        Some("bound@fixture".into()),
+    )
+    .await
+    .unwrap();
+    let mut prep_source = source.clone();
+    prep_source.local_draft_id = prep_draft;
+    prep_source.provider_draft_id = None;
+    let prep_binding = MailDraftStagedBinding {
+        workspace_id: ws,
+        account_id: acct,
+        auth_generation: i64::from(new_gen),
+        staged_ids: vec![selected, generated],
+    };
+    let prep_job = queue
+        .enqueue_mail_from_draft_with_staged(
+            &prep_source,
+            "mail/prep-fixture",
+            "prep-bound",
+            Utc::now() + chrono::Duration::minutes(1),
+            &payload,
+            Some(&prep_binding),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .job;
+    let replacement_key = Uuid::new_v4();
+    assert!(begin(replacement_key, false, prep_owner).await.unwrap());
+    assert!(begin(replacement_key, true, prep_owner).await.unwrap());
+    let bound: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.mail_staged_attachments WHERE bound_send_job_id=$1",
+    )
+    .bind(prep_job.id)
+    .fetch_one(&owner_pool)
+    .await
+    .unwrap();
+    assert_eq!(bound, 2);
+    assert!(
+        !revoke("selected-file").await,
+        "cannot revoke a bound send's original"
+    );
+    assert!(
+        queue
+            .cancel_unsent_mail(prep_job.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let retry_key = Uuid::new_v4();
+    assert!(begin(retry_key, false, prep_owner).await.unwrap());
+    assert_eq!(
+        list().await,
+        vec![selected],
+        "cancel restores selected, retry discards only regenerated parts"
+    );
+    assert!(begin(retry_key, true, prep_owner).await.unwrap());
+    let removed_all: i32 =
+        sqlx::query_scalar("SELECT facai.discard_mail_draft_staged_attachments($1,$2,$3,$4,$5)")
+            .bind(ws)
+            .bind(acct)
+            .bind(i64::from(new_gen))
+            .bind(prep_owner)
+            .bind(prep_draft)
+            .fetch_one(&app_pool)
+            .await
+            .unwrap();
+    assert_eq!(removed_all, 1);
+    assert!(list().await.is_empty());
+    assert!(!begin(Uuid::new_v4(), false, prep_owner).await.unwrap());
+    assert!(
+        add("attachment-late-after-discard".into(), vec![3], None)
+            .await
+            .is_err()
+    );
+
+    // Discard cleans up race_draft_id's remaining 10MB row.
+    let discarded: i32 = sqlx::query_scalar(
+        "SELECT facai.discard_mail_draft_staged_attachments($1, $2, $3, $4, $5)",
+    )
+    .bind(ws)
+    .bind(acct)
+    .bind(i64::from(new_gen))
+    .bind("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    .bind(race_draft_id)
+    .fetch_one(&app_pool)
+    .await
+    .unwrap();
+    assert_eq!(discarded, 1);
 }

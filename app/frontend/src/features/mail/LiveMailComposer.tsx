@@ -26,10 +26,24 @@ import {
 import { MailQuote, ProviderMailBody } from './MailMessageBody';
 import { MailFiles } from './MailMessageMeta';
 import { buildMailOriginalQuote, type LiveMailOriginalMessage } from './mail-original-quote';
-import { fileBase64, mailSendRawFileLimit, prepareMailForwardFiles } from './mail-forward-files';
+import { fileBase64, mailSendRawFileLimit, prepareMailForwardFiles, rawFileBytes } from './mail-forward-files';
 import { addMailRecipients, addressKey, mailRecipients, normalizeSendRecipients, recipientIdentity, replyRecipients } from './mail-recipients';
 import { defaultMailSignature } from './mail-send-identity';
-import type { MailContact, MailSendFile, MailSendRequest } from '@/services/http-client';
+import {
+  deleteMailDraftAttachment,
+  discardMailDraftAttachments,
+  listMailDraftAttachments,
+  prepareMailDraftAttachments,
+  revokeMailDraftAttachmentKey,
+  stageMailDraftAttachmentFromMessage,
+  uploadMailDraftAttachment,
+} from '@/services/integrations/mail';
+import type {
+  MailContact,
+  MailSendFile,
+  MailSendRequest,
+  MailStagedAttachmentRef,
+} from '@/services/http-client';
 
 const titles: Record<'new' | 'reply' | 'forward', string> = {
   new: '写邮件',
@@ -303,7 +317,243 @@ export function LiveMailComposer({
   const [closePending, setClosePending] = useState(false);
   const [pending, setPending] = useState(false);
   const [uncertain, setUncertain] = useState(Boolean(composer.retryPayload));
-  const [error, setError] = useState(composer.sendError ?? (recovered && draft.localAttachments?.some((f) => !f.file) ? '已恢复草稿文字；缺失的本地附件请删除后重新添加。' : ''));
+  const [error, setError] = useState(
+    composer.sendError ??
+      (recovered &&
+      draft.localAttachments?.some(
+        (f) => !f.file && f.staged?.status !== 'uploaded',
+      )
+        ? '已恢复草稿文字；缺失的本地附件请删除后重新添加。'
+        : ''),
+  );
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const prevSelectedUploadKeysRef = useRef(new Set((draft.localAttachments ?? []).map((item) => item.id)));
+  const removedIdsRef = useRef<Set<string>>(new Set());
+  const serverStagingSupportedRef = useRef<boolean | null>(null);
+  useEffect(
+    () => () => {
+      for (const ctrl of uploadControllersRef.current.values()) ctrl.abort();
+      uploadControllersRef.current.clear();
+    },
+    [],
+  );
+
+  // Re-verify persisted staged attachments against the server after reload/restart.
+  useEffect(() => {
+    const draftId = localDraftId.current;
+    const stagedList = currentDraft.current.localAttachments?.filter((f) => f.staged?.id) ?? [];
+    if (!draftId || stagedList.length === 0) return;
+    const controller = new AbortController();
+    const verifiedAccount = currentSender.current;
+    const verifiedScope = getMemoryCacheScope();
+    void listMailDraftAttachments(verifiedAccount, draftId, controller.signal)
+      .then((remote) => {
+        if (controller.signal.aborted || verifiedAccount !== currentSender.current ||
+            verifiedScope !== getMemoryCacheScope()) return;
+        const byId = new Map(remote.map((item) => [item.id, item]));
+        const latest = currentDraft.current;
+        let changed = false;
+        const nextAttachments = (latest.localAttachments ?? []).map((att) => {
+          const stagedId = att.staged?.id;
+          if (!stagedId) return att;
+          const matched = byId.get(stagedId);
+          if (!matched) {
+            changed = true;
+            return {
+              ...att,
+              staged: {
+                ...att.staged,
+                status: 'error' as const,
+                progress: 0,
+                error: '暂存附件已失效，请删除后重新添加',
+              },
+            };
+          }
+          if (att.staged?.status !== 'uploaded' || att.staged?.sha256 !== matched.sha256) {
+            changed = true;
+            return {
+              ...att,
+              staged: {
+                id: matched.id,
+                sha256: matched.sha256,
+                authGeneration: matched.authGeneration,
+                contentType: matched.contentType,
+                status: 'uploaded' as const,
+                progress: 100,
+              },
+            };
+          }
+          return att;
+        });
+        if (changed) {
+          const nextDraft = { ...latest, localAttachments: nextAttachments };
+          currentDraft.current = nextDraft;
+          setDraft(nextDraft);
+        }
+      })
+      .catch(() => {
+        // Offline or legacy server: keep existing metadata until send/reconnect.
+      });
+    return () => controller.abort();
+  }, []);
+
+  // Upload newly added local attachments in the background and clean up removed ones.
+  useEffect(() => {
+    const currentList = draft.localAttachments ?? [];
+    const currentIds = new Set(currentList.map((a) => a.id));
+
+    for (const attId of prevSelectedUploadKeysRef.current) {
+      if (currentIds.has(attId)) continue;
+      removedIdsRef.current.add(attId);
+      uploadControllersRef.current.get(attId)?.abort();
+      uploadControllersRef.current.delete(attId);
+      if (localDraftId.current) {
+        void revokeMailDraftAttachmentKey(currentSender.current, localDraftId.current, attId).catch(() => {});
+      }
+    }
+    prevSelectedUploadKeysRef.current = currentIds;
+    for (const att of currentList) {
+      if (uploadControllersRef.current.has(att.id)) continue;
+      // A persisted in-progress state has no controller after process restart.
+      // Reuse its upload key to recover a lost acknowledgement idempotently.
+      if (att.staged && att.staged.status !== 'uploading') continue;
+      if (!att.file) {
+        if (att.staged?.status === 'uploading') {
+          const next = { ...currentDraft.current, localAttachments: (currentDraft.current.localAttachments ?? []).map((item) =>
+            item.id === att.id ? { ...item, staged: { status: 'error' as const, progress: 0, error: '缺少原始文件，请移除后重新添加' } } : item) };
+          currentDraft.current = next;
+          setDraft(next);
+          queueDraft(next, currentSender.current);
+        }
+        continue;
+      }
+      if (serverStagingSupportedRef.current === false) {
+        const nextStatus = (att.size ?? 0) <= 2_100_000 ? 'legacy-inline' : 'error';
+        const latest = currentDraft.current;
+        const list = latest.localAttachments ?? [];
+        const next = {
+          ...latest,
+          localAttachments: list.map((x) =>
+            x.id === att.id
+              ? {
+                  ...x,
+                  staged: {
+                    status: nextStatus as 'legacy-inline' | 'error',
+                    progress: nextStatus === 'legacy-inline' ? 100 : 0,
+                    ...(nextStatus === 'error' ? { error: '当前服务端不支持超过 2.1 MB 的大附件' } : {}),
+                  },
+                }
+              : x,
+          ),
+        };
+        currentDraft.current = next;
+        setDraft(next);
+        continue;
+      }
+      removedIdsRef.current.delete(att.id);
+      localDraftId.current ??= stableDraftId.current;
+      const draftId = localDraftId.current;
+      const uploadAccount = currentSender.current;
+      const uploadScope = getMemoryCacheScope();
+      const controller = new AbortController();
+      uploadControllersRef.current.set(att.id, controller);
+
+      const updateOne = (
+        updater: (item: NonNullable<MailComposeDraft['localAttachments']>[number]) => NonNullable<MailComposeDraft['localAttachments']>[number],
+      ) => {
+        if (uploadScope !== getMemoryCacheScope() || uploadAccount !== currentSender.current) return;
+        const latest = currentDraft.current;
+        const list = latest.localAttachments ?? [];
+        if (!list.some((x) => x.id === att.id)) return;
+        const next = { ...latest, localAttachments: list.map((x) => (x.id === att.id ? updater(x) : x)) };
+        currentDraft.current = next;
+        setDraft(next);
+        queueDraft(next, uploadAccount);
+      };
+
+      updateOne((x) => ({
+        ...x,
+        staged: { status: 'uploading', progress: 0, contentType: att.file?.type || 'application/octet-stream' },
+      }));
+
+      let lastPct = -1;
+      void uploadMailDraftAttachment(uploadAccount, draftId, att.file, att.name, {
+        contentType: att.file.type || 'application/octet-stream',
+        clientUploadKey: att.id,
+        signal: controller.signal,
+        onProgress: (loaded, total) => {
+          const pct = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 0;
+          if (pct !== lastPct) {
+            lastPct = pct;
+            updateOne((x) =>
+              x.staged?.status === 'uploading'
+                ? { ...x, staged: { ...x.staged, progress: pct } }
+                : x,
+            );
+          }
+        },
+      })
+        .then((meta) => {
+          if (uploadControllersRef.current.get(att.id) === controller) uploadControllersRef.current.delete(att.id);
+          serverStagingSupportedRef.current = true;
+          if (
+            controller.signal.aborted ||
+            removedIdsRef.current.has(att.id) ||
+            uploadScope !== getMemoryCacheScope() ||
+            uploadAccount !== currentSender.current
+          ) {
+            void deleteMailDraftAttachment(uploadAccount, draftId, meta.id).catch(() => {});
+            return;
+          }
+          updateOne((x) => ({
+            ...x,
+            staged: {
+              id: meta.id,
+              sha256: meta.sha256,
+              authGeneration: meta.authGeneration,
+              contentType: meta.contentType,
+              status: 'uploaded',
+              progress: 100,
+            },
+          }));
+        })
+        .catch((err) => {
+          if (uploadControllersRef.current.get(att.id) === controller) uploadControllersRef.current.delete(att.id);
+          if (
+            controller.signal.aborted ||
+            removedIdsRef.current.has(att.id) ||
+            uploadScope !== getMemoryCacheScope() ||
+            uploadAccount !== currentSender.current
+          ) {
+            return;
+          }
+          const status = (err as { status?: number })?.status;
+          if (status === 405 || status === 501) {
+            serverStagingSupportedRef.current = false;
+            const canInline = (att.size ?? 0) <= 2_100_000;
+            updateOne((x) => ({
+              ...x,
+              staged: {
+                status: canInline ? 'legacy-inline' : 'error',
+                progress: canInline ? 100 : 0,
+                ...(canInline ? {} : { error: '当前服务端不支持超过 2.1 MB 的大附件' }),
+              },
+            }));
+            return;
+          }
+          const msg = err instanceof Error ? err.message : '附件上传失败';
+          updateOne((x) => ({
+            ...x,
+            staged: {
+              ...x.staged,
+              status: 'error',
+              progress: 0,
+              error: msg,
+            },
+          }));
+        });
+    }
+  }, [draft.localAttachments]);
   const [closeConfirmation, setCloseConfirmation] = useState<'source-pending' | 'new-draft' | null>(null);
   const isFormalDraftRef = useRef(
     kind !== 'new' || Boolean(composer.localDraftId && !composer.temporary),
@@ -547,12 +797,34 @@ export function LiveMailComposer({
     ) {
       return;
     }
+    if (id === currentSender.current) return;
+    const current = currentDraft.current;
+    const selected = current.localAttachments ?? [];
+    if (selected.some((item) => !item.file)) {
+      setError('部分附件的本地原件不可用，请先移除并重新添加，再切换发件邮箱。');
+      return;
+    }
+    const oldAccount = currentSender.current;
+    const draftId = localDraftId.current;
+    for (const item of selected) {
+      removedIdsRef.current.add(item.id);
+      uploadControllersRef.current.get(item.id)?.abort();
+      uploadControllersRef.current.delete(item.id);
+      if (draftId) {
+        void revokeMailDraftAttachmentKey(oldAccount, draftId, item.id).catch(() => {});
+      }
+    }
     previous.current = null;
     setError('');
     currentSender.current = id;
     editSeqRef.current += 1;
     setSendAccountId(id);
-    const next = { ...currentDraft.current, fromEmail: undefined };
+    prevSelectedUploadKeysRef.current = new Set();
+    const next = {
+      ...current,
+      fromEmail: undefined,
+      localAttachments: selected.map((item) => ({ ...item, id: 'attachment-' + crypto.randomUUID(), staged: undefined })),
+    };
     currentDraft.current = next;
     setDraft(next);
     queueDraft(next, id);
@@ -590,6 +862,7 @@ export function LiveMailComposer({
     setPending(true);
     setError('');
     let checkpointed = uncertain;
+    let preparation: { draftId: string; key: string } | undefined;
     try {
       let draft = materializeDraft(currentDraft.current, editorSnapshot.current);
       if (!previous.current) {
@@ -638,28 +911,97 @@ export function LiveMailComposer({
           requestKey,
         );
         const local = draft.localAttachments ?? [];
-        if (local.reduce((sum, { size }) => sum + (size ?? 0), 0) > mailSendRawFileLimit) {
+        if (local.some((item) => item.staged?.status === 'uploading')) {
+          throw new Error('仍有附件正在上传，请等待上传完成后再发送。');
+        }
+        if (local.some((item) => item.staged?.status === 'error')) {
+          throw new Error('部分附件上传失败，请移除后重新添加。');
+        }
+        let totalRawSendBytes = local.reduce((sum, { size }) => sum + (size ?? 0), 0);
+        if (totalRawSendBytes > mailSendRawFileLimit) {
           throw new Error('附件超过当前发送大小限制，请减少附件。');
         }
-        let files: MailSendFile[] = [
-          ...rich.inline.map(({ filename, contentType, data, cid }) => ({
-            filename,
-            content_type: contentType,
-            content: data,
-            content_id: cid,
-          })),
-          ...(await Promise.all(
-            local.map(async ({ name, file }) => {
-              if (!file) throw new Error('本地附件不可用。');
-              return {
-                filename: name,
-                content_type: file.type,
-                content: await fileBase64(file),
-                content_id: null,
-              };
-            }),
-          )),
-        ];
+        const stagedAttachments: MailStagedAttachmentRef[] = [];
+        const fallbackFiles: MailSendFile[] = [];
+        for (const item of local) {
+          if (item.staged?.status === 'uploaded' && item.staged.id && item.staged.sha256) {
+            stagedAttachments.push({
+              id: item.staged.id,
+              sha256: item.staged.sha256,
+              byteSize: item.size,
+            });
+          } else {
+            if (!item.file) throw new Error('本地附件不可用，请删除后重新添加。');
+            fallbackFiles.push({
+              filename: item.name,
+              content_type: item.file.type,
+              content: await fileBase64(item.file),
+              content_id: null,
+            });
+          }
+        }
+        const draftIdForSend = localDraftId.current ?? stableDraftId.current;
+        let preparedParts = 0;
+        // A new preparation invalidates only earlier generated parts, never user
+        // uploads or in-flight job bindings. The server rejects late requests
+        // carrying an older key, including aborted forward downloads.
+        if ((rich.inline.length || (kind === 'forward' && original && thread && originalQuote)) &&
+            serverStagingSupportedRef.current !== false) {
+          preparation = { draftId: draftIdForSend, key: crypto.randomUUID() };
+          try {
+            if (!await prepareMailDraftAttachments(accountId, preparation.draftId, preparation.key)) {
+              throw new Error('附件准备已失效，请重新打开草稿。');
+            }
+          } catch (err) {
+            const status = (err as { status?: number })?.status;
+            if (status !== 405 && status !== 501) throw err;
+            preparation = undefined;
+            serverStagingSupportedRef.current = false;
+          }
+        }
+        const nextPreparedKey = () => `prep:${preparation!.key}:${preparedParts++}`;
+        for (const inlinePart of rich.inline) {
+          const binary = globalThis.atob(inlinePart.data);
+          const rawBytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i += 1) rawBytes[i] = binary.charCodeAt(i);
+          totalRawSendBytes += rawBytes.byteLength;
+          if (totalRawSendBytes > mailSendRawFileLimit) {
+            throw new Error('正文截图与附件合计超过 18 MB 发送上限，请减少内容。');
+          }
+          if (serverStagingSupportedRef.current !== false) {
+            try {
+              const stagedCid = await uploadMailDraftAttachment(
+                accountId,
+                draftIdForSend,
+                new Blob([rawBytes], { type: inlinePart.contentType }),
+                inlinePart.filename,
+                {
+                  contentType: inlinePart.contentType,
+                  contentId: inlinePart.cid,
+                  clientUploadKey: nextPreparedKey(),
+                },
+              );
+              serverStagingSupportedRef.current = true;
+              stagedAttachments.push({
+                id: stagedCid.id,
+                sha256: stagedCid.sha256,
+                byteSize: stagedCid.byteSize,
+              });
+              continue;
+            } catch (err) {
+              const status = (err as { status?: number })?.status;
+              if (status !== 405 && status !== 501) throw err;
+              serverStagingSupportedRef.current = false;
+            }
+          }
+          fallbackFiles.push({
+            filename: inlinePart.filename,
+            content_type: inlinePart.contentType,
+            content: inlinePart.data,
+            content_id: inlinePart.cid,
+          });
+        }
+        let files: MailSendFile[] = fallbackFiles;
         if (kind === 'forward' && original && thread && originalQuote) {
           if (originalQuote.unsupportedEmbeddedImage) {
             throw new Error('原邮件包含无法完整保留的内嵌图片，未发送。请从原邮箱转发，或将邮件原文下载后作为附件发送。');
@@ -671,19 +1013,106 @@ export function LiveMailComposer({
           preparingSend.current = controller;
           try {
             const removedSet = new Set(draft.removedForwardAttachments ?? []);
-            const filteredOriginal: LiveMailOriginalMessage = removedSet.size > 0
-              ? {
-                  ...original,
-                  files: (original.attachments ?? [])
-                    .filter((att) => !removedSet.has(att.id))
-                    .map((att) => att.filename),
-                  attachments: (original.attachments ?? []).filter((att) => !removedSet.has(att.id)),
+            if ((original.files?.length ?? 0) > (original.attachments?.length ?? 0)) {
+              throw new Error('原邮件的附件信息不完整。请重新打开原邮件，确认附件后再转发。');
+            }
+            const forwardAtts = (original.attachments ?? []).filter((att) => !removedSet.has(att.id));
+            const forwardAttachmentBytes = forwardAtts.reduce((s, a) => s + (a.byteSize ?? 0), 0);
+            if (totalRawSendBytes + forwardAttachmentBytes > mailSendRawFileLimit) {
+              throw new Error('原邮件附件与当前附件合计超过 18 MB 发送上限，邮件未发送。');
+            }
+            if (serverStagingSupportedRef.current !== false) {
+              const totalParts = forwardAtts.length + originalQuote.inlineCids.length;
+              let doneParts = 0;
+              setForwardProgress({ done: 0, total: totalParts });
+              let usedServerStaging = true;
+              for (const att of forwardAtts) {
+                try {
+                  const staged = await stageMailDraftAttachmentFromMessage(
+                    {
+                      account: accountId,
+                      draftLocalId: draftIdForSend,
+                      thread,
+                      message: original.id,
+                      partType: 'attachment',
+                      partId: att.id,
+                      clientUploadKey: nextPreparedKey(),
+                    },
+                    controller.signal,
+                  );
+                  totalRawSendBytes += staged.byteSize;
+                  if (totalRawSendBytes > mailSendRawFileLimit) {
+                    throw new Error('原邮件附件与当前附件合计超过 18 MB 发送上限，邮件未发送。');
+                  }
+                  stagedAttachments.push({
+                    id: staged.id,
+                    sha256: staged.sha256,
+                    byteSize: staged.byteSize,
+                  });
+                  doneParts += 1;
+                  if (!controller.signal.aborted) setForwardProgress({ done: doneParts, total: totalParts });
+                } catch (err) {
+                  const status = (err as { status?: number })?.status;
+                  if ((status === 405 || status === 501) && doneParts === 0) {
+                    serverStagingSupportedRef.current = false;
+                    usedServerStaging = false;
+                    break;
+                  }
+                  throw err;
                 }
-              : original;
-            files = await prepareMailForwardFiles(
-              accountId, thread, filteredOriginal, originalQuote.inlineCids, files, controller.signal,
-              (done, total) => { if (!controller.signal.aborted) setForwardProgress({ done, total }); },
-            );
+              }
+              if (usedServerStaging) {
+                for (const cid of originalQuote.inlineCids) {
+                  const staged = await stageMailDraftAttachmentFromMessage(
+                    {
+                      account: accountId,
+                      draftLocalId: draftIdForSend,
+                      thread,
+                      message: original.id,
+                      partType: 'cid',
+                      partId: cid,
+                      clientUploadKey: nextPreparedKey(),
+                    },
+                    controller.signal,
+                  );
+                  totalRawSendBytes += staged.byteSize;
+                  if (totalRawSendBytes > mailSendRawFileLimit) {
+                    throw new Error('原邮件内嵌图片与附件合计超过 18 MB 发送上限，邮件未发送。');
+                  }
+                  stagedAttachments.push({
+                    id: staged.id,
+                    sha256: staged.sha256,
+                    byteSize: staged.byteSize,
+                  });
+                  doneParts += 1;
+                  if (!controller.signal.aborted) setForwardProgress({ done: doneParts, total: totalParts });
+                }
+              } else {
+                const filteredOriginal: LiveMailOriginalMessage = removedSet.size > 0
+                  ? {
+                      ...original,
+                      files: forwardAtts.map((att) => att.filename),
+                      attachments: forwardAtts,
+                    }
+                  : original;
+                files = await prepareMailForwardFiles(
+                  accountId, thread, filteredOriginal, originalQuote.inlineCids, files, controller.signal,
+                  (done, total) => { if (!controller.signal.aborted) setForwardProgress({ done, total }); },
+                );
+              }
+            } else {
+              const filteredOriginal: LiveMailOriginalMessage = removedSet.size > 0
+                ? {
+                    ...original,
+                    files: forwardAtts.map((att) => att.filename),
+                    attachments: forwardAtts,
+                  }
+                : original;
+              files = await prepareMailForwardFiles(
+                accountId, thread, filteredOriginal, originalQuote.inlineCids, files, controller.signal,
+                (done, total) => { if (!controller.signal.aborted) setForwardProgress({ done, total }); },
+              );
+            }
             if (controller.signal.aborted) throw new Error('已取消准备附件，邮件未发送。');
           } catch (cause) {
             if (controller.signal.aborted) throw new Error('已取消准备附件，邮件未发送。');
@@ -694,6 +1123,17 @@ export function LiveMailComposer({
             setForwardProgress(undefined);
           }
         }
+        // Use actual bytes across both transports (including mixed old-server
+        // fallback), not just the metadata declared by the original message.
+        const exactRawBytes = stagedAttachments.reduce((sum, part) => sum + part.byteSize, 0) +
+          files.reduce((sum, part) => sum + rawFileBytes(part.content), 0);
+        if (exactRawBytes > mailSendRawFileLimit || stagedAttachments.length + files.length > 40) {
+          throw new Error('正文截图与附件合计超过发送上限（18 MB、40 个文件）。');
+        }
+        if (preparation && stagedAttachments.length === 0) {
+          await prepareMailDraftAttachments(accountId, preparation.draftId, preparation.key, true);
+          preparation = undefined;
+        }
         const payload: MailSendRequest & { draft?: MailDraftSendSource } = {
           kind,
           requestKey,
@@ -702,13 +1142,14 @@ export function LiveMailComposer({
           subject: draft.name,
           body: rich.html,
           files,
+          ...(stagedAttachments.length > 0 ? { stagedAttachments } : {}),
           ...(trackingRequested && sender?.canTrack ? { tracking: true } : {}),
           ...recipients,
           ...(original ? { thread, message: original.id } : {}),
           ...(kind === 'reply' && thread && archiveAfterSend ? { archiveAfterSend: true } : {}),
         };
         if (new Blob([JSON.stringify(payload)]).size > 2_900_000) {
-          throw new Error('正文与附件超过当前发送大小限制，请减少附件。');
+          throw new Error('正文与内嵌图片超过当前发送大小限制，请减少内容或改为普通附件上传。');
         }
         previous.current = payload;
       }
@@ -758,6 +1199,12 @@ export function LiveMailComposer({
         setUncertain(true);
         setError('未能确认发送结果。可再次查看状态，不会重新发信。');
       } else {
+        if (preparation) {
+          // No send checkpoint exists. A stale/failed finish cannot remove
+          // another tab's preparation, and a later begin fences a lost ACK.
+          await prepareMailDraftAttachments(accountId, preparation.draftId, preparation.key, true)
+            .catch(() => {});
+        }
         setError(msg || '无法准备邮件，请检查附件。');
       }
     } finally {
@@ -781,6 +1228,16 @@ export function LiveMailComposer({
           setError('未能放弃草稿。当前编辑仍保留，请检查提示后重试。');
           return;
         }
+        const accountId = currentSender.current;
+        const draftId = localDraftId.current;
+        const selected = currentDraft.current.localAttachments ?? [];
+        for (const item of selected) {
+          removedIdsRef.current.add(item.id);
+          uploadControllersRef.current.get(item.id)?.abort();
+        }
+        void Promise.allSettled(selected.map((item) =>
+          revokeMailDraftAttachmentKey(accountId, draftId, item.id)))
+          .then(() => discardMailDraftAttachments(accountId, draftId)).catch(() => {});
       }
       queuedDraft.current = null;
       try { sessionStorage.removeItem(recoveryKey); } catch { /* Storage unavailable. */ }

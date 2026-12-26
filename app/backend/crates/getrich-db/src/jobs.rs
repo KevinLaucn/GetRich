@@ -68,6 +68,14 @@ pub struct MailDraftSendSource {
 }
 
 #[derive(Debug, Clone)]
+pub struct MailDraftStagedBinding {
+    pub workspace_id: Uuid,
+    pub account_id: Uuid,
+    pub auth_generation: i64,
+    pub staged_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone)]
 pub struct MailDraftSendState {
     pub local_draft_id: Uuid,
     pub provider_draft_id: Option<String>,
@@ -211,6 +219,27 @@ impl BackgroundJobQueue {
         run_at: DateTime<Utc>,
         payload: &serde_json::Value,
     ) -> Result<Option<EnqueueResult>, DbError> {
+        self.enqueue_mail_from_draft_with_staged(
+            source,
+            subject_ref,
+            dedupe_key,
+            run_at,
+            payload,
+            None,
+        )
+        .await
+    }
+
+    /// Publish the immutable outbox job, draft claim and attachment binding in one transaction.
+    pub async fn enqueue_mail_from_draft_with_staged(
+        &self,
+        source: &MailDraftSendSource,
+        subject_ref: &str,
+        dedupe_key: &str,
+        run_at: DateTime<Utc>,
+        payload: &serde_json::Value,
+        staged: Option<&MailDraftStagedBinding>,
+    ) -> Result<Option<EnqueueResult>, DbError> {
         if self.queue != "mail_send"
             || !REF_RE.is_match(subject_ref)
             || !REF_RE.is_match(dedupe_key)
@@ -281,6 +310,25 @@ impl BackgroundJobQueue {
             .bind(&source.provider_revision)
             .execute(&mut *tx)
             .await?;
+            if let Some(staged) = staged {
+                let count: i32 = sqlx::query_scalar(
+                    "SELECT facai.bind_mail_staged_attachments_to_send($1,$2,$3,$4,$5,$6,$7)",
+                )
+                .bind(staged.workspace_id)
+                .bind(staged.account_id)
+                .bind(staged.auth_generation)
+                .bind(&source.owner_scope)
+                .bind(source.local_draft_id)
+                .bind(&staged.staged_ids)
+                .bind(job.id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if usize::try_from(count).ok() != Some(staged.staged_ids.len()) {
+                    return Err(DbError::InvalidInput(
+                        "staged attachment conflict".to_owned(),
+                    ));
+                }
+            }
             tx.commit().await?;
             return Ok(Some(EnqueueResult { created: true, job }));
         }

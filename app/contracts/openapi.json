@@ -7068,6 +7068,246 @@
         }
       }
     },
+    "/api/mail/drafts/attachments": {
+      "get": {
+        "operationId": "mailDraftAttachmentList",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "draftLocalId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailDraftAttachmentList",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailStagedAttachmentListResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "mailDraftAttachmentUpload",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "draftLocalId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "contentType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "contentId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "clientUploadKey",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailDraftAttachmentUpload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailStagedAttachmentMeta"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "mailDraftAttachmentDelete",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "draftLocalId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "attachmentId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "clientUploadKey",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "prepareKey",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "finishPreparation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailDraftAttachmentDelete",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDraftAttachmentDeleteResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mail/drafts/attachments/from-message": {
+      "post": {
+        "operationId": "mailDraftAttachmentStageFromMessage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailDraftAttachmentFromMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailDraftAttachmentStageFromMessage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailStagedAttachmentMeta"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mail/drafts/detail": {
       "get": {
         "operationId": "getMailDraft",
@@ -13826,6 +14066,56 @@
           }
         }
       },
+      "MailDraftAttachmentDeleteResponse": {
+        "type": "object",
+        "required": [
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MailDraftAttachmentFromMessageRequest": {
+        "type": "object",
+        "required": [
+          "account",
+          "draftLocalId",
+          "thread",
+          "message",
+          "partType",
+          "partId"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "clientUploadKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "draftLocalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "message": {
+            "type": "string"
+          },
+          "partId": {
+            "type": "string"
+          },
+          "partType": {
+            "$ref": "#/components/schemas/MailStageSourcePartType"
+          },
+          "thread": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MailDraftDiscard": {
         "type": "object",
         "required": [
@@ -15089,6 +15379,15 @@
           "requestKey": {
             "type": "string"
           },
+          "stagedAttachments": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/MailStagedAttachmentRef"
+            }
+          },
           "subject": {
             "type": "string"
           },
@@ -15391,6 +15690,92 @@
           },
           "spammed": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailStageSourcePartType": {
+        "type": "string",
+        "enum": [
+          "attachment",
+          "cid"
+        ]
+      },
+      "MailStagedAttachmentListResponse": {
+        "type": "object",
+        "required": [
+          "attachments"
+        ],
+        "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailStagedAttachmentMeta"
+            }
+          }
+        }
+      },
+      "MailStagedAttachmentMeta": {
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "contentType",
+          "byteSize",
+          "sha256",
+          "authGeneration"
+        ],
+        "properties": {
+          "authGeneration": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "byteSize": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "contentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contentType": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailStagedAttachmentRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "sha256",
+          "byteSize"
+        ],
+        "properties": {
+          "byteSize": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sha256": {
+            "type": "string"
           }
         },
         "additionalProperties": false

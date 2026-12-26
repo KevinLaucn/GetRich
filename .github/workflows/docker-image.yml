@@ -186,6 +186,9 @@ jobs:
           export GETRICH_BROWSER_BASE_URL="$URL"
           node scripts/browser/mail-reader.mjs
           node scripts/browser/mail-reader.mjs --attachments-only
+          node scripts/browser/mail-reader.mjs --compose-staged-18mb
+          node scripts/browser/mail-reader.mjs --compose-staged-preparation
+          node scripts/browser/mail-reader.mjs --compose-staged-sender
           node scripts/browser/mail-reader.mjs --attachment-runtime-only
           node scripts/browser/mail-reader.mjs --editor-compat-only
           node scripts/browser/mail-reader.mjs --reader-image-policy

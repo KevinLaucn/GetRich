@@ -1235,6 +1235,20 @@ export type MailDraft = {
     updatedAt?: number | null;
 };
 
+export type MailDraftAttachmentDeleteResponse = {
+    deleted: boolean;
+};
+
+export type MailDraftAttachmentFromMessageRequest = {
+    account: string;
+    clientUploadKey?: string | null;
+    draftLocalId: string;
+    message: string;
+    partId: string;
+    partType: MailStageSourcePartType;
+    thread: string;
+};
+
 export type MailDraftDiscard = {
     id: string;
     revision: string;
@@ -1530,6 +1544,7 @@ export type MailSendRequest = {
     kind: MailSendKind;
     message?: string | null;
     requestKey: string;
+    stagedAttachments?: Array<MailStagedAttachmentRef> | null;
     subject: string;
     thread?: string | null;
     to: Array<MailSendRecipient>;
@@ -1609,6 +1624,28 @@ export type MailSpammedResponse = {
      */
     mutationId?: string | null;
     spammed: boolean;
+};
+
+export type MailStageSourcePartType = 'attachment' | 'cid';
+
+export type MailStagedAttachmentListResponse = {
+    attachments: Array<MailStagedAttachmentMeta>;
+};
+
+export type MailStagedAttachmentMeta = {
+    authGeneration: number;
+    byteSize: number;
+    contentId?: string | null;
+    contentType: string;
+    filename: string;
+    id: string;
+    sha256: string;
+};
+
+export type MailStagedAttachmentRef = {
+    byteSize: number;
+    id: string;
+    sha256: string;
 };
 
 export type MailStarRequest = {
@@ -6505,6 +6542,88 @@ export type ListMailDraftsResponses = {
 };
 
 export type ListMailDraftsResponse = ListMailDraftsResponses[keyof ListMailDraftsResponses];
+
+export type MailDraftAttachmentDeleteData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        draftLocalId: string;
+        attachmentId?: string | null;
+        clientUploadKey?: string | null;
+        prepareKey?: string | null;
+        finishPreparation?: boolean | null;
+    };
+    url: '/api/mail/drafts/attachments';
+};
+
+export type MailDraftAttachmentDeleteResponses = {
+    /**
+     * mailDraftAttachmentDelete
+     */
+    200: MailDraftAttachmentDeleteResponse;
+};
+
+export type MailDraftAttachmentDeleteResponse2 = MailDraftAttachmentDeleteResponses[keyof MailDraftAttachmentDeleteResponses];
+
+export type MailDraftAttachmentListData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        draftLocalId: string;
+    };
+    url: '/api/mail/drafts/attachments';
+};
+
+export type MailDraftAttachmentListResponses = {
+    /**
+     * mailDraftAttachmentList
+     */
+    200: MailStagedAttachmentListResponse;
+};
+
+export type MailDraftAttachmentListResponse = MailDraftAttachmentListResponses[keyof MailDraftAttachmentListResponses];
+
+export type MailDraftAttachmentUploadData = {
+    body: Array<number>;
+    path?: never;
+    query: {
+        account: string;
+        draftLocalId: string;
+        filename: string;
+        contentType?: string | null;
+        contentId?: string | null;
+        sha256?: string | null;
+        clientUploadKey?: string | null;
+    };
+    url: '/api/mail/drafts/attachments';
+};
+
+export type MailDraftAttachmentUploadResponses = {
+    /**
+     * mailDraftAttachmentUpload
+     */
+    200: MailStagedAttachmentMeta;
+};
+
+export type MailDraftAttachmentUploadResponse = MailDraftAttachmentUploadResponses[keyof MailDraftAttachmentUploadResponses];
+
+export type MailDraftAttachmentStageFromMessageData = {
+    body: MailDraftAttachmentFromMessageRequest;
+    path?: never;
+    query?: never;
+    url: '/api/mail/drafts/attachments/from-message';
+};
+
+export type MailDraftAttachmentStageFromMessageResponses = {
+    /**
+     * mailDraftAttachmentStageFromMessage
+     */
+    200: MailStagedAttachmentMeta;
+};
+
+export type MailDraftAttachmentStageFromMessageResponse = MailDraftAttachmentStageFromMessageResponses[keyof MailDraftAttachmentStageFromMessageResponses];
 
 export type GetMailDraftData = {
     body?: never;

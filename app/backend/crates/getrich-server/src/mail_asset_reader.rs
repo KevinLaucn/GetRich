@@ -22,7 +22,7 @@ impl AssetReadPurpose {
     pub fn default_max_bytes(self) -> usize {
         match self {
             Self::InlineBody => 1024 * 1024,
-            Self::Forward => 2_100_000,
+            Self::Forward => getrich_core::contracts::MAIL_SEND_MAX_RAW_BYTES,
             Self::PdfPreview => 16 * 1024 * 1024,
             Self::Thumbnail | Self::AttachmentDownload => 32 * 1024 * 1024,
         }

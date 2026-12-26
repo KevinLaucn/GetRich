@@ -3937,6 +3937,632 @@ pub async fn get_mutation_status(
     }
 }
 
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct MailDraftAttachmentUploadQuery {
+    pub account: String,
+    pub draft_local_id: String,
+    pub filename: String,
+    pub content_type: Option<String>,
+    pub content_id: Option<String>,
+    pub sha256: Option<String>,
+    pub client_upload_key: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct MailDraftAttachmentListQuery {
+    pub account: String,
+    pub draft_local_id: String,
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct MailDraftAttachmentDeleteQuery {
+    pub account: String,
+    pub draft_local_id: String,
+    pub attachment_id: Option<String>,
+    pub client_upload_key: Option<String>,
+    pub prepare_key: Option<uuid::Uuid>,
+    pub finish_preparation: Option<bool>,
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct MailDraftAttachmentDeleteResponse {
+    pub deleted: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/mail/drafts/attachments",
+    operation_id = "mailDraftAttachmentUpload",
+    params(MailDraftAttachmentUploadQuery),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    responses((status = 200, description = "mailDraftAttachmentUpload", body = getrich_core::contracts::MailStagedAttachmentMeta))
+)]
+pub async fn post_stage_draft_attachment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailDraftAttachmentUploadQuery>,
+    body: Bytes,
+) -> Response {
+    let (mail, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let owner_scope = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let valid_acct = AccountQuery {
+        account: q.account.clone(),
+    }
+    .is_valid();
+    if !valid_acct {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let Ok(draft_local_id) = uuid::Uuid::parse_str(&q.draft_local_id) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    };
+    let clean_name = q.filename.trim();
+    if clean_name.is_empty() || clean_name.len() > 255 || clean_name.chars().any(char::is_control) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    }
+    if body.len() > getrich_core::contracts::MAIL_SEND_MAX_RAW_BYTES {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
+    }
+    let computed_sha256 = format!("{:x}", Sha256::digest(&body));
+    if let Some(ref expected_sha) = q.sha256
+        && !expected_sha.eq_ignore_ascii_case(&computed_sha256)
+    {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    }
+    let Some(acct) = cfg.accounts.iter().find(|acc| {
+        account_opaque_id(state.crypto.as_ref(), &mail, &cfg.app_id, &acc.grant_id) == q.account
+    }) else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let Some(ref gs) = cfg.gmail_store else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let Ok(Some((ws, account_uuid, _, _, _, auth_gen))) =
+        gs.resolve_account_identity(&acct.grant_id).await
+    else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let content_type = q
+        .content_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control))
+        .unwrap_or("application/octet-stream");
+    let content_id = q
+        .content_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control));
+
+    let client_upload_key = q
+        .client_upload_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control));
+
+    type StagedUploadRow = (uuid::Uuid, String, String, Option<String>, i64, String, i64);
+    let row: Result<StagedUploadRow, sqlx::Error> = sqlx::query_as(
+        "SELECT id, filename, content_type, content_id, byte_size, sha256, auth_generation
+         FROM facai.stage_mail_draft_attachment($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(ws)
+    .bind(account_uuid)
+    .bind(i64::from(auth_gen))
+    .bind(&owner_scope)
+    .bind(draft_local_id)
+    .bind(client_upload_key)
+    .bind(clean_name)
+    .bind(content_type)
+    .bind(content_id)
+    .bind(body.len() as i64)
+    .bind(&computed_sha256)
+    .bind(body.as_ref())
+    .fetch_one(gs.pool())
+    .await;
+
+    match row {
+        Ok((id, filename, ct, cid, byte_size, sha256, auth_gen_val)) => json_ok(
+            StatusCode::OK,
+            &getrich_core::contracts::MailStagedAttachmentMeta {
+                id,
+                filename,
+                content_type: ct,
+                content_id: cid,
+                byte_size: u64::try_from(byte_size).unwrap_or(0),
+                sha256,
+                auth_generation: auth_gen_val,
+            },
+        ),
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("mail_size_limit") {
+                json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit")
+            } else if msg.contains("staged_attachment_removed") {
+                json_error(StatusCode::CONFLICT, "staged_attachment_removed")
+            } else if msg.contains("staged_attachment_preparation_changed") {
+                json_error(
+                    StatusCode::CONFLICT,
+                    "staged_attachment_preparation_changed",
+                )
+            } else if msg.contains("identity_changed_reauth_required") {
+                json_error(StatusCode::CONFLICT, "identity_changed_reauth_required")
+            } else {
+                tracing::warn!(error = %err, "stage_mail_draft_attachment failed");
+                json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error")
+            }
+        }
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/mail/drafts/attachments",
+    operation_id = "mailDraftAttachmentList",
+    params(MailDraftAttachmentListQuery),
+    responses((status = 200, description = "mailDraftAttachmentList", body = getrich_core::contracts::MailStagedAttachmentListResponse))
+)]
+pub async fn get_list_draft_attachments(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailDraftAttachmentListQuery>,
+) -> Response {
+    let (mail, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "GET", &uri).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let owner_scope = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let valid_acct = AccountQuery {
+        account: q.account.clone(),
+    }
+    .is_valid();
+    if !valid_acct {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let Ok(draft_local_id) = uuid::Uuid::parse_str(&q.draft_local_id) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    };
+    let Some(acct) = cfg.accounts.iter().find(|acc| {
+        account_opaque_id(state.crypto.as_ref(), &mail, &cfg.app_id, &acc.grant_id) == q.account
+    }) else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let Some(ref gs) = cfg.gmail_store else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let Ok(Some((ws, account_uuid, _, _, _, auth_gen))) =
+        gs.resolve_account_identity(&acct.grant_id).await
+    else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    type StagedListRow = (uuid::Uuid, String, String, Option<String>, i64, String, i64);
+    let rows: Result<Vec<StagedListRow>, sqlx::Error> = sqlx::query_as(
+        "SELECT id, filename, content_type, content_id, byte_size, sha256, auth_generation
+         FROM facai.list_mail_draft_staged_attachments($1, $2, $3, $4, $5)",
+    )
+    .bind(ws)
+    .bind(account_uuid)
+    .bind(i64::from(auth_gen))
+    .bind(&owner_scope)
+    .bind(draft_local_id)
+    .fetch_all(gs.pool())
+    .await;
+
+    match rows {
+        Ok(list) => json_ok(
+            StatusCode::OK,
+            &getrich_core::contracts::MailStagedAttachmentListResponse {
+                attachments: list
+                    .into_iter()
+                    .map(
+                        |(
+                            id,
+                            filename,
+                            content_type,
+                            content_id,
+                            byte_size,
+                            sha256,
+                            auth_gen_val,
+                        )| {
+                            getrich_core::contracts::MailStagedAttachmentMeta {
+                                id,
+                                filename,
+                                content_type,
+                                content_id,
+                                byte_size: u64::try_from(byte_size).unwrap_or(0),
+                                sha256,
+                                auth_generation: auth_gen_val,
+                            }
+                        },
+                    )
+                    .collect(),
+            },
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, "list_mail_draft_staged_attachments failed");
+            json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error")
+        }
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/mail/drafts/attachments",
+    operation_id = "mailDraftAttachmentDelete",
+    params(MailDraftAttachmentDeleteQuery),
+    responses((status = 200, description = "mailDraftAttachmentDelete", body = MailDraftAttachmentDeleteResponse))
+)]
+pub async fn delete_stage_draft_attachment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailDraftAttachmentDeleteQuery>,
+) -> Response {
+    let (mail, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "DELETE", &uri).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let owner_scope = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let valid_acct = AccountQuery {
+        account: q.account.clone(),
+    }
+    .is_valid();
+    if !valid_acct {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let Ok(draft_local_id) = uuid::Uuid::parse_str(&q.draft_local_id) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    };
+    let attachment_id = match q.attachment_id.as_deref() {
+        Some(raw) => match uuid::Uuid::parse_str(raw) {
+            Ok(id) => Some(id),
+            Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+        },
+        None => None,
+    };
+    let Some(acct) = cfg.accounts.iter().find(|acc| {
+        account_opaque_id(state.crypto.as_ref(), &mail, &cfg.app_id, &acc.grant_id) == q.account
+    }) else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let Some(ref gs) = cfg.gmail_store else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let Ok(Some((ws, account_uuid, _, _, _, auth_gen))) =
+        gs.resolve_account_identity(&acct.grant_id).await
+    else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+
+    if let Some(preparation_key) = q.prepare_key {
+        if attachment_id.is_some() || q.client_upload_key.is_some() {
+            return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+        }
+        return match sqlx::query_scalar::<_, bool>(
+            "SELECT facai.prepare_mail_draft_attachments($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(ws)
+        .bind(account_uuid)
+        .bind(i64::from(auth_gen))
+        .bind(&owner_scope)
+        .bind(draft_local_id)
+        .bind(preparation_key)
+        .bind(q.finish_preparation.unwrap_or(false))
+        .fetch_one(gs.pool())
+        .await
+        {
+            Ok(deleted) => json_ok(
+                StatusCode::OK,
+                &MailDraftAttachmentDeleteResponse { deleted },
+            ),
+            Err(err) => {
+                if err.to_string().contains("identity_changed_reauth_required") {
+                    json_error(StatusCode::CONFLICT, "identity_changed_reauth_required")
+                } else {
+                    tracing::warn!(error = %err, "prepare_mail_draft_attachments failed");
+                    json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error")
+                }
+            }
+        };
+    }
+    if q.finish_preparation.is_some() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    }
+    if let Some(raw_key) = q.client_upload_key.as_deref() {
+        let key = raw_key.trim();
+        if attachment_id.is_some()
+            || key.is_empty()
+            || key.len() > 128
+            || key == "*"
+            || key.starts_with("prep:")
+            || key.chars().any(char::is_control)
+        {
+            return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+        }
+        return match sqlx::query_scalar::<_, bool>(
+            "SELECT facai.revoke_mail_draft_attachment_key($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(ws)
+        .bind(account_uuid)
+        .bind(i64::from(auth_gen))
+        .bind(&owner_scope)
+        .bind(draft_local_id)
+        .bind(key)
+        .fetch_one(gs.pool())
+        .await
+        {
+            Ok(deleted) => json_ok(
+                StatusCode::OK,
+                &MailDraftAttachmentDeleteResponse { deleted },
+            ),
+            Err(err) => {
+                if err.to_string().contains("identity_changed_reauth_required") {
+                    json_error(StatusCode::CONFLICT, "identity_changed_reauth_required")
+                } else {
+                    tracing::warn!(error = %err, "revoke_mail_draft_attachment_key failed");
+                    json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error")
+                }
+            }
+        };
+    }
+    if let Some(att_id) = attachment_id {
+        match sqlx::query_scalar::<_, bool>(
+            "SELECT facai.delete_mail_draft_staged_attachment($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(ws)
+        .bind(account_uuid)
+        .bind(i64::from(auth_gen))
+        .bind(&owner_scope)
+        .bind(draft_local_id)
+        .bind(att_id)
+        .fetch_one(gs.pool())
+        .await
+        {
+            Ok(deleted) => json_ok(
+                StatusCode::OK,
+                &MailDraftAttachmentDeleteResponse { deleted },
+            ),
+            Err(err) => {
+                tracing::warn!(error = %err, "delete_mail_draft_staged_attachment failed");
+                json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error")
+            }
+        }
+    } else {
+        match sqlx::query_scalar::<_, i32>(
+            "SELECT facai.discard_mail_draft_staged_attachments($1, $2, $3, $4, $5)",
+        )
+        .bind(ws)
+        .bind(account_uuid)
+        .bind(i64::from(auth_gen))
+        .bind(&owner_scope)
+        .bind(draft_local_id)
+        .fetch_one(gs.pool())
+        .await
+        {
+            Ok(count) => json_ok(
+                StatusCode::OK,
+                &MailDraftAttachmentDeleteResponse {
+                    deleted: count >= 0,
+                },
+            ),
+            Err(err) => {
+                tracing::warn!(error = %err, "discard_mail_draft_staged_attachments failed");
+                json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error")
+            }
+        }
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/mail/drafts/attachments/from-message",
+    operation_id = "mailDraftAttachmentStageFromMessage",
+    request_body = getrich_core::contracts::MailDraftAttachmentFromMessageRequest,
+    responses((status = 200, description = "mailDraftAttachmentStageFromMessage", body = getrich_core::contracts::MailStagedAttachmentMeta))
+)]
+pub async fn post_stage_draft_attachment_from_message(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (mail, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let owner_scope = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let req = match parse_mail_body::<getrich_core::contracts::MailDraftAttachmentFromMessageRequest>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "invalid_mail_input",
+    ) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let valid_msg = getrich_core::contracts::MailMessageQuery {
+        account: req.account.clone(),
+        thread: req.thread.clone(),
+        message: req.message.clone(),
+    }
+    .is_valid();
+    if !valid_msg || req.part_id.trim().is_empty() || req.part_id.len() > 512 {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    }
+    let Some(acct) = cfg.accounts.iter().find(|acc| {
+        account_opaque_id(state.crypto.as_ref(), &mail, &cfg.app_id, &acc.grant_id) == req.account
+    }) else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let Some(ref gs) = cfg.gmail_store else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let Ok(Some((ws, account_uuid, _, _, _, auth_gen))) =
+        gs.resolve_account_identity(&acct.grant_id).await
+    else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    let scope = mail.opaque_handle(&["scope", &cfg.app_id, &acct.grant_id]);
+    let (pid, pthread) = match resolve_message_ref(
+        &mail,
+        &cfg,
+        &scope,
+        &acct.grant_id,
+        &req.message,
+        &req.thread,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return mail_error_response(e),
+    };
+    let data = match load_scoped_message(&state, &mail, &cfg, acct, &pid, &pthread).await {
+        Ok(d) => d,
+        Err(e) => return mail_error_response(e),
+    };
+
+    let selected = match req.part_type {
+        getrich_core::contracts::MailStageSourcePartType::Attachment => {
+            let archived = archived_message_id(&req.message).is_some();
+            reader_attachments(&data, false).find(|part| {
+                !part.inline_only
+                    && if archived {
+                        archived_attachment_ref(&req.message, part.id) == req.part_id
+                    } else {
+                        mail.opaque_handle(&["attachment", &scope, &pid, part.id]) == req.part_id
+                    }
+            })
+        }
+        getrich_core::contracts::MailStageSourcePartType::Cid => {
+            let candidates = reader_attachments(&data, false).filter_map(|part| {
+                let cid = part.cid?;
+                Some((cid, part))
+            });
+            crate::mail_asset_reader::resolve_cid_candidate(candidates, &req.part_id).ok()
+        }
+    };
+    let Some(file) = selected else {
+        return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+    };
+    let limit = getrich_core::contracts::MAIL_SEND_MAX_RAW_BYTES;
+    if file.byte_size.unwrap_or(0) > limit as u64 {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
+    }
+    let source_revision = crate::mail_asset_reader::compute_part_source_revision(
+        file.id,
+        &file.content_type,
+        file.byte_size,
+        file.cid,
+    );
+    let bytes = match crate::mail_asset_reader::read_mail_asset_bytes(
+        &state,
+        acct,
+        ws,
+        account_uuid,
+        i64::from(auth_gen),
+        &pid,
+        file.id,
+        file.cid,
+        &source_revision,
+        &file.content_type,
+        file.inline_only,
+        crate::mail_asset_reader::AssetReadPurpose::Forward,
+        limit,
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => return json_error(mail_error_status(e.code), e.code),
+    };
+    let computed_sha256 = format!("{:x}", Sha256::digest(bytes.as_ref()));
+    let clean_name = file.filename();
+    let content_id = if req.part_type == getrich_core::contracts::MailStageSourcePartType::Cid {
+        file.cid
+    } else {
+        None
+    };
+    let client_upload_key = req
+        .client_upload_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control));
+
+    type StagedFromMsgRow = (uuid::Uuid, String, String, Option<String>, i64, String, i64);
+    let row: Result<StagedFromMsgRow, sqlx::Error> = sqlx::query_as(
+        "SELECT id, filename, content_type, content_id, byte_size, sha256, auth_generation
+         FROM facai.stage_mail_draft_attachment($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(ws)
+    .bind(account_uuid)
+    .bind(i64::from(auth_gen))
+    .bind(&owner_scope)
+    .bind(req.draft_local_id)
+    .bind(client_upload_key)
+    .bind(&clean_name)
+    .bind(&file.content_type)
+    .bind(content_id)
+    .bind(bytes.len() as i64)
+    .bind(&computed_sha256)
+    .bind(bytes.as_slice())
+    .fetch_one(gs.pool())
+    .await;
+
+    match row {
+        Ok((id, filename, ct, cid, byte_size, sha256, auth_gen_val)) => json_ok(
+            StatusCode::OK,
+            &getrich_core::contracts::MailStagedAttachmentMeta {
+                id,
+                filename,
+                content_type: ct,
+                content_id: cid,
+                byte_size: u64::try_from(byte_size).unwrap_or(0),
+                sha256,
+                auth_generation: auth_gen_val,
+            },
+        ),
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("mail_size_limit") {
+                json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit")
+            } else if msg.contains("staged_attachment_removed") {
+                json_error(StatusCode::CONFLICT, "staged_attachment_removed")
+            } else if msg.contains("staged_attachment_preparation_changed") {
+                json_error(
+                    StatusCode::CONFLICT,
+                    "staged_attachment_preparation_changed",
+                )
+            } else if msg.contains("identity_changed_reauth_required") {
+                json_error(StatusCode::CONFLICT, "identity_changed_reauth_required")
+            } else {
+                tracing::warn!(error = %err, "stage_mail_draft_attachment from message failed");
+                json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error")
+            }
+        }
+    }
+}
+
 #[utoipa::path(
     post,
     path = "/api/mail/send",

@@ -299,6 +299,16 @@ pub fn build_openapi_router(
             .routes(routes!(mail::get_mutation_status))
             .merge(
                 OpenApiRouter::new()
+                    .routes(routes!(mail::post_stage_draft_attachment))
+                    .layer(DefaultBodyLimit::max(
+                        getrich_core::contracts::MAIL_SEND_MAX_RAW_BYTES + 64 * 1024,
+                    )),
+            )
+            .routes(routes!(mail::post_stage_draft_attachment_from_message))
+            .routes(routes!(mail::get_list_draft_attachments))
+            .routes(routes!(mail::delete_stage_draft_attachment))
+            .merge(
+                OpenApiRouter::new()
                     .routes(routes!(mail::post_send))
                     .layer(DefaultBodyLimit::max(mail::MAX_MAIL_SEND_BYTES)),
             )
