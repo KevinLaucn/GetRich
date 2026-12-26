@@ -23,6 +23,12 @@ pub struct CodexLaunchConfig {
     pub workspace_dir: PathBuf,
 }
 
+fn codex_rpc_error(code: i64) -> String {
+    // Retain numeric protocol diagnostics only; upstream text/data may contain
+    // auth credentials, private prompt contents or paths.
+    format!("Codex 请求失败 (code {code})")
+}
+
 type PendingRequests = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, String>>>>>;
 
 pub struct CodexAppServerClient {
@@ -105,16 +111,11 @@ impl CodexAppServerClient {
             child: Mutex::new(Some(child)),
         });
 
-        // Drain stderr safely without leaking secrets.
-        if let Some(err_stream) = stderr {
+        // Child stderr is arbitrary potentially secret-bearing text. Drain it
+        // without logging/retaining lines, including non-UTF8 or oversized lines.
+        if let Some(mut err_stream) = stderr {
             tokio::spawn(async move {
-                let mut reader = BufReader::new(err_stream).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        tracing::debug!(target: "codex_stderr", "codex app-server: {}", trimmed);
-                    }
-                }
+                let _ = tokio::io::copy(&mut err_stream, &mut tokio::io::sink()).await;
             });
         }
 
@@ -136,7 +137,7 @@ impl CodexAppServerClient {
 
                 if let (Some(req_id), Some(method)) = (&msg.id, &msg.method) {
                     // Server-initiated request (e.g., command/file approval): ALWAYS decline safely.
-                    tracing::warn!(method = %method, "declining server-initiated approval/tool request from codex");
+                    tracing::warn!("declining server-initiated approval/tool request from codex");
                     let reply = if method.contains("Approval") || method.contains("approval") {
                         json!({ "id": req_id, "result": { "decision": "decline" } })
                     } else {
@@ -165,8 +166,7 @@ impl CodexAppServerClient {
                         };
                         if let Some(tx) = tx {
                             if let Some(err) = msg.error {
-                                let _ =
-                                    tx.send(Err(format!("{} (code {})", err.message, err.code)));
+                                let _ = tx.send(Err(codex_rpc_error(err.code)));
                             } else {
                                 let _ = tx.send(Ok(msg.result.unwrap_or(Value::Null)));
                             }
@@ -294,5 +294,29 @@ impl CodexAppServerClient {
             let _ = child.kill().await;
             let _ = child.wait().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod secret_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn codex_upstream_errors_and_protocol_debug_do_not_expose_secrets() {
+        let incoming: JsonRpcIncoming = serde_json::from_value(json!({
+            "id": 1,
+            "error": {"code": -32001, "message": "SECRET_MARKER", "data": {"token":"SECRET_MARKER"}}
+        }))
+        .unwrap();
+        let error = incoming.error.as_ref().unwrap();
+        let safe = codex_rpc_error(error.code);
+        assert!(safe.contains("-32001"));
+        assert!(!safe.contains("SECRET_MARKER"));
+        assert!(!format!("{incoming:?} {error:?}").contains("SECRET_MARKER"));
+        let notif = JsonRpcNotification {
+            method: "SECRET_MARKER".to_owned(),
+            params: json!({"token":"SECRET_MARKER"}),
+        };
+        assert!(!format!("{notif:?}").contains("SECRET_MARKER"));
     }
 }

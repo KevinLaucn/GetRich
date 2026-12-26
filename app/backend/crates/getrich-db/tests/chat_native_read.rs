@@ -21,7 +21,7 @@ async fn native_read_ack_preserves_new_arrivals_and_scope() {
             account_subject: None,
             channel: ChatChannel::Website,
             provider: ChatProviderKind::NativeWebsite,
-            provider_integration_ref: "native-read-fixture",
+            provider_integration_ref: "native_website",
             provider_account_id: &account,
             native_account_ref: None,
             display_name: "Native mark read fixture",

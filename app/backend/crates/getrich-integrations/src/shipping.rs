@@ -216,7 +216,13 @@ impl ShippingTokenCache {
         let flight = {
             let mut flights = self.flights.lock().await;
             flights.retain(|_, flight| flight.strong_count() > 0);
-            if let Some(flight) = flights.get(&key).and_then(Weak::upgrade) {
+            if let Some(flight) = flights.get(&key).and_then(Weak::upgrade)
+                // A completed flight may still have waiters. A late 401 must
+                // not join that flight if its result is the rejected token.
+                && !flight.get().is_some_and(|result| {
+                    result.as_ref().is_ok_and(|token| rejected_token == Some(token.as_str()))
+                })
+            {
                 flight
             } else {
                 let flight = Arc::new(TokenFlight::new());
@@ -1943,6 +1949,30 @@ fn yuntu_fee_label(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn completed_shipping_flight_cannot_replay_a_rejected_token() {
+        let cache = ShippingTokenCache::new();
+        let old_flight = Arc::new(TokenFlight::new());
+        old_flight.set(Ok("rejected".to_owned())).unwrap();
+        cache
+            .flights
+            .lock()
+            .await
+            .insert("fixture".to_owned(), Arc::downgrade(&old_flight));
+        cache
+            .put("fixture".to_owned(), "rejected".to_owned(), 60)
+            .await;
+        let result = cache
+            .fetch("fixture".to_owned(), true, Some("rejected"), async {
+                Ok(("renewed".to_owned(), 60))
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, "renewed");
+        assert_eq!(cache.get("fixture").await.as_deref(), Some("renewed"));
+        assert_eq!(old_flight.get().unwrap().as_ref().unwrap(), "rejected");
+    }
 
     #[tokio::test]
     async fn oauth_cache_coalesces_concurrent_credentials_and_retries_failure() {

@@ -1,8 +1,8 @@
 import {
   requestAccountOperation,
-  type GoogleTranslateTestRequest,
+  type GoogleTranslateTestRequestWritable,
   type GoogleTranslateTextRequest,
-  type GoogleTranslateUpdateRequest,
+  type GoogleTranslateUpdateRequestWritable,
 } from '../http-client.ts';
 
 export function getGoogleTranslateConfig(signal?: AbortSignal) {
@@ -11,11 +11,11 @@ export function getGoogleTranslateConfig(signal?: AbortSignal) {
   });
 }
 
-export function saveGoogleTranslateConfig(body: GoogleTranslateUpdateRequest) {
+export function saveGoogleTranslateConfig(body: GoogleTranslateUpdateRequestWritable) {
   return requestAccountOperation('googleTranslateConfigUpdate', { body });
 }
 
-export function testGoogleTranslateConfig(body: GoogleTranslateTestRequest) {
+export function testGoogleTranslateConfig(body: GoogleTranslateTestRequestWritable) {
   return requestAccountOperation('googleTranslateConfigTest', {
     body,
   });

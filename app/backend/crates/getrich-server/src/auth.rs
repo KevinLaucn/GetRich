@@ -20,6 +20,14 @@ const ATTEMPT_WINDOW_MS: i64 = 60_000;
 const ATTEMPT_LIMIT: usize = 8;
 const MAX_SESSIONS: usize = 64;
 
+// The blocking KDF continues even when the HTTP caller disconnects.
+struct ScryptPermit(Arc<AtomicUsize>);
+impl Drop for ScryptPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionEntry {
     pub email: String,
@@ -35,10 +43,13 @@ pub struct AccountSessionStore {
     sessions: RwLock<HashMap<String, SessionEntry>>,
     session_order: RwLock<VecDeque<String>>,
     attempts: RwLock<Vec<i64>>,
-    in_flight_scrypt: AtomicUsize,
+    in_flight_scrypt: Arc<AtomicUsize>,
     desktop: Option<DesktopSessionStore>,
     web: Option<WebSessionStore>,
     desktop_gate: Mutex<()>,
+    // Short single-instance serialization boundary for OAuth credential commits
+    // and anything that removes or replaces a session (including capacity eviction).
+    session_mutation_gate: Mutex<()>,
 }
 
 impl AccountSessionStore {
@@ -61,10 +72,11 @@ impl AccountSessionStore {
             sessions: RwLock::new(HashMap::new()),
             session_order: RwLock::new(VecDeque::new()),
             attempts: RwLock::new(Vec::new()),
-            in_flight_scrypt: AtomicUsize::new(0),
+            in_flight_scrypt: Arc::new(AtomicUsize::new(0)),
             desktop: None,
             web: None,
             desktop_gate: Mutex::new(()),
+            session_mutation_gate: Mutex::new(()),
         }
     }
 
@@ -170,8 +182,9 @@ impl AccountSessionStore {
         if self.administrator_only && !self.is_super_admin(&email) {
             return Ok(None);
         }
+        let _session_gate = self.session_mutation_gate.lock().await;
         if let Some(token) = old_access {
-            self.delete_session(token).await?;
+            self.delete_session_locked(token).await?;
         }
         Ok(Some(self.issue_memory_session(&email, Some(digest)).await))
     }
@@ -179,6 +192,7 @@ impl AccountSessionStore {
     pub async fn revoke_desktop(&self, token: &str) -> Result<(), sqlx::Error> {
         if let (Some(store), Some(digest)) = (&self.desktop, self.device_digest(token)) {
             let _gate = self.desktop_gate.lock().await;
+            let _session_gate = self.session_mutation_gate.lock().await;
             store.revoke(&digest).await?;
             self.sessions
                 .write()
@@ -262,7 +276,17 @@ impl AccountSessionStore {
         }
     }
 
+    /// Hold through the final database CAS, never provider I/O or password verification.
+    pub(crate) async fn lock_session_mutations(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.session_mutation_gate.lock().await
+    }
+
     pub async fn delete_session(&self, token: &str) -> Result<(), sqlx::Error> {
+        let _gate = self.session_mutation_gate.lock().await;
+        self.delete_session_locked(token).await
+    }
+
+    async fn delete_session_locked(&self, token: &str) -> Result<(), sqlx::Error> {
         if self.sessions.write().await.remove(token).is_none()
             && let (Some(store), Some(digest)) = (&self.web, self.web_digest(token))
         {
@@ -271,23 +295,12 @@ impl AccountSessionStore {
         Ok(())
     }
 
-    pub async fn authenticate(
+    /// Re-authenticate an existing session without minting or replacing any session.
+    pub(crate) async fn verify_password(
         &self,
         email: &str,
         password: &str,
-        old_token: Option<&str>,
-    ) -> Result<(String, SessionEntry), AuthFailure> {
-        self.authenticate_for(email, password, old_token, false)
-            .await
-    }
-
-    pub async fn authenticate_for(
-        &self,
-        email: &str,
-        password: &str,
-        old_token: Option<&str>,
-        desktop_login: bool,
-    ) -> Result<(String, SessionEntry), AuthFailure> {
+    ) -> Result<(), AuthFailure> {
         let Some(ref verifier) = self.verifier else {
             return Err(AuthFailure::Unavailable);
         };
@@ -309,14 +322,14 @@ impl AccountSessionStore {
         }
 
         let email_owned = email.to_string();
-        let password_owned = password.to_string();
+        let password_owned = zeroize::Zeroizing::new(password.to_string());
         let verifier_owned = verifier.clone();
+        let permit = ScryptPermit(Arc::clone(&self.in_flight_scrypt));
         let verify_res = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             verify_scrypt_password(&email_owned, &password_owned, &verifier_owned)
         })
         .await;
-
-        self.in_flight_scrypt.fetch_sub(1, Ordering::SeqCst);
 
         let matched = match verify_res {
             Ok(Ok(m)) => m,
@@ -327,6 +340,28 @@ impl AccountSessionStore {
             return Err(AuthFailure::InvalidCredentials);
         }
 
+        Ok(())
+    }
+
+    pub async fn authenticate(
+        &self,
+        email: &str,
+        password: &str,
+        old_token: Option<&str>,
+    ) -> Result<(String, SessionEntry), AuthFailure> {
+        self.authenticate_for(email, password, old_token, false)
+            .await
+    }
+
+    pub async fn authenticate_for(
+        &self,
+        email: &str,
+        password: &str,
+        old_token: Option<&str>,
+        desktop_login: bool,
+    ) -> Result<(String, SessionEntry), AuthFailure> {
+        self.verify_password(email, password).await?;
+        let _session_gate = self.session_mutation_gate.lock().await;
         if !desktop_login && let Some(store) = &self.web {
             let token = random_session_token();
             let digest = self.web_digest(&token).ok_or(AuthFailure::Unavailable)?;
@@ -355,7 +390,7 @@ impl AccountSessionStore {
             ));
         }
         if let Some(old) = old_token {
-            self.delete_session(old)
+            self.delete_session_locked(old)
                 .await
                 .map_err(|_| AuthFailure::Unavailable)?;
         }
@@ -479,6 +514,58 @@ pub type SharedSessionStore = Arc<AccountSessionStore>;
 #[cfg(test)]
 mod cookie_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn credential_commit_and_logout_have_one_session_linearization_order() {
+        let email = "admin@example.test";
+        let store = AccountSessionStore::new(None, Some(email.into()), true, 443);
+        let (token, _) = store.issue_memory_session(email, None).await;
+        let guard = store.lock_session_mutations().await;
+        assert!(store.is_admin_session(&token).await);
+
+        // Poll the real deletion future once, rather than relying on a sleep.
+        // It cannot revoke while a final credential commit owns the gate.
+        let mut logout = Box::pin(store.delete_session(&token));
+        tokio::select! {
+            biased;
+            _ = &mut logout => panic!("logout raced the guarded credential commit"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(store.is_admin_session(&token).await);
+        drop(guard);
+        logout.await.unwrap();
+
+        // A later callback cannot recover the revoked initiating session.
+        let _guard = store.lock_session_mutations().await;
+        assert!(!store.is_admin_session(&token).await);
+    }
+
+    #[tokio::test]
+    async fn step_up_verifies_without_creating_or_replacing_sessions_and_shares_limit() {
+        let email = "admin@example.test";
+        let password = "correct-horse-battery-staple";
+        let store = AccountSessionStore::new(
+            Some("0123456789abcdef0123456789abcdef:770e00ae1f540f94632e16a6c17f302c90a9ea9e8f09c783d9469d6b306ef036".into()),
+            Some(email.into()), true, 443);
+        let (token, _) = store.authenticate(email, password, None).await.unwrap();
+        assert!(store.verify_password(email, password).await.is_ok());
+        assert!(matches!(
+            store.verify_password(email, "incorrect").await,
+            Err(AuthFailure::InvalidCredentials)
+        ));
+        assert_eq!(store.sessions.read().await.len(), 1);
+        assert!(store.get_session(&token).await.is_some());
+        let now = chrono::Utc::now().timestamp_millis();
+        store.attempts.write().await.resize(ATTEMPT_LIMIT, now);
+        assert!(matches!(
+            store.verify_password(email, password).await,
+            Err(AuthFailure::RateLimited)
+        ));
+        assert!(matches!(
+            store.authenticate(email, password, None).await,
+            Err(AuthFailure::RateLimited)
+        ));
+    }
 
     #[test]
     fn instances_on_one_hostname_do_not_share_session_cookies() {

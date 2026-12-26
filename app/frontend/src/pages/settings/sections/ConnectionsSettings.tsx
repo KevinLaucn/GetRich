@@ -308,6 +308,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
       let detail = '授权或账号验证未完成，请检查配置，或在弹窗中重新验证。';
       if (oauthOutcome === 'denied') detail = '授权已取消，可重新发起授权。';
       else if (oauthOutcome === 'state_expired') detail = '授权请求已过期，请重新发起授权。';
+      else if (oauthOutcome === 'disabled') detail = '集成服务已停用，请启用后重新发起授权。';
       else if (oauthOutcome === 'save_conflict') detail = '授权期间配置已变更，请核对后重新授权。';
       else if (oauthOutcome === 'insufficient_access') detail = '账号权限不足，请核对授权范围。';
       else if (oauthOutcome === 'unavailable' || oauthOutcome === 'rate_limited') {

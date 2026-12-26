@@ -56,7 +56,6 @@ export interface DashboardWorkspaceFixtures {
   forms: DashboardFormFixture[];
   tasks: DashboardWorkspaceTask[];
   sections: {
-    quotes: Array<[string, number]>;
     messages: Array<[string, number]>;
     customers: Array<[string, number]>;
     inventory: Array<[string, string]>;
@@ -224,11 +223,6 @@ export function dashboardWorkspaceFixtures(now: Date = new Date()): DashboardWor
       ] as Array<[string, number]>
     ).map(([title, offset]) => ({ title, due: date(offset), offset })),
     sections: {
-      quotes: [
-        ['待报价', 5],
-        ['跟进中', 7],
-        ['本周已成交', 9],
-      ],
       messages: [
         ['邮件', 4],
         ['网站聊天', 2],

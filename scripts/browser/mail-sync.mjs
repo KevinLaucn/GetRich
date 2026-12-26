@@ -679,7 +679,7 @@ regression: try {
   }
   if (process.argv.includes('--sidebar-width-only')) {
     const sidebarWidth = "Math.round(document.querySelector('.workspace-split-sidebar')?.getBoundingClientRect().width)";
-    for (const route of ['mail', 'chat', 'settings', 'contacts', 'quotes', 'tasks']) {
+    for (const route of ['mail', 'chat', 'settings', 'contacts', 'tasks']) {
       await call('Page.navigate', { url: new URL('/app/' + route, previewOrigin).href });
       await check("!!document.querySelector('.workspace-split-sidebar')");
       assert.equal(await evaluate(sidebarWidth), 260, route + ': default sidebar width');

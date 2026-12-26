@@ -6,7 +6,6 @@ pub const WORKSPACE_ROOT: &str = "/app";
 
 pub const WORKSPACE_PATHS: &[&str] = &[
     "/app/home",
-    "/app/quotes",
     "/app/mail",
     "/app/chat",
     "/app/contacts",
@@ -138,6 +137,8 @@ mod tests {
         assert!(is_app_page_path("/app/contacts/r1"));
         assert!(is_app_page_path("/app/contacts/company/c1"));
         assert!(!is_app_page_path("/app/contacts/company"));
+        assert!(!is_app_page_path("/app/quotes"));
+        assert_eq!(workspace_redirect_path("/quotes"), None);
         assert!(!is_app_page_path("/api/account/session"));
         assert!(!is_app_page_path("/assets/not-built.js"));
         assert_eq!(

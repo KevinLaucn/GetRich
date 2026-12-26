@@ -2,7 +2,6 @@ export const signInPath = '/sign-in';
 export const workspaceRoot = '/app';
 export const workspacePaths = Object.freeze({
   home: `${workspaceRoot}/home`,
-  quotes: `${workspaceRoot}/quotes`,
   mail: `${workspaceRoot}/mail`,
   chat: `${workspaceRoot}/chat`,
   contacts: `${workspaceRoot}/contacts`,

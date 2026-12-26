@@ -49,10 +49,13 @@ export function createCredentialReveal(
         if (!valid()) return;
         update({ ...empty, revealed });
         timer = setTimeout(() => { if (valid()) reset(); }, visibilityMs);
-      } catch {
-        if (valid()) update({
+      } catch (error) {
+        if (valid() && error instanceof DOMException && error.name === 'AbortError') update(empty);
+        else if (valid()) update({
           ...empty,
-          revealError: '无法回显密钥，请确认当前为 HTTPS 或本机可信地址。',
+          revealError: (error as {code?: string})?.code === 'credential_reauthentication_failed' ? '搞钱办登录密码验证失败。' :
+            (error as {code?: string})?.code === 'too_many_attempts' ? '验证次数过多，请稍后重试。' :
+            '无法回显密钥，请确认当前为 HTTPS 或本机可信地址，并重新验证登录密码。',
         });
       } finally {
         if (request === controller) request = null;

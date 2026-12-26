@@ -80,12 +80,134 @@ pub(super) fn mask_secret_hint(value: &str) -> String {
     format!("{prefix}••••{suffix}")
 }
 
+/// Bound retained audit records to the newest 10,000 explicit accesses. This transaction
+/// is independent of provider calls and never includes a secret, token, or request body.
+pub(super) async fn audit_credential_access(
+    admin: &IntegrationAdministration,
+    actor: &str,
+    provider: &str,
+    credential: &str,
+    revision: Uuid,
+    outcome: &str,
+) -> Result<(), Response> {
+    let mut transaction = admin
+        .store
+        .pool()
+        .begin()
+        .await
+        .map_err(|_| unavailable())?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('getrich:credential-access-audit', 0))",
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| unavailable())?;
+    let mut outcome = outcome;
+    let was_released = outcome == "released";
+    if was_released && provider != "vaultwarden" {
+        let current: Option<Uuid> = sqlx::query_scalar(
+            "SELECT revision FROM facai.integration_settings WHERE provider=$1 FOR SHARE",
+        )
+        .bind(provider)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|_| unavailable())?;
+        if current != Some(revision) {
+            outcome = "configuration_changed";
+        }
+    }
+    let request_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO facai.credential_access_audit(request_id,actor,provider,credential,revision,outcome) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(request_id).bind(actor).bind(provider).bind(credential).bind(revision).bind(outcome)
+        .execute(&mut *transaction).await.map_err(|_| unavailable())?;
+    sqlx::query("SELECT facai.prune_credential_access_audit()")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| unavailable())?;
+    transaction.commit().await.map_err(|_| unavailable())?;
+    tracing::info!(%request_id, provider, credential, %revision, outcome, "Credential access audit");
+    if was_released && outcome != "released" {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+/// One-shot password verification for the exact authenticated request. No reusable grant
+/// is persisted or exposed to the client; login's rate and concurrency limits are shared.
+pub(super) async fn require_credential_step_up(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    password: Option<&str>,
+    provider: &str,
+    credential: &str,
+    revision: Uuid,
+) -> Result<String, Response> {
+    use crate::auth::AuthFailure;
+    let (origin, session, token, _) = require_auth_and_origin(state, headers, "POST", uri).await?;
+    let sessions = state.sessions.as_ref().ok_or_else(unavailable)?;
+    if !sessions.is_super_admin(&session.email)
+        || !reqwest::Url::parse(&origin).is_ok_and(|url| {
+            url.scheme() == "https"
+                || matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        })
+    {
+        return Err(json_error(StatusCode::FORBIDDEN, "request_not_allowed"));
+    }
+    let admin = state.integrations.as_ref().ok_or_else(unavailable)?;
+    let Some(password) = password.filter(|p| !p.is_empty() && p.len() <= 128) else {
+        audit_credential_access(
+            admin,
+            &session.email,
+            provider,
+            credential,
+            revision,
+            "missing_password",
+        )
+        .await?;
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "credential_reauthentication_required",
+        ));
+    };
+    let error = match sessions.verify_password(&session.email, password).await {
+        Ok(()) => None,
+        Err(AuthFailure::RateLimited) => Some((
+            "rate_limited",
+            super::json_error_retry_after(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts", 60),
+        )),
+        Err(AuthFailure::InvalidCredentials) => Some((
+            "verification_failed",
+            json_error(StatusCode::FORBIDDEN, "credential_reauthentication_failed"),
+        )),
+        Err(AuthFailure::Unavailable) => Some(("verification_failed", unavailable())),
+    };
+    if let Some((outcome, error)) = error {
+        audit_credential_access(
+            admin,
+            &session.email,
+            provider,
+            credential,
+            revision,
+            outcome,
+        )
+        .await?;
+        return Err(error);
+    }
+    let active = super::account::require_admin_access_session(state, token.as_deref()).await?;
+    if active.email != session.email {
+        return Err(json_error(StatusCode::FORBIDDEN, "request_not_allowed"));
+    }
+    Ok(session.email)
+}
+
 #[utoipa::path(post, path = "/api/account/integrations/credentials/reveal", operation_id = "integrationCredentialReveal",
     request_body = IntegrationCredentialRevealRequest,
     responses((status = 200, description = "One explicitly requested saved credential", body = IntegrationCredentialRevealResponse),
               (status = 400, description = "Invalid credential or revision", body = ApiErrorResponse),
               (status = 401, description = "Login required", body = ApiErrorResponse),
-              (status = 403, description = "Same-origin administrator required", body = ApiErrorResponse),
+              (status = 403, description = "Same-origin administrator and explicit password verification required", body = ApiErrorResponse),
+              (status = 429, description = "Password verification rate limited", body = ApiErrorResponse),
               (status = 404, description = "Credential missing", body = ApiErrorResponse),
               (status = 409, description = "Configuration changed", body = ApiErrorResponse),
               (status = 503, description = "Storage unavailable", body = ApiErrorResponse))
@@ -108,12 +230,66 @@ pub async fn reveal_credential(
     if !trusted {
         return json_error(StatusCode::FORBIDDEN, "request_not_allowed");
     }
-    let Ok(request) = parse_json_body::<IntegrationCredentialRevealRequest>(&headers, &body, 1024)
+    let Ok(request) = parse_json_body::<IntegrationCredentialRevealRequest>(&headers, &body, 4096)
     else {
         return invalid();
     };
     let Ok(revision) = Uuid::parse_str(&request.revision) else {
         return invalid();
+    };
+    let provider_name = match request.credential {
+        IntegrationCredential::GmailClientSecret => "gmail",
+        IntegrationCredential::ZernioApiKey | IntegrationCredential::ZernioWebhookSecret => {
+            "zernio"
+        }
+        IntegrationCredential::GoogleTranslateApiKey => "google-translate",
+        IntegrationCredential::AmazonSpClientSecret
+        | IntegrationCredential::AmazonSpRefreshToken => "amazon-sp-api",
+        IntegrationCredential::AmazonAdsClientSecret
+        | IntegrationCredential::AmazonAdsRefreshToken => "amazon-ads",
+        IntegrationCredential::EtsySharedSecret => "etsy",
+        IntegrationCredential::MedusaSecretApiKey => "medusa",
+        IntegrationCredential::FedexApiKey | IntegrationCredential::FedexSecretKey => "fedex",
+        IntegrationCredential::UpsClientSecret => "ups",
+        IntegrationCredential::YuntuAppSecret => "yuntu",
+    };
+    let credential_name = format!("{:?}", request.credential);
+    if matches!(
+        request.credential,
+        IntegrationCredential::AmazonAdsRefreshToken
+    ) {
+        let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await
+        {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        if let Err(error) = audit_credential_access(
+            admin,
+            &session.email,
+            provider_name,
+            &credential_name,
+            revision,
+            "not_revealable",
+        )
+        .await
+        {
+            return error;
+        }
+        return json_error(StatusCode::FORBIDDEN, "credential_not_revealable");
+    }
+    let actor = match require_credential_step_up(
+        &state,
+        &headers,
+        &uri,
+        request.account_password.as_deref(),
+        provider_name,
+        &credential_name,
+        revision,
+    )
+    .await
+    {
+        Ok(actor) => actor,
+        Err(error) => return error,
     };
     let saved = match request.credential {
         IntegrationCredential::GmailClientSecret => admin
@@ -159,22 +335,14 @@ pub async fn reveal_credential(
                     )
                 })
             }),
-        IntegrationCredential::AmazonAdsClientSecret
-        | IntegrationCredential::AmazonAdsRefreshToken => admin
+        IntegrationCredential::AmazonAdsRefreshToken => {
+            return json_error(StatusCode::FORBIDDEN, "credential_not_revealable");
+        }
+        IntegrationCredential::AmazonAdsClientSecret => admin
             .store
             .read::<crate::integration_settings::SavedAmazonAdsSettings>(Provider::AmazonAds)
             .await
-            .map(|row| {
-                row.map(|(rev, config)| {
-                    (
-                        rev,
-                        match request.credential {
-                            IntegrationCredential::AmazonAdsRefreshToken => config.refresh_token,
-                            _ => Some(config.client_secret),
-                        },
-                    )
-                })
-            }),
+            .map(|row| row.map(|(rev, config)| (rev, Some(config.client_secret)))),
         IntegrationCredential::EtsySharedSecret => admin
             .store
             .read::<crate::integration_settings::SavedEtsySettings>(Provider::Etsy)
@@ -211,14 +379,76 @@ pub async fn reveal_credential(
             .await
             .map(|row| row.map(|(rev, config)| (rev, Some(config.app_secret)))),
     };
+    if let Err(error) = require_admin(&state, &headers, "POST", &uri).await {
+        return error;
+    }
     match saved {
-        Ok(Some((rev, _))) if rev != revision => changed(),
-        Ok(Some((_, Some(value)))) => json_ok(
-            StatusCode::OK,
-            &IntegrationCredentialRevealResponse { value },
-        ),
-        Ok(_) => json_error(StatusCode::NOT_FOUND, "credential_not_configured"),
-        Err(_) => unavailable(),
+        Ok(Some((rev, _))) if rev != revision => {
+            if let Err(error) = audit_credential_access(
+                admin,
+                &actor,
+                provider_name,
+                &credential_name,
+                revision,
+                "configuration_changed",
+            )
+            .await
+            {
+                return error;
+            }
+            changed()
+        }
+        Ok(Some((_, Some(value)))) => {
+            if let Err(error) = audit_credential_access(
+                admin,
+                &actor,
+                provider_name,
+                &credential_name,
+                revision,
+                "released",
+            )
+            .await
+            {
+                return error;
+            }
+            if let Err(error) = require_admin(&state, &headers, "POST", &uri).await {
+                return error;
+            }
+            json_ok(
+                StatusCode::OK,
+                &IntegrationCredentialRevealResponse { value },
+            )
+        }
+        Ok(_) => {
+            if let Err(error) = audit_credential_access(
+                admin,
+                &actor,
+                provider_name,
+                &credential_name,
+                revision,
+                "not_configured",
+            )
+            .await
+            {
+                return error;
+            }
+            json_error(StatusCode::NOT_FOUND, "credential_not_configured")
+        }
+        Err(_) => {
+            if let Err(error) = audit_credential_access(
+                admin,
+                &actor,
+                provider_name,
+                &credential_name,
+                revision,
+                "storage_unavailable",
+            )
+            .await
+            {
+                return error;
+            }
+            unavailable()
+        }
     }
 }
 
@@ -430,7 +660,6 @@ pub async fn put_zernio(
     // A different credential may belong to a different Zernio workspace, but
     // replacing a key must not silently reactivate a paused integration.
     let enabled = row.as_ref().is_none_or(|(_, config)| config.enabled);
-    let key_changed = row.as_ref().is_some_and(|(_, old)| old.api_key != api_key);
     let old = row
         .filter(|(_, old)| old.api_key == api_key)
         .map(|(_, old)| old);
@@ -480,55 +709,58 @@ pub async fn put_zernio(
     if let Some(error) = error {
         return json_error(StatusCode::UNPROCESSABLE_ENTITY, error);
     }
-    // A credential replacement clears the authoritative binding list. Retire
-    // old connection generations in the same transaction before exposing the new key.
-    let retire_workspace = if key_changed {
-        let store = getrich_db::chat::ChatConnectionStore::new(admin.store.pool().clone());
-        match store.studio_workspace_id().await {
-            Ok(Some(id)) => Some(id),
-            _ => return unavailable(),
-        }
-    } else {
-        None
-    };
-    let mut tx = match admin.store.pool().begin().await {
-        Ok(tx) => tx,
-        Err(_) => return unavailable(),
-    };
-    match admin
-        .store
-        .write_within_tx(&mut tx, Provider::Zernio, expected_revision, &candidate)
-        .await
+    // Settings and directory projection (including retirement on credential
+    // replacement) commit together. There is no lazy write on directory GET.
+    match crate::chat::zernio_lifecycle::persist_zernio_configuration(
+        admin,
+        expected_revision,
+        &candidate,
+    )
+    .await
     {
-        Ok(Some(new_revision)) => {
-            if let Some(workspace_id) = retire_workspace
-                && getrich_db::chat::ChatConnectionStore::disable_missing_within_tx(
-                    &mut tx,
-                    workspace_id,
-                    "zernio",
-                    &[],
-                )
-                .await
-                .is_err()
-            {
-                return unavailable();
-            }
-            if tx.commit().await.is_err() {
-                return unavailable();
-            }
-            json_ok(
-                StatusCode::OK,
-                &zernio_public(&state, &origin, Some((new_revision, &candidate))),
-            )
-        }
+        Ok(Some(new_revision)) => json_ok(
+            StatusCode::OK,
+            &zernio_public(&state, &origin, Some((new_revision, &candidate))),
+        ),
         Ok(None) => changed(),
         Err(_) => unavailable(),
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GmailAccountHealth {
+    active: i64,
+    total: i64,
+}
+
+impl GmailAccountHealth {
+    fn from_statuses<'a>(statuses: impl IntoIterator<Item = &'a str>) -> Self {
+        statuses.into_iter().fold(
+            Self {
+                active: 0,
+                total: 0,
+            },
+            |mut counts, status| {
+                counts.total += 1;
+                if status == "active" {
+                    counts.active += 1;
+                }
+                counts
+            },
+        )
+    }
+}
+
+async fn gmail_account_health(state: &AppState) -> Option<GmailAccountHealth> {
+    let rows = state.gmail_store.as_ref()?.list_accounts().await.ok()?;
+    Some(GmailAccountHealth::from_statuses(
+        rows.iter().map(|row| row.auth_status.as_str()),
+    ))
+}
+
 fn gmail_lifecycle_summary(
     saved: Option<(Uuid, &SavedGmailSettings)>,
-    connected_accounts: Option<i64>,
+    accounts: Option<GmailAccountHealth>,
 ) -> IntegrationLifecycleSummary {
     let configured = saved.is_some();
     let enabled = saved.is_some_and(|(_, cfg)| cfg.enabled);
@@ -536,14 +768,14 @@ fn gmail_lifecycle_summary(
     let (health, runtime_state) = match saved {
         None => ("not_connected", "unconfigured"),
         Some((_, cfg)) if !cfg.enabled => ("disabled", "paused"),
-        Some((_, _)) => {
-            let health = if connected_accounts.unwrap_or(0) > 0 {
-                "healthy"
-            } else {
-                "unverified"
-            };
-            (health, "active")
-        }
+        Some((_, _)) => match accounts {
+            None => ("error", "error"),
+            Some(counts) if counts.total == 0 => ("unverified", "active"),
+            Some(counts) if counts.active == counts.total => ("healthy", "active"),
+            Some(counts) if counts.active == 0 => ("auth_expired", "error"),
+            // Some mailboxes still work; do not call the entire connector healthy.
+            Some(_) => ("auth_expired", "active"),
+        },
     };
     IntegrationLifecycleSummary {
         provider_id: "gmail".to_string(),
@@ -551,7 +783,11 @@ fn gmail_lifecycle_summary(
         configured,
         health: health.to_string(),
         runtime_state: runtime_state.to_string(),
-        connected_accounts: if configured { connected_accounts } else { None },
+        connected_accounts: if configured {
+            accounts.map(|counts| counts.active)
+        } else {
+            None
+        },
         last_checked_at: None,
         updated_at: None,
         revision,
@@ -729,11 +965,7 @@ pub async fn get_lifecycle_list(
             Ok(row) => row,
             Err(_) => return unavailable(),
         };
-        let connected_gmail = if let Some(ref gs) = state.gmail_store {
-            gs.list_accounts().await.ok().map(|rows| rows.len() as i64)
-        } else {
-            None
-        };
+        let connected_gmail = gmail_account_health(&state).await;
         integrations.push(gmail_lifecycle_summary(
             gmail_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
             connected_gmail,
@@ -963,11 +1195,7 @@ pub async fn patch_integration_enabled(
             {
                 Ok(Some(new_rev)) => {
                     admin.gmail.send_replace(Some(updated.clone()));
-                    let connected_accounts = if let Some(ref gs) = state.gmail_store {
-                        gs.list_accounts().await.ok().map(|rows| rows.len() as i64)
-                    } else {
-                        None
-                    };
+                    let connected_accounts = gmail_account_health(&state).await;
                     json_ok(
                         StatusCode::OK,
                         &IntegrationToggleResponse {
@@ -1007,10 +1235,12 @@ pub async fn patch_integration_enabled(
                 }
             }
             updated.enabled = req.enabled;
-            match admin
-                .store
-                .write(Provider::Zernio, Some(current_rev), &updated)
-                .await
+            match crate::chat::zernio_lifecycle::persist_zernio_configuration(
+                admin,
+                Some(current_rev),
+                &updated,
+            )
+            .await
             {
                 Ok(Some(new_rev)) => json_ok(
                     StatusCode::OK,
@@ -1475,5 +1705,50 @@ pub async fn patch_integration_enabled(
             }
         }
         _ => json_error(StatusCode::NOT_FOUND, "not_found"),
+    }
+}
+
+#[cfg(test)]
+mod gmail_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn gmail_health_requires_active_authorization_not_merely_saved_accounts() {
+        let mut config: SavedGmailSettings = serde_json::from_value(serde_json::json!({
+            "client_id": "fixture-id",
+            "client_secret": "fixture-secret",
+            "pubsub_enabled": false
+        }))
+        .unwrap();
+        let revision = Uuid::new_v4();
+        for (statuses, health, runtime, active) in [
+            (vec![], "unverified", "active", 0),
+            (vec!["active", "active"], "healthy", "active", 2),
+            (vec!["active", "revoked"], "auth_expired", "active", 1),
+            (
+                vec!["reauth_required", "revoked"],
+                "auth_expired",
+                "error",
+                0,
+            ),
+            (vec!["disconnected"], "auth_expired", "error", 0),
+        ] {
+            let summary = gmail_lifecycle_summary(
+                Some((revision, &config)),
+                Some(GmailAccountHealth::from_statuses(statuses)),
+            );
+            assert_eq!(summary.health, health);
+            assert_eq!(summary.runtime_state, runtime);
+            assert_eq!(summary.connected_accounts, Some(active));
+        }
+        let failed = gmail_lifecycle_summary(Some((revision, &config)), None);
+        assert_eq!(failed.health, "error");
+        assert_eq!(failed.connected_accounts, None);
+        config.enabled = false;
+        assert_eq!(
+            gmail_lifecycle_summary(Some((revision, &config)), None).health,
+            "disabled"
+        );
+        assert_eq!(gmail_lifecycle_summary(None, None).health, "not_connected");
     }
 }

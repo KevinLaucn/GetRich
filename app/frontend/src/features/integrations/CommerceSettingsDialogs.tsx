@@ -61,6 +61,7 @@ const commerceErrorMessages: Record<string, string> = {
   invalid_key: 'API Key 格式无效或被拒绝（请确认使用的是 Admin Secret API Key 而非 Publishable Key）。',
   unavailable: '暂时无法连接外部服务，请稍后重试。',
   integration_changed: '配置已在其他窗口更新，请关闭后重新打开。',
+  integration_disabled: '集成服务已停用，请启用服务后再授权。',
   invalid_request: '输入参数有误，请检查必填字段格式。',
 };
 
@@ -517,8 +518,9 @@ export function AmazonAdsSettingsDialog({
     try {
       const res = await commerceIntegrationsApi.startAmazonAdsOAuth();
       window.location.assign(res.authorizationUrl);
-    } catch {
-      setError('请先保存 Client ID 与 Client Secret 后再发起授权。');
+    } catch (err) {
+      const code = (err as ApiContractError)?.code ?? '';
+      setError(commerceErrorMessages[code] ?? '请先保存 Client ID 与 Client Secret 后再发起授权。');
       setBusy(null);
     }
   }
@@ -576,7 +578,7 @@ export function AmazonAdsSettingsDialog({
             <div className={integrationDialogFooter}>
               <div className="flex flex-wrap items-center gap-2">
                 {config?.configured ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={handleStartOAuth}>
+                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || !config.enabled} onClick={handleStartOAuth}>
                     {busy === 'oauth' ? <Spinner className="mr-1.5 size-3.5" /> : <ExternalLink className="mr-1.5 size-3.5" />}
                     {config.authorized ? '重新授权 LWA' : '前往 LWA 授权'}
                   </Button>
@@ -881,8 +883,9 @@ export function EtsySettingsDialog({
     try {
       const res = await commerceIntegrationsApi.startEtsyOAuth();
       window.location.assign(res.authorizationUrl);
-    } catch {
-      setError('请先保存 Keystring 后再发起 Etsy PKCE 授权。');
+    } catch (err) {
+      const code = (err as ApiContractError)?.code ?? '';
+      setError(commerceErrorMessages[code] ?? '请先保存 Keystring 后再发起 Etsy PKCE 授权。');
       setBusy(null);
     }
   }
@@ -937,7 +940,7 @@ export function EtsySettingsDialog({
             <div className={integrationDialogFooter}>
               <div className="flex flex-wrap items-center gap-2">
                 {config?.configured && config.hasSharedSecret ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || keystringChanged || !!sharedSecret.trim()} onClick={handleStartOAuth}>
+                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || !config.enabled || keystringChanged || !!sharedSecret.trim()} onClick={handleStartOAuth}>
                     {busy === 'oauth' ? <Spinner className="mr-1.5 size-3.5" /> : <ExternalLink className="mr-1.5 size-3.5" />}
                     {config.authorized ? '重新 PKCE 授权' : 'OAuth 2.0 PKCE 授权'}
                   </Button>

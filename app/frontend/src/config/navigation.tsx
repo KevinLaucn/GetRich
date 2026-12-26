@@ -5,7 +5,6 @@ import { workspacePaths, workspaceRouteKey } from './page-paths';
 import { mailViews } from './mail-views';
 import {
   LayoutDashboard,
-  FileText,
   Mail,
   MessagesSquare,
   UsersRound,
@@ -30,7 +29,6 @@ export interface RailItem {
 
 export const nav: NavItemTuple[] = [
   ['home', '运营总览', LayoutDashboard],
-  ['quotes', '询价与报价', FileText],
   ['mail', '邮件中心', Mail],
   ['chat', '网站消息', MessagesSquare],
   ['contacts', '客户', UsersRound],
@@ -41,7 +39,6 @@ export const nav: NavItemTuple[] = [
 ];
 export const views: Record<WorkspaceRoute, readonly string[]> = {
   home: ['运营总览'],
-  quotes: ['询价与报价'],
   mail: mailViews,
   // The live inbox adapter is provided by the channel integration. Example threads and Zernio authorization are not inbox connections.
   chat: chatTabsForConnectedChannels([]),
@@ -52,10 +49,6 @@ export const views: Record<WorkspaceRoute, readonly string[]> = {
   settings: ['设置'],
 };
 export const scopes = {
-  quotes: {
-    待报价: (x: StatusRecord): boolean => x.status === '待报价',
-    跟进中: (x: StatusRecord): boolean => x.status !== '待报价',
-  },
   contacts: {
     潜在客户: (x: StatusRecord): boolean => x.status === '潜在客户',
     老客户: (x: StatusRecord): boolean => x.status === '老客户',

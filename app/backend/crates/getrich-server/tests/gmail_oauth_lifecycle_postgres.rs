@@ -184,7 +184,7 @@ async fn oauth_intents_are_session_bound_and_preserve_working_mailbox_grants() {
         .unwrap();
     let crypto = CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         .expect("fixture crypto");
-    let store = PostgresGmailStore::new(pool, crypto);
+    let store = PostgresGmailStore::new(pool.clone(), crypto);
     let client_id = "oauth-intent-fixture";
     let origin = "https://getrich.example.test";
     let email = format!("oauth-intent-{}@example.test", uuid::Uuid::new_v4());
@@ -219,6 +219,17 @@ async fn oauth_intents_are_session_bound_and_preserve_working_mailbox_grants() {
             state
         }
     };
+    let encrypted_state = issue("encrypted-verifier").await;
+    let sealed: String =
+        sqlx::query_scalar("SELECT code_verifier FROM facai.gmail_consume_oauth_intent($1,$2,$3)")
+            .bind(&encrypted_state)
+            .bind(origin)
+            .bind("admin-session-A")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(sealed.starts_with("v1."));
+    assert!(!sealed.contains("fixture-verifier"));
     let first = issue("initial").await;
     assert!(
         store
@@ -232,6 +243,8 @@ async fn oauth_intents_are_session_bound_and_preserve_working_mailbox_grants() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(first.code_verifier, "fixture-verifier");
+    assert!(!format!("{first:?}").contains("fixture-verifier"));
     let (workspace, account) = store
         .commit_oauth_intent(&first, &grant, &email, &sub, None, &tokens)
         .await

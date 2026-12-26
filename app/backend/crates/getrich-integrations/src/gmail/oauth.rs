@@ -1,37 +1,18 @@
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use rand::RngCore;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
-use url::Url;
 
 use super::types::{
     GMAIL_REQUIRED_SCOPES, GmailError, GmailErrorKind, GmailSettings, GoogleUserInfo,
     OAuthTokenResponse,
 };
 
-#[derive(Debug, Clone)]
-pub struct PkceChallenge {
-    pub code_verifier: String,
-    pub code_challenge: String,
-}
-
-pub fn generate_pkce_challenge() -> PkceChallenge {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    let code_verifier = URL_SAFE_NO_PAD.encode(bytes);
-    let digest = Sha256::digest(code_verifier.as_bytes());
-    let code_challenge = URL_SAFE_NO_PAD.encode(digest);
-    PkceChallenge {
-        code_verifier,
-        code_challenge,
-    }
-}
+use crate::oauth::{self, StandardTokenError};
+pub use crate::oauth::{PkceChallenge, generate_pkce_challenge};
 
 pub fn build_authorization_url(
     settings: &GmailSettings,
@@ -41,85 +22,104 @@ pub fn build_authorization_url(
     login_hint: Option<&str>,
 ) -> Result<String, GmailError> {
     let endpoints = settings.endpoints();
-    let mut url = Url::parse(&endpoints.oauth_auth_url).map_err(|_| {
+    let scopes = GMAIL_REQUIRED_SCOPES.join(" ");
+    let mut extras = vec![
+        ("access_type", "offline"),
+        ("prompt", "consent"),
+        ("include_granted_scopes", "true"),
+    ];
+    if let Some(hint) = login_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        extras.push(("login_hint", hint));
+    }
+    oauth::authorization_url(
+        &endpoints.oauth_auth_url,
+        &settings.client_id,
+        redirect_uri,
+        state,
+        &scopes,
+        Some(code_challenge),
+        &extras,
+    )
+    .map_err(|_| {
         GmailError::new(
             GmailErrorKind::BadRequest,
             "invalid_configuration",
             "Invalid Google OAuth authorization endpoint",
         )
-    })?;
-    let scopes = GMAIL_REQUIRED_SCOPES.join(" ");
-    {
-        let mut pairs = url.query_pairs_mut();
-        pairs
-            .append_pair("client_id", &settings.client_id)
-            .append_pair("redirect_uri", redirect_uri)
-            .append_pair("response_type", "code")
-            .append_pair("scope", &scopes)
-            .append_pair("access_type", "offline")
-            .append_pair("prompt", "consent")
-            .append_pair("include_granted_scopes", "true")
-            .append_pair("state", state)
-            .append_pair("code_challenge", code_challenge)
-            .append_pair("code_challenge_method", "S256");
-        if let Some(hint) = login_hint.map(str::trim).filter(|s| !s.is_empty()) {
-            pairs.append_pair("login_hint", hint);
-        }
-    }
-    Ok(url.to_string())
-}
-
-#[derive(Debug, Deserialize)]
-struct GoogleTokenErrorBody {
-    error: Option<String>,
+    })
 }
 
 pub(crate) fn map_oauth_token_error(status: u16, body: &str) -> GmailError {
-    let parsed = serde_json::from_str::<GoogleTokenErrorBody>(body).ok();
-    let err_code = parsed
-        .as_ref()
-        .and_then(|p| p.error.as_deref())
-        .unwrap_or("");
-    // Only invalid_grant proves this particular OAuth grant failed. Misconfigured
-    // client credentials, proxy HTTP errors and token-endpoint failures must
-    // never permanently revoke otherwise valid mailbox credentials.
-    let (kind, code, message) = match err_code {
-        "invalid_grant" => (
+    // Only explicit invalid_grant proves that this OAuth grant failed. A transient
+    // status, misconfigured client, or malformed error must not revoke a mailbox.
+    let (kind, code, message) = match oauth::standard_token_error(status, body.as_bytes()) {
+        StandardTokenError::InvalidGrant => (
             GmailErrorKind::AuthRevoked,
             "provider_auth",
             "Google OAuth grant is no longer valid",
         ),
-        "invalid_client" | "unauthorized_client" | "deleted_client" => (
+        StandardTokenError::InvalidClient => (
             GmailErrorKind::Unavailable,
             "provider_configuration_invalid",
             "Google OAuth client configuration is invalid or deleted",
         ),
-        "invalid_scope" => (
+        StandardTokenError::InvalidScope => (
             GmailErrorKind::InsufficientScope,
             "provider_auth",
             "Google OAuth scope is invalid",
         ),
-        _ if status == 429 => (
+        StandardTokenError::RateLimited => (
             GmailErrorKind::RateLimited,
             "provider_limit",
             "Google OAuth rate limited",
         ),
-        _ if status >= 500 || status == 401 || status == 403 => (
+        StandardTokenError::Unavailable => (
             GmailErrorKind::Unavailable,
             "provider_unavailable",
             "Google OAuth endpoint unavailable",
         ),
-        _ => (
+        StandardTokenError::Rejected => (
             GmailErrorKind::BadRequest,
             "provider_rejected",
             "Google OAuth request rejected",
         ),
     };
-    // Do not propagate arbitrary OAuth response bodies or descriptions to logs,
-    // which may contain reflected request parameters or credentials.
     let mut err = GmailError::new(kind, code, message);
     err.status = Some(status);
     err
+}
+
+async fn read_token_response(res: reqwest::Response) -> Result<OAuthTokenResponse, GmailError> {
+    let status = res.status().as_u16();
+    let body = oauth::read_oauth_body(res).await;
+    if !(200..300).contains(&status) {
+        let text = body
+            .as_ref()
+            .ok()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("");
+        return Err(map_oauth_token_error(status, text));
+    }
+    let body = body.map_err(|error| match error {
+        oauth::OAuthBodyError::Transport => GmailError::new(
+            GmailErrorKind::Unavailable,
+            "provider_unavailable",
+            "Google OAuth response unavailable",
+        ),
+        oauth::OAuthBodyError::TooLarge => GmailError::new(
+            GmailErrorKind::InvalidResponse,
+            "invalid_response",
+            "Google OAuth response too large",
+        ),
+    })?;
+    let text = std::str::from_utf8(&body).map_err(|_| {
+        GmailError::new(
+            GmailErrorKind::InvalidResponse,
+            "invalid_response",
+            "Malformed Google OAuth token response",
+        )
+    })?;
+    parse_token_response(text)
 }
 
 pub async fn exchange_code(
@@ -132,14 +132,13 @@ pub async fn exchange_code(
     let endpoints = settings.endpoints();
     let res = client
         .post(&endpoints.oauth_token_url)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("client_id", settings.client_id.as_str()),
-            ("client_secret", settings.client_secret.as_str()),
-            ("redirect_uri", redirect_uri),
-            ("code_verifier", code_verifier),
-        ])
+        .form(&oauth::code_token_form(
+            &settings.client_id,
+            Some(&settings.client_secret),
+            redirect_uri,
+            code,
+            Some(code_verifier),
+        ))
         .send()
         .await
         .map_err(|e| {
@@ -150,13 +149,7 @@ pub async fn exchange_code(
             )
         })?;
 
-    let status = res.status().as_u16();
-    let text = res.text().await.unwrap_or_default();
-    if !(200..300).contains(&status) {
-        return Err(map_oauth_token_error(status, &text));
-    }
-
-    parse_token_response(&text)
+    read_token_response(res).await
 }
 
 pub async fn refresh_access_token(
@@ -167,12 +160,11 @@ pub async fn refresh_access_token(
     let endpoints = settings.endpoints();
     let res = client
         .post(&endpoints.oauth_token_url)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", settings.client_id.as_str()),
-            ("client_secret", settings.client_secret.as_str()),
-        ])
+        .form(&oauth::refresh_token_form(
+            &settings.client_id,
+            Some(&settings.client_secret),
+            refresh_token,
+        ))
         .send()
         .await
         .map_err(|e| {
@@ -183,13 +175,7 @@ pub async fn refresh_access_token(
             )
         })?;
 
-    let status = res.status().as_u16();
-    let text = res.text().await.unwrap_or_default();
-    if !(200..300).contains(&status) {
-        return Err(map_oauth_token_error(status, &text));
-    }
-
-    parse_token_response(&text)
+    read_token_response(res).await
 }
 
 fn parse_token_response(body: &str) -> Result<OAuthTokenResponse, GmailError> {
@@ -506,6 +492,9 @@ mod token_lifecycle_tests {
             (403, "", false),
             (429, "", false),
             (503, "", false),
+            (503, "invalid_grant", false),
+            (429, "invalid_grant", false),
+            (401, "invalid_grant", false),
         ] {
             let body = serde_json::json!({"error": code, "error_description": "SECRET_VALUE"});
             let err = map_oauth_token_error(status, &body.to_string());

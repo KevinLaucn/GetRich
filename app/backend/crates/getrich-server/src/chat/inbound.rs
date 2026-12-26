@@ -4,6 +4,7 @@ use getrich_core::chat::{ChannelConnection, NormalizedWebhookEvent, NormalizedWe
 use getrich_db::chat::ChatWebhookReceiptStore;
 use getrich_db::notifications::{NewNotificationEvent, UnifiedNotificationStore};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, thiserror::Error)]
@@ -27,6 +28,7 @@ pub async fn process_normalized_events(
 ) -> Result<(), InboundEventError> {
     let admin = state.integrations.as_ref().ok_or(InboundEventError)?;
 
+    let mut committed = BTreeSet::new();
     for event in events {
         let Some(ref provider_account_id) = event.provider_account_id else {
             continue;
@@ -42,35 +44,27 @@ pub async fn process_normalized_events(
             continue;
         };
 
-        // Lock settings before connection, so a concurrent rotation/disable cannot
-        // commit between verification and durable receipt+notification insertion.
-        let mut tx = admin
-            .store
-            .pool()
-            .begin()
-            .await
-            .map_err(|_| InboundEventError)?;
-        if let Some(revision) = settings_revision {
-            let current = sqlx::query_scalar::<_, Uuid>(
-                "SELECT revision FROM facai.integration_settings WHERE provider=$1 AND revision=$2 FOR SHARE",
-            ).bind(provider_tag).bind(revision).fetch_optional(&mut *tx).await.map_err(|_| InboundEventError)?;
-            if current.is_none() {
-                return Err(InboundEventError);
+        // Keep each provider event in its own transaction, but coalesce only
+        // already committed connection invalidations and queue wakeups. If a
+        // later event cannot commit, flush earlier successful peers before retry.
+        let result = async {
+            let mut tx = admin.store.pool().begin().await.map_err(|_| InboundEventError)?;
+            if let Some(revision) = settings_revision {
+                let current = sqlx::query_scalar::<_, Uuid>(
+                    "SELECT revision FROM facai.integration_settings WHERE provider=$1 AND revision=$2 FOR SHARE",
+                ).bind(provider_tag).bind(revision).fetch_optional(&mut *tx).await.map_err(|_| InboundEventError)?;
+                if current.is_none() { return Err(InboundEventError); }
             }
+            process_event_within_tx(state, &mut tx, provider_tag, hook_generation, may_promote_connection, conn, &event).await?;
+            tx.commit().await.map_err(|_| InboundEventError)
+        }.await;
+        if let Err(error) = result {
+            finish_inbound_connections(state, committed).await;
+            return Err(error);
         }
-        process_event_within_tx(
-            state,
-            &mut tx,
-            provider_tag,
-            hook_generation,
-            may_promote_connection,
-            conn,
-            &event,
-        )
-        .await?;
-        tx.commit().await.map_err(|_| InboundEventError)?;
-        finish_inbound_event(state, conn).await;
+        committed.insert((conn.workspace_id, conn.connection_id));
     }
+    finish_inbound_connections(state, committed).await;
     Ok(())
 }
 
@@ -102,9 +96,23 @@ pub async fn process_native_event_within_tx(
 }
 
 pub async fn finish_inbound_event(state: &AppState, conn: &ChannelConnection) {
-    ChatCoreService::new(state)
-        .invalidate_connection_cache(conn.workspace_id, conn.connection_id)
-        .await;
+    finish_inbound_connections(state, [(conn.workspace_id, conn.connection_id)]).await;
+}
+
+pub async fn finish_inbound_connections(
+    state: &AppState,
+    connections: impl IntoIterator<Item = (Uuid, Uuid)>,
+) {
+    let connections = connections.into_iter().collect::<BTreeSet<_>>();
+    if connections.is_empty() {
+        return;
+    }
+    let service = ChatCoreService::new(state);
+    for (workspace_id, connection_id) in connections {
+        service
+            .invalidate_connection_cache(workspace_id, connection_id)
+            .await;
+    }
     if let Some(notifications) = state.notifications.as_ref() {
         let _ = notifications.store.job_queue().notify_due().await;
     }
@@ -139,7 +147,7 @@ async fn process_event_within_tx(
                AND auth_generation=$3 AND configuration_revision=$4
                AND provider=$5 AND provider_integration_ref=$6
                AND ((authorization_state='authorized' AND connection_state IN ('connected','pending_verification'))
-                    OR (provider='meta' AND channel='instagram' AND authorization_state='expired'
+                    OR (provider='meta' AND authorization_state='expired'
                         AND connection_state<>'disabled'))
              FOR SHARE",
     )
@@ -218,9 +226,15 @@ async fn process_event_within_tx(
             channel: Some(channel_str.to_owned()),
             target_type,
             target_payload,
-            sender_label: event.sender_name.clone(),
+            sender_label: event
+                .sender_name
+                .as_deref()
+                .map(|text| text.chars().filter(|c| *c != '\0').take(120).collect()),
             title_label: Some(conn.display_name.clone()),
-            preview_snippet: event.message_preview.clone(),
+            preview_snippet: event
+                .message_preview
+                .as_deref()
+                .map(|text| text.chars().filter(|c| *c != '\0').take(240).collect()),
         };
         UnifiedNotificationStore::enqueue_event_within_tx(tx, &notif)
             .await

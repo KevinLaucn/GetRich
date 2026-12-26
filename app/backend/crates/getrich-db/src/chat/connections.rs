@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use getrich_core::chat::{
-    AuthorizationState, ChannelConnection, ChatChannel, ChatProviderKind, ConnectionState,
-    ProviderCapabilities,
+    AuthorizationState, ChannelConnection, ChatChannel, ChatProviderKind, ChatProviderPolicy,
+    ConnectionState, chat_provider_policy,
 };
 use sqlx::{FromRow, PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
@@ -71,31 +71,64 @@ impl<'r> FromRow<'r, PgRow> for ConnectionRow {
     }
 }
 
-fn parse_channel(raw: &str) -> ChatChannel {
+fn invalid_connection() -> sqlx::Error {
+    sqlx::Error::Protocol("invalid chat connection binding".into())
+}
+
+fn parse_channel(raw: &str) -> Result<ChatChannel, sqlx::Error> {
     match raw {
-        "website" => ChatChannel::Website,
-        "facebook" => ChatChannel::Facebook,
-        "instagram" => ChatChannel::Instagram,
-        _ => ChatChannel::Whatsapp,
+        "website" => Ok(ChatChannel::Website),
+        "facebook" => Ok(ChatChannel::Facebook),
+        "instagram" => Ok(ChatChannel::Instagram),
+        "whatsapp" => Ok(ChatChannel::Whatsapp),
+        _ => Err(invalid_connection()),
     }
 }
 
-fn parse_provider(raw: &str) -> ChatProviderKind {
+fn parse_provider(raw: &str) -> Result<ChatProviderKind, sqlx::Error> {
     match raw {
-        "native_website" => ChatProviderKind::NativeWebsite,
-        "meta" => ChatProviderKind::Meta,
-        _ => ChatProviderKind::Zernio,
+        "native_website" => Ok(ChatProviderKind::NativeWebsite),
+        "meta" => Ok(ChatProviderKind::Meta),
+        "zernio" => Ok(ChatProviderKind::Zernio),
+        _ => Err(invalid_connection()),
     }
 }
 
-fn parse_auth_state(raw: &str) -> AuthorizationState {
+/// SQL-returned identifiers are untrusted persisted data, never fallback
+/// selectors. Only a registered provider/channel and exact integration may route.
+pub(super) fn checked_policy(
+    provider: ChatProviderKind,
+    channel: ChatChannel,
+    integration_ref: &str,
+) -> Result<ChatProviderPolicy, sqlx::Error> {
+    let policy = chat_provider_policy(provider, channel).ok_or_else(invalid_connection)?;
+    if policy.integration_ref != integration_ref {
+        return Err(invalid_connection());
+    }
+    Ok(policy)
+}
+
+pub(super) fn checked_stored_policy(
+    provider: &str,
+    channel: &str,
+    integration_ref: &str,
+) -> Result<ChatProviderPolicy, sqlx::Error> {
+    checked_policy(
+        parse_provider(provider)?,
+        parse_channel(channel)?,
+        integration_ref,
+    )
+}
+
+fn parse_auth_state(raw: &str) -> Result<AuthorizationState, sqlx::Error> {
     match raw {
-        "authorized" => AuthorizationState::Authorized,
-        "unconfigured" => AuthorizationState::Unconfigured,
-        "expired" => AuthorizationState::Expired,
-        "insufficient_permissions" => AuthorizationState::InsufficientPermissions,
-        "billing_limited" => AuthorizationState::BillingLimited,
-        _ => AuthorizationState::Unavailable,
+        "authorized" => Ok(AuthorizationState::Authorized),
+        "unconfigured" => Ok(AuthorizationState::Unconfigured),
+        "expired" => Ok(AuthorizationState::Expired),
+        "insufficient_permissions" => Ok(AuthorizationState::InsufficientPermissions),
+        "billing_limited" => Ok(AuthorizationState::BillingLimited),
+        "unavailable" => Ok(AuthorizationState::Unavailable),
+        _ => Err(invalid_connection()),
     }
 }
 
@@ -110,12 +143,13 @@ fn auth_state_str(state: AuthorizationState) -> &'static str {
     }
 }
 
-fn parse_conn_state(raw: &str) -> ConnectionState {
+fn parse_conn_state(raw: &str) -> Result<ConnectionState, sqlx::Error> {
     match raw {
-        "connected" => ConnectionState::Connected,
-        "disconnected" => ConnectionState::Disconnected,
-        "disabled" => ConnectionState::Disabled,
-        _ => ConnectionState::PendingVerification,
+        "connected" => Ok(ConnectionState::Connected),
+        "disconnected" => Ok(ConnectionState::Disconnected),
+        "disabled" => Ok(ConnectionState::Disabled),
+        "pending_verification" => Ok(ConnectionState::PendingVerification),
+        _ => Err(invalid_connection()),
     }
 }
 
@@ -128,27 +162,15 @@ fn conn_state_str(state: ConnectionState) -> &'static str {
     }
 }
 
-impl From<ConnectionRow> for ChannelConnection {
-    fn from(row: ConnectionRow) -> Self {
-        let channel = parse_channel(&row.channel);
-        let provider = parse_provider(&row.provider);
-        let capabilities = match (provider, channel) {
-            (ChatProviderKind::NativeWebsite, ChatChannel::Website) => {
-                ProviderCapabilities::native_website()
-            }
-            (ChatProviderKind::Meta, ChatChannel::Facebook) => {
-                ProviderCapabilities::meta_messaging(true)
-            }
-            (ChatProviderKind::Meta, ChatChannel::Instagram) => {
-                ProviderCapabilities::meta_instagram()
-            }
-            (ChatProviderKind::Zernio, ChatChannel::Whatsapp) => {
-                ProviderCapabilities::zernio_social(true)
-            }
-            (ChatProviderKind::Zernio, _) => ProviderCapabilities::zernio_social(false),
-            _ => ProviderCapabilities::none(),
-        };
-        Self {
+impl TryFrom<ConnectionRow> for ChannelConnection {
+    type Error = sqlx::Error;
+
+    fn try_from(row: ConnectionRow) -> Result<Self, Self::Error> {
+        let channel = parse_channel(&row.channel)?;
+        let provider = parse_provider(&row.provider)?;
+        let capabilities =
+            checked_policy(provider, channel, &row.provider_integration_ref)?.capabilities;
+        Ok(Self {
             connection_id: row.connection_id,
             workspace_id: row.workspace_id,
             account_subject: row.account_subject,
@@ -160,14 +182,14 @@ impl From<ConnectionRow> for ChannelConnection {
             display_name: row.display_name,
             avatar_url: row.avatar_url,
             enabled: row.enabled,
-            authorization_state: parse_auth_state(&row.authorization_state),
-            connection_state: parse_conn_state(&row.connection_state),
+            authorization_state: parse_auth_state(&row.authorization_state)?,
+            connection_state: parse_conn_state(&row.connection_state)?,
             auth_generation: row.auth_generation,
             configuration_revision: row.configuration_revision,
             capabilities,
             created_at: row.created_at,
             updated_at: row.updated_at,
-        }
+        })
     }
 }
 
@@ -198,7 +220,7 @@ impl ChatConnectionStore {
         .bind(workspace_id)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        rows.into_iter().map(ChannelConnection::try_from).collect()
     }
 
     pub async fn get_by_id(
@@ -218,7 +240,7 @@ impl ChatConnectionStore {
         .bind(connection_id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(Into::into))
+        row.map(ChannelConnection::try_from).transpose()
     }
 
     pub async fn upsert(
@@ -235,6 +257,11 @@ impl ChatConnectionStore {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         input: &UpsertChatConnection<'_>,
     ) -> Result<ChannelConnection, sqlx::Error> {
+        checked_policy(
+            input.provider,
+            input.channel,
+            input.provider_integration_ref,
+        )?;
         let row: Option<ConnectionRow> = sqlx::query_as(
             "INSERT INTO facai.chat_connections (
                 workspace_id, account_subject, channel, provider, provider_integration_ref,
@@ -309,7 +336,7 @@ impl ChatConnectionStore {
             .fetch_one(&mut **tx)
             .await?,
         };
-        Ok(row.into())
+        ChannelConnection::try_from(row)
     }
 
     pub async fn set_enabled(
@@ -446,5 +473,22 @@ impl ChatConnectionStore {
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unregistered_connection_never_falls_back_to_another_provider() {
+        assert!(parse_channel("future_channel").is_err());
+        assert!(parse_provider("future_provider").is_err());
+        assert!(parse_auth_state("unknown").is_err());
+        assert!(parse_conn_state("unknown").is_err());
+        assert!(checked_stored_policy("meta", "whatsapp", "meta-facebook").is_err());
+        assert!(checked_stored_policy("zernio", "website", "zernio").is_err());
+        assert!(checked_stored_policy("meta", "facebook", "meta-instagram").is_err());
+        assert!(checked_stored_policy("meta", "facebook", "meta-facebook").is_ok());
     }
 }

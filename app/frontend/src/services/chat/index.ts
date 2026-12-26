@@ -58,7 +58,8 @@ export async function sendConnectionMessage(body: ChatConnectionSendRequest) {
   return receipt;
 }
 
-export async function markNativeWebsiteRead(body: {
+// The only implementation of internalMarkRead currently is the native endpoint.
+export async function markConnectionRead(body: {
   connectionId: string;
   authGeneration: string;
   configurationRevision: string;

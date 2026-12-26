@@ -22,7 +22,7 @@
 | 文件 | 配置与使用者 |
 | --- | --- |
 | `.env` | Compose 用 `GETRICH_IMAGE` 固定已验证的镜像 digest；应用与初始化任务使用同一镜像。宿主机默认从 `127.0.0.1:4178` 访问（`GETRICH_HOST_BIND` / `GETRICH_HOST_PORT`）；容器监听由 `PORT` 指定。端口不改变正式 HTTPS 地址或 OAuth 回调。默认 `GETRICH_REDIS_MODE=hybrid`、`GETRICH_REDIS_URL=redis://redis:6379`；有意关闭 Redis 使用 `disabled`，只加速缓存使用 `cache_only`。 |
-| `config/app.env` | 只给应用：`GETRICH_PUBLIC_ORIGIN` 为正式 HTTPS origin，不带路径、查询、片段或用户信息；仅本机或 SSH 预览可留空。配置 `GETRICH_ADMIN_EMAIL`、`GETRICH_ADMIN_VERIFIER`（不要写明文密码）、`GETRICH_MASTER_KEY`（32 个随机字节的无填充 base64url），以及可选的专用像素域名。邮件 R2 缓存为可选：仅在此文件配置 MAIL_R2_*，先建立私有桶并设置 mail/ 30 天生命周期；不配置则继续 Gmail 回源。 |
+| `config/app.env` | 只给应用：`GETRICH_PUBLIC_ORIGIN` 为正式 HTTPS origin，不带路径、查询、片段或用户信息；仅本机或 SSH 预览可留空。配置 `GETRICH_ADMIN_EMAIL`、`GETRICH_ADMIN_VERIFIER`（不要写明文密码）、`GETRICH_MASTER_KEY`（32 个随机字节的无填充 base64url），以及可选的专用像素域名。密钥职责分离使用下方一次性离线切换；切换后还必须提供 `GETRICH_STABLE_ID_KEY` 和 `GETRICH_VISITOR_SIGNING_KEY`。邮件 R2 缓存为可选：仅在此文件配置 MAIL_R2_*，先建立私有桶并设置 mail/ 30 天生命周期；不配置则继续 Gmail 回源。 |
 | `config/postgres.env` | 只给 PostgreSQL 和初始化任务：`POSTGRES_PASSWORD`，应用不会得到数据库所有者口令。 |
 | `config/database-roles.env` | 只给应用和初始化任务：`GETRICH_{MAIL,WEBHOOK,SYNC,PIXEL}_DB_PASSWORD`；每项用独立随机值（64 个十六进制字符），不复用所有者或其他角色密码。 |
 
@@ -146,6 +146,64 @@ docker compose --profile vault ps vaultwarden
 | Frankfurter 等旧业务参数 | 如仅旧环境配置过汇率，用一次性导入；数据库已有设置优先，不要把原环境变量整份注入新容器 |
 
 只在旧角色从未配置口令且新版本需要时，生成该角色的独立新口令；不要整组覆盖。旧 PostgreSQL 库中的工作区、邮箱授权和 SQL 历史原样保留。切换时若有旧版独立同步进程，先停旧进程再启用应用内同步。不要让新旧进程同时处理相同邮箱。
+
+#### 凭据主密钥一次性离线切换（必须计划执行，不在普通升级中自动发生）
+
+0159 仅新增非秘密指纹记录。以前只配置 `GETRICH_MASTER_KEY`（兼容旧 `FACAI_MASTER_KEY`）的部署可以先保持旧密文运行，直到管理员安排停机并完成本步骤；不要直接更换主密钥。切换完成后运行时仅使用当前 AEAD 密钥，另外两个职责分离的用途中：
+
+- `GETRICH_MASTER_KEY`：AES-256-GCM 加密/解密现有第三方凭据。
+- `GETRICH_STABLE_ID_KEY`：保留旧主密钥材料，原有邮件账号、Watch 重试、通知归属和其他 HMAC 稳定 ID 字节级结果不变，不用于凭据解密。
+- `GETRICH_VISITOR_SIGNING_KEY`：保存由旧密钥推导出的专用签名材料；原访客 HMAC 的 64 字节 ASCII hex 密钥保持原样，已有未过期访客凭据不因本次切换失效。
+
+每个变量均为独立 32 字节无填充 base64url（43 字符），或仅使用对应 `_FILE`。严禁同时提供直接值和文件；两个新用途必须一起配置。新旧环境变量别名若同时设置且不同，启动失败。离线工具验证稳定 ID 和访客签名指纹相同，按实际旧密文 AAD 加密并重新解密核验。成功提交后，启动时必须与数据库记录的三个非秘密 key ID 完全匹配；缺失、错误、混合密钥配置或尚未记录的分离配置均拒绝启动，不会降级尝试旧主密钥。若怀疑旧材料已经泄露，不应直接保留旧身份或签名材料，须另行制定身份/签名轮换计划，本工具仅处理正常职责分离。首次切换为了保持稳定 ID，必须保留原密钥字节作为 identity key；其派生签名材料也与旧密钥有关，因此不等同于彻底销毁旧材料或实现旧身份/签名材料的统计独立。旧备份仍需独立保护。
+
+**范围与停机准备**
+
+| 表和字段 | 现有 AEAD AAD |
+| --- | --- |
+| `integration_settings.encrypted_config` | integration-settings / studio / provider |
+| `integration_oauth_intents.encrypted_payload` | integration-oauth-intent / studio / state_digest |
+| `gmail_oauth_credentials.encrypted_tokens` | gmail-oauth-tokens / workspace UUID / account UUID |
+| `vaultwarden_connection.encrypted_master_password` | vaultwarden-master-password / studio / revision UUID |
+| `mail_push_subscriptions.encrypted_subscription` | mail-web-push / 用户类型 production-admin 或 local-preview / device UUID |
+| `gmail_oauth_pending_states` | 临时 Gmail 授权状态；任何未过期记录都使切换拒绝，等待 TTL 后仅清理已过期记录，不触碰 Gmail 已授权账号 |
+
+先独立备份/恢复演练原 PostgreSQL 与旧密钥。数据库备份应加密保存（参照[数据库备份与恢复](postgresql.md#备份与恢复)），三份密钥及旧密钥的受控备份须与数据库备份分开保存。不要打印、粘贴或通过终端命令行传真实密钥；在私有环境文件或只读密钥文件中注入。以下命令仅为授权后的管理员操作方案，开发或普通上线不运行本工具。
+
+1. 保留已验证镜像摘要、旧配置和旧密钥；确保新版本 SQL 迁移已运行。停止 `app` 及任何旧独立 webhook/同步/发送 worker；工具检测本数据库四个服务角色的现存连接并尝试 NOWAIT 排他锁，发现活跃服务立即失败。保持停机直至配置切换验证完毕。
+2. 在受限目录中一次性准备旧密钥文件（0600）及新的私有目录（工具要求新建，不覆盖）。容器用户为 UID 1000，部署账号应核对绑定目录的所有权及权限，不要为解决挂载问题放宽 group/other 权限。以下假设 `KEY_DIR` 是宿主已准备好的 **绝对私有目录**，其中 `legacy.key` 为现有主密钥原值，未在终端输出。若旧配置使用文件，复制核实的原文件；直接变量可以在受控环境中提取至私有文件，不执行或打印整个环境文件。
+
+```sh
+# 在 /opt/GetRich 中执行，须已完成独立备份并停止 app 及独立 worker。
+docker compose stop app
+docker compose run --rm --no-deps migrate
+# 首次分离旧密钥，生成三份私有文件，输出只有非秘密状态。
+docker compose run --rm --no-deps -v "$KEY_DIR:/run/credential-keys" migrate \
+  /usr/local/bin/getrich-bootstrap --prepare-credential-keys \
+  /run/credential-keys/legacy.key /run/credential-keys/new
+```
+
+3. 核对新私钥目录所有者及安全备份。只读 Dry Run：实际解密全部旧密文、内存重加密并验证，输出各表计数及 key ID；任何数据失败均无提交，等待未过期的 Gmail OAuth intent 后再进行。执行命令与 Dry Run 完全同一入口，只改变模式：
+
+```sh
+# 完成 dry-run 并核对输出，再明确批准执行；将 mode 参数逐次改为 execute、verify。
+docker compose run --rm --no-deps -v "$KEY_DIR:/run/credential-keys:ro" migrate \
+  /usr/local/bin/getrich-bootstrap --rotate-credentials dry-run \
+  /run/credential-keys/legacy.key /run/credential-keys/new/encryption.key \
+  /run/credential-keys/new/stable-id.key /run/credential-keys/new/visitor-signing.key
+```
+
+上面的参数只有路径。工具在一次 PostgreSQL 事务内完成所有重加密、实际行返回值验证、身份/签名指纹写入，Gmail 授权代次和 Token 版本、配置 revision、设备订阅归属、业务数据等保持原样。任何错误回滚全部写入。重复执行已成功的方案只核验现有目标密文，不重新加密；未记录/混合密文或错误 key ID 直接失败。务必核对三次输出的表计数。
+
+4. 停机期间原子替换 `config/app.env`（保留权限 0600、同目录临时文件再 rename），填入三份新文件中的对应值，或通过已审核的 Compose 只读 secret bind mount 各自的 `*_FILE` 路径；不要把原主密钥作为运行时解密密钥使用；首次切换仅作为稳定 ID 密钥保留其材料。不要将原密钥/新密钥复制至镜像、迁移器长期环境或数据库备份。GETRICH_MASTER_KEY 的新值必须是 `encryption.key`，不是 `stable-id.key`。
+5. 以已验证镜像启动 App，确认 readiness 正常，检查原邮箱、Gmail 收发/Watch、集成配置、Vaultwarden 解锁、浏览器订阅与访客会话。真实联调仍需单独授权；不能以容器启动或迁移计数替代实际业务验收。
+
+**回滚与后续轮换**
+
+- 未提交：数据库事务自动回滚，旧配置继续可用。
+- 已提交但新 App 未启动：以同一个已验证新版本维护命令交换 source/target 文件路径，先 `dry-run` 再 `execute`、`verify`；明确反向加密完成后恢复原配置。首次切换的反向目标为旧单密钥，恢复原一项设置，移除新两项设置；数据库指纹也在同一事务更新。
+- 新 App 已运行并发生真实 Token 刷新/业务写入：不要覆盖数据库或恢复旧备份。需要回退时停全部服务，使用同样的反向加密流程转换**当前**凭据，保留当前行及版本；应用版本兼容 SQL 的要求仍按下文执行。备份只用于真正灾难恢复；先在隔离环境确认数据与对应密钥可恢复。
+- 以后仅轮换凭据加密密钥时，保留原 stable-id / signing 文件，并独立安全生成另外一个随机 32 字节密钥到新的 0600 文件。用相同命令指定当前和目标加密文件；后续轮换不保留前一份 AEAD 密钥用于运行时解密。禁止通过重新派生 stable-id 或签名密钥改变身份。
 
 #### 一次性导入旧集成凭据（可选）
 

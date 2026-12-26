@@ -26,7 +26,7 @@ async fn chat_scope_pagination_and_idempotency() {
         account_subject: None,
         channel: ChatChannel::Website,
         provider: ChatProviderKind::NativeWebsite,
-        provider_integration_ref: "native-chat-fixture",
+        provider_integration_ref: "native_website",
         provider_account_id: "first",
         native_account_ref: None,
         display_name: "Fixture",
@@ -35,6 +35,48 @@ async fn chat_scope_pagination_and_idempotency() {
         authorization_state: AuthorizationState::Authorized,
         connection_state: ConnectionState::Connected,
     };
+    assert!(
+        connections
+            .upsert(&UpsertChatConnection {
+                provider: ChatProviderKind::Meta,
+                channel: ChatChannel::Website,
+                provider_integration_ref: "meta-facebook",
+                ..input.clone()
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        connections
+            .upsert(&UpsertChatConnection {
+                provider_integration_ref: "not-a-real-integration",
+                ..input.clone()
+            })
+            .await
+            .is_err()
+    );
+    // Historical SQL constraints allow an impossible pairing. Reading such a
+    // row must fail closed, not reinterpret the provider or grant capabilities.
+    let corrupt = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO facai.chat_connections (workspace_id,connection_id,provider,channel,
+         provider_integration_ref,provider_account_id,display_name)
+         VALUES ($1,$2,'meta','website','meta-facebook',$3,'Invalid fixture')",
+    )
+    .bind(ws)
+    .bind(corrupt)
+    .bind(corrupt.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(connections.get_by_id(ws, corrupt).await.is_err());
+    sqlx::query("DELETE FROM facai.chat_connections WHERE workspace_id=$1 AND connection_id=$2")
+        .bind(ws)
+        .bind(corrupt)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let first = connections.upsert(&input).await.unwrap();
     let identical = connections.upsert(&input).await.unwrap();
     assert_eq!(first.auth_generation, identical.auth_generation);

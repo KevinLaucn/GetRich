@@ -9,6 +9,7 @@ publish.workspace = true
 local-vaultwarden-test = ["getrich-integrations/local-vaultwarden-test"]
 
 [dependencies]
+zeroize.workspace = true
 async-stream.workspace = true
 async-trait.workspace = true
 axum.workspace = true

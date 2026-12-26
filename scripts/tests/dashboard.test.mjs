@@ -177,11 +177,11 @@ test('homepage cards and sales chart use the same period and sample input', () =
 });
 
 test('homepage module preferences preserve an intentionally empty layout and discard unknown ids', () => {
-  assert.equal(dashboardModules.length, 15);
-  assert.equal(defaultDashboardModules.length, 10);
+  assert.equal(dashboardModules.length, 14);
+  assert.equal(defaultDashboardModules.length, 9);
   assert.deepEqual(normalizeDashboardModules(undefined), defaultDashboardModules);
   assert.deepEqual(normalizeDashboardModules([]), []);
-  assert.deepEqual(normalizeDashboardModules(['rates', 'sales', 'rates', 'unknown']), [
+  assert.deepEqual(normalizeDashboardModules(['rates', 'sales', 'rates', 'unknown', 'quotes']), [
     'sales',
     'rates',
   ]);

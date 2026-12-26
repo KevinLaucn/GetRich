@@ -10,6 +10,7 @@ use scrypt::{Params as ScryptParams, scrypt};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CoreError;
 
@@ -50,43 +51,160 @@ impl<'a> EncryptionContext<'a> {
 
 #[derive(Clone)]
 pub struct CredentialCrypto {
-    key: [u8; 32],
+    encryption_key: [u8; 32],
+    stable_id_key: [u8; 32],
+    visitor_signing_key: [u8; 32],
     key_id: String,
+    separated: bool,
+}
+
+impl Drop for CredentialCrypto {
+    fn drop(&mut self) {
+        self.encryption_key.zeroize();
+        self.stable_id_key.zeroize();
+        self.visitor_signing_key.zeroize();
+    }
+}
+
+/// Non-secret fingerprints for the offline cutover/startup invariant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialKeyIds {
+    pub encryption: String,
+    pub stable_id: String,
+    pub visitor_signing: String,
+}
+
+fn decode_key(encoded: &str) -> Result<[u8; 32], CoreError> {
+    let trimmed = encoded.trim();
+    if trimmed.len() != 43 {
+        return Err(CoreError::InvalidMasterKey);
+    }
+    let decoded = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(trimmed)
+            .map_err(|_| CoreError::InvalidMasterKey)?,
+    );
+    if decoded.len() != 32 || URL_SAFE_NO_PAD.encode(decoded.as_slice()) != trimmed {
+        return Err(CoreError::InvalidMasterKey);
+    }
+    decoded
+        .as_slice()
+        .try_into()
+        .map_err(|_| CoreError::InvalidMasterKey)
+}
+
+fn key_id(key: &[u8; 32]) -> String {
+    let key_hash = Sha256::digest(key);
+    hex::encode(&key_hash[..12])
+}
+
+fn stable_id_digest(key: &[u8; 32], purpose: &str, parts: &[&str]) -> [u8; 32] {
+    let mut arr = Vec::with_capacity(2 + parts.len());
+    arr.push("facai-stable-id");
+    arr.push(purpose);
+    arr.extend_from_slice(parts);
+    let json = serde_json::to_string(&arr).expect("json array serialization");
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC accepts 32-byte key");
+    mac.update(json.as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+fn source_key(direct: Option<&str>, file_path: Option<&str>) -> Result<[u8; 32], CoreError> {
+    let direct = direct.map(str::trim).filter(|s| !s.is_empty());
+    let file_path = file_path.map(str::trim).filter(|s| !s.is_empty());
+    match (direct, file_path) {
+        (Some(val), None) => decode_key(val),
+        (None, Some(path)) => {
+            let content = Zeroizing::new(
+                std::fs::read_to_string(path).map_err(|_| CoreError::InvalidMasterKey)?,
+            );
+            decode_key(&content)
+        }
+        _ => Err(CoreError::MasterKeySourceConflict),
+    }
+}
+
+pub fn legacy_visitor_signing_key_encoded(original_master: &str) -> Result<String, CoreError> {
+    let key = Zeroizing::new(decode_key(original_master)?);
+    // Legacy web visitor HMAC uses the 64 ASCII hex characters of this digest.
+    Ok(URL_SAFE_NO_PAD.encode(stable_id_digest(&key, "website-visitor-token-v1", &[])))
 }
 
 impl CredentialCrypto {
-    /// Load from encoded base64url string (43 chars representing 32 bytes).
+    /// Existing installations may retain their original one-key config until
+    /// the explicit offline cutover. No fallback decryption key is retained.
     pub fn from_encoded(encoded: &str) -> Result<Self, CoreError> {
-        let trimmed = encoded.trim();
-        if trimmed.len() != 43 {
+        Ok(Self::from_legacy_key(decode_key(encoded)?))
+    }
+
+    fn from_legacy_key(key: [u8; 32]) -> Self {
+        Self {
+            encryption_key: key,
+            stable_id_key: key,
+            visitor_signing_key: stable_id_digest(&key, "website-visitor-token-v1", &[]),
+            key_id: key_id(&key),
+            separated: false,
+        }
+    }
+
+    pub fn from_separated_encoded(
+        encryption: &str,
+        stable_id: &str,
+        visitor_signing: &str,
+    ) -> Result<Self, CoreError> {
+        Self::from_separated_keys(
+            decode_key(encryption)?,
+            decode_key(stable_id)?,
+            decode_key(visitor_signing)?,
+        )
+    }
+
+    fn from_separated_keys(
+        encryption_key: [u8; 32],
+        stable_id_key: [u8; 32],
+        visitor_signing_key: [u8; 32],
+    ) -> Result<Self, CoreError> {
+        if encryption_key == stable_id_key
+            || encryption_key == visitor_signing_key
+            || stable_id_key == visitor_signing_key
+        {
             return Err(CoreError::InvalidMasterKey);
         }
-        let decoded = URL_SAFE_NO_PAD
-            .decode(trimmed)
-            .map_err(|_| CoreError::InvalidMasterKey)?;
-        if decoded.len() != 32 || URL_SAFE_NO_PAD.encode(&decoded) != trimmed {
-            return Err(CoreError::InvalidMasterKey);
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&decoded);
-        let key_hash = Sha256::digest(key);
-        let key_id = hex::encode(&key_hash[..12]); // 24 hex chars
-        Ok(Self { key, key_id })
+        Ok(Self {
+            key_id: key_id(&encryption_key),
+            encryption_key,
+            stable_id_key,
+            visitor_signing_key,
+            separated: true,
+        })
     }
 
     pub fn from_env_or_file(
         direct: Option<&str>,
         file_path: Option<&str>,
     ) -> Result<Self, CoreError> {
-        let direct = direct.map(str::trim).filter(|s| !s.is_empty());
-        let file_path = file_path.map(str::trim).filter(|s| !s.is_empty());
-        match (direct, file_path) {
-            (Some(val), None) => Self::from_encoded(val),
-            (None, Some(path)) => {
-                let content =
-                    std::fs::read_to_string(path).map_err(|_| CoreError::InvalidMasterKey)?;
-                Self::from_encoded(&content)
-            }
+        Ok(Self::from_legacy_key(source_key(direct, file_path)?))
+    }
+
+    /// Runtime accepts exactly one source per responsibility. All three
+    /// separated keys are required together; partial config is an error.
+    pub fn from_runtime_sources(
+        encryption: (Option<&str>, Option<&str>),
+        stable: (Option<&str>, Option<&str>),
+        signing: (Option<&str>, Option<&str>),
+    ) -> Result<Self, CoreError> {
+        let encryption_key = source_key(encryption.0, encryption.1)?;
+        let supplied = |pair: (Option<&str>, Option<&str>)| {
+            pair.0.is_some_and(|x| !x.trim().is_empty())
+                || pair.1.is_some_and(|x| !x.trim().is_empty())
+        };
+        match (supplied(stable), supplied(signing)) {
+            (false, false) => Ok(Self::from_legacy_key(encryption_key)),
+            (true, true) => Self::from_separated_keys(
+                encryption_key,
+                source_key(stable.0, stable.1)?,
+                source_key(signing.0, signing.1)?,
+            ),
             _ => Err(CoreError::MasterKeySourceConflict),
         }
     }
@@ -95,18 +213,28 @@ impl CredentialCrypto {
         &self.key_id
     }
 
-    /// Compatible with Node's:
-    /// `createHmac('sha256', key).update(JSON.stringify(['facai-stable-id', purpose, ...parts])).digest('hex')`
+    pub fn key_ids(&self) -> CredentialKeyIds {
+        CredentialKeyIds {
+            encryption: self.key_id.clone(),
+            stable_id: key_id(&self.stable_id_key),
+            visitor_signing: key_id(&self.visitor_signing_key),
+        }
+    }
+
+    pub fn is_separated(&self) -> bool {
+        self.separated
+    }
+
+    /// Preserve the original stable ID algorithm and its dedicated key.
     pub fn stable_id(&self, purpose: &str, parts: &[&str]) -> String {
-        let mut arr = Vec::with_capacity(2 + parts.len());
-        arr.push("facai-stable-id");
-        arr.push(purpose);
-        arr.extend_from_slice(parts);
-        let json = serde_json::to_string(&arr).expect("json array serialization");
-        let mut mac =
-            <HmacSha256 as Mac>::new_from_slice(&self.key).expect("HMAC accepts 32-byte key");
-        mac.update(json.as_bytes());
-        hex::encode(mac.finalize().into_bytes())
+        hex::encode(stable_id_digest(&self.stable_id_key, purpose, parts))
+    }
+
+    /// Existing visitor signatures used the digest's ASCII hex string as HMAC
+    /// key. Keep that byte-level encoding for migration without invalidating
+    /// issued visitor credentials; independent key material owns this purpose.
+    pub fn visitor_signing_secret(&self) -> String {
+        hex::encode(self.visitor_signing_key)
     }
 
     pub fn encrypt(
@@ -121,8 +249,8 @@ impl CredentialCrypto {
         let mut nonce_bytes = [0u8; 12];
         rand::rng().fill_bytes(&mut nonce_bytes);
 
-        let cipher =
-            Aes256Gcm::new_from_slice(&self.key).map_err(|_| CoreError::InvalidMasterKey)?;
+        let cipher = Aes256Gcm::new_from_slice(&self.encryption_key)
+            .map_err(|_| CoreError::InvalidMasterKey)?;
         let nonce = Nonce::from_slice(&nonce_bytes);
         let encrypted = cipher
             .encrypt(
@@ -174,8 +302,8 @@ impl CredentialCrypto {
         combined.extend_from_slice(&ct_bytes);
         combined.extend_from_slice(&tag_bytes);
 
-        let cipher =
-            Aes256Gcm::new_from_slice(&self.key).map_err(|_| CoreError::DecryptionFailed)?;
+        let cipher = Aes256Gcm::new_from_slice(&self.encryption_key)
+            .map_err(|_| CoreError::DecryptionFailed)?;
         let nonce = Nonce::from_slice(&nonce_bytes);
         let plaintext = cipher
             .decrypt(
@@ -279,6 +407,61 @@ mod tests {
             record_id: "rec-1",
         };
         assert!(crypto.decrypt(&env, &bad_ctx).is_err());
+    }
+
+    #[test]
+    fn separated_keys_preserve_legacy_ids_and_signing_but_not_old_aead() {
+        let old_key = URL_SAFE_NO_PAD.encode([7u8; 32]);
+        let new_key = URL_SAFE_NO_PAD.encode([8u8; 32]);
+        let signing = legacy_visitor_signing_key_encoded(&old_key).unwrap();
+        let old = CredentialCrypto::from_encoded(&old_key).unwrap();
+        let new = CredentialCrypto::from_separated_encoded(&new_key, &old_key, &signing).unwrap();
+        assert!(new.is_separated());
+        assert_eq!(
+            old.stable_id("mail-account", &["gmail", "fixture"]),
+            new.stable_id("mail-account", &["gmail", "fixture"])
+        );
+        assert_eq!(
+            old.stable_id("website-visitor-token-v1", &[]),
+            new.visitor_signing_secret()
+        );
+        assert_eq!(old.visitor_signing_secret(), new.visitor_signing_secret());
+        assert_ne!(old.key_id(), new.key_id());
+        assert_eq!(old.key_ids().stable_id, new.key_ids().stable_id);
+        assert_eq!(old.key_ids().visitor_signing, new.key_ids().visitor_signing);
+        let ctx = EncryptionContext {
+            purpose: "integration-settings",
+            workspace_id: "studio",
+            record_id: "gmail",
+        };
+        let before = old.encrypt("synthetic credential", &ctx).unwrap();
+        let after = new
+            .encrypt(&old.decrypt(&before, &ctx).unwrap(), &ctx)
+            .unwrap();
+        assert!(new.decrypt(&before, &ctx).is_err());
+        assert!(old.decrypt(&after, &ctx).is_err());
+        assert_eq!(new.decrypt(&after, &ctx).unwrap(), "synthetic credential");
+        assert!(CredentialCrypto::from_separated_encoded(&old_key, &old_key, &signing).is_err());
+        assert!(
+            CredentialCrypto::from_runtime_sources(
+                (Some(&old_key), None),
+                (Some(&old_key), None),
+                (None, None)
+            )
+            .is_err()
+        );
+        assert!(
+            CredentialCrypto::from_runtime_sources(
+                (Some(&old_key), Some("unused")),
+                (None, None),
+                (None, None)
+            )
+            .is_err()
+        );
+        assert!(
+            CredentialCrypto::from_runtime_sources((None, None), (None, None), (None, None))
+                .is_err()
+        );
     }
 
     #[test]

@@ -26,7 +26,7 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
             account_subject: None,
             channel: ChatChannel::Facebook,
             provider: ChatProviderKind::Meta,
-            provider_integration_ref: "meta-send-fixture",
+            provider_integration_ref: "meta-facebook",
             provider_account_id: &account_id,
             native_account_ref: Some(&account_id),
             display_name: "Isolated send fixture",
@@ -81,7 +81,7 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
     ));
     intent.content_digest = &digest;
     connections
-        .rotate_auth_generation_for_integration(workspace_id, "meta-send-fixture")
+        .rotate_auth_generation_for_integration(workspace_id, "meta-facebook")
         .await
         .unwrap();
     assert!(matches!(
@@ -127,7 +127,7 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
     // A different conversation or text can proceed, but no new key bypasses
     // same-thread uncertainty, even after a restart or authorization refresh.
     connections
-        .rotate_auth_generation_for_integration(workspace_id, "meta-send-fixture")
+        .rotate_auth_generation_for_integration(workspace_id, "meta-facebook")
         .await
         .unwrap();
     intent.auth_generation = connections
@@ -147,11 +147,14 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
     assert!(
         !store
             .resolve_unconfirmed(
-                workspace_id,
-                connection.connection_id,
-                "wrong-thread",
-                original,
-                &digest,
+                &ChatSendIntent {
+                    workspace_id,
+                    connection_id: connection.connection_id,
+                    auth_generation: intent.auth_generation,
+                    external_thread_key: "wrong-thread",
+                    request_id: original,
+                    content_digest: &digest
+                },
                 "user_confirmed_not_sent"
             )
             .await
@@ -160,11 +163,14 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
     assert!(
         !store
             .resolve_unconfirmed(
-                workspace_id,
-                connection.connection_id,
-                "mock-peer",
-                original,
-                &changed,
+                &ChatSendIntent {
+                    workspace_id,
+                    connection_id: connection.connection_id,
+                    auth_generation: intent.auth_generation,
+                    external_thread_key: "mock-peer",
+                    request_id: original,
+                    content_digest: &changed
+                },
                 "user_confirmed_not_sent"
             )
             .await
@@ -173,11 +179,14 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
     assert!(
         store
             .resolve_unconfirmed(
-                workspace_id,
-                connection.connection_id,
-                "mock-peer",
-                original,
-                &digest,
+                &ChatSendIntent {
+                    workspace_id,
+                    connection_id: connection.connection_id,
+                    auth_generation: intent.auth_generation,
+                    external_thread_key: "mock-peer",
+                    request_id: original,
+                    content_digest: &digest
+                },
                 "user_confirmed_not_sent"
             )
             .await
@@ -203,11 +212,14 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
     assert!(
         !store
             .resolve_unconfirmed(
-                workspace_id,
-                connection.connection_id,
-                "mock-peer",
-                new_generation.request_id,
-                &digest,
+                &ChatSendIntent {
+                    workspace_id,
+                    connection_id: connection.connection_id,
+                    auth_generation: intent.auth_generation,
+                    external_thread_key: "mock-peer",
+                    request_id: new_generation.request_id,
+                    content_digest: &digest
+                },
                 "user_confirmed_not_sent"
             )
             .await
@@ -239,7 +251,7 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
             account_subject: None,
             channel: ChatChannel::Facebook,
             provider: ChatProviderKind::Meta,
-            provider_integration_ref: "meta-send-fixture",
+            provider_integration_ref: "meta-facebook",
             provider_account_id: &account_id,
             native_account_ref: Some(&account_id),
             display_name: "Isolated send fixture",
@@ -254,6 +266,145 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
     intent.request_id = Uuid::new_v4();
     assert!(matches!(
         store.claim(&intent).await.unwrap(),
+        ChatSendClaim::Conflict
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated migrated GETRICH_CHAT_CORE_TEST_DB_URL"]
+async fn upstream_key_retry_requires_same_generation_and_policy() {
+    let url = std::env::var("GETRICH_CHAT_CORE_TEST_DB_URL").expect("isolated fixture URL");
+    let pool = open_url_pool(&url, 4).await.unwrap();
+    let connections = ChatConnectionStore::new(pool.clone());
+    let ws = connections.studio_workspace_id().await.unwrap().unwrap();
+    let account = Uuid::new_v4().to_string();
+    let connection = connections
+        .upsert(&UpsertChatConnection {
+            workspace_id: ws,
+            account_subject: None,
+            channel: ChatChannel::Facebook,
+            provider: ChatProviderKind::Zernio,
+            provider_integration_ref: "zernio",
+            provider_account_id: &account,
+            native_account_ref: None,
+            display_name: "Upstream key fixture",
+            avatar_url: None,
+            enabled: true,
+            authorization_state: AuthorizationState::Authorized,
+            connection_state: ConnectionState::Connected,
+        })
+        .await
+        .unwrap();
+    let digest = "c".repeat(64);
+    let store = ChatSendIntentStore::new(pool.clone());
+    let intent = ChatSendIntent {
+        workspace_id: ws,
+        connection_id: connection.connection_id,
+        auth_generation: connection.auth_generation,
+        external_thread_key: "fixture-peer",
+        request_id: Uuid::new_v4(),
+        content_digest: &digest,
+    };
+    assert!(matches!(
+        store.claim(&intent).await.unwrap(),
+        ChatSendClaim::Claimed
+    ));
+    assert!(store.finish(&intent, None, false).await.unwrap());
+    let (a, b) = tokio::join!(store.claim(&intent), store.claim(&intent));
+    assert!(matches!(
+        (a.unwrap(), b.unwrap()),
+        (ChatSendClaim::Claimed, ChatSendClaim::Uncertain)
+            | (ChatSendClaim::Uncertain, ChatSendClaim::Claimed)
+    ));
+    assert!(store.finish(&intent, None, false).await.unwrap());
+    connections
+        .rotate_auth_generation_for_integration(ws, "zernio")
+        .await
+        .unwrap();
+    let current = connections
+        .get_by_id(ws, connection.connection_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let current_generation = ChatSendIntent {
+        auth_generation: current.auth_generation,
+        ..intent
+    };
+    assert!(matches!(
+        store.claim(&current_generation).await.unwrap(),
+        ChatSendClaim::Conflict
+    ));
+    let another = ChatSendIntent {
+        request_id: Uuid::new_v4(),
+        ..current_generation
+    };
+    assert!(matches!(
+        store.claim(&another).await.unwrap(),
+        ChatSendClaim::Uncertain
+    ));
+    assert!(
+        !store
+            .resolve_unconfirmed(
+                &ChatSendIntent {
+                    workspace_id: ws,
+                    connection_id: connection.connection_id,
+                    auth_generation: intent.auth_generation,
+                    external_thread_key: "fixture-peer",
+                    request_id: intent.request_id,
+                    content_digest: &digest
+                },
+                "user_confirmed_not_sent"
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .resolve_unconfirmed(
+                &ChatSendIntent {
+                    workspace_id: ws,
+                    connection_id: connection.connection_id,
+                    auth_generation: current.auth_generation,
+                    external_thread_key: "fixture-peer",
+                    request_id: intent.request_id,
+                    content_digest: &digest
+                },
+                "user_confirmed_not_sent"
+            )
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        store.claim(&another).await.unwrap(),
+        ChatSendClaim::Claimed
+    ));
+    // Native messages have their own atomic idempotency mechanism and must not
+    // be accepted into the external send intent path.
+    let native = connections
+        .upsert(&UpsertChatConnection {
+            workspace_id: ws,
+            account_subject: None,
+            channel: ChatChannel::Website,
+            provider: ChatProviderKind::NativeWebsite,
+            provider_integration_ref: "native_website",
+            provider_account_id: &account,
+            native_account_ref: None,
+            display_name: "Native fixture",
+            avatar_url: None,
+            enabled: true,
+            authorization_state: AuthorizationState::Authorized,
+            connection_state: ConnectionState::Connected,
+        })
+        .await
+        .unwrap();
+    let wrong = ChatSendIntent {
+        connection_id: native.connection_id,
+        auth_generation: native.auth_generation,
+        request_id: Uuid::new_v4(),
+        ..another
+    };
+    assert!(matches!(
+        store.claim(&wrong).await.unwrap(),
         ChatSendClaim::Conflict
     ));
 }

@@ -1,5 +1,8 @@
 use super::account::{parse_json_body, require_auth_and_origin};
-use super::integration_settings::{changed, invalid, require_admin, unavailable};
+use super::integration_settings::{
+    audit_credential_access, changed, invalid, require_admin, require_credential_step_up,
+    unavailable,
+};
 use super::{json_error, json_ok};
 use crate::integration_settings::{IntegrationAdministration, VaultwardenUnlockChallenge};
 use crate::state::AppState;
@@ -418,7 +421,7 @@ pub async fn test_config(
 /// One-use, short-lived nonce binds release to authenticated session, owner and
 /// committed connection revision. The request is POST and never query/URL encoded.
 #[utoipa::path(post,path="/api/account/integrations/vaultwarden/unlock",operation_id="vaultwardenUnlock",
-request_body=VaultwardenUnlockRequest,responses((status=200,body=VaultwardenUnlockResponse),(status=400,body=ApiErrorResponse),(status=401,body=ApiErrorResponse),(status=403,body=ApiErrorResponse),(status=404,body=ApiErrorResponse),(status=409,body=ApiErrorResponse),(status=503,body=ApiErrorResponse)))]
+request_body=VaultwardenUnlockRequest,responses((status=200,body=VaultwardenUnlockResponse),(status=400,body=ApiErrorResponse),(status=401,body=ApiErrorResponse),(status=403,body=ApiErrorResponse),(status=404,body=ApiErrorResponse),(status=409,body=ApiErrorResponse),(status=429,body=ApiErrorResponse),(status=503,body=ApiErrorResponse)))]
 pub async fn unlock_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -461,8 +464,8 @@ pub async fn unlock_config(
         return unavailable();
     };
     let mut slot = admin.vaultwarden_unlock.lock().await;
-    if let Some(raw) = req.challenge {
-        let Ok(nonce) = Uuid::parse_str(&raw) else {
+    if let Some(raw) = req.challenge.as_deref() {
+        let Ok(nonce) = Uuid::parse_str(raw) else {
             return invalid();
         };
         let valid = slot.as_ref().is_some_and(|c| {
@@ -474,6 +477,33 @@ pub async fn unlock_config(
         if !valid {
             return changed();
         }
+        // Password verification is expensive; release both locks before checking.
+        drop(slot);
+        drop(_guard);
+        let actor = match require_credential_step_up(
+            &state,
+            &headers,
+            &uri,
+            req.account_password.as_deref(),
+            "vaultwarden",
+            "master_password",
+            revision,
+        )
+        .await
+        {
+            Ok(actor) => actor,
+            Err(error) => return error,
+        };
+        let _guard = admin.vaultwarden_write.lock().await;
+        let mut slot = admin.vaultwarden_unlock.lock().await;
+        if !slot.as_ref().is_some_and(|c| {
+            c.nonce == nonce
+                && c.session_digest == session_digest
+                && c.revision == revision
+                && c.expires > std::time::Instant::now()
+        }) {
+            return changed();
+        }
         *slot = None;
         drop(slot);
         match admin
@@ -481,14 +511,34 @@ pub async fn unlock_config(
             .read_vaultwarden_password(revision, &owner, &origin)
             .await
         {
-            Ok(Some((email, password))) => json_ok(
-                StatusCode::OK,
-                &VaultwardenUnlockResponse {
-                    challenge: None,
-                    email: Some(email),
-                    master_password: Some(password),
-                },
-            ),
+            Ok(Some((email, password))) => {
+                if let Err(error) = owner_session(&state, &headers, "POST", &uri).await {
+                    return error;
+                }
+                if let Err(error) = audit_credential_access(
+                    admin,
+                    &actor,
+                    "vaultwarden",
+                    "master_password",
+                    revision,
+                    "released",
+                )
+                .await
+                {
+                    return error;
+                }
+                if let Err(error) = owner_session(&state, &headers, "POST", &uri).await {
+                    return error;
+                }
+                json_ok(
+                    StatusCode::OK,
+                    &VaultwardenUnlockResponse {
+                        challenge: None,
+                        email: Some(email),
+                        master_password: Some(password),
+                    },
+                )
+            }
             Ok(None) => changed(),
             Err(_) => unavailable(),
         }

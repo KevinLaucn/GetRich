@@ -26,6 +26,20 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::{Mutex, watch};
 use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
+
+fn merge_credential_key_env(
+    canonical: Result<String, std::env::VarError>,
+    legacy: Result<String, std::env::VarError>,
+) -> Result<Option<Zeroizing<String>>, &'static str> {
+    use std::env::VarError::NotPresent;
+    match (canonical.map(Zeroizing::new), legacy.map(Zeroizing::new)) {
+        (Ok(current), Ok(previous)) if current.as_str() == previous.as_str() => Ok(Some(current)),
+        (Ok(current), Err(NotPresent)) | (Err(NotPresent), Ok(current)) => Ok(Some(current)),
+        (Err(NotPresent), Err(NotPresent)) => Ok(None),
+        _ => Err("Conflicting or invalid credential key environment configuration."),
+    }
+}
 
 #[tokio::main]
 async fn main() {
@@ -74,14 +88,45 @@ async fn main() {
 
     let importing = std::env::args().any(|arg| arg == "--import-integration-settings");
 
-    let crypto = if config.is_docker()
-        || env("FACAI_MASTER_KEY_FILE").is_ok()
-        || env("FACAI_MASTER_KEY").is_ok()
-    {
-        match CredentialCrypto::from_env_or_file(
-            env("FACAI_MASTER_KEY").ok().as_deref(),
-            env("FACAI_MASTER_KEY_FILE").ok().as_deref(),
-        ) {
+    // Resolve each direct/file pair independently. Partial split configuration
+    // must fail before the application can read or modify any credential.
+    let key_source = |name: &str| {
+        let canonical = format!(
+            "GETRICH_{}",
+            name.strip_prefix("FACAI_").expect("known key name")
+        );
+        merge_credential_key_env(std::env::var(&canonical), std::env::var(name)).unwrap_or_else(
+            |error| {
+                eprintln!("{error}");
+                std::process::exit(1);
+            },
+        )
+    };
+    let key_sources = [
+        (
+            key_source("FACAI_MASTER_KEY"),
+            key_source("FACAI_MASTER_KEY_FILE"),
+        ),
+        (
+            key_source("FACAI_STABLE_ID_KEY"),
+            key_source("FACAI_STABLE_ID_KEY_FILE"),
+        ),
+        (
+            key_source("FACAI_VISITOR_SIGNING_KEY"),
+            key_source("FACAI_VISITOR_SIGNING_KEY_FILE"),
+        ),
+    ];
+    let present = |pair: &(Option<Zeroizing<String>>, Option<Zeroizing<String>>)| {
+        pair.0.is_some() || pair.1.is_some()
+    };
+    let crypto = if config.is_docker() || key_sources.iter().any(present) {
+        let as_source = |index: usize| {
+            (
+                key_sources[index].0.as_ref().map(|value| value.as_str()),
+                key_sources[index].1.as_ref().map(|value| value.as_str()),
+            )
+        };
+        match CredentialCrypto::from_runtime_sources(as_source(0), as_source(1), as_source(2)) {
             Ok(c) => Some(c),
             Err(e) => {
                 eprintln!("{e}");
@@ -91,6 +136,8 @@ async fn main() {
     } else {
         None
     };
+
+    drop(key_sources);
 
     let need_db = importing
         || (config.production_admin
@@ -123,6 +170,18 @@ async fn main() {
     } else {
         None
     };
+
+    if let Some(ref pool) = pool {
+        if let Err(error) =
+            getrich_db::credential_rotation::validate_runtime_keys(pool, crypto.as_ref()).await
+        {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    } else if crypto.as_ref().is_some_and(CredentialCrypto::is_separated) {
+        eprintln!("Separated credential keys require a migrated database and recorded cutover.");
+        std::process::exit(1);
+    }
 
     let integration_store = pool
         .clone()
@@ -357,7 +416,6 @@ async fn main() {
         gmail_client: gmail_client.clone(),
         gmail_store: gmail_store.clone(),
         gmail_token_manager: gmail_token_manager.clone(),
-        gmail_oauth_states: Mutex::new(HashMap::new()),
         mail,
         push,
         notifications,
@@ -485,11 +543,10 @@ async fn main() {
     let _notification_worker = notifications::start(&state, stop_rx.clone());
     let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());
     let _instagram_token_worker =
-        getrich_server::chat::service::start_meta_instagram_token_maintenance(
-            &state,
-            stop_rx.clone(),
-        );
+        getrich_server::chat::meta_lifecycle::start_meta_lifecycle(&state, stop_rx.clone());
     let translation_worker = getrich_server::mail_translation::start(&state, stop_rx.clone());
+    getrich_server::chat::zernio_lifecycle::initialize_zernio_projection(&state, stop_rx.clone())
+        .await;
     let bind_ip = if config.is_docker() {
         [0, 0, 0, 0]
     } else {
@@ -566,4 +623,37 @@ async fn optional_role_pool(role: DbRole, needed: bool) -> Option<PgPool> {
         );
         std::process::exit(1);
     }))
+}
+
+#[cfg(test)]
+mod credential_env_tests {
+    use super::merge_credential_key_env;
+    use std::env::VarError::NotPresent;
+
+    #[test]
+    fn key_alias_conflict_is_rejected_without_exposing_values() {
+        assert!(
+            merge_credential_key_env(Ok("secret-first".into()), Ok("secret-second".into()))
+                .is_err()
+        );
+        assert_eq!(
+            merge_credential_key_env(Err(NotPresent), Ok("old-fixture".into()))
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "old-fixture"
+        );
+        assert_eq!(
+            merge_credential_key_env(Ok("same".into()), Ok("same".into()))
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "same"
+        );
+        assert!(
+            merge_credential_key_env(Err(NotPresent), Err(NotPresent))
+                .unwrap()
+                .is_none()
+        );
+    }
 }

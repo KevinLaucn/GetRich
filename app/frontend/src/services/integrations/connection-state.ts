@@ -315,9 +315,7 @@ export const integrationStatuses = createIntegrationStatusStore<BuiltinIntegrati
         ? 'not_connected'
         : data.enabled === false
           ? 'disabled'
-          : data.hasClientSecret
-            ? 'healthy'
-            : 'unverified',
+          : 'unverified',
   },
   frankfurter: { read: fetchFrankfurterConfig, map: mapFrankfurterStatus },
   lifecycle: {
@@ -450,7 +448,8 @@ export function summarizeIntegration<
     (['zernio', 'gmail', 'frankfurter'].includes(app.id) ? 'unverified' : 'not_connected');
   const result = entry?.data;
   let connected = false;
-  if (app.id === 'gmail' && result && typeof result === 'object' && 'configured' in result) {
+  // Saved OAuth configuration alone does not prove mailbox authorization.
+  if (app.id === 'gmail' && !lifecycle && result && typeof result === 'object' && 'configured' in result) {
     const gmail = result as GmailIntegrationConfigurationResponse;
     connected = gmail.configured === true && (gmail.enabled === false || status === 'healthy');
   } else if (

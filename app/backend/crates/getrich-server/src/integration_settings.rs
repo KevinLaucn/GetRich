@@ -14,7 +14,7 @@ use std::{
     future::Future,
     sync::{Arc, Weak},
 };
-use tokio::sync::{Mutex, OnceCell, Semaphore, watch};
+use tokio::sync::{Mutex, Semaphore, watch};
 use uuid::Uuid;
 
 fn default_true() -> bool {
@@ -164,15 +164,6 @@ pub struct SavedMetaInstagramSettings {
     pub ig_user_id: Option<String>,
     pub access_token_expires_at_ms: Option<i64>,
     pub webhook_generation: Option<Uuid>,
-}
-
-#[derive(Clone, Debug)]
-pub struct PendingMetaOAuth {
-    pub provider: getrich_db::integration_settings::Provider,
-    pub origin: String,
-    pub session_binding: String,
-    pub configuration_revision: Uuid,
-    pub expires_ms: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -396,50 +387,58 @@ pub struct SavedYunTuSettings {
     pub last_error: Option<String>,
 }
 
-#[derive(Clone)]
-pub struct PendingCommerceOAuth {
-    pub provider: &'static str,
-    pub configuration_revision: Uuid,
-    pub state: String,
-    pub session_email: String,
-    pub session_id: Option<String>,
-    pub origin: String,
-    pub redirect_uri: String,
-    pub code_verifier: Option<String>,
-    pub scopes: Vec<String>,
-    pub expires_ms: i64,
-}
-
 pub type CommerceVerifyResult<T> = Result<T, (StatusCode, &'static str)>;
 
-/// Share only concurrent results, with no persistent freshness window. The
-/// settings lock is never held while a provider call is in progress.
+/// Share concurrent verification of the same committed configuration revision.
+/// A task owns the flight until it has persisted any rotated refresh token, even
+/// if every HTTP client disconnects. Never hold a settings lock during I/O.
+type VerificationReceiver<T> = watch::Receiver<Option<CommerceVerifyResult<T>>>;
+
 pub struct CommerceVerificationFlight<T> {
-    active: Mutex<Weak<OnceCell<CommerceVerifyResult<T>>>>,
+    active: Mutex<HashMap<Uuid, Weak<VerificationReceiver<T>>>>,
 }
 
 impl<T> Default for CommerceVerificationFlight<T> {
     fn default() -> Self {
         Self {
-            active: Mutex::new(Weak::new()),
+            active: Mutex::new(HashMap::new()),
         }
     }
 }
 
-impl<T: Clone> CommerceVerificationFlight<T> {
+impl<T: Clone + Send + Sync + 'static> CommerceVerificationFlight<T> {
     pub async fn run(
         &self,
-        operation: impl Future<Output = CommerceVerifyResult<T>>,
+        revision: Uuid,
+        operation: impl Future<Output = CommerceVerifyResult<T>> + Send + 'static,
     ) -> CommerceVerifyResult<T> {
         let flight = {
             let mut active = self.active.lock().await;
-            active.upgrade().unwrap_or_else(|| {
-                let flight = Arc::new(OnceCell::new());
-                *active = Arc::downgrade(&flight);
+            active.retain(|_, receiver| receiver.strong_count() > 0);
+            if let Some(flight) = active.get(&revision).and_then(Weak::upgrade) {
                 flight
-            })
+            } else {
+                let (sender, receiver) = watch::channel(None);
+                let flight = Arc::new(receiver);
+                active.insert(revision, Arc::downgrade(&flight));
+                let owner = flight.clone();
+                tokio::spawn(async move {
+                    let result = operation.await;
+                    sender.send_replace(Some(result));
+                    drop(owner);
+                });
+                flight
+            }
         };
-        flight.get_or_init(|| operation).await.clone()
+        let mut receiver = (*flight).clone();
+        let result = receiver.wait_for(|result| result.is_some()).await;
+        match result {
+            Ok(result) => result.as_ref().expect("verification completed").clone(),
+            Err(_) => Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "integration_verification_interrupted",
+            )),
+        }
     }
 }
 
@@ -461,7 +460,6 @@ pub struct IntegrationAdministration {
     pub gmail_write: Arc<Mutex<()>>,
     pub zernio_write: Mutex<()>,
     pub meta_write: Mutex<()>,
-    pub meta_oauth_states: Mutex<HashMap<String, PendingMetaOAuth>>,
     pub codex_write: Mutex<()>,
     pub google_translate_write: Mutex<()>,
     pub amazon_sp_write: Mutex<()>,
@@ -476,7 +474,6 @@ pub struct IntegrationAdministration {
     pub shipping_token_cache: ShippingTokenCache,
     /// Bounded workspace-wide live quotes (both tool and integration trial).
     pub shipping_quote_slots: Semaphore,
-    pub commerce_oauth_states: Mutex<HashMap<String, PendingCommerceOAuth>>,
     pub gmail_origin_override: Option<String>,
     pub zernio_origin_override: Option<String>,
     pub google_translate_origin_override: Option<String>,
@@ -536,7 +533,6 @@ impl IntegrationAdministration {
             gmail_write: Arc::new(Mutex::new(())),
             zernio_write: Mutex::new(()),
             meta_write: Mutex::new(()),
-            meta_oauth_states: Mutex::new(HashMap::new()),
             codex_write: Mutex::new(()),
             google_translate_write: Mutex::new(()),
             amazon_sp_write: Mutex::new(()),
@@ -550,7 +546,6 @@ impl IntegrationAdministration {
             yuntu_write: Mutex::new(()),
             shipping_token_cache: ShippingTokenCache::new(),
             shipping_quote_slots: Semaphore::new(2),
-            commerce_oauth_states: Mutex::new(HashMap::new()),
             gmail_origin_override,
             // Zernio's mock URL is confined to explicitly isolated DB runs.
             zernio_origin_override: std::env::var("FACAI_TEST_DB_URL")
@@ -676,19 +671,67 @@ mod tests {
 
     #[tokio::test]
     async fn overlapping_commerce_verifications_share_one_operation_only() {
-        let flight = CommerceVerificationFlight::default();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let flight = Arc::new(CommerceVerificationFlight::default());
+        let revision = Uuid::new_v4();
+        let other_revision = Uuid::new_v4();
+        let (started, ready) = tokio::sync::oneshot::channel();
         let (complete, waiting) = tokio::sync::oneshot::channel();
-        let first = flight.run(async {
-            waiting.await.unwrap();
-            Ok(1)
-        });
-        let second = flight.run(async { panic!("overlapping verification must reuse the result") });
-        let release = async {
-            complete.send(()).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let first = {
+            let flight = flight.clone();
+            let count = count.clone();
+            tokio::spawn(async move {
+                flight
+                    .run(revision, async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        started.send(()).unwrap();
+                        waiting.await.unwrap();
+                        Ok(1)
+                    })
+                    .await
+            })
         };
-        let (first, second, _) = tokio::join!(biased; first, second, release);
-        assert_eq!(first, Ok(1));
-        assert_eq!(second, Ok(1));
-        assert_eq!(flight.run(async { Ok(2) }).await, Ok(2));
+        ready.await.unwrap();
+        // Cancel the HTTP waiter: the owner must still finish the first operation.
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert_eq!(flight.run(other_revision, async { Ok(2) }).await, Ok(2));
+        let waiters = (0..100)
+            .map(|_| {
+                let flight = flight.clone();
+                let count = count.clone();
+                tokio::spawn(async move {
+                    flight
+                        .run(revision, async move {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            Ok(99)
+                        })
+                        .await
+                })
+            })
+            .collect::<Vec<_>>();
+        // Each waiter should join before releasing the provider.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let active = flight.active.lock().await;
+                if active
+                    .get(&revision)
+                    .is_some_and(|weak| weak.strong_count() >= 101)
+                {
+                    break;
+                }
+                drop(active);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("all waiters joined the active flight");
+        complete.send(()).unwrap();
+        for waiter in waiters {
+            assert_eq!(waiter.await.unwrap(), Ok(1));
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(flight.run(revision, async { Ok(3) }).await, Ok(3));
     }
 }

@@ -156,9 +156,13 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
                             channel: Some(channel_str.to_owned()),
                             target_type,
                             target_payload,
-                            sender_label: event.sender_name.clone(),
+                            sender_label: event.sender_name.as_deref().map(|text| {
+                                text.chars().filter(|c| *c != '\0').take(120).collect()
+                            }),
                             title_label: Some(bound.label.clone()),
-                            preview_snippet: event.message_preview.clone(),
+                            preview_snippet: event.message_preview.as_deref().map(|text| {
+                                text.chars().filter(|c| *c != '\0').take(240).collect()
+                            }),
                         }
                     })
             } else {
@@ -193,38 +197,51 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
     {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
-    if let (Some(_), Some(event)) = (state.notifications.as_ref(), inbound_notification)
-        && UnifiedNotificationStore::enqueue_event_within_tx(&mut tx, &event)
-            .await
-            .is_err()
-    {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
-    let connections = if let Some(account_id) = account_id.as_deref() {
-        match sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid)>(
-            "SELECT workspace_id,connection_id FROM facai.chat_connections
-             WHERE provider='zernio' AND provider_account_id=$1 AND enabled",
+    // Read the migrated projection only when it exists. The authenticated,
+    // revision-locked Zernio settings above remain authoritative even before
+    // a legacy account has been projected into chat_connections.
+    let connection = if let Some(account_id) = account_id.as_deref() {
+        match sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, uuid::Uuid)>(
+            "SELECT c.workspace_id,c.connection_id,c.auth_generation FROM facai.chat_connections c
+             JOIN facai.workspaces w ON w.id=c.workspace_id AND w.slug='studio'
+             WHERE c.provider='zernio' AND c.provider_integration_ref='zernio'
+               AND c.provider_account_id=$1 AND c.enabled AND c.authorization_state='authorized'
+               AND c.connection_state='connected'
+             FOR SHARE OF c",
         )
         .bind(account_id)
-        .fetch_all(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         {
             Ok(value) => value,
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
         }
     } else {
-        Vec::new()
+        None
     };
+    if let (Some(_), Some(mut event)) = (state.notifications.as_ref(), inbound_notification) {
+        // This metadata is internal delivery authority, never part of the old
+        // wire target. Old clients still receive accountId/conversationId.
+        event.target_payload["zernioFence"] = match connection {
+            Some((_, connection_id, auth_generation)) => serde_json::json!({
+                "revision":revision, "connectionId":connection_id, "authGeneration":auth_generation
+            }),
+            None => serde_json::json!({"revision":revision}),
+        };
+        if UnifiedNotificationStore::enqueue_event_within_tx(&mut tx, &event)
+            .await
+            .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    }
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
-    let service = crate::chat::service::ChatCoreService::new(&state);
-    for (workspace_id, connection_id) in connections {
-        service
-            .invalidate_connection_cache(workspace_id, connection_id)
+    if let Some((workspace_id, connection_id, _)) = connection {
+        crate::chat::inbound::finish_inbound_connections(&state, [(workspace_id, connection_id)])
             .await;
-    }
-    if let Some(notifications) = state.notifications.as_ref() {
+    } else if let Some(notifications) = state.notifications.as_ref() {
         let _ = notifications.store.job_queue().notify_due().await;
     }
     StatusCode::NO_CONTENT

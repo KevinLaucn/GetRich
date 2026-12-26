@@ -1,23 +1,23 @@
 import {
   requestAccountOperation,
-  type FedExTestRequest,
-  type FedExUpdateRequest,
+  type FedExTestRequestWritable,
+  type FedExUpdateRequestWritable,
   type ShippingRateQuoteRequest,
-  type UpsTestRequest,
-  type UpsUpdateRequest,
+  type UpsTestRequestWritable,
+  type UpsUpdateRequestWritable,
   type YunTuTestRequest,
   type YunTuUpdateRequest,
 } from '../http-client.ts';
 
 export const shippingIntegrationsApi = {
   getFedEx: (signal?: AbortSignal) => requestAccountOperation('fedexConfigGet', { signal }),
-  saveFedEx: (body: FedExUpdateRequest) =>
+  saveFedEx: (body: FedExUpdateRequestWritable) =>
     requestAccountOperation('fedexConfigUpdate', { body }),
-  testFedEx: (body: FedExTestRequest) => requestAccountOperation('fedexConfigTest', { body }),
+  testFedEx: (body: FedExTestRequestWritable) => requestAccountOperation('fedexConfigTest', { body }),
 
   getUps: (signal?: AbortSignal) => requestAccountOperation('upsConfigGet', { signal }),
-  saveUps: (body: UpsUpdateRequest) => requestAccountOperation('upsConfigUpdate', { body }),
-  testUps: (body: UpsTestRequest) => requestAccountOperation('upsConfigTest', { body }),
+  saveUps: (body: UpsUpdateRequestWritable) => requestAccountOperation('upsConfigUpdate', { body }),
+  testUps: (body: UpsTestRequestWritable) => requestAccountOperation('upsConfigTest', { body }),
 
   getYunTu: (signal?: AbortSignal) => requestAccountOperation('yuntuConfigGet', { signal }),
   saveYunTu: (body: YunTuUpdateRequest) =>

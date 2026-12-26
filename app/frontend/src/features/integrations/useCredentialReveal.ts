@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
 import { requestAccountOperation, type IntegrationCredential } from '@/services/http-client';
+import { requestCredentialPassword } from '@/components/common/CredentialStepUpDialog';
 import { createCredentialReveal } from './credential-reveal';
 
 export function useCredentialReveal(
@@ -34,8 +35,10 @@ export function useCredentialReveal(
     clear: controller.clear,
     toggle: () => controller.toggle(async (signal) => {
       if (!revision || !enabled || document.hidden) throw new Error('credential unavailable');
+      const account_password = await requestCredentialPassword(signal);
+      if (!account_password) throw new DOMException('Verification canceled', 'AbortError');
       const res = await requestAccountOperation('integrationCredentialReveal', {
-        body: { credential, revision }, signal,
+        body: { credential, revision, account_password }, signal,
       });
       return res.value;
     }),

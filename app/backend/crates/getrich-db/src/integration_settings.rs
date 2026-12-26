@@ -1,3 +1,8 @@
+mod oauth;
+pub use oauth::{
+    ConsumedOAuthIntent, INTEGRATION_OAUTH_TTL_SECONDS, OAuthIntentCreated, OAuthIntentStart,
+};
+
 use getrich_core::contracts::VaultwardenConfigurationResponse;
 use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use serde::{Serialize, de::DeserializeOwned};

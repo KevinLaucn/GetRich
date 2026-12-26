@@ -1,21 +1,23 @@
-use super::account::{parse_json_body, require_admin_access_session};
-use super::integration_settings::{require_admin, unavailable};
-use super::{apply_api_headers, json_error, json_ok};
-use crate::auth::{read_cookie, resolve_allowed_origin};
-use crate::integration_settings::{
-    PendingMetaOAuth, SavedMetaFacebookSettings, SavedMetaInstagramSettings,
+use super::account::parse_json_body;
+use super::integration_oauth::{
+    CallbackFailure, OAuthFlow, RegisterOAuthIntent, consume_callback, new_oauth_state,
+    register_intent,
 };
+use super::integration_settings::{require_admin, unavailable};
+use super::{json_error, json_ok};
+use crate::auth::resolve_allowed_origin;
+use crate::chat::routing::meta_http_client;
+use crate::integration_settings::{SavedMetaFacebookSettings, SavedMetaInstagramSettings};
 use crate::state::AppState;
 use axum::{
     body::Bytes,
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Redirect, Response},
 };
 use getrich_core::chat::{AuthorizationState, ChatChannel, ChatProviderKind, ConnectionState};
 use getrich_db::chat::{ChatConnectionStore, UpsertChatConnection};
 use getrich_db::integration_settings::Provider;
-use getrich_integrations::meta::client::build_meta_http_client;
 use getrich_integrations::meta::facebook::{
     build_facebook_oauth_url, exchange_facebook_code, exchange_facebook_long_lived_token,
     fetch_facebook_pages, subscribe_facebook_page,
@@ -25,7 +27,6 @@ use getrich_integrations::meta::instagram::{
     subscribe_instagram_account,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -69,149 +70,18 @@ pub struct MetaOAuthCallbackQuery {
     pub finish: Option<String>,
 }
 
-fn oauth_session_binding(token: &str) -> String {
-    let mut digest = Sha256::new();
-    digest.update(b"getrich-meta-oauth-v1\0");
-    digest.update(token.as_bytes());
-    hex::encode(digest.finalize())
-}
-
-fn valid_state(state: &str) -> bool {
-    Uuid::parse_str(state).is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == state)
-}
-
-fn oauth_cookie(state: &str) -> String {
-    format!("fcj_meta_state_{}", &state[..8])
-}
-
 fn callback_error(code: &str) -> Response {
-    Redirect::to(&format!("/app/settings/connections?meta={code}")).into_response()
-}
-
-fn same_origin_finish() -> Response {
-    let nonce = Uuid::new_v4().simple().to_string();
-    let document = format!(
-        r#"<!doctype html><meta charset="utf-8"><title>Finishing Meta authorization</title><script nonce="{nonce}">const url = new URL(window.location.href); url.searchParams.set('finish', '1'); window.location.replace(url.pathname + url.search);</script>"#
-    );
-    let mut response = Response::new(axum::body::Body::from(document));
-    apply_api_headers(response.headers_mut());
+    let mut response =
+        Redirect::to(&format!("/app/settings/connections?meta={code}")).into_response();
     response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
     );
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!("default-src 'none'; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")).expect("UUID nonce"));
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        axum::http::HeaderValue::from_static("no-referrer"),
+    );
     response
-}
-
-async fn take_oauth_intent(
-    state: &AppState,
-    headers: &HeaderMap,
-    query: &MetaOAuthCallbackQuery,
-    provider: Provider,
-) -> Result<(PendingMetaOAuth, String), Response> {
-    let admin = state
-        .integrations
-        .as_ref()
-        .ok_or_else(|| callback_error("error"))?;
-    let value = query
-        .state
-        .as_deref()
-        .filter(|s| valid_state(s))
-        .ok_or_else(|| callback_error("invalid_state"))?;
-    if read_cookie(headers, &oauth_cookie(value)).as_deref() != Some(value) {
-        return Err(callback_error("invalid_state"));
-    }
-    let token = state
-        .sessions
-        .as_ref()
-        .and_then(|s| s.read_session_cookie(headers));
-    if token.is_none() && query.finish.is_none() {
-        return Err(same_origin_finish());
-    }
-    require_admin_access_session(state, token.as_deref())
-        .await
-        .map_err(|_| callback_error("login_required"))?;
-    let token = token.ok_or_else(|| callback_error("login_required"))?;
-    let origin = resolve_allowed_origin(headers, &state.config)
-        .ok_or_else(|| callback_error("invalid_state"))?;
-    let mut intents = admin.meta_oauth_states.lock().await;
-    let Some(intent) = intents.get(value) else {
-        return Err(callback_error("invalid_state"));
-    };
-    if !matches!(
-        (intent.provider, provider),
-        (Provider::MetaFacebook, Provider::MetaFacebook)
-            | (Provider::MetaInstagram, Provider::MetaInstagram)
-    ) || intent.origin != origin
-        || intent.session_binding != oauth_session_binding(&token)
-    {
-        return Err(callback_error("invalid_state"));
-    }
-    let intent = intents
-        .remove(value)
-        .ok_or_else(|| callback_error("invalid_state"))?;
-    if chrono::Utc::now().timestamp_millis() >= intent.expires_ms {
-        return Err(callback_error("expired"));
-    }
-    Ok((intent, token))
-}
-
-async fn save_oauth_intent(
-    state: &AppState,
-    headers: &HeaderMap,
-    revision: Uuid,
-    provider: Provider,
-    origin: &str,
-    authorize: impl FnOnce(&str) -> String,
-) -> Response {
-    let Some(admin) = state.integrations.as_ref() else {
-        return unavailable();
-    };
-    let Some(token) = state
-        .sessions
-        .as_ref()
-        .and_then(|s| s.read_session_cookie(headers))
-    else {
-        return json_error(StatusCode::UNAUTHORIZED, "login_required");
-    };
-    let now = chrono::Utc::now().timestamp_millis();
-    let value = Uuid::new_v4().to_string();
-    let mut intents = admin.meta_oauth_states.lock().await;
-    intents.retain(|_, pending| pending.expires_ms > now);
-    if intents.len() >= 256 {
-        return json_error(StatusCode::TOO_MANY_REQUESTS, "too_many_authorizations");
-    }
-    intents.insert(
-        value.clone(),
-        PendingMetaOAuth {
-            provider,
-            origin: origin.to_owned(),
-            session_binding: oauth_session_binding(&token),
-            configuration_revision: revision,
-            expires_ms: now + 10 * 60 * 1000,
-        },
-    );
-    drop(intents);
-    let mut res = json_ok(
-        StatusCode::OK,
-        &MetaOAuthStartResponse {
-            authorize_url: authorize(&value),
-        },
-    );
-    let secure = if origin.starts_with("https://") {
-        "; Secure"
-    } else {
-        ""
-    };
-    let cookie = format!(
-        "{}={value}; Path=/api/account/integrations/meta; HttpOnly; SameSite=Lax; Max-Age=600{secure}",
-        oauth_cookie(&value)
-    );
-    res.headers_mut().append(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&cookie).expect("UUID state cookie"),
-    );
-    res
 }
 
 fn expiry_ms(seconds: Option<u64>) -> Option<i64> {
@@ -524,15 +394,33 @@ pub async fn start_meta_facebook_oauth(
         return json_error(StatusCode::FORBIDDEN, "forbidden_origin");
     };
     let redirect_uri = format!("{origin}{META_FB_CALLBACK_PATH}");
-    save_oauth_intent(
+    let oauth_state = new_oauth_state();
+    let authorize_url = build_facebook_oauth_url(&app_id, &redirect_uri, &oauth_state);
+    let scopes: Vec<String> = getrich_integrations::meta::facebook::FACEBOOK_REQUIRED_SCOPES
+        .iter()
+        .map(|scope| (*scope).to_owned())
+        .collect();
+    let cookie = match register_intent(
         &state,
         &headers,
-        revision,
-        Provider::MetaFacebook,
-        &origin,
-        |value| build_facebook_oauth_url(&app_id, &redirect_uri, value),
+        RegisterOAuthIntent {
+            flow: OAuthFlow::MetaFacebook,
+            state: &oauth_state,
+            revision,
+            origin: &origin,
+            redirect_uri: &redirect_uri,
+            code_verifier: None,
+            scopes: &scopes,
+        },
     )
     .await
+    {
+        Ok(cookie) => cookie,
+        Err(response) => return response,
+    };
+    let mut response = json_ok(StatusCode::OK, &MetaOAuthStartResponse { authorize_url });
+    response.headers_mut().append(header::SET_COOKIE, cookie);
+    response
 }
 
 pub async fn meta_facebook_oauth_callback(
@@ -543,119 +431,141 @@ pub async fn meta_facebook_oauth_callback(
     let Some(admin) = state.integrations.as_ref() else {
         return Redirect::to("/app/settings/connections?meta=error").into_response();
     };
-    let (pending, session_token) =
-        match take_oauth_intent(&state, &headers, &query, Provider::MetaFacebook).await {
-            Ok(intent) => intent,
-            Err(response) => return response,
+    let completion = match consume_callback(
+        &state,
+        &headers,
+        OAuthFlow::MetaFacebook,
+        query.state.as_deref(),
+        query.finish.as_deref() == Some("1"),
+    )
+    .await
+    {
+        Ok(completion) => completion,
+        Err(CallbackFailure::FinishInSameOrigin(response)) => return response,
+        Err(CallbackFailure::Rejected(reason)) => return callback_error(reason),
+    };
+    let pending = &completion.intent;
+    let response = async {
+        let Some(code) = query.code else {
+            return callback_error("denied");
         };
-    let Some(code) = query.code else {
-        return callback_error("denied");
-    };
-    let Ok(Some((rev, mut saved))) = admin
-        .store
-        .read::<SavedMetaFacebookSettings>(Provider::MetaFacebook)
-        .await
-    else {
-        return callback_error("error");
-    };
-    if rev != pending.configuration_revision || !saved.enabled {
-        return callback_error("invalid_state");
-    }
-    let (Some(app_id), Some(app_secret)) = (saved.app_id.clone(), saved.app_secret.clone()) else {
-        return Redirect::to("/app/settings/connections?meta=error").into_response();
-    };
-    let Ok(http) = build_meta_http_client() else {
-        return callback_error("error");
-    };
-    let redirect_uri = format!("{}{META_FB_CALLBACK_PATH}", pending.origin);
-    let Ok(token) = exchange_facebook_code(&http, &app_id, &app_secret, &redirect_uri, &code).await
-    else {
-        return Redirect::to("/app/settings/connections?meta=exchange_failed").into_response();
-    };
-    let Ok(long_token) =
-        exchange_facebook_long_lived_token(&http, &app_id, &app_secret, &token.access_token).await
-    else {
-        return callback_error("exchange_failed");
-    };
-    let Ok(pages) = fetch_facebook_pages(&http, &long_token.access_token).await else {
-        return callback_error("pages_failed");
-    };
-    let mut active_pages = Vec::new();
-    for page in &pages {
-        let Some(token) = page.access_token.as_deref().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if subscribe_facebook_page(&http, &page.id, token)
+        let Ok(Some((rev, mut saved))) = admin
+            .store
+            .read::<SavedMetaFacebookSettings>(Provider::MetaFacebook)
             .await
-            .is_err()
+        else {
+            return callback_error("error");
+        };
+        if rev != pending.configuration_revision
+            || !saved.enabled
+            || pending.code_verifier.is_some()
+            || pending.scopes.iter().map(String::as_str).ne(
+                getrich_integrations::meta::facebook::FACEBOOK_REQUIRED_SCOPES
+                    .iter()
+                    .copied(),
+            )
         {
-            // Do not commit a partial enumeration and retire still-valid old pages
-            // just because a new probe was denied or temporarily unavailable.
+            return callback_error("invalid_state");
+        }
+        let (Some(app_id), Some(app_secret)) = (saved.app_id.clone(), saved.app_secret.clone())
+        else {
+            return Redirect::to("/app/settings/connections?meta=error").into_response();
+        };
+        let Ok(http) = meta_http_client() else {
+            return callback_error("error");
+        };
+        let redirect_uri = &pending.redirect_uri;
+        let Ok(token) =
+            exchange_facebook_code(&http, &app_id, &app_secret, redirect_uri, &code).await
+        else {
+            return Redirect::to("/app/settings/connections?meta=exchange_failed").into_response();
+        };
+        let Ok(long_token) =
+            exchange_facebook_long_lived_token(&http, &app_id, &app_secret, &token.access_token)
+                .await
+        else {
+            return callback_error("exchange_failed");
+        };
+        let Ok(pages) = fetch_facebook_pages(&http, &long_token.access_token).await else {
+            return callback_error("pages_failed");
+        };
+        let mut active_pages = Vec::new();
+        for page in &pages {
+            let Some(token) = page.access_token.as_deref().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if subscribe_facebook_page(&http, &page.id, token)
+                .await
+                .is_err()
+            {
+                // Do not commit a partial enumeration and retire still-valid old pages
+                // just because a new probe was denied or temporarily unavailable.
+                return callback_error("subscription_failed");
+            }
+            active_pages.push(page);
+        }
+        if active_pages.is_empty() {
             return callback_error("subscription_failed");
         }
-        active_pages.push(page);
-    }
-    if active_pages.is_empty() {
-        return callback_error("subscription_failed");
-    }
-    let _guard = admin.meta_write.lock().await;
-    if require_admin_access_session(&state, Some(&session_token))
-        .await
-        .is_err()
-    {
-        return callback_error("login_required");
-    }
-    saved.user_access_token_expires_at_ms = expiry_ms(long_token.expires_in);
-    saved.user_access_token = Some(long_token.access_token);
-    if saved.webhook_generation.is_none() {
-        saved.webhook_generation = Some(Uuid::new_v4());
-    }
-    saved.page_tokens.clear();
-    let conn_store = ChatConnectionStore::new(admin.store.pool().clone());
-    let Ok(Some(workspace)) = conn_store.studio_workspace_id().await else {
-        return callback_error("error");
-    };
-    let mut active = Vec::new();
-    for page in &active_pages {
-        let Some(ref token) = page.access_token else {
-            continue;
+        let _guard = admin.meta_write.lock().await;
+        saved.user_access_token_expires_at_ms = expiry_ms(long_token.expires_in);
+        saved.user_access_token = Some(long_token.access_token);
+        if saved.webhook_generation.is_none() {
+            saved.webhook_generation = Some(Uuid::new_v4());
+        }
+        saved.page_tokens.clear();
+        let conn_store = ChatConnectionStore::new(admin.store.pool().clone());
+        let Ok(Some(workspace)) = conn_store.studio_workspace_id().await else {
+            return callback_error("error");
         };
-        saved.page_tokens.insert(page.id.clone(), token.clone());
-        active.push(UpsertChatConnection {
-            workspace_id: workspace,
-            account_subject: None,
-            channel: ChatChannel::Facebook,
-            provider: ChatProviderKind::Meta,
-            provider_integration_ref: "meta-facebook",
-            provider_account_id: &page.id,
-            native_account_ref: Some(&page.id),
-            display_name: &page.name,
-            avatar_url: page
-                .picture
-                .as_ref()
-                .and_then(|p| p.data.as_ref())
-                .and_then(|d| d.url.as_deref()),
-            enabled: true,
-            authorization_state: AuthorizationState::Authorized,
-            connection_state: ConnectionState::PendingVerification,
-        });
+        let mut active = Vec::new();
+        for page in &active_pages {
+            let Some(ref token) = page.access_token else {
+                continue;
+            };
+            saved.page_tokens.insert(page.id.clone(), token.clone());
+            active.push(UpsertChatConnection {
+                workspace_id: workspace,
+                account_subject: None,
+                channel: ChatChannel::Facebook,
+                provider: ChatProviderKind::Meta,
+                provider_integration_ref: "meta-facebook",
+                provider_account_id: &page.id,
+                native_account_ref: Some(&page.id),
+                display_name: &page.name,
+                avatar_url: page
+                    .picture
+                    .as_ref()
+                    .and_then(|p| p.data.as_ref())
+                    .and_then(|d| d.url.as_deref()),
+                enabled: true,
+                authorization_state: AuthorizationState::Authorized,
+                connection_state: ConnectionState::PendingVerification,
+            });
+        }
+        let _session_guard = match completion.commit_guard(&state).await {
+            Ok(guard) => guard,
+            Err(reason) => return callback_error(reason),
+        };
+        if !matches!(
+            persist_lifecycle(
+                admin,
+                Provider::MetaFacebook,
+                Some(rev),
+                &saved,
+                "meta-facebook",
+                &active,
+                true
+            )
+            .await,
+            Ok(Some(_))
+        ) {
+            return callback_error("configuration_changed");
+        }
+        callback_error("facebook_pending_verification")
     }
-    if !matches!(
-        persist_lifecycle(
-            admin,
-            Provider::MetaFacebook,
-            Some(rev),
-            &saved,
-            "meta-facebook",
-            &active,
-            true
-        )
-        .await,
-        Ok(Some(_))
-    ) {
-        return callback_error("configuration_changed");
-    }
-    callback_error("facebook_pending_verification")
+    .await;
+    completion.finish(response)
 }
 
 #[utoipa::path(
@@ -689,9 +599,20 @@ pub async fn get_meta_instagram_config(
         Some((r, s)) => (Some(r), s),
         None => (None, SavedMetaInstagramSettings::default()),
     };
-    let connected_accounts = match count_verified_connections(admin, "meta-instagram").await {
-        Ok(count) => count,
-        Err(()) => return unavailable(),
+    let token_valid = saved
+        .access_token
+        .as_deref()
+        .is_some_and(|token| !token.trim().is_empty())
+        && saved
+            .access_token_expires_at_ms
+            .is_some_and(|expiry| expiry > chrono::Utc::now().timestamp_millis());
+    let connected_accounts = if token_valid {
+        match count_verified_connections(admin, "meta-instagram").await {
+            Ok(count) => count,
+            Err(()) => return unavailable(),
+        }
+    } else {
+        0
     };
     json_ok(
         StatusCode::OK,
@@ -702,10 +623,7 @@ pub async fn get_meta_instagram_config(
             enabled: saved.enabled,
             revision,
             has_app_secret: saved.app_secret.is_some(),
-            has_access_token: saved.access_token.is_some()
-                && saved
-                    .access_token_expires_at_ms
-                    .is_some_and(|expiry| expiry > chrono::Utc::now().timestamp_millis()),
+            has_access_token: token_valid,
             app_id: saved.app_id,
             webhook_url: format!("{origin}/webhooks/meta/instagram"),
             connected_accounts,
@@ -901,15 +819,33 @@ pub async fn start_meta_instagram_oauth(
         return json_error(StatusCode::FORBIDDEN, "forbidden_origin");
     };
     let redirect_uri = format!("{origin}{META_IG_CALLBACK_PATH}");
-    save_oauth_intent(
+    let oauth_state = new_oauth_state();
+    let authorize_url = build_instagram_oauth_url(&app_id, &redirect_uri, &oauth_state);
+    let scopes: Vec<String> = getrich_integrations::meta::instagram::INSTAGRAM_REQUIRED_SCOPES
+        .iter()
+        .map(|scope| (*scope).to_owned())
+        .collect();
+    let cookie = match register_intent(
         &state,
         &headers,
-        revision,
-        Provider::MetaInstagram,
-        &origin,
-        |value| build_instagram_oauth_url(&app_id, &redirect_uri, value),
+        RegisterOAuthIntent {
+            flow: OAuthFlow::MetaInstagram,
+            state: &oauth_state,
+            revision,
+            origin: &origin,
+            redirect_uri: &redirect_uri,
+            code_verifier: None,
+            scopes: &scopes,
+        },
     )
     .await
+    {
+        Ok(cookie) => cookie,
+        Err(response) => return response,
+    };
+    let mut response = json_ok(StatusCode::OK, &MetaOAuthStartResponse { authorize_url });
+    response.headers_mut().append(header::SET_COOKIE, cookie);
+    response
 }
 
 pub async fn meta_instagram_oauth_callback(
@@ -920,101 +856,131 @@ pub async fn meta_instagram_oauth_callback(
     let Some(admin) = state.integrations.as_ref() else {
         return Redirect::to("/app/settings/connections?meta=error").into_response();
     };
-    let (pending, session_token) =
-        match take_oauth_intent(&state, &headers, &query, Provider::MetaInstagram).await {
-            Ok(intent) => intent,
-            Err(response) => return response,
+    let completion = match consume_callback(
+        &state,
+        &headers,
+        OAuthFlow::MetaInstagram,
+        query.state.as_deref(),
+        query.finish.as_deref() == Some("1"),
+    )
+    .await
+    {
+        Ok(completion) => completion,
+        Err(CallbackFailure::FinishInSameOrigin(response)) => return response,
+        Err(CallbackFailure::Rejected(reason)) => return callback_error(reason),
+    };
+    let pending = &completion.intent;
+    let response = async {
+        let Some(code) = query.code else {
+            return callback_error("denied");
         };
-    let Some(code) = query.code else {
-        return callback_error("denied");
-    };
-    let Ok(Some((rev, mut saved))) = admin
-        .store
-        .read::<SavedMetaInstagramSettings>(Provider::MetaInstagram)
-        .await
-    else {
-        return callback_error("error");
-    };
-    if rev != pending.configuration_revision || !saved.enabled {
-        return callback_error("invalid_state");
-    }
-    let (Some(app_id), Some(app_secret)) = (saved.app_id.clone(), saved.app_secret.clone()) else {
-        return Redirect::to("/app/settings/connections?meta=error").into_response();
-    };
-    let Ok(http) = build_meta_http_client() else {
-        return callback_error("error");
-    };
-    let redirect_uri = format!("{}{META_IG_CALLBACK_PATH}", pending.origin);
-    let Ok(long_token) =
-        exchange_instagram_code_for_long_token(&http, &app_id, &app_secret, &redirect_uri, &code)
+        let Ok(Some((rev, mut saved))) = admin
+            .store
+            .read::<SavedMetaInstagramSettings>(Provider::MetaInstagram)
             .await
-    else {
-        return Redirect::to("/app/settings/connections?meta=exchange_failed").into_response();
-    };
-    let Ok(profile) = fetch_instagram_profile(&http, &long_token.access_token).await else {
-        return Redirect::to("/app/settings/connections?meta=profile_failed").into_response();
-    };
-    let ig_id = profile.user_id.or(profile.id).unwrap_or_default();
-    if ig_id.is_empty() {
-        return Redirect::to("/app/settings/connections?meta=profile_failed").into_response();
-    }
-    if subscribe_instagram_account(&http, &ig_id, &long_token.access_token)
-        .await
-        .is_err()
-    {
-        return callback_error("subscription_failed");
-    }
-    let _guard = admin.meta_write.lock().await;
-    if require_admin_access_session(&state, Some(&session_token))
-        .await
-        .is_err()
-    {
-        return callback_error("login_required");
-    }
-    saved.access_token_expires_at_ms = expiry_ms(long_token.expires_in);
-    saved.access_token = Some(long_token.access_token);
-    saved.ig_user_id = Some(ig_id.clone());
-    if saved.webhook_generation.is_none() {
-        saved.webhook_generation = Some(Uuid::new_v4());
-    }
-    let display_name = profile
-        .name
-        .or(profile.username)
-        .unwrap_or_else(|| "Instagram Professional".to_owned());
-    let conn_store = ChatConnectionStore::new(admin.store.pool().clone());
-    let Ok(Some(workspace)) = conn_store.studio_workspace_id().await else {
-        return callback_error("error");
-    };
-    let active = [UpsertChatConnection {
-        workspace_id: workspace,
-        account_subject: None,
-        channel: ChatChannel::Instagram,
-        provider: ChatProviderKind::Meta,
-        provider_integration_ref: "meta-instagram",
-        provider_account_id: &ig_id,
-        native_account_ref: Some(&ig_id),
-        display_name: &display_name,
-        avatar_url: profile.profile_picture_url.as_deref(),
-        enabled: true,
-        authorization_state: AuthorizationState::Authorized,
-        connection_state: ConnectionState::PendingVerification,
-    }];
-    if !matches!(
-        persist_lifecycle(
-            admin,
-            Provider::MetaInstagram,
-            Some(rev),
-            &saved,
-            "meta-instagram",
-            &active,
-            true
+        else {
+            return callback_error("error");
+        };
+        if rev != pending.configuration_revision
+            || !saved.enabled
+            || pending.code_verifier.is_some()
+            || pending.scopes.iter().map(String::as_str).ne(
+                getrich_integrations::meta::instagram::INSTAGRAM_REQUIRED_SCOPES
+                    .iter()
+                    .copied(),
+            )
+        {
+            return callback_error("invalid_state");
+        }
+        let (Some(app_id), Some(app_secret)) = (saved.app_id.clone(), saved.app_secret.clone())
+        else {
+            return Redirect::to("/app/settings/connections?meta=error").into_response();
+        };
+        let Ok(http) = meta_http_client() else {
+            return callback_error("error");
+        };
+        let redirect_uri = &pending.redirect_uri;
+        let Ok(long_token) = exchange_instagram_code_for_long_token(
+            &http,
+            &app_id,
+            &app_secret,
+            redirect_uri,
+            &code,
         )
-        .await,
-        Ok(Some(_))
-    ) {
-        return callback_error("configuration_changed");
+        .await
+        else {
+            return Redirect::to("/app/settings/connections?meta=exchange_failed").into_response();
+        };
+        let Ok(profile) = fetch_instagram_profile(&http, &long_token.token.access_token).await
+        else {
+            return Redirect::to("/app/settings/connections?meta=profile_failed").into_response();
+        };
+        if !long_token.matches_profile(&profile) {
+            return Redirect::to("/app/settings/connections?meta=profile_failed").into_response();
+        }
+        let ig_id = profile.user_id.clone();
+        let long_token = long_token.token;
+        let Some(valid_expiry) = expiry_ms(long_token.expires_in) else {
+            return callback_error("exchange_failed");
+        };
+        if subscribe_instagram_account(&http, &ig_id, &long_token.access_token)
+            .await
+            .is_err()
+        {
+            return callback_error("subscription_failed");
+        }
+        let _guard = admin.meta_write.lock().await;
+        saved.access_token_expires_at_ms = Some(valid_expiry);
+        saved.access_token = Some(long_token.access_token);
+        saved.ig_user_id = Some(ig_id.clone());
+        if saved.webhook_generation.is_none() {
+            saved.webhook_generation = Some(Uuid::new_v4());
+        }
+        let display_name = profile
+            .name
+            .or(profile.username)
+            .unwrap_or_else(|| "Instagram Professional".to_owned());
+        let conn_store = ChatConnectionStore::new(admin.store.pool().clone());
+        let Ok(Some(workspace)) = conn_store.studio_workspace_id().await else {
+            return callback_error("error");
+        };
+        let active = [UpsertChatConnection {
+            workspace_id: workspace,
+            account_subject: None,
+            channel: ChatChannel::Instagram,
+            provider: ChatProviderKind::Meta,
+            provider_integration_ref: "meta-instagram",
+            provider_account_id: &ig_id,
+            native_account_ref: Some(&ig_id),
+            display_name: &display_name,
+            avatar_url: profile.profile_picture_url.as_deref(),
+            enabled: true,
+            authorization_state: AuthorizationState::Authorized,
+            connection_state: ConnectionState::PendingVerification,
+        }];
+        let _session_guard = match completion.commit_guard(&state).await {
+            Ok(guard) => guard,
+            Err(reason) => return callback_error(reason),
+        };
+        if !matches!(
+            persist_lifecycle(
+                admin,
+                Provider::MetaInstagram,
+                Some(rev),
+                &saved,
+                "meta-instagram",
+                &active,
+                true
+            )
+            .await,
+            Ok(Some(_))
+        ) {
+            return callback_error("configuration_changed");
+        }
+        callback_error("instagram_pending_verification")
     }
-    callback_error("instagram_pending_verification")
+    .await;
+    completion.finish(response)
 }
 
 #[cfg(test)]
@@ -1022,13 +988,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oauth_session_binding_and_state_are_strict() {
-        let state = Uuid::new_v4().to_string();
-        assert!(valid_state(&state));
-        assert!(!valid_state(&state.to_uppercase()));
-        assert!(!valid_state("bad-cookie-state"));
-        assert_eq!(oauth_session_binding("a"), oauth_session_binding("a"));
-        assert_ne!(oauth_session_binding("a"), oauth_session_binding("b"));
+    fn expiry_is_checked_for_overflow() {
         assert!(expiry_ms(Some(60)).unwrap() > chrono::Utc::now().timestamp_millis());
         assert!(expiry_ms(Some(u64::MAX)).is_none());
     }

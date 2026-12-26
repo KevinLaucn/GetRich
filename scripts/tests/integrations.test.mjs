@@ -371,3 +371,15 @@ test('Frankfurter writes in one tab are ordered and a rejected write does not bl
     integrationStatuses.reset();
   }
 });
+
+test('Gmail lifecycle overrides saved OAuth client configuration with actual authorization health', () => {
+  const entry = { status: 'healthy', data: { configured: true, enabled: true, hasClientSecret: true } };
+  const lifecycle = { configured: true, enabled: true, health: 'auth_expired', connectedAccounts: 1 };
+  const expired = summarizeIntegration({ id: 'gmail' }, entry, lifecycle);
+  assert.equal(expired.connectionStatus, 'auth_expired');
+  assert.equal(expired.connected, false);
+  assert.equal(expired.connectedAccounts, 1);
+  assert.equal(summarizeIntegration({ id: 'gmail' }, entry, { ...lifecycle, health: 'healthy' }).connected, true);
+  assert.equal(summarizeIntegration({ id: 'gmail' }, entry, { ...lifecycle, health: 'error' }).connectionStatus, 'error');
+  assert.equal(summarizeIntegration({ id: 'gmail' }, entry, { ...lifecycle, enabled: false }).connectionStatus, 'disabled');
+});

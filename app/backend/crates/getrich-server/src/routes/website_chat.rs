@@ -94,12 +94,7 @@ pub(super) const HEARTBEAT_BODY_LIMIT: usize = 1024;
 /// The credential subsystem resolves the configured master key from the supported env/file
 /// sources. Use a purpose-separated subkey, never derive from a public setting, and fail closed.
 fn visitor_hmac_secret(state: &AppState) -> Option<String> {
-    Some(
-        state
-            .crypto
-            .as_ref()?
-            .stable_id("website-visitor-token-v1", &[]),
-    )
+    Some(state.crypto.as_ref()?.visitor_signing_secret())
 }
 
 fn extract_visitor_token(headers: &HeaderMap) -> Option<&str> {
@@ -160,16 +155,19 @@ fn public_message(msg: WebsiteMessageRow) -> Option<WebsitePublicMessage> {
     )
 }
 
-// Bounded local admission control, independent of Redis availability. The process-wide
-// cap prevents unlimited fresh-token churn; visitor-specific quotas protect each session.
-// The current reverse proxy does not provide a trusted client address; never accept a
-// spoofable forwarding header as a rate-limit identity.
+// Bounded local admission control, independent of Redis availability. New guest
+// issuance cannot starve established session resumes; each verified bearer has a
+// separate budget per operation. Reject before adding a visitor bucket when that
+// operation has exhausted its global budget.
+// The current reverse proxy does not provide a trusted client address. Never
+// use caller-supplied forwarding headers as the rate-limit identity. A public
+// external widget still requires verified edge abuse controls before deployment.
 const WINDOW: Duration = Duration::from_secs(60);
-const MAX_VISITOR_BUCKETS: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Operation {
-    Session,
+    SessionIssue,
+    SessionResume,
     Read,
     Send,
     Heartbeat,
@@ -181,12 +179,16 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn take(&mut self, now: Instant, limit: u32) -> bool {
+    fn available(&mut self, now: Instant, limit: u32) -> bool {
         if now.duration_since(self.start) >= WINDOW {
             self.start = now;
             self.count = 0;
         }
-        if self.count >= limit {
+        self.count < limit
+    }
+
+    fn take(&mut self, now: Instant, limit: u32) -> bool {
+        if !self.available(now, limit) {
             return false;
         }
         self.count += 1;
@@ -197,43 +199,48 @@ impl Bucket {
 #[derive(Default)]
 struct VisitorLimits {
     global: HashMap<Operation, Bucket>,
-    visitors: HashMap<(Uuid, Operation), Bucket>,
+    visitors: HashMap<Operation, HashMap<Uuid, Bucket>>,
 }
 
 impl VisitorLimits {
     fn take(&mut self, operation: Operation, visitor: Option<Uuid>, now: Instant) -> bool {
         let (global_limit, visitor_limit) = match operation {
-            Operation::Session => (120, 0),
-            Operation::Read => (3000, 120),
-            Operation::Send => (600, 30),
-            Operation::Heartbeat => (600, 12),
+            Operation::SessionIssue => (120, None),
+            Operation::SessionResume => (240, Some(6)),
+            Operation::Read => (3000, Some(120)),
+            Operation::Send => (600, Some(30)),
+            Operation::Heartbeat => (600, Some(12)),
         };
         let new_bucket = || Bucket {
             start: now,
             count: 0,
         };
-        if let Some(visitor) = visitor {
-            let key = (visitor, operation);
-            if self.visitors.len() >= MAX_VISITOR_BUCKETS && !self.visitors.contains_key(&key) {
-                self.visitors
-                    .retain(|_, bucket| now.duration_since(bucket.start) < WINDOW);
-                if self.visitors.len() >= MAX_VISITOR_BUCKETS {
+        let global = self.global.entry(operation).or_insert_with(new_bucket);
+        if !global.available(now, global_limit) {
+            return false;
+        }
+        match (visitor_limit, visitor) {
+            (Some(limit), Some(visitor)) => {
+                let buckets = self.visitors.entry(operation).or_default();
+                let capacity = global_limit as usize;
+                if buckets.len() >= capacity && !buckets.contains_key(&visitor) {
+                    buckets.retain(|_, bucket| now.duration_since(bucket.start) < WINDOW);
+                    if buckets.len() >= capacity {
+                        return false;
+                    }
+                }
+                if !buckets
+                    .entry(visitor)
+                    .or_insert_with(new_bucket)
+                    .take(now, limit)
+                {
                     return false;
                 }
             }
-            if !self
-                .visitors
-                .entry(key)
-                .or_insert_with(new_bucket)
-                .take(now, visitor_limit)
-            {
-                return false;
-            }
+            (None, None) => {}
+            _ => return false,
         }
-        self.global
-            .entry(operation)
-            .or_insert_with(new_bucket)
-            .take(now, global_limit)
+        global.take(now, global_limit)
     }
 }
 
@@ -311,9 +318,6 @@ pub async fn post_website_session(
     if !allowed_request(&state, &headers, "POST") {
         return json_error(StatusCode::FORBIDDEN, "origin_forbidden");
     }
-    if let Err(response) = check_rate(Operation::Session, None) {
-        return response;
-    }
     let req: WebsiteSessionRequest = match parse_json_body(&headers, &body, SESSION_BODY_LIMIT) {
         Ok(r) => r,
         Err(()) => return json_error(StatusCode::BAD_REQUEST, "invalid_request"),
@@ -329,6 +333,28 @@ pub async fn post_website_session(
     let Some(secret) = visitor_hmac_secret(&state) else {
         return unavailable();
     };
+    let now = Utc::now().timestamp();
+    // Classify the request before querying the database; invalid supplied tokens
+    // must never acquire the separate verified-session resume quota.
+    let existing_claims = match req.existing_token.as_deref() {
+        Some(token) => {
+            let Some(claims) =
+                WebsiteNativeChatAdapter::verify_visitor_token(secret.as_bytes(), token, now)
+            else {
+                return unauthorized();
+            };
+            if let Err(response) = check_rate(Operation::SessionResume, Some(claims.visitor_id)) {
+                return response;
+            }
+            Some(claims)
+        }
+        None => {
+            if let Err(response) = check_rate(Operation::SessionIssue, None) {
+                return response;
+            }
+            None
+        }
+    };
     let Some(admin) = state.integrations.as_ref() else {
         return unavailable();
     };
@@ -342,13 +368,7 @@ pub async fn post_website_session(
     let Some(conn) = conns.into_iter().find(enabled_website) else {
         return json_error(StatusCode::SERVICE_UNAVAILABLE, "website_chat_disabled");
     };
-    let now = Utc::now().timestamp();
-    let claims = if let Some(token) = req.existing_token {
-        let Some(mut claims) =
-            WebsiteNativeChatAdapter::verify_visitor_token(secret.as_bytes(), &token, now)
-        else {
-            return unauthorized();
-        };
+    let claims = if let Some(mut claims) = existing_claims {
         if !claims.matches_connection(&conn) {
             return unauthorized();
         }
@@ -552,6 +572,8 @@ pub async fn post_website_message(
         Ok(r) => r,
         Err(()) => return json_error(StatusCode::BAD_REQUEST, "invalid_request"),
     };
+    // Normalize once: the exact same text is persisted, compared on replay, and
+    // used for notifications. Outer whitespace is not a different sent payload.
     let message = req.text.trim();
     if message.is_empty()
         || message.chars().count() > 4000
@@ -735,9 +757,30 @@ mod tests {
 
         let mut limits = VisitorLimits::default();
         for _ in 0..120 {
-            assert!(limits.take(Operation::Session, None, now));
+            assert!(limits.take(Operation::SessionIssue, None, now));
         }
-        assert!(!limits.take(Operation::Session, None, now));
-        assert!(limits.take(Operation::Session, None, now + WINDOW));
+        assert!(!limits.take(Operation::SessionIssue, None, now));
+        // Issuance exhaustion cannot block an established visitor's resume.
+        for _ in 0..6 {
+            assert!(limits.take(Operation::SessionResume, Some(visitor), now));
+        }
+        assert!(!limits.take(Operation::SessionResume, Some(visitor), now));
+        assert!(limits.take(Operation::SessionResume, Some(Uuid::new_v4()), now));
+        assert!(limits.take(Operation::SessionIssue, None, now + WINDOW));
+    }
+
+    #[test]
+    fn exhausted_send_budget_cannot_allocate_unadmitted_buckets_or_block_reads() {
+        let mut limits = VisitorLimits::default();
+        let now = Instant::now();
+        for _ in 0..600 {
+            assert!(limits.take(Operation::Send, Some(Uuid::new_v4()), now));
+        }
+        for _ in 0..10_000 {
+            assert!(!limits.take(Operation::Send, Some(Uuid::new_v4()), now));
+        }
+        assert_eq!(limits.visitors[&Operation::Send].len(), 600);
+        assert!(limits.take(Operation::Read, Some(Uuid::new_v4()), now));
+        assert!(limits.take(Operation::Send, Some(Uuid::new_v4()), now + WINDOW));
     }
 }

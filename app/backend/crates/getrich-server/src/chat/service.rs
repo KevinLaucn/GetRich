@@ -1,15 +1,15 @@
-use super::routing::resolve_adapter_and_auth;
-use crate::integration_settings::{SavedMetaInstagramSettings, SavedZernioSettings};
+use super::routing::{
+    lock_connection_writer, resolve_adapter_and_auth, resolve_connection_authority,
+};
 use crate::state::AppState;
 use getrich_core::chat::{
     AuthorizationState, ChannelConnection, ChatChannel, ChatCoreError, ChatProviderKind,
-    ConnectionState, ConversationPage, MessagePage, SendMessageCommand, SendMessageReceipt,
+    ChatSendMode, ConnectionState, ConversationPage, MessagePage, SendMessageCommand,
+    SendMessageReceipt, chat_provider_policy,
 };
-use getrich_core::contracts::SocialInboxChannel;
 use getrich_db::chat::{
     ChatConnectionStore, ChatSendClaim, ChatSendIntent, ChatSendIntentStore, UpsertChatConnection,
 };
-use getrich_db::integration_settings::Provider;
 use getrich_infra::CachePolicyId;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -55,21 +55,18 @@ impl<'a> ChatCoreService<'a> {
         format!("chat:{kind}:{}", &digest[..32])
     }
 
-    /// 精确失效指定连接的会话列表与消息缓存。
+    /// 精确失效指定连接的实际使用的会话列表缓存。
     pub async fn invalidate_connection_cache(&self, workspace_id: Uuid, connection_id: Uuid) {
         if !self.state.infra.client.mode().cache_enabled() {
             return;
         }
         let scope = format!("{workspace_id}:{connection_id}");
-        let ws_scope = workspace_id.to_string();
-        let _ = tokio::join!(
-            self.state.infra.cache.bump_epoch("chat_inbox", &scope),
-            self.state.infra.cache.bump_epoch("chat_messages", &scope),
-            self.state
-                .infra
-                .cache
-                .bump_epoch("chat_connections", &ws_scope),
-        );
+        let _ = self
+            .state
+            .infra
+            .cache
+            .bump_epoch("chat_inbox", &scope)
+            .await;
     }
 
     /// Legacy sends mutate the same provider account; invalidate its unified view
@@ -92,143 +89,34 @@ impl<'a> ChatCoreService<'a> {
         }
     }
 
-    /// 列出当前工作区全部连接；若存在存量 Zernio 绑定但尚未落入 `chat_connections`，自动幂等同步。
-    pub async fn list_connections(&self) -> Result<Vec<ChannelConnection>, ChatCoreError> {
+    /// A read-only directory: no provider-specific mutex, network call or projection write.
+    /// Unavailable configuration/projected bindings affect only that provider.
+    pub async fn list_connections(
+        &self,
+    ) -> Result<(Vec<ChannelConnection>, Vec<ChatProviderKind>), ChatCoreError> {
         let store = self.connection_store()?;
-        let workspace_id = store
+        let workspace = store
             .studio_workspace_id()
             .await
             .map_err(|_| ChatCoreError::UpstreamUnavailable)?
             .ok_or(ChatCoreError::UpstreamUnavailable)?;
-
-        // Serialize legacy binding projection with configuration updates. Stored Zernio
-        // settings remain authoritative; a stale projection never authorizes a request.
         let admin = self
             .state
             .integrations
             .as_ref()
             .ok_or(ChatCoreError::UpstreamUnavailable)?;
-        let _guard = admin.zernio_write.lock().await;
-        let saved = admin
-            .store
-            .read::<SavedZernioSettings>(Provider::Zernio)
-            .await
-            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
         let mut rows = store
-            .list_by_workspace(workspace_id)
+            .list_by_workspace(workspace)
             .await
             .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-        let mut active_ids = Vec::new();
-        if let Some((_, zernio)) = &saved {
-            for account in &zernio.inbox_accounts {
-                let channel = match account.channel {
-                    SocialInboxChannel::Facebook => ChatChannel::Facebook,
-                    SocialInboxChannel::Instagram => ChatChannel::Instagram,
-                    SocialInboxChannel::Whatsapp => ChatChannel::Whatsapp,
-                };
-                active_ids.push(account.id.clone());
-                let configured = !zernio.api_key.trim().is_empty();
-                let enabled = configured && zernio.effective_channel_enabled(account.channel);
-                let authorization_state = if configured {
-                    AuthorizationState::Authorized
-                } else {
-                    AuthorizationState::Unconfigured
-                };
-                let connection_state = if enabled {
-                    ConnectionState::Connected
-                } else {
-                    ConnectionState::Disabled
-                };
-                let existing = rows.iter().position(|row| {
-                    row.provider_integration_ref == "zernio"
-                        && row.provider_account_id == account.id
-                });
-                if existing.is_some_and(|index| {
-                    let row = &rows[index];
-                    row.provider == ChatProviderKind::Zernio
-                        && row.channel == channel
-                        && row.enabled == enabled
-                        && row.authorization_state == authorization_state
-                        && row.connection_state == connection_state
-                        && row.display_name == account.label
-                }) {
-                    continue;
-                }
-                let row = store
-                    .upsert(&UpsertChatConnection {
-                        workspace_id,
-                        account_subject: None,
-                        channel,
-                        provider: ChatProviderKind::Zernio,
-                        provider_integration_ref: "zernio",
-                        provider_account_id: &account.id,
-                        native_account_ref: None,
-                        display_name: &account.label,
-                        avatar_url: None,
-                        enabled,
-                        authorization_state,
-                        connection_state,
-                    })
-                    .await
-                    .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-                if let Some(index) = existing {
-                    rows[index] = row;
-                } else {
-                    rows.push(row);
-                }
-            }
+        let mut unavailable = Vec::new();
+        if !super::zernio_lifecycle::read_zernio_directory(admin, &mut rows).await {
+            unavailable.push(ChatProviderKind::Zernio);
         }
-        if rows.iter().any(|row| {
-            row.provider_integration_ref == "zernio"
-                && !active_ids.contains(&row.provider_account_id)
-                && (row.enabled
-                    || row.connection_state != ConnectionState::Disconnected
-                    || row.authorization_state != AuthorizationState::Unavailable)
-        }) {
-            store
-                .disable_missing_for_integration(workspace_id, "zernio", &active_ids)
-                .await
-                .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+        if !super::meta_lifecycle::project_meta_directory(admin, &mut rows).await {
+            unavailable.push(ChatProviderKind::Meta);
         }
-        // Removed bindings are retained in the database for stable historical references,
-        // but must not reappear as available account options in the workspace.
-        rows.retain(|row| {
-            row.provider != ChatProviderKind::Zernio
-                || active_ids.contains(&row.provider_account_id)
-        });
-        if let Some((revision, _)) = saved {
-            for row in rows
-                .iter_mut()
-                .filter(|r| r.provider == ChatProviderKind::Zernio)
-            {
-                row.configuration_revision = revision;
-            }
-        }
-        drop(_guard);
-        // Health reflects an expired token immediately, even between maintenance ticks.
-        if rows.iter().any(|row| {
-            row.provider == ChatProviderKind::Meta && row.channel == ChatChannel::Instagram
-        }) && let Some((_, config)) = admin
-            .store
-            .read::<SavedMetaInstagramSettings>(Provider::MetaInstagram)
-            .await
-            .map_err(|_| ChatCoreError::UpstreamUnavailable)?
-            && config.enabled
-            && config
-                .access_token_expires_at_ms
-                .is_some_and(|expires| expires <= chrono::Utc::now().timestamp_millis())
-        {
-            for row in rows.iter_mut().filter(|row| {
-                row.provider == ChatProviderKind::Meta
-                    && row.channel == ChatChannel::Instagram
-                    && row.enabled
-                    && config.ig_user_id.as_deref() == Some(row.provider_account_id.as_str())
-            }) {
-                row.authorization_state = AuthorizationState::Expired;
-                row.connection_state = ConnectionState::Disconnected;
-            }
-        }
-        Ok(rows)
+        Ok((rows, unavailable))
     }
 
     /// Only an authenticated admin may create or enable the built-in website connection.
@@ -276,12 +164,10 @@ impl<'a> ChatCoreService<'a> {
         seen_message_id: Uuid,
     ) -> Result<u64, ChatCoreError> {
         let connection = self.get_connection(connection_id).await?;
-        if connection.provider != ChatProviderKind::NativeWebsite
-            || connection.channel != ChatChannel::Website
-        {
+        if !connection.capabilities.internal_mark_read {
             return Err(ChatCoreError::CapabilityUnsupported("internal_mark_read"));
         }
-        let (_, _, provider_revision) = resolve_adapter_and_auth(self.state, &connection).await?;
+        let (_, provider_revision) = resolve_connection_authority(self.state, &connection).await?;
         Self::validate_expected(&connection, provider_revision, expected)?;
         let conversation_id =
             Uuid::parse_str(external_thread_key).map_err(|_| ChatCoreError::InvalidTarget)?;
@@ -324,7 +210,7 @@ impl<'a> ChatCoreService<'a> {
         {
             return Err(ChatCoreError::Conflict("integration_changed"));
         }
-        let (_, _, revision) = resolve_adapter_and_auth(self.state, &current).await?;
+        let (_, revision) = resolve_connection_authority(self.state, &current).await?;
         if revision != provider_revision {
             return Err(ChatCoreError::Conflict("integration_changed"));
         }
@@ -336,7 +222,9 @@ impl<'a> ChatCoreService<'a> {
         provider_revision: Option<Uuid>,
         expected: (Uuid, Uuid),
     ) -> Result<(), ChatCoreError> {
-        let visible_revision = if connection.provider == ChatProviderKind::Zernio {
+        let visible_revision = if chat_provider_policy(connection.provider, connection.channel)
+            .is_some_and(|policy| policy.integration_revision_visible)
+        {
             provider_revision.ok_or(ChatCoreError::Unauthorized)?
         } else {
             connection.configuration_revision
@@ -413,8 +301,9 @@ impl<'a> ChatCoreService<'a> {
             &format!("inbox:{archived}:{limit}"),
         );
         let cursor = Self::unwrap_cursor(&cursor_scope, cursor)?;
-        let mut page = if cursor.is_none()
-            && connection.provider != ChatProviderKind::NativeWebsite
+        let result = if cursor.is_none()
+            && chat_provider_policy(connection.provider, connection.channel)
+                .is_some_and(|policy| policy.cache_remote_inbox)
             && self.state.infra.client.mode().cache_enabled()
         {
             let scope = format!("{}:{}", connection.workspace_id, connection.connection_id);
@@ -430,11 +319,24 @@ impl<'a> ChatCoreService<'a> {
                     &variant,
                     || adapter.list_conversations(&auth, &connection, archived, cursor, limit),
                 )
-                .await?
+                .await
         } else {
             adapter
                 .list_conversations(&auth, &connection, archived, cursor, limit)
-                .await?
+                .await
+        };
+        let mut page = match result {
+            Ok(page) => page,
+            Err(error) => {
+                super::meta_lifecycle::record_meta_request_error(
+                    self.state,
+                    &connection,
+                    provider_revision,
+                    &error,
+                )
+                .await;
+                return Err(error);
+            }
         };
         self.read_fence(&connection, provider_revision).await?;
         page.next_cursor = Self::wrap_cursor(&cursor_scope, page.next_cursor);
@@ -459,15 +361,28 @@ impl<'a> ChatCoreService<'a> {
             &format!("messages:{external_thread_key}:{limit}"),
         );
         let cursor = Self::unwrap_cursor(&scope, cursor)?;
-        let mut page = adapter
+        let mut page = match adapter
             .list_messages(&auth, &connection, external_thread_key, cursor, limit)
-            .await?;
+            .await
+        {
+            Ok(page) => page,
+            Err(error) => {
+                super::meta_lifecycle::record_meta_request_error(
+                    self.state,
+                    &connection,
+                    provider_revision,
+                    &error,
+                )
+                .await;
+                return Err(error);
+            }
+        };
         self.read_fence(&connection, provider_revision).await?;
         page.next_cursor = Self::wrap_cursor(&scope, page.next_cursor);
         Ok(page)
     }
 
-    /// Read-only exact-content reconciliation for a single current Meta binding.
+    /// Read-only exact-content reconciliation for a current fenced binding.
     /// No message text is persisted; only the trimmed content digest is used.
     pub async fn inspect_send_intent(
         &self,
@@ -484,12 +399,12 @@ impl<'a> ChatCoreService<'a> {
         ChatCoreError,
     > {
         let connection = self.get_connection(connection_id).await?;
-        if connection.provider != ChatProviderKind::Meta {
+        if !connection.capabilities.manual_send_reconciliation {
             return Err(ChatCoreError::CapabilityUnsupported(
                 "manual_send_reconciliation",
             ));
         }
-        let (_, _, provider_revision) = resolve_adapter_and_auth(self.state, &connection).await?;
+        let (_, provider_revision) = resolve_connection_authority(self.state, &connection).await?;
         Self::validate_expected(&connection, provider_revision, expected)?;
         let admin = self
             .state
@@ -541,25 +456,27 @@ impl<'a> ChatCoreService<'a> {
             .as_ref()
             .ok_or(ChatCoreError::UpstreamUnavailable)?;
         // This is the same send fence. A live provider POST cannot race manual release.
-        let _guard = admin.meta_write.lock().await;
+        let initial = self.get_connection(connection_id).await?;
+        let _guard = lock_connection_writer(self.state, &initial).await?;
         let connection = self.get_connection(connection_id).await?;
-        if connection.provider != ChatProviderKind::Meta {
+        if !connection.capabilities.manual_send_reconciliation {
             return Err(ChatCoreError::CapabilityUnsupported(
                 "manual_send_reconciliation",
             ));
         }
-        let (_, _, provider_revision) = resolve_adapter_and_auth(self.state, &connection).await?;
+        let (_, provider_revision) = resolve_connection_authority(self.state, &connection).await?;
         Self::validate_expected(&connection, provider_revision, expected)?;
         let digest = hex::encode(Sha256::digest(text.as_bytes()));
+        let intent = ChatSendIntent {
+            workspace_id: connection.workspace_id,
+            connection_id,
+            auth_generation: connection.auth_generation,
+            external_thread_key,
+            request_id,
+            content_digest: &digest,
+        };
         let resolved = ChatSendIntentStore::new(admin.store.pool().clone())
-            .resolve_unconfirmed(
-                connection.workspace_id,
-                connection_id,
-                external_thread_key,
-                request_id,
-                &digest,
-                resolution,
-            )
+            .resolve_unconfirmed(&intent, resolution)
             .await
             .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
         if !resolved {
@@ -588,11 +505,7 @@ impl<'a> ChatCoreService<'a> {
             .ok_or(ChatCoreError::UpstreamUnavailable)?;
         // Both old and new Zernio endpoints serialize sends with configuration changes.
         // Meta uses the same existing integration-write fence.
-        let _guard = match initial.provider {
-            ChatProviderKind::Zernio => Some(admin.zernio_write.lock().await),
-            ChatProviderKind::Meta => Some(admin.meta_write.lock().await),
-            ChatProviderKind::NativeWebsite => None,
-        };
+        let guard = lock_connection_writer(self.state, &initial).await?;
         let connection = self.get_connection(connection_id).await?;
         if connection.auth_generation != initial.auth_generation
             || connection.configuration_revision != initial.configuration_revision
@@ -602,7 +515,10 @@ impl<'a> ChatCoreService<'a> {
         let (adapter, auth, provider_revision) =
             resolve_adapter_and_auth(self.state, &connection).await?;
         Self::validate_expected(&connection, provider_revision, expected)?;
-        if !adapter.capabilities_for(connection.channel).text_reply {
+        let policy = chat_provider_policy(connection.provider, connection.channel).ok_or(
+            ChatCoreError::CapabilityUnsupported("provider_channel_pair"),
+        )?;
+        if !policy.capabilities.text_reply {
             return Err(ChatCoreError::CapabilityUnsupported("text_reply"));
         }
         let request_id = Uuid::parse_str(idempotency_key)
@@ -625,7 +541,7 @@ impl<'a> ChatCoreService<'a> {
             content_digest: &digest,
         };
         let store = ChatSendIntentStore::new(admin.store.pool().clone());
-        if connection.provider == ChatProviderKind::Meta {
+        if policy.send_mode != ChatSendMode::NativeAtomic {
             match store
                 .claim(&intent)
                 .await
@@ -633,6 +549,7 @@ impl<'a> ChatCoreService<'a> {
             {
                 ChatSendClaim::Claimed => {}
                 ChatSendClaim::Accepted(receipt) => {
+                    drop(guard);
                     self.invalidate_connection_cache(
                         connection.workspace_id,
                         connection.connection_id,
@@ -656,7 +573,7 @@ impl<'a> ChatCoreService<'a> {
         .await
         .map_err(|_| ChatCoreError::UncertainDelivery)
         .and_then(|inner| inner);
-        if connection.provider == ChatProviderKind::Meta
+        if policy.send_mode != ChatSendMode::NativeAtomic
             && !matches!(
                 store
                     .finish(
@@ -672,8 +589,22 @@ impl<'a> ChatCoreService<'a> {
             )
         {
             // Provider might already have accepted this message. The durable claim remains;
-            // do not report failure or permit a second remote POST.
+            // do not report failure or permit a second remote POST. Reconcile the visible
+            // inbox even if recording the outcome failed, never under the auth writer lock.
+            drop(guard);
+            self.invalidate_connection_cache(connection.workspace_id, connection.connection_id)
+                .await;
             return Err(ChatCoreError::UncertainDelivery);
+        }
+        drop(guard);
+        if let Err(error) = &result {
+            super::meta_lifecycle::record_meta_request_error(
+                self.state,
+                &connection,
+                provider_revision,
+                error,
+            )
+            .await;
         }
         // An uncertain reply can have reached the provider; refresh the affected list
         // without retrying or reporting a definite failure.
@@ -685,178 +616,9 @@ impl<'a> ChatCoreService<'a> {
     }
 }
 
-const TOKEN_RENEW_AHEAD_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-const TOKEN_MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
-#[derive(PartialEq, Eq, Debug)]
-enum TokenMaintenance {
-    Current,
-    Refresh,
-    Expired,
-}
-
-fn token_maintenance(expires: i64, now: i64) -> TokenMaintenance {
-    if expires <= now {
-        TokenMaintenance::Expired
-    } else if expires.saturating_sub(now) <= TOKEN_RENEW_AHEAD_MS {
-        TokenMaintenance::Refresh
-    } else {
-        TokenMaintenance::Current
-    }
-}
-
-/// The existing application supervisor drives token renewal independent of chat traffic.
-/// Upstream HTTPS runs outside the integration write mutex; only the final revision-checked
-/// persistence is serialized with OAuth/settings/send. A transient refresh failure never
-/// prevents use of a still-valid access token by normal reads or replies.
-pub fn start_meta_instagram_token_maintenance(
-    state: &std::sync::Arc<AppState>,
-    mut stopping: tokio::sync::watch::Receiver<bool>,
-) -> Option<tokio::task::JoinHandle<()>> {
-    state.integrations.as_ref()?;
-    let state = state.clone();
-    Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(TOKEN_MAINTENANCE_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut retry: Option<(Uuid, tokio::time::Instant, u32)> = None;
-        loop {
-            if *stopping.borrow() {
-                break;
-            }
-            tokio::select! {
-                changed = stopping.changed() => { if changed.is_err() || *stopping.borrow() { break; } continue; }
-                _ = ticker.tick() => {}
-            }
-            let Some(admin) = state.integrations.as_ref() else {
-                break;
-            };
-            let Ok(Some((revision, saved))) = admin
-                .store
-                .read::<SavedMetaInstagramSettings>(Provider::MetaInstagram)
-                .await
-            else {
-                continue;
-            };
-            if !saved.enabled {
-                retry = None;
-                continue;
-            }
-            let (Some(expires), Some(account), Some(token)) = (
-                saved.access_token_expires_at_ms,
-                saved.ig_user_id.as_deref(),
-                saved.access_token.as_deref(),
-            ) else {
-                continue;
-            };
-            if token.trim().is_empty() {
-                continue;
-            }
-            let now = chrono::Utc::now().timestamp_millis();
-            match token_maintenance(expires, now) {
-                TokenMaintenance::Current => {
-                    retry = None;
-                    continue;
-                }
-                TokenMaintenance::Expired => {
-                    let _guard = admin.meta_write.lock().await;
-                    // Recheck revision + expiry after obtaining the lifecycle fence.
-                    if let Ok(Some((current_revision, current))) = admin
-                        .store
-                        .read::<SavedMetaInstagramSettings>(Provider::MetaInstagram)
-                        .await
-                        && current_revision == revision
-                        && current.enabled
-                        && current
-                            .access_token_expires_at_ms
-                            .is_some_and(|expiry| expiry <= chrono::Utc::now().timestamp_millis())
-                    {
-                        let store = ChatConnectionStore::new(admin.store.pool().clone());
-                        if let Ok(Some(workspace)) = store.studio_workspace_id().await
-                            && store
-                                .expire_instagram_binding(workspace, account)
-                                .await
-                                .is_err()
-                        {
-                            tracing::warn!("Instagram expired binding health update failed");
-                        }
-                    }
-                    retry = None;
-                    continue;
-                }
-                TokenMaintenance::Refresh => {}
-            }
-            let attempts = match retry {
-                Some((prior, due, attempts)) if prior == revision => {
-                    if tokio::time::Instant::now() < due {
-                        continue;
-                    }
-                    attempts
-                }
-                _ => 0,
-            };
-            let result = async {
-                let client = getrich_integrations::meta::client::build_meta_http_client()?;
-                let renewed =
-                    getrich_integrations::meta::instagram::refresh_instagram_access_token(
-                        &client, token,
-                    )
-                    .await?;
-                let seconds = renewed
-                    .expires_in
-                    .filter(|seconds| *seconds > 24 * 60 * 60)
-                    .ok_or(ChatCoreError::UpstreamUnavailable)?;
-                if renewed.access_token.trim().is_empty() {
-                    return Err(ChatCoreError::UpstreamUnavailable);
-                }
-                let mut next = saved.clone();
-                next.access_token = Some(renewed.access_token);
-                next.access_token_expires_at_ms = Some(now.saturating_add(
-                    i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX),
-                ));
-                let _guard = admin.meta_write.lock().await;
-                admin
-                    .store
-                    .write(Provider::MetaInstagram, Some(revision), &next)
-                    .await
-                    .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-                Ok::<(), ChatCoreError>(())
-            }
-            .await;
-            if result.is_ok() {
-                retry = None;
-            } else {
-                // Retry monotonically at 15m, 30m, 1h... max 6h for this revision;
-                // a newly authorized config starts independently. Never log secrets.
-                let delay_seconds = (15 * 60 * (1_u64 << attempts.min(5))).min(6 * 60 * 60);
-                retry = Some((
-                    revision,
-                    tokio::time::Instant::now() + std::time::Duration::from_secs(delay_seconds),
-                    attempts.saturating_add(1),
-                ));
-                tracing::warn!(
-                    "Instagram token renewal temporarily unavailable; current credential retained"
-                );
-            }
-        }
-    }))
-}
-
 #[cfg(test)]
 mod chat_cursor_guard_tests {
     use super::*;
-
-    #[test]
-    fn maintenance_due_only_near_expiry_and_never_refreshes_expired_token() {
-        assert_eq!(
-            TokenMaintenance::Current,
-            token_maintenance(TOKEN_RENEW_AHEAD_MS + 1, 0)
-        );
-        assert_eq!(
-            TokenMaintenance::Refresh,
-            token_maintenance(TOKEN_RENEW_AHEAD_MS, 0)
-        );
-        assert_eq!(TokenMaintenance::Expired, token_maintenance(0, 0));
-    }
 
     #[test]
     fn scoped_cursor_rejects_changed_provider_revision_or_thread() {

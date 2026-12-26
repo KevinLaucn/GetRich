@@ -15,7 +15,6 @@ export const dashboardModules: readonly DashboardModule[] = [
   { id: 'newCustomers', label: '新增客户' },
   { id: 'trend', label: '销售趋势', wide: true },
   { id: 'channels', label: '订单概览' },
-  { id: 'quotes', label: '询价与报价', route: 'quotes' },
   { id: 'tasks', label: '待办任务', wide: true },
   { id: 'messages', label: '沟通中心' },
   { id: 'customers', label: '客户概览', route: 'contacts' },

@@ -16,17 +16,32 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use url::Url;
+use zeroize::{Zeroize, Zeroizing};
 
 type HmacSha256 = Hmac<Sha256>;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VapidConfig {
     pub subject: String,
     pub public_key: String,
     pub private_key: String,
 }
 
-#[derive(Debug, Deserialize)]
+impl std::fmt::Debug for VapidConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VapidConfig")
+            .field("private_key", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for VapidConfig {
+    fn drop(&mut self) {
+        self.private_key.zeroize();
+    }
+}
+
+#[derive(Deserialize)]
 struct VapidFileJson {
     subject: Option<String>,
     #[serde(rename = "publicKey")]
@@ -46,18 +61,21 @@ fn is_b64u_len(value: &str, size: usize) -> bool {
     let Ok(bytes) = URL_SAFE_NO_PAD.decode(value) else {
         return false;
     };
-    bytes.len() == size && URL_SAFE_NO_PAD.encode(&bytes) == value
+    let bytes = Zeroizing::new(bytes);
+    bytes.len() == size && Zeroizing::new(URL_SAFE_NO_PAD.encode(&*bytes)).as_str() == value
 }
 
 pub async fn load_web_push_vapid(path: &str) -> Result<VapidConfig, String> {
-    let raw = tokio::fs::read_to_string(path)
-        .await
-        .map_err(|_| "Invalid Web Push keys.".to_string())?;
+    let raw = Zeroizing::new(
+        tokio::fs::read_to_string(path)
+            .await
+            .map_err(|_| "Invalid Web Push keys.".to_string())?,
+    );
     let parsed: VapidFileJson =
         serde_json::from_str(&raw).map_err(|_| "Invalid Web Push keys.".to_string())?;
     let subject = parsed.subject.unwrap_or_default();
     let public_key = parsed.public_key.unwrap_or_default();
-    let private_key = parsed.private_key.unwrap_or_default();
+    let mut private_key = Zeroizing::new(parsed.private_key.unwrap_or_default());
 
     if !subject.starts_with("mailto:")
         || !subject["mailto:".len()..].contains('@')
@@ -67,9 +85,11 @@ pub async fn load_web_push_vapid(path: &str) -> Result<VapidConfig, String> {
         return Err("Invalid Web Push keys.".to_string());
     }
 
-    let priv_bytes = URL_SAFE_NO_PAD
-        .decode(&private_key)
-        .map_err(|_| "Invalid Web Push keys.".to_string())?;
+    let priv_bytes = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(private_key.as_bytes())
+            .map_err(|_| "Invalid Web Push keys.".to_string())?,
+    );
     let secret =
         SecretKey::from_slice(&priv_bytes).map_err(|_| "Invalid Web Push keys.".to_string())?;
     let derived_pub = secret.public_key().to_sec1_point(false);
@@ -80,7 +100,7 @@ pub async fn load_web_push_vapid(path: &str) -> Result<VapidConfig, String> {
     Ok(VapidConfig {
         subject,
         public_key,
-        private_key,
+        private_key: std::mem::take(&mut *private_key),
     })
 }
 
@@ -136,21 +156,24 @@ pub fn push_endpoint_digest(endpoint: &str) -> String {
 fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Vec<u8> {
     let mut prk_mac = <HmacSha256 as Mac>::new_from_slice(salt).expect("HMAC key");
     prk_mac.update(ikm);
-    let prk = prk_mac.finalize().into_bytes();
+    let mut prk = prk_mac.finalize().into_bytes();
 
     let mut out = Vec::with_capacity(len);
-    let mut t = Vec::new();
+    let mut t = Zeroizing::new(Vec::new());
     let mut counter = 1u8;
     while out.len() < len {
         let mut mac = <HmacSha256 as Mac>::new_from_slice(&prk).expect("HMAC key");
         mac.update(&t);
         mac.update(info);
         mac.update(&[counter]);
-        t = mac.finalize().into_bytes().to_vec();
+        let mut block = mac.finalize().into_bytes();
+        t = Zeroizing::new(block.to_vec());
+        block[..].zeroize();
         out.extend_from_slice(&t);
         counter += 1;
     }
     out.truncate(len);
+    prk[..].zeroize();
     out
 }
 
@@ -189,6 +212,7 @@ fn prepare_web_push(
     let Ok(priv_bytes) = URL_SAFE_NO_PAD.decode(&vapid.private_key) else {
         return Err("failed");
     };
+    let priv_bytes = Zeroizing::new(priv_bytes);
     let Ok(signing_key) = SigningKey::from_slice(&priv_bytes) else {
         return Err("failed");
     };
@@ -218,6 +242,7 @@ fn prepare_web_push(
         return Err("gone");
     };
 
+    let auth_secret = Zeroizing::new(auth_secret);
     let Ok(eph_secret) = EphemeralSecret::try_generate() else {
         return Err("failed");
     };
@@ -232,12 +257,22 @@ fn prepare_web_push(
     key_info.extend_from_slice(&ua_pub_bytes);
     key_info.extend_from_slice(as_pub.as_bytes());
 
-    let ikm = hkdf_sha256(&auth_secret, shared.raw_secret_bytes(), &key_info, 32);
-    let cek = hkdf_sha256(&salt, &ikm, b"Content-Encoding: aes128gcm\0", 16);
-    let nonce_bytes = hkdf_sha256(&salt, &ikm, b"Content-Encoding: nonce\0", 12);
+    let ikm = Zeroizing::new(hkdf_sha256(
+        &auth_secret,
+        shared.raw_secret_bytes(),
+        &key_info,
+        32,
+    ));
+    let cek = Zeroizing::new(hkdf_sha256(
+        &salt,
+        &ikm,
+        b"Content-Encoding: aes128gcm\0",
+        16,
+    ));
+    let nonce_bytes = Zeroizing::new(hkdf_sha256(&salt, &ikm, b"Content-Encoding: nonce\0", 12));
 
-    let payload_bytes = serde_json::to_vec(payload).unwrap_or_default();
-    let mut plaintext = Vec::with_capacity(payload_bytes.len() + 1);
+    let payload_bytes = Zeroizing::new(serde_json::to_vec(payload).unwrap_or_default());
+    let mut plaintext = Zeroizing::new(Vec::with_capacity(payload_bytes.len() + 1));
     plaintext.extend_from_slice(&payload_bytes);
     plaintext.push(0x02); // final record delimiter
 
@@ -292,13 +327,19 @@ pub async fn send_web_push_with_client(
         Ok(prepared) => prepared,
         Err(status) => return status,
     };
+    let authorization = Zeroizing::new(prepared.authorization);
+    let Ok(mut authorization_header) = reqwest::header::HeaderValue::from_str(&authorization)
+    else {
+        return "failed";
+    };
+    authorization_header.set_sensitive(true);
     let mut req = client
         .post(&prepared.endpoint)
         .timeout(Duration::from_secs(5))
         .header("TTL", "300")
         .header("Content-Encoding", "aes128gcm")
         .header("Content-Type", "application/octet-stream")
-        .header("Authorization", prepared.authorization)
+        .header("Authorization", authorization_header)
         .body(prepared.body);
     if let Some(t) = topic {
         req = req.header("Topic", t);
@@ -416,5 +457,19 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&plaintext).unwrap(),
             payload
         );
+    }
+}
+
+#[cfg(test)]
+mod vapid_debug_tests {
+    use super::*;
+    #[test]
+    fn vapid_debug_never_exposes_private_key() {
+        let vapid = VapidConfig {
+            subject: "mailto:fixture@example.test".to_owned(),
+            public_key: "public-fixture".to_owned(),
+            private_key: "PRIVATE_MARKER".to_owned(),
+        };
+        assert!(!format!("{vapid:?}").contains("PRIVATE_MARKER"));
     }
 }

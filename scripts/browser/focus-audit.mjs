@@ -1497,7 +1497,7 @@ audit: try {
   if (process.argv.includes('--workspace-width-only')) {
     await routeCheck('/app/mail');
     await evaluate(`localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"sample"}');`);
-    const sections = ['home','mail','chat','contacts','quotes','settings/account'];
+    const sections = ['home','mail','chat','contacts','settings/account'];
     const resize = (width) => call('Emulation.setDeviceMetricsOverride',{
       width,height:960,deviceScaleFactor:1,mobile:false,
     });
@@ -1559,7 +1559,6 @@ audit: try {
   }
   const fullRoutes = [
     '/app/home',
-    '/app/quotes',
     '/app/settings/account',
     '/app/contacts',
     '/app/chat',

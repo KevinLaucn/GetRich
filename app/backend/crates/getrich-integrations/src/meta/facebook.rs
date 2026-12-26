@@ -5,10 +5,8 @@ use super::client::{
 use async_trait::async_trait;
 use getrich_core::chat::{
     AuthorizationState, ChannelConnection, ChatChannel, ChatConversation, ChatCoreError,
-    ChatMessage, ChatProviderAdapter, ChatProviderKind, ConnectionState, ConversationPage,
-    MessageDeliveryStatus, MessageDirection, MessagePage, MessageVisibility,
-    ProviderAccountSummary, ProviderAuthContext, ProviderCapabilities, SendMessageCommand,
-    SendMessageReceipt,
+    ChatMessage, ChatProviderAdapter, ChatProviderKind, ConversationPage, MessageDeliveryStatus,
+    MessagePage, MessageVisibility, ProviderAuthContext, SendMessageCommand, SendMessageReceipt,
 };
 use serde::Deserialize;
 
@@ -26,17 +24,16 @@ pub const FACEBOOK_REQUIRED_SCOPES: &[&str] = &[
 /// 构造 Facebook Messenger OAuth 授权 URL。
 pub fn build_facebook_oauth_url(app_id: &str, redirect_uri: &str, state: &str) -> String {
     let scopes = FACEBOOK_REQUIRED_SCOPES.join(",");
-    let mut url = reqwest::Url::parse(&format!(
-        "{FB_OAUTH_BASE}/{META_GRAPH_VERSION}/dialog/oauth"
-    ))
-    .expect("valid static facebook oauth url");
-    url.query_pairs_mut()
-        .append_pair("client_id", app_id)
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("state", state)
-        .append_pair("scope", &scopes)
-        .append_pair("response_type", "code");
-    url.into()
+    crate::oauth::authorization_url(
+        &format!("{FB_OAUTH_BASE}/{META_GRAPH_VERSION}/dialog/oauth"),
+        app_id,
+        redirect_uri,
+        state,
+        &scopes,
+        None,
+        &[],
+    )
+    .expect("valid static facebook oauth url")
 }
 
 #[derive(Deserialize)]
@@ -96,7 +93,7 @@ struct GraphCursors {
 struct FbConversation {
     #[serde(rename = "id")]
     _id: String,
-    updated_time: String,
+    updated_time: Option<String>,
     unread_count: Option<u64>,
     participants: Option<GraphList<FbParticipant>>,
     messages: Option<GraphList<FbMessage>>,
@@ -113,7 +110,12 @@ struct FbMessage {
     id: String,
     message: Option<String>,
     created_time: Option<String>,
-    from: Option<FbParticipant>,
+    from: Option<FbMessageActor>,
+}
+
+#[derive(Deserialize)]
+struct FbMessageActor {
+    id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -189,12 +191,53 @@ pub async fn exchange_facebook_long_lived_token(
 
 /// Subscribe this specific Page. Account subscription is not proof that a
 /// dashboard callback is live, so UI keeps the status pending until a real event.
+/// Verify the actual bound messaging account, not merely a generic profile.
+pub async fn check_facebook_page_authorization(
+    http: &reqwest::Client,
+    page_id: &str,
+    token: &str,
+) -> Result<AuthorizationState, ChatCoreError> {
+    let result = async {
+        let response = http
+            .get(format!("{FB_GRAPH_BASE}/{META_GRAPH_VERSION}/me"))
+            .bearer_auth(token)
+            .query(&[("fields", "id")])
+            .send()
+            .await
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            let error = read_bounded_json::<MetaGraphErrorEnvelope>(response)
+                .await
+                .ok()
+                .map(|e| e.error);
+            return Err(map_meta_error(status, error));
+        }
+        #[derive(Deserialize)]
+        struct Identity {
+            id: String,
+        }
+        let identity: Identity = read_bounded_json(response).await?;
+        if identity.id != page_id {
+            return Err(ChatCoreError::PermissionDenied);
+        }
+        super::client::probe_conversations(http, FB_GRAPH_BASE, page_id, token, "messenger").await
+    }
+    .await;
+    super::client::classify_scoped_health(result)
+}
+
 pub async fn subscribe_facebook_page(
     http: &reqwest::Client,
     page_id: &str,
     token: &str,
 ) -> Result<(), ChatCoreError> {
-    super::client::probe_conversations(http, FB_GRAPH_BASE, page_id, token, "messenger").await?;
+    match check_facebook_page_authorization(http, page_id, token).await? {
+        AuthorizationState::Authorized => {}
+        AuthorizationState::Expired => return Err(ChatCoreError::Unauthorized),
+        AuthorizationState::InsufficientPermissions => return Err(ChatCoreError::PermissionDenied),
+        _ => return Err(ChatCoreError::UpstreamUnavailable),
+    }
     super::client::subscribe_account(
         http,
         FB_GRAPH_BASE,
@@ -323,10 +366,11 @@ impl MetaFacebookChatAdapter {
         }
         let conversations: GraphList<ConversationLookup> = read_bounded_json(lookup).await?;
         let mut matches = conversations.data.into_iter().filter(|c| {
-            c.participants
-                .data
-                .iter()
-                .any(|p| p.id == external_thread_key)
+            c.participants.data.len() == 2
+                && c.participants
+                    .data
+                    .iter()
+                    .any(|p| p.id == external_thread_key)
                 && c.participants.data.iter().any(|p| p.id == page_id)
         });
         let conversation = matches.next().ok_or(ChatCoreError::InvalidTarget)?;
@@ -339,68 +383,6 @@ impl MetaFacebookChatAdapter {
 
 #[async_trait]
 impl ChatProviderAdapter for MetaFacebookChatAdapter {
-    fn provider_kind(&self) -> ChatProviderKind {
-        ChatProviderKind::Meta
-    }
-
-    fn supported_channels(&self) -> &'static [ChatChannel] {
-        &[ChatChannel::Facebook]
-    }
-
-    fn capabilities_for(&self, channel: ChatChannel) -> ProviderCapabilities {
-        match channel {
-            ChatChannel::Facebook => ProviderCapabilities::meta_messaging(true),
-            _ => ProviderCapabilities::none(),
-        }
-    }
-
-    async fn list_accessible_accounts(
-        &self,
-        auth: &ProviderAuthContext,
-    ) -> Result<Vec<ProviderAccountSummary>, ChatCoreError> {
-        let pages = fetch_facebook_pages(&self.http, &auth.access_token).await?;
-        Ok(pages
-            .into_iter()
-            .map(|p| ProviderAccountSummary {
-                provider: ChatProviderKind::Meta,
-                channel: ChatChannel::Facebook,
-                provider_account_id: p.id.clone(),
-                native_account_ref: Some(p.id),
-                display_name: p.name,
-                username: None,
-                avatar_url: p.picture.and_then(|pic| pic.data).and_then(|d| d.url),
-                connection_state: ConnectionState::Connected,
-            })
-            .collect())
-    }
-
-    async fn check_authorization(
-        &self,
-        auth: &ProviderAuthContext,
-    ) -> Result<AuthorizationState, ChatCoreError> {
-        let resp = self
-            .http
-            .get(format!("{}/{META_GRAPH_VERSION}/me", self.graph_base))
-            .bearer_auth(&auth.access_token)
-            .query(&[("fields", "id,name")])
-            .send()
-            .await
-            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-        if resp.status().is_success() {
-            return Ok(AuthorizationState::Authorized);
-        }
-        let status = resp.status().as_u16();
-        let err = read_bounded_json::<MetaGraphErrorEnvelope>(resp)
-            .await
-            .ok()
-            .map(|e| e.error);
-        Ok(match map_meta_error(status, err) {
-            ChatCoreError::Unauthorized => AuthorizationState::Expired,
-            ChatCoreError::RateLimited => AuthorizationState::Unavailable,
-            _ => AuthorizationState::Unavailable,
-        })
-    }
-
     async fn list_conversations(
         &self,
         auth: &ProviderAuthContext,
@@ -470,15 +452,29 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
             .data
             .into_iter()
             .map(|c| {
-                let participant = c
+                let participants = c
                     .participants
-                    .and_then(|p| p.data.into_iter().find(|u| u.id != page_id))
-                    .ok_or(ChatCoreError::UpstreamUnavailable)?;
+                    .ok_or(ChatCoreError::UpstreamUnavailable)?
+                    .data;
+                if participants.iter().filter(|p| p.id == page_id).count() != 1 {
+                    return Err(ChatCoreError::InvalidTarget);
+                }
+                let mut peers = participants.into_iter().filter(|p| p.id != page_id);
+                let participant = peers.next().ok_or(ChatCoreError::UpstreamUnavailable)?;
+                if peers.next().is_some() || !super::client::valid_meta_peer_id(&participant.id) {
+                    return Err(ChatCoreError::InvalidTarget);
+                }
                 let peer_id = participant.id.clone();
                 let preview = c
                     .messages
                     .and_then(|m| m.data.into_iter().next())
-                    .and_then(|m| m.message);
+                    .and_then(|m| {
+                        m.from
+                            .as_ref()
+                            .and_then(|a| a.id.as_deref())
+                            .filter(|id| *id == page_id || *id == peer_id)
+                            .and(m.message)
+                    });
                 Ok(ChatConversation {
                     connection_id: connection.connection_id,
                     conversation_id: None,
@@ -492,7 +488,10 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
                     participant_username: None,
                     participant_avatar: None,
                     last_message_preview: preview,
-                    updated_at: c.updated_time,
+                    updated_at: c
+                        .updated_time
+                        .filter(|time| !time.trim().is_empty())
+                        .unwrap_or_default(),
                     archived: false,
                     unread_count: c.unread_count.unwrap_or(0),
                     presence: None,
@@ -563,34 +562,31 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
             .data
             .into_iter()
             .map(|m| {
-                let from = m.from.as_ref().ok_or(ChatCoreError::UpstreamUnavailable)?;
-                if from.id != page_id && from.id != external_thread_key {
-                    return Err(ChatCoreError::InvalidTarget);
-                }
-                let outgoing = from.id == page_id;
-                Ok(ChatMessage {
+                let (direction, text, sent_at, delivery_status) =
+                    super::client::history_message_fields(
+                        m.from.as_ref().and_then(|from| from.id.as_deref()),
+                        page_id,
+                        external_thread_key,
+                        m.message,
+                        m.created_time,
+                    );
+                ChatMessage {
                     connection_id: connection.connection_id,
                     message_id: None,
                     external_message_id: m.id,
                     external_thread_key: external_thread_key.to_owned(),
                     channel: ChatChannel::Facebook,
                     provider: ChatProviderKind::Meta,
-                    direction: if outgoing {
-                        MessageDirection::Outbound
-                    } else {
-                        MessageDirection::Inbound
-                    },
+                    direction,
                     visibility: MessageVisibility::Public,
-                    text: m
-                        .message
-                        .unwrap_or_else(|| "此消息的内容当前无法从平台读取".to_owned()),
-                    sent_at: m.created_time.ok_or(ChatCoreError::UpstreamUnavailable)?,
-                    delivery_status: MessageDeliveryStatus::Sent,
+                    text,
+                    sent_at,
+                    delivery_status,
                     attachments: Vec::new(),
-                })
+                }
             })
-            .collect::<Result<Vec<_>, ChatCoreError>>()?;
-        items.sort_by(|a, b| a.sent_at.cmp(&b.sent_at));
+            .collect();
+        super::client::sort_history(&mut items);
         Ok(MessagePage {
             items,
             next_cursor,
@@ -639,7 +635,12 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
                 .await
                 .ok()
                 .map(|e| e.error);
-            return Err(map_meta_error(status, err));
+            let error = map_meta_error(status, err);
+            return Err(if matches!(error, ChatCoreError::UpstreamUnavailable) {
+                ChatCoreError::UncertainDelivery
+            } else {
+                error
+            });
         }
         let sent: FbSendResponse = read_bounded_json(resp)
             .await

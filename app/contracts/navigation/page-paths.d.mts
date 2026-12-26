@@ -2,7 +2,6 @@ export declare const signInPath = '/sign-in';
 export declare const workspaceRoot = '/app';
 export declare const workspacePaths: Readonly<{
   home: string;
-  quotes: string;
   mail: string;
   chat: string;
   contacts: string;

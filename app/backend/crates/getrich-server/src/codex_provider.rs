@@ -297,14 +297,6 @@ impl AiProvider for CodexAiProvider {
                                                 };
                                             }
                                             "failed" => {
-                                                let err_msg = notif
-                                                    .params
-                                                    .get("turn")
-                                                    .and_then(|t| t.get("error"))
-                                                    .and_then(|e| e.get("message"))
-                                                    .and_then(|v| v.as_str())
-                                                    .unwrap_or("Codex 执行失败")
-                                                    .to_string();
                                                 yield AgentEvent::Failed {
                                                     run_id: request.run_id,
                                                     session_id: request.session_id,
@@ -313,7 +305,7 @@ impl AiProvider for CodexAiProvider {
                                                     timestamp: Utc::now(),
                                                     error: AgentErrorInfo {
                                                         code: "codex_turn_failed".to_string(),
-                                                        message: err_msg,
+                                                        message: "Codex 执行失败，请稍后重试。".to_owned(),
                                                         retryable: true,
                                                     },
                                                 };

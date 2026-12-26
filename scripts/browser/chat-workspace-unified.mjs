@@ -75,13 +75,18 @@ audit: try {
   const inboxPageRequests = [];
   const partialProviderAudit = process.argv.includes('--partial-provider');
   const gapAudit = process.argv.includes('--non-overlap');
-  const providerAudit = process.argv.includes('--provider-connections') || partialProviderAudit || gapAudit;
+  const draftIdentityAudit = process.argv.includes('--draft-identity');
+  const providerLabelsAudit = process.argv.includes('--provider-labels');
+  const legacyCapabilitiesAudit = process.argv.includes('--legacy-capabilities');
+  const providerUnavailableAudit = process.argv.includes('--provider-unavailable');
+  const providerAudit = process.argv.includes('--provider-connections') || partialProviderAudit || gapAudit ||
+    draftIdentityAudit || providerLabelsAudit || legacyCapabilitiesAudit || providerUnavailableAudit;
   let partialBlank = true;
   let gapStage = 'initial';
   const unifiedRequests = [];
   const responses = [
-    ['11111111-1111-4111-8111-111111111111', 'zernio', 'instagram', 'Zernio Studio'],
-    ['22222222-2222-4222-8222-222222222222', 'meta', 'instagram', 'Meta Studio'],
+    ['11111111-1111-4111-8111-111111111111', 'zernio', 'instagram', providerLabelsAudit ? 'Studio Business' : 'Zernio Studio'],
+    ['22222222-2222-4222-8222-222222222222', 'meta', 'instagram', providerLabelsAudit ? 'Studio Business' : 'Meta Studio'],
     ['33333333-3333-4333-8333-333333333333', 'native_website', 'website', 'Website Studio'],
     ['44444444-4444-4444-8444-444444444444', 'meta', 'facebook', 'Read-only Meta'],
     ['55555555-5555-4555-8555-555555555555', 'meta', 'facebook', 'Disabled Meta'],
@@ -100,14 +105,20 @@ audit: try {
     providerAccountId: 'same-account', providerIntegrationRef: provider,
     nativeAccountRef: index === 0 || index === 1 ? 'verified-same-business' : null,
     avatarUrl: null, authGeneration: index === 1 ? metaAuthGeneration : 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', configurationRevision: index === 2 ? nativeRevision : index === 1 ? metaRevision : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-    enabled: index !== 4 && !(index === 2 && nativeDisabled), authorizationState: 'authorized',
-    connectionState: index === 4 || (index === 2 && nativeDisabled) ? 'disabled' : 'connected',
+    enabled: index !== 4 && !(index === 2 && nativeDisabled) && !(providerUnavailableAudit && index === 1), authorizationState: 'authorized',
+    connectionState: index === 4 || (index === 2 && nativeDisabled) || (providerUnavailableAudit && index === 1) ? 'disabled' : 'connected',
     createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
     capabilities: {
-      textReply: index !== 3, historyPagination: true,
+      textReply: index !== 3, historyPagination: index !== 1,
       archiveConversation: false, editMessage: false, fileAttachments: false, imageAttachments: false,
       initiateConversation: false, internalNotes: false, presence: index === 2, readReceipts: false,
-      replyWindowEnforced: false, unsendMessage: false,
+      replyWindowEnforced: provider === 'meta', unsendMessage: false,
+      ...(!legacyCapabilitiesAudit ? {
+        listArchived: provider !== 'meta', manualSendReconciliation: provider !== 'native_website',
+        internalMarkRead: provider === 'native_website',
+        recentHistoryLimit: provider === 'meta' && channel === 'instagram' ? 20 : null,
+        unreadCounts: !(provider === 'meta' && channel === 'instagram'),
+      } : {}),
     },
   }));
   const deepLinkRetryAudit = process.argv.includes('--deep-link-retry');
@@ -172,7 +183,7 @@ audit: try {
       });
     }
     if (path === '/api/account/chat/connections') return providerAudit
-      ? reply(200, { connections: connectionFixture() })
+      ? reply(200, { connections: connectionFixture(), ...(!legacyCapabilitiesAudit ? { unavailableProviders: providerUnavailableAudit ? ['meta'] : [] } : {}) })
       : reply(404, { error: 'not_found' });
     if (providerAudit && path.startsWith('/api/account/chat/connections/')) {
       const body = request.postData ? JSON.parse(request.postData) : {};
@@ -346,6 +357,78 @@ audit: try {
     return reply(200, {});
   });
 
+  if (draftIdentityAudit || providerLabelsAudit || providerUnavailableAudit) {
+    const until = async (condition) => {
+      for (let i = 0; i < 150; i++) {
+        if (await evaluate(condition)) return;
+        await wait(60);
+      }
+      throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body.innerText.slice(-900)'));
+    };
+    const meta = responses[1][0];
+    await call('Page.navigate', { url: BASE_URL + (draftIdentityAudit
+      ? '/app/chat?conversation=' + encodeURIComponent(meta + ':same-thread') : '/app/chat') });
+    if (providerUnavailableAudit) {
+      await until("document.body.innerText.includes('部分连接暂时无法读取（Meta 官方）')");
+      assert.ok(await evaluate(`!!document.querySelector('[data-chat-row-key="' + ${JSON.stringify(responses[3][0])} + ':same-thread"]')`));
+      assert.ok(!unifiedRequests.some(({ body }) => body.connectionId === responses[1][0]));
+      assert.ok(!unifiedRequests.some(({ body, path }) => path.endsWith('/conversations') && body.connectionId === responses[3][0] && body.archived));
+      console.log('Unavailable Meta integration warning does not suppress another verified Meta connection or query unsupported archive.');
+      break audit;
+    }
+    if (providerLabelsAudit) {
+      await until("document.querySelectorAll('[data-chat-row-key]').length>=6");
+      const labels = await evaluate(`[...document.querySelector('[aria-label="聊天账号筛选"]').querySelectorAll('button')].map(b=>b.textContent.trim())`);
+      assert.ok(labels.some(label => label.includes('Studio Business') && label.includes('Zernio')));
+      assert.ok(labels.some(label => label.includes('Studio Business') && label.includes('Meta 官方')));
+      const metaRow = '[data-chat-row-key="' + meta + ':same-thread"]';
+      assert.ok(await evaluate(`document.querySelector(${JSON.stringify(metaRow)}).innerText.includes('Meta 官方')`));
+      await evaluate(`document.querySelector(${JSON.stringify(metaRow)}).click()`);
+      await until("document.querySelector('.cx-visitor')?.innerText.includes('Meta 官方')");
+      await until("document.body.innerText.includes('最近 20 条消息') && document.body.innerText.includes('回复须符合平台规定的时限')");
+      assert.ok(!unifiedRequests.some(({ body, path }) => path.endsWith('/messages') && body.connectionId === responses[0][0]));
+      assert.ok(!unifiedRequests.some(({ body, path }) => path.endsWith('/conversations') && body.connectionId === meta && body.archived));
+      const cadence = await evaluate(`Promise.all([import('/src/services/chat/cache.ts'),import('/src/lib/query-client.ts')]).then(([chat, cache]) => {
+        const scope = cache.getMemoryCacheScope();
+        const target = ${JSON.stringify(meta)}, other = ${JSON.stringify(responses[0][0])};
+        chat.setChatTransportHealth(scope, true);
+        const unproven = chat.chatPollingInterval(target);
+        chat.invalidateChatNotification({type:'chat_connection_conversation', connectionId:target,externalThreadKey:'same-thread',channel:'instagram'});
+        const proven = chat.chatPollingInterval(target), unrelated = chat.chatPollingInterval(other);
+        chat.setChatTransportHealth(scope, false);
+        return {unproven,proven,unrelated,disconnected:chat.chatPollingInterval(target)};
+      })`);
+      assert.deepEqual(cadence, {unproven:30000,proven:90000,unrelated:30000,disconnected:30000});
+      await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+      await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('未读会话')).click()");
+      await until("document.body.innerText.includes('未读统计仅包含可提供可信未读数量的渠道')");
+      console.log('Identical business names visibly identify provider; recent history, provider window and unread capability are truthful; only selected connection reads.');
+      break audit;
+    }
+    await until("!!document.querySelector('[aria-label=输入回复]')");
+    await evaluate(`(() => {
+      const input = document.querySelector('[aria-label=输入回复]');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'unsent operator draft 中文');
+      input.dispatchEvent(new Event('input', { bubbles:true }));
+    })()`);
+    await until("document.querySelector('[aria-label=输入回复]').value==='unsent operator draft 中文'");
+    metaRevision = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const refreshDirectory = () => evaluate("import('/src/lib/query-client.ts').then(m=>m.appQueryClient.invalidateQueries({queryKey:m.queryKeys.social.connections(m.getActiveCacheScopeKey())}))");
+    await refreshDirectory();
+    await until("document.body.innerText.includes('History from Meta Studio') && !!document.querySelector('[aria-label=输入回复]')");
+    for (let i = 0; i < 60 && !unifiedRequests.some(({ body })=>body.connectionId===meta&&body.configurationRevision===metaRevision); i++) await wait(50);
+    assert.ok(unifiedRequests.some(({ body })=>body.connectionId===meta&&body.configurationRevision===metaRevision));
+    await until("document.body.innerText.includes('History from Meta Studio') && !!document.querySelector('[aria-label=输入回复]')");
+    assert.equal(await evaluate("document.querySelector('[aria-label=输入回复]').value"), 'unsent operator draft 中文',
+      'same authorization/config revision change cannot discard a draft');
+    metaAuthGeneration = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    await refreshDirectory();
+    await until("document.body.innerText.includes('History from Meta Studio') && document.querySelector('[aria-label=输入回复]')?.value===''");
+    assert.equal(chatReplyRequests.length, 0);
+    console.log('Draft remains across a configuration revision but never crosses real reauthorization; no send.');
+    break audit;
+  }
+
   if (partialProviderAudit || gapAudit) {
     const until = async (condition) => {
       for (let i = 0; i < 200; i++) {
@@ -440,11 +523,22 @@ audit: try {
     await until("document.body.innerText.includes('History from Zernio Studio')");
     chatReplyFail = false;
     await inputReply();
+    await until("document.body.innerText.includes('此前回复只有本地未确认记录')");
+    assert.equal(chatReplyRequests.length, 0, 'old marker has unknown authorization, never replay automatically');
+    await evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='核对发送结果').click()");
+    await until("document.body.innerText.includes('核对聊天回复的发送结果')");
+    await evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='我已核实：未发送').click()");
+    await until("document.body.innerText.includes('已记录人工核实未发送')");
+    assert.equal(chatReplyRequests.length, 0, 'local-only resolution does not itself send');
+    assert.equal(intentResolutions.length, 0, 'no server resolution invented for local-only legacy marker');
+    await evaluate('document.querySelector("[aria-label=发送回复]").click()');
     await until("document.body.innerText.includes('已提交，送达状态以平台回执为准')");
     assert.equal(chatReplyRequests[0].connectionId, zernio);
-    assert.equal(chatReplyRequests[0].idempotencyKey, '77777777-7777-4777-8777-777777777777',
-      'legacy unresolved reply retains provider idempotency key after upgrade');
+    assert.notEqual(chatReplyRequests[0].idempotencyKey, '77777777-7777-4777-8777-777777777777',
+      'confirmed not-sent legacy record only permits separate, new explicit send');
     assert.equal(await evaluate("Object.keys(sessionStorage).filter(key => key.startsWith('getrich:chat-reply-attempt:')).length"), 0);
+    if (legacyCapabilitiesAudit) assert.ok(!unifiedRequests.some(({ body, path }) =>
+      body.connectionId === zernio && path.endsWith('/send-intent')), 'old server Zernio is not advertised as durable reconciliation');
     chatReplyRequests.length = 0;
     chatReplyFail = true;
     await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
@@ -514,7 +608,7 @@ audit: try {
     await until("document.body.innerText.includes('History from Meta Studio')");
     assert.ok(unifiedRequests.some(({ body }) => body.cursor === meta + '-tail'));
     assert.equal(inboxPageRequests.length, 0);
-    console.log('Mixed providers: colliding external IDs remain separate; capability gate, upgraded Zernio idempotency, Meta revision-safe retry, reauthorization block, durable discovery/resolution+accepted echo, native presence/read, disable and pagination passed.');
+    console.log('Mixed providers: colliding external IDs remain separate; capability gate, Zernio explicit legacy resolution, Meta revision-safe retry, reauthorization block, durable discovery/resolution+accepted echo, native presence/read, disable and pagination passed.');
     break audit;
   }
   if (process.argv.includes('--reply-attempt-storage')) {

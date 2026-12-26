@@ -166,6 +166,7 @@ function ChatHistoryMessage({
   refreshPreferences: () => void;
 }) {
   const own = message.author === 'operator';
+  const system = message.author === 'system';
   const note = message.kind === 'private-note';
   const align = own ? 'end' : 'start';
   const hasText = !!(message.text || message.richHtml);
@@ -181,12 +182,19 @@ function ChatHistoryMessage({
   const translation = useTextTranslation({
     identity: JSON.stringify([identity, channel, message.id]),
     text,
-    enabled: !example && hasText,
+    enabled: !example && hasText && !system,
     preferences,
     preferencesLoading,
     refreshPreferences,
   });
   const showMeta = last || translation.available;
+  if (system) {
+    return (
+      <p className="text-xs text-muted-foreground text-center" role="note">
+        {message.text || '平台消息状态未知'} {message.label && <time dateTime={message.dateTime}>{message.label}</time>}
+      </p>
+    );
+  }
   return (
     <Message align={align} className="cx-turn-row">
       <MessageAvatar

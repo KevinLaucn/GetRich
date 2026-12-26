@@ -1,19 +1,23 @@
-use super::account::{parse_json_body, require_auth_and_origin};
+use super::account::parse_json_body;
+use super::integration_oauth::{
+    CallbackFailure, OAUTH_TTL_SECONDS, OAuthFlow, RegisterOAuthIntent,
+    clear_legacy_commerce_cookie, consume_callback, new_oauth_state, register_intent,
+};
 use super::integration_settings::{
     changed, invalid, mask_secret_hint, normal_text, require_admin, unavailable,
     verify_expected_revision,
 };
 use super::{json_error, json_ok};
-use crate::auth::{read_cookie, resolve_allowed_origin};
+use crate::auth::resolve_allowed_origin;
 use crate::integration_settings::{
-    CommerceVerifyResult, IntegrationAdministration, PendingCommerceOAuth, SavedAmazonAdsSettings,
+    CommerceVerifyResult, IntegrationAdministration, SavedAmazonAdsSettings,
     SavedAmazonSpApiSettings, SavedEtsySettings, SavedMedusaSettings, valid_ident, valid_key,
 };
 use crate::state::AppState;
 use axum::{
     body::Bytes,
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::Response,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -41,7 +45,6 @@ use getrich_integrations::medusa::{validate_admin_secret_key, verify_medusa_admi
 use getrich_integrations::outbound::normalize_strict_https_origin;
 use rand::RngCore;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -77,8 +80,6 @@ fn expect_verification_write(
 }
 
 const MAX_CONFIG_BYTES: usize = 16 * 1024;
-const OAUTH_TTL_MS: i64 = 10 * 60_000;
-const OAUTH_COOKIE: &str = "fcj_commerce_oauth_state";
 pub(crate) const AMAZON_ADS_CALLBACK_PATH: &str = "/api/integrations/amazon-ads/callback";
 pub(crate) const ETSY_CALLBACK_PATH: &str = "/api/integrations/etsy/callback";
 
@@ -96,40 +97,20 @@ fn random_token(byte_len: usize) -> String {
     URL_SAFE_NO_PAD.encode(buf)
 }
 
-fn sha256_hex(input: &str) -> String {
-    hex::encode(Sha256::digest(input.as_bytes()))
-}
-
-fn oauth_cookie_header(value: &str, max_age_secs: i64, secure: bool) -> Option<HeaderValue> {
-    let secure_flag = if secure { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!(
-        "{OAUTH_COOKIE}={value}; Path=/api/integrations; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure_flag}"
-    ))
-    .ok()
-}
-
-fn redirect_settings_response(
-    origin: &str,
-    service: &str,
-    outcome: &str,
-    clear_cookie: bool,
-) -> Response {
+fn redirect_settings_response(origin: &str, service: &str, outcome: &str) -> Response {
     let target = format!(
         "{}/app/settings/connections?category=commerce&service={}&oauth={}",
         origin.trim_end_matches('/'),
         service,
         url::form_urlencoded::byte_serialize(outcome.as_bytes()).collect::<String>()
     );
-    let mut res = Response::builder()
+    Response::builder()
         .status(StatusCode::FOUND)
         .header(header::LOCATION, target)
         .header(header::CACHE_CONTROL, "no-store")
+        .header(header::REFERRER_POLICY, "no-referrer")
         .body(axum::body::Body::empty())
-        .unwrap_or_else(|_| StatusCode::FOUND.into_response_fallback());
-    if clear_cookie && let Some(val) = oauth_cookie_header("", 0, origin.starts_with("https://")) {
-        res.headers_mut().append(header::SET_COOKIE, val);
-    }
-    res
+        .unwrap_or_else(|_| StatusCode::FOUND.into_response_fallback())
 }
 
 trait IntoFallback {
@@ -175,7 +156,13 @@ fn lifecycle_summary(input: LifecycleInput<'_>) -> IntegrationLifecycleSummary {
         configured: input.configured,
         health: effective_health,
         runtime_state,
-        connected_accounts: input.connected_accounts,
+        connected_accounts: input.connected_accounts.map(|count| {
+            if input.configured && input.enabled && input.health != Some("auth_expired") {
+                count
+            } else {
+                0
+            }
+        }),
         last_checked_at: input.last_checked_at.map(str::to_owned),
         updated_at: None,
         revision: input.revision.map(|r| r.to_string()),
@@ -435,7 +422,6 @@ pub async fn put_amazon_sp_api(
     if client_id.is_empty() || client_id.len() > 256 {
         return invalid();
     }
-    let _guard = admin.amazon_sp_write.lock().await;
     let previous = match admin
         .store
         .read::<SavedAmazonSpApiSettings>(Provider::AmazonSpApi)
@@ -540,6 +526,7 @@ pub async fn put_amazon_sp_api(
         last_error: None,
     };
 
+    let _guard = admin.amazon_sp_write.lock().await;
     match admin
         .store
         .write(Provider::AmazonSpApi, expected, &candidate)
@@ -937,11 +924,6 @@ pub async fn start_amazon_ads_oauth(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (_, session, session_id, _) =
-        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
     let (admin, origin) = match require_admin(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(e) => return e,
@@ -955,31 +937,13 @@ pub async fn start_amazon_ads_oauth(
         Ok(None) => return json_error(StatusCode::CONFLICT, "missing_configuration"),
         Err(_) => return unavailable(),
     };
+    if !saved.enabled {
+        return json_error(StatusCode::CONFLICT, "integration_disabled");
+    }
     let callback_url = state
         .config
         .integration_callback_url(&origin, AMAZON_ADS_CALLBACK_PATH);
-    let oauth_state = random_token(32);
-    let expires_ms = Utc::now().timestamp_millis() + OAUTH_TTL_MS;
-    {
-        let mut map = admin.commerce_oauth_states.lock().await;
-        let now = Utc::now().timestamp_millis();
-        map.retain(|_, entry| entry.expires_ms > now);
-        map.insert(
-            oauth_state.clone(),
-            PendingCommerceOAuth {
-                provider: "amazon-ads",
-                configuration_revision,
-                state: oauth_state.clone(),
-                session_email: session.email,
-                session_id,
-                origin: origin.clone(),
-                redirect_uri: callback_url.clone(),
-                code_verifier: None,
-                scopes: vec!["advertising::campaign_management".to_owned()],
-                expires_ms,
-            },
-        );
-    }
+    let oauth_state = new_oauth_state();
 
     let base = to_integration_region(saved.region).ads_authorize_url();
     let Ok(mut auth_url) = reqwest::Url::parse(base) else {
@@ -993,21 +957,36 @@ pub async fn start_amazon_ads_oauth(
         .append_pair("redirect_uri", &callback_url)
         .append_pair("state", &oauth_state);
 
+    let scopes = vec!["advertising::campaign_management".to_owned()];
+    let cookie = match register_intent(
+        &state,
+        &headers,
+        RegisterOAuthIntent {
+            flow: OAuthFlow::AmazonAds,
+            state: &oauth_state,
+            revision: configuration_revision,
+            origin: &origin,
+            redirect_uri: &callback_url,
+            code_verifier: None,
+            scopes: &scopes,
+        },
+    )
+    .await
+    {
+        Ok(cookie) => cookie,
+        Err(response) => return response,
+    };
     let mut res = json_ok(
         StatusCode::OK,
         &AmazonAdsOAuthStartResponse {
             authorization_url: auth_url.to_string(),
             callback_url,
-            expires_in_seconds: OAUTH_TTL_MS / 1000,
+            expires_in_seconds: OAUTH_TTL_SECONDS,
         },
     );
-    if let Some(cookie) = oauth_cookie_header(
-        &sha256_hex(&oauth_state),
-        OAUTH_TTL_MS / 1000,
-        origin.starts_with("https://"),
-    ) {
-        res.headers_mut().append(header::SET_COOKIE, cookie);
-    }
+    res.headers_mut().append(header::SET_COOKIE, cookie);
+    res.headers_mut()
+        .append(header::SET_COOKIE, clear_legacy_commerce_cookie(&origin));
     res
 }
 
@@ -1016,51 +995,7 @@ pub struct OAuthCallbackQuery {
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
-}
-
-async fn verify_oauth_callback_session(
-    state: &AppState,
-    headers: &HeaderMap,
-    provider: &'static str,
-    query_state: Option<&str>,
-) -> Result<(String, PendingCommerceOAuth), String> {
-    let origin = resolve_allowed_origin(headers, &state.config)
-        .ok_or_else(|| "invalid_origin".to_owned())?;
-    let Some(raw_state) = query_state.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Err("missing_state".to_owned());
-    };
-    let Some(sessions) = state.sessions.as_ref() else {
-        return Err("session_unavailable".to_owned());
-    };
-    let cookie_digest = read_cookie(headers, OAUTH_COOKIE);
-    if cookie_digest.as_deref() != Some(sha256_hex(raw_state).as_str()) {
-        return Err("state_mismatch".to_owned());
-    }
-    let Some(admin) = state.integrations.as_ref() else {
-        return Err("storage_unavailable".to_owned());
-    };
-    let pending = {
-        let mut map = admin.commerce_oauth_states.lock().await;
-        map.remove(raw_state)
-    };
-    let Some(entry) = pending else {
-        return Err("state_expired".to_owned());
-    };
-    if entry.provider != provider
-        || entry.origin != origin
-        || entry.expires_ms < Utc::now().timestamp_millis()
-    {
-        return Err("state_invalid".to_owned());
-    }
-    if sessions.is_configured() {
-        let Some(ref sid) = entry.session_id else {
-            return Err("login_required".to_owned());
-        };
-        if !sessions.is_admin_session(sid).await {
-            return Err("login_required".to_owned());
-        }
-    }
-    Ok((origin, entry))
+    finish: Option<String>,
 }
 
 pub async fn amazon_ads_oauth_callback(
@@ -1068,111 +1003,132 @@ pub async fn amazon_ads_oauth_callback(
     headers: HeaderMap,
     Query(query): Query<OAuthCallbackQuery>,
 ) -> Response {
-    let fallback_origin = resolve_allowed_origin(&headers, &state.config)
-        .unwrap_or_else(|| "http://localhost".to_owned());
-    let (origin, pending) =
-        match verify_oauth_callback_session(&state, &headers, "amazon-ads", query.state.as_deref())
+    let completion = match consume_callback(
+        &state,
+        &headers,
+        OAuthFlow::AmazonAds,
+        query.state.as_deref(),
+        query.finish.as_deref() == Some("1"),
+    )
+    .await
+    {
+        Ok(completion) => completion,
+        Err(CallbackFailure::FinishInSameOrigin(response)) => return response,
+        Err(CallbackFailure::Rejected(reason)) => {
+            let origin = resolve_allowed_origin(&headers, &state.config).unwrap_or_default();
+            return redirect_settings_response(&origin, "amazon-ads", reason);
+        }
+    };
+    let origin = &completion.origin;
+    let pending = &completion.intent;
+    let response = async {
+        if query.error.is_some() {
+            return redirect_settings_response(origin, "amazon-ads", "denied");
+        }
+        let Some(code) = query
+            .code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return redirect_settings_response(origin, "amazon-ads", "missing_code");
+        };
+        let Some(admin) = state.integrations.as_ref() else {
+            return redirect_settings_response(origin, "amazon-ads", "storage_unavailable");
+        };
+        let Ok(Some((rev, mut cfg))) = admin
+            .store
+            .read::<SavedAmazonAdsSettings>(Provider::AmazonAds)
+            .await
+        else {
+            return redirect_settings_response(origin, "amazon-ads", "missing_configuration");
+        };
+        if !cfg.enabled {
+            return redirect_settings_response(origin, "amazon-ads", "disabled");
+        }
+        if rev != pending.configuration_revision
+            || pending.scopes != ["advertising::campaign_management".to_owned()]
+            || pending.code_verifier.is_some()
+        {
+            return redirect_settings_response(origin, "amazon-ads", "save_conflict");
+        }
+
+        let (access_token, refresh_token) = match exchange_lwa_authorization_code(
+            &state.http_client,
+            admin.amazon_lwa_origin_override.as_deref(),
+            &cfg.client_id,
+            &cfg.client_secret,
+            code,
+            &pending.redirect_uri,
+        )
+        .await
+        {
+            Ok(tokens) => tokens,
+            Err(err) => return redirect_settings_response(origin, "amazon-ads", err.code()),
+        };
+
+        let (profiles, health, error, status) = match fetch_ads_profiles(
+            &state.http_client,
+            admin.amazon_ads_origin_override.as_deref(),
+            to_integration_region(cfg.region),
+            &cfg.client_id,
+            &access_token,
+        )
+        .await
+        {
+            Ok(items) => (
+                items
+                    .into_iter()
+                    .map(|p| AmazonAdsProfileInfo {
+                        profile_id: p.profile_id,
+                        country_code: p.country_code,
+                        currency_code: p.currency_code,
+                        account_name: p.account_name,
+                        account_type: p.account_type,
+                        marketplace_string_id: p.marketplace_string_id,
+                    })
+                    .collect::<Vec<_>>(),
+                "healthy",
+                None,
+                "connected",
+            ),
+            Err(err) => (
+                Vec::new(),
+                amazon_ads_health(&err),
+                Some(err.message().to_owned()),
+                err.code(),
+            ),
+        };
+
+        cfg.refresh_token = Some(refresh_token);
+        if cfg
+            .selected_profile_id
+            .as_ref()
+            .is_none_or(|id| !profiles.iter().any(|p| &p.profile_id == id))
+        {
+            cfg.selected_profile_id = profiles.first().map(|p| p.profile_id.clone());
+        }
+        cfg.profiles = profiles;
+        cfg.last_health = Some(health.to_owned());
+        cfg.last_checked_at = Some(Utc::now().to_rfc3339());
+        cfg.last_error = error;
+
+        let _guard = admin.amazon_ads_write.lock().await;
+        let _session_guard = match completion.commit_guard(&state).await {
+            Ok(guard) => guard,
+            Err(reason) => return redirect_settings_response(origin, "amazon-ads", reason),
+        };
+        match admin
+            .store
+            .write(Provider::AmazonAds, Some(rev), &cfg)
             .await
         {
-            Ok(v) => v,
-            Err(reason) => {
-                return redirect_settings_response(&fallback_origin, "amazon-ads", &reason, true);
-            }
-        };
-    if query.error.is_some() {
-        return redirect_settings_response(&origin, "amazon-ads", "denied", true);
+            Ok(Some(_)) => redirect_settings_response(origin, "amazon-ads", status),
+            _ => redirect_settings_response(origin, "amazon-ads", "save_conflict"),
+        }
     }
-    let Some(code) = query
-        .code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return redirect_settings_response(&origin, "amazon-ads", "missing_code", true);
-    };
-    let Some(admin) = state.integrations.as_ref() else {
-        return redirect_settings_response(&origin, "amazon-ads", "storage_unavailable", true);
-    };
-    let Ok(Some((rev, mut cfg))) = admin
-        .store
-        .read::<SavedAmazonAdsSettings>(Provider::AmazonAds)
-        .await
-    else {
-        return redirect_settings_response(&origin, "amazon-ads", "missing_configuration", true);
-    };
-    if rev != pending.configuration_revision {
-        return redirect_settings_response(&origin, "amazon-ads", "save_conflict", true);
-    }
-
-    let (access_token, refresh_token) = match exchange_lwa_authorization_code(
-        &state.http_client,
-        admin.amazon_lwa_origin_override.as_deref(),
-        &cfg.client_id,
-        &cfg.client_secret,
-        code,
-        &pending.redirect_uri,
-    )
-    .await
-    {
-        Ok(tokens) => tokens,
-        Err(err) => return redirect_settings_response(&origin, "amazon-ads", err.code(), true),
-    };
-
-    let (profiles, health, error, status) = match fetch_ads_profiles(
-        &state.http_client,
-        admin.amazon_ads_origin_override.as_deref(),
-        to_integration_region(cfg.region),
-        &cfg.client_id,
-        &access_token,
-    )
-    .await
-    {
-        Ok(items) => (
-            items
-                .into_iter()
-                .map(|p| AmazonAdsProfileInfo {
-                    profile_id: p.profile_id,
-                    country_code: p.country_code,
-                    currency_code: p.currency_code,
-                    account_name: p.account_name,
-                    account_type: p.account_type,
-                    marketplace_string_id: p.marketplace_string_id,
-                })
-                .collect::<Vec<_>>(),
-            "healthy",
-            None,
-            "connected",
-        ),
-        Err(err) => (
-            Vec::new(),
-            amazon_ads_health(&err),
-            Some(err.message().to_owned()),
-            err.code(),
-        ),
-    };
-
-    cfg.refresh_token = Some(refresh_token);
-    if cfg
-        .selected_profile_id
-        .as_ref()
-        .is_none_or(|id| !profiles.iter().any(|p| &p.profile_id == id))
-    {
-        cfg.selected_profile_id = profiles.first().map(|p| p.profile_id.clone());
-    }
-    cfg.profiles = profiles;
-    cfg.last_health = Some(health.to_owned());
-    cfg.last_checked_at = Some(Utc::now().to_rfc3339());
-    cfg.last_error = error;
-
-    let _guard = admin.amazon_ads_write.lock().await;
-    match admin
-        .store
-        .write(Provider::AmazonAds, Some(rev), &cfg)
-        .await
-    {
-        Ok(Some(_)) => redirect_settings_response(&origin, "amazon-ads", status, true),
-        _ => redirect_settings_response(&origin, "amazon-ads", "save_conflict", true),
-    }
+    .await;
+    completion.finish(response)
 }
 
 #[utoipa::path(
@@ -1196,9 +1152,25 @@ pub async fn verify_amazon_ads(
         Ok(v) => v,
         Err(e) => return e,
     };
+    let revision = match admin
+        .store
+        .read::<SavedAmazonAdsSettings>(Provider::AmazonAds)
+        .await
+    {
+        Ok(Some((rev, _))) => rev,
+        Ok(None) => return json_error(StatusCode::CONFLICT, "missing_configuration"),
+        Err(_) => return unavailable(),
+    };
+    let task_state = state.clone();
     let result = admin
         .amazon_ads_refresh_flight
-        .run(verify_amazon_ads_once(&state, admin))
+        .run(revision, async move {
+            let task_admin = task_state.integrations.as_ref().ok_or((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "integration_storage_unavailable",
+            ))?;
+            verify_amazon_ads_once(&task_state, task_admin, revision).await
+        })
         .await;
     match result {
         Ok(result) => json_ok(StatusCode::OK, &result),
@@ -1209,14 +1181,25 @@ pub async fn verify_amazon_ads(
 async fn verify_amazon_ads_once(
     state: &AppState,
     admin: &IntegrationAdministration,
+    expected_revision: Uuid,
 ) -> CommerceVerifyResult<AmazonAdsVerifyResponse> {
-    let Ok(Some((rev, mut cfg))) = admin
+    let (rev, mut cfg) = match admin
         .store
         .read::<SavedAmazonAdsSettings>(Provider::AmazonAds)
         .await
-    else {
-        return Err((StatusCode::CONFLICT, "missing_configuration"));
+    {
+        Ok(Some(value)) => value,
+        Ok(None) => return Err((StatusCode::CONFLICT, "missing_configuration")),
+        Err(_) => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "integration_storage_unavailable",
+            ));
+        }
     };
+    if rev != expected_revision {
+        return Err((StatusCode::CONFLICT, "integration_changed"));
+    }
     if !cfg.enabled {
         return Err((StatusCode::CONFLICT, "integration_disabled"));
     }
@@ -1267,12 +1250,19 @@ async fn verify_amazon_ads_once(
     .await;
 
     let _write_guard = admin.amazon_ads_write.lock().await;
-    let Ok(Some((latest_rev, mut latest_cfg))) = admin
+    let (latest_rev, mut latest_cfg) = match admin
         .store
         .read::<SavedAmazonAdsSettings>(Provider::AmazonAds)
         .await
-    else {
-        return Err((StatusCode::CONFLICT, "missing_configuration"));
+    {
+        Ok(Some(value)) => value,
+        Ok(None) => return Err((StatusCode::CONFLICT, "missing_configuration")),
+        Err(_) => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "integration_storage_unavailable",
+            ));
+        }
     };
     if latest_rev != rev || latest_cfg.refresh_token.is_none() {
         return Err((StatusCode::CONFLICT, "integration_changed"));
@@ -1603,11 +1593,6 @@ pub async fn start_etsy_oauth(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (_, session, session_id, _) =
-        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
     let (admin, origin) = match require_admin(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(e) => return e,
@@ -1622,12 +1607,14 @@ pub async fn start_etsy_oauth(
     if saved.shared_secret.is_none() {
         return json_error(StatusCode::CONFLICT, "missing_configuration");
     }
+    if !saved.enabled {
+        return json_error(StatusCode::CONFLICT, "integration_disabled");
+    }
     let callback_url = state
         .config
         .integration_callback_url(&origin, ETSY_CALLBACK_PATH);
-    let oauth_state = random_token(32);
+    let oauth_state = new_oauth_state();
     let code_verifier = random_token(48);
-    let expires_ms = Utc::now().timestamp_millis() + OAUTH_TTL_MS;
     let Ok(authorization_url) = build_etsy_authorize_url(
         admin.etsy_connect_origin_override.as_deref(),
         &saved.keystring,
@@ -1638,43 +1625,37 @@ pub async fn start_etsy_oauth(
     ) else {
         return unavailable();
     };
-    {
-        let mut map = admin.commerce_oauth_states.lock().await;
-        let now = Utc::now().timestamp_millis();
-        map.retain(|_, entry| entry.expires_ms > now);
-        map.insert(
-            oauth_state.clone(),
-            PendingCommerceOAuth {
-                provider: "etsy",
-                configuration_revision,
-                state: oauth_state.clone(),
-                session_email: session.email,
-                session_id,
-                origin: origin.clone(),
-                redirect_uri: callback_url.clone(),
-                code_verifier: Some(code_verifier),
-                scopes: scopes.clone(),
-                expires_ms,
-            },
-        );
-    }
 
+    let cookie = match register_intent(
+        &state,
+        &headers,
+        RegisterOAuthIntent {
+            flow: OAuthFlow::Etsy,
+            state: &oauth_state,
+            revision: configuration_revision,
+            origin: &origin,
+            redirect_uri: &callback_url,
+            code_verifier: Some(&code_verifier),
+            scopes: &scopes,
+        },
+    )
+    .await
+    {
+        Ok(cookie) => cookie,
+        Err(response) => return response,
+    };
     let mut res = json_ok(
         StatusCode::OK,
         &EtsyOAuthStartResponse {
             authorization_url,
             callback_url,
             scopes,
-            expires_in_seconds: OAUTH_TTL_MS / 1000,
+            expires_in_seconds: OAUTH_TTL_SECONDS,
         },
     );
-    if let Some(cookie) = oauth_cookie_header(
-        &sha256_hex(&oauth_state),
-        OAUTH_TTL_MS / 1000,
-        origin.starts_with("https://"),
-    ) {
-        res.headers_mut().append(header::SET_COOKIE, cookie);
-    }
+    res.headers_mut().append(header::SET_COOKIE, cookie);
+    res.headers_mut()
+        .append(header::SET_COOKIE, clear_legacy_commerce_cookie(&origin));
     res
 }
 
@@ -1683,110 +1664,131 @@ pub async fn etsy_oauth_callback(
     headers: HeaderMap,
     Query(query): Query<OAuthCallbackQuery>,
 ) -> Response {
-    let fallback_origin = resolve_allowed_origin(&headers, &state.config)
-        .unwrap_or_else(|| "http://localhost".to_owned());
-    let (origin, pending) =
-        match verify_oauth_callback_session(&state, &headers, "etsy", query.state.as_deref()).await
-        {
-            Ok(v) => v,
-            Err(reason) => {
-                return redirect_settings_response(&fallback_origin, "etsy", &reason, true);
-            }
+    let completion = match consume_callback(
+        &state,
+        &headers,
+        OAuthFlow::Etsy,
+        query.state.as_deref(),
+        query.finish.as_deref() == Some("1"),
+    )
+    .await
+    {
+        Ok(completion) => completion,
+        Err(CallbackFailure::FinishInSameOrigin(response)) => return response,
+        Err(CallbackFailure::Rejected(reason)) => {
+            let origin = resolve_allowed_origin(&headers, &state.config).unwrap_or_default();
+            return redirect_settings_response(&origin, "etsy", reason);
+        }
+    };
+    let origin = &completion.origin;
+    let pending = &completion.intent;
+    let response = async {
+        if query.error.is_some() {
+            return redirect_settings_response(origin, "etsy", "denied");
+        }
+        let Some(code) = query
+            .code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return redirect_settings_response(origin, "etsy", "missing_code");
         };
-    if query.error.is_some() {
-        return redirect_settings_response(&origin, "etsy", "denied", true);
-    }
-    let Some(code) = query
-        .code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return redirect_settings_response(&origin, "etsy", "missing_code", true);
-    };
-    let Some(verifier) = pending.code_verifier.as_deref() else {
-        return redirect_settings_response(&origin, "etsy", "missing_verifier", true);
-    };
-    let Some(admin) = state.integrations.as_ref() else {
-        return redirect_settings_response(&origin, "etsy", "storage_unavailable", true);
-    };
-    let Ok(Some((rev, mut cfg))) = admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
-    else {
-        return redirect_settings_response(&origin, "etsy", "missing_configuration", true);
-    };
-    if rev != pending.configuration_revision {
-        return redirect_settings_response(&origin, "etsy", "save_conflict", true);
-    }
-    let Some(shared_secret) = cfg.shared_secret.as_deref() else {
-        return redirect_settings_response(&origin, "etsy", "missing_configuration", true);
-    };
+        let Some(verifier) = pending.code_verifier.as_deref() else {
+            return redirect_settings_response(origin, "etsy", "missing_verifier");
+        };
+        let Some(admin) = state.integrations.as_ref() else {
+            return redirect_settings_response(origin, "etsy", "storage_unavailable");
+        };
+        let Ok(Some((rev, mut cfg))) = admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
+        else {
+            return redirect_settings_response(origin, "etsy", "missing_configuration");
+        };
+        if !cfg.enabled {
+            return redirect_settings_response(origin, "etsy", "disabled");
+        }
+        if rev != pending.configuration_revision
+            || pending.scopes != sanitize_readonly_scopes(Some(&cfg.scopes))
+        {
+            return redirect_settings_response(origin, "etsy", "save_conflict");
+        }
+        let Some(shared_secret) = cfg.shared_secret.as_deref() else {
+            return redirect_settings_response(origin, "etsy", "missing_configuration");
+        };
 
-    let bundle = match exchange_etsy_code(
-        &state.http_client,
-        admin.etsy_api_origin_override.as_deref(),
-        &cfg.keystring,
-        &pending.redirect_uri,
-        code,
-        verifier,
-    )
-    .await
-    {
-        Ok(b) => b,
-        Err(err) => return redirect_settings_response(&origin, "etsy", err.code(), true),
-    };
+        let bundle = match exchange_etsy_code(
+            &state.http_client,
+            admin.etsy_api_origin_override.as_deref(),
+            &cfg.keystring,
+            &pending.redirect_uri,
+            code,
+            verifier,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(err) => return redirect_settings_response(origin, "etsy", err.code()),
+        };
 
-    let (shops, health, error, status) = match fetch_etsy_shops(
-        &state.http_client,
-        admin.etsy_api_origin_override.as_deref(),
-        &cfg.keystring,
-        shared_secret,
-        &bundle.access_token,
-    )
-    .await
-    {
-        Ok(items) => (
-            items
-                .into_iter()
-                .map(|s| EtsyShopInfo {
-                    shop_id: s.shop_id,
-                    shop_name: s.shop_name,
-                    currency_code: s.currency_code,
-                    url: s.url,
-                })
-                .collect::<Vec<_>>(),
-            "healthy",
-            None,
-            "connected",
-        ),
-        Err(err) => (
-            Vec::new(),
-            etsy_health(&err),
-            Some(err.message().to_owned()),
-            err.code(),
-        ),
-    };
+        let (shops, health, error, status) = match fetch_etsy_shops(
+            &state.http_client,
+            admin.etsy_api_origin_override.as_deref(),
+            &cfg.keystring,
+            shared_secret,
+            &bundle.access_token,
+        )
+        .await
+        {
+            Ok(items) => (
+                items
+                    .into_iter()
+                    .map(|s| EtsyShopInfo {
+                        shop_id: s.shop_id,
+                        shop_name: s.shop_name,
+                        currency_code: s.currency_code,
+                        url: s.url,
+                    })
+                    .collect::<Vec<_>>(),
+                "healthy",
+                None,
+                "connected",
+            ),
+            Err(err) => (
+                Vec::new(),
+                etsy_health(&err),
+                Some(err.message().to_owned()),
+                err.code(),
+            ),
+        };
 
-    cfg.access_token = Some(bundle.access_token);
-    cfg.refresh_token = Some(bundle.refresh_token);
-    cfg.token_expires_at =
-        Some((Utc::now() + ChronoDuration::seconds(bundle.expires_in)).to_rfc3339());
-    if cfg
-        .selected_shop_id
-        .as_ref()
-        .is_none_or(|id| !shops.iter().any(|s| &s.shop_id == id))
-    {
-        cfg.selected_shop_id = shops.first().map(|s| s.shop_id.clone());
+        cfg.access_token = Some(bundle.access_token);
+        cfg.refresh_token = Some(bundle.refresh_token);
+        cfg.token_expires_at =
+            Some((Utc::now() + ChronoDuration::seconds(bundle.expires_in)).to_rfc3339());
+        if cfg
+            .selected_shop_id
+            .as_ref()
+            .is_none_or(|id| !shops.iter().any(|s| &s.shop_id == id))
+        {
+            cfg.selected_shop_id = shops.first().map(|s| s.shop_id.clone());
+        }
+        cfg.shops = shops;
+        cfg.last_health = Some(health.to_owned());
+        cfg.last_checked_at = Some(Utc::now().to_rfc3339());
+        cfg.last_error = error;
+
+        let _guard = admin.etsy_write.lock().await;
+        let _session_guard = match completion.commit_guard(&state).await {
+            Ok(guard) => guard,
+            Err(reason) => return redirect_settings_response(origin, "etsy", reason),
+        };
+        match admin.store.write(Provider::Etsy, Some(rev), &cfg).await {
+            Ok(Some(_)) => redirect_settings_response(origin, "etsy", status),
+            _ => redirect_settings_response(origin, "etsy", "save_conflict"),
+        }
     }
-    cfg.shops = shops;
-    cfg.last_health = Some(health.to_owned());
-    cfg.last_checked_at = Some(Utc::now().to_rfc3339());
-    cfg.last_error = error;
-
-    let _guard = admin.etsy_write.lock().await;
-    match admin.store.write(Provider::Etsy, Some(rev), &cfg).await {
-        Ok(Some(_)) => redirect_settings_response(&origin, "etsy", status, true),
-        _ => redirect_settings_response(&origin, "etsy", "save_conflict", true),
-    }
+    .await;
+    completion.finish(response)
 }
 
 #[utoipa::path(
@@ -1810,9 +1812,21 @@ pub async fn verify_etsy(
         Ok(v) => v,
         Err(e) => return e,
     };
+    let revision = match admin.store.read::<SavedEtsySettings>(Provider::Etsy).await {
+        Ok(Some((rev, _))) => rev,
+        Ok(None) => return json_error(StatusCode::CONFLICT, "missing_configuration"),
+        Err(_) => return unavailable(),
+    };
+    let task_state = state.clone();
     let result = admin
         .etsy_refresh_flight
-        .run(verify_etsy_once(&state, admin))
+        .run(revision, async move {
+            let task_admin = task_state.integrations.as_ref().ok_or((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "integration_storage_unavailable",
+            ))?;
+            verify_etsy_once(&task_state, task_admin, revision).await
+        })
         .await;
     match result {
         Ok(result) => json_ok(StatusCode::OK, &result),
@@ -1823,11 +1837,21 @@ pub async fn verify_etsy(
 async fn verify_etsy_once(
     state: &AppState,
     admin: &IntegrationAdministration,
+    expected_revision: Uuid,
 ) -> CommerceVerifyResult<EtsyVerifyResponse> {
-    let Ok(Some((mut rev, mut cfg))) = admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
-    else {
-        return Err((StatusCode::CONFLICT, "missing_configuration"));
+    let (mut rev, mut cfg) = match admin.store.read::<SavedEtsySettings>(Provider::Etsy).await {
+        Ok(Some(value)) => value,
+        Ok(None) => return Err((StatusCode::CONFLICT, "missing_configuration")),
+        Err(_) => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "integration_storage_unavailable",
+            ));
+        }
     };
+    if rev != expected_revision {
+        return Err((StatusCode::CONFLICT, "integration_changed"));
+    }
     if !cfg.enabled {
         return Err((StatusCode::CONFLICT, "integration_disabled"));
     }
@@ -1845,94 +1869,118 @@ async fn verify_etsy_once(
         });
     };
 
-    let needs_refresh = cfg
+    let mut needs_refresh = cfg
         .token_expires_at
         .as_deref()
         .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
-        .is_some_and(|exp| exp.with_timezone(&Utc) <= Utc::now() + ChronoDuration::minutes(10));
+        .is_none_or(|exp| exp.with_timezone(&Utc) <= Utc::now() + ChronoDuration::minutes(10));
 
     let mut refreshed = false;
-    if needs_refresh {
-        match refresh_etsy_token(
+    let fetch_res = loop {
+        if needs_refresh {
+            match refresh_etsy_token(
+                &state.http_client,
+                admin.etsy_api_origin_override.as_deref(),
+                &cfg.keystring,
+                &refresh_token,
+            )
+            .await
+            {
+                Ok(bundle) => {
+                    // Atomically commit rotated OAuth credentials before fetching shops,
+                    // rejecting late writes if revision changed (e.g. disconnected or re-authorized).
+                    let _write_guard = admin.etsy_write.lock().await;
+                    let (latest_rev, mut latest_cfg) =
+                        match admin.store.read::<SavedEtsySettings>(Provider::Etsy).await {
+                            Ok(Some(value)) => value,
+                            Ok(None) => {
+                                return Err((StatusCode::CONFLICT, "missing_configuration"));
+                            }
+                            Err(_) => {
+                                return Err((
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    "integration_storage_unavailable",
+                                ));
+                            }
+                        };
+                    if latest_rev != rev || latest_cfg.refresh_token.is_none() {
+                        return Err((StatusCode::CONFLICT, "integration_changed"));
+                    }
+                    access_token = bundle.access_token.clone();
+                    latest_cfg.access_token = Some(bundle.access_token);
+                    latest_cfg.refresh_token = Some(bundle.refresh_token);
+                    latest_cfg.token_expires_at = Some(
+                        (Utc::now() + ChronoDuration::seconds(bundle.expires_in)).to_rfc3339(),
+                    );
+                    match admin
+                        .store
+                        .write(Provider::Etsy, Some(latest_rev), &latest_cfg)
+                        .await
+                    {
+                        Ok(Some(new_rev)) => {
+                            rev = new_rev;
+                            cfg = latest_cfg;
+                            refreshed = true;
+                        }
+                        Ok(None) => return Err((StatusCode::CONFLICT, "integration_changed")),
+                        Err(_) => {
+                            return Err((
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                "integration_storage_unavailable",
+                            ));
+                        }
+                    }
+                }
+                Err(err) => {
+                    cfg.last_health = Some(etsy_health(&err).to_owned());
+                    cfg.last_checked_at = Some(Utc::now().to_rfc3339());
+                    cfg.last_error = Some(err.message().to_owned());
+                    let _write_guard = admin.etsy_write.lock().await;
+                    expect_verification_write(
+                        admin.store.write(Provider::Etsy, Some(rev), &cfg).await,
+                    )?;
+                    return Ok(EtsyVerifyResponse {
+                        state: err.code().to_owned(),
+                        refreshed: false,
+                        shops: cfg.shops,
+                        message: Some(err.message().to_owned()),
+                    });
+                }
+            }
+        }
+
+        let Some(shared_secret) = cfg.shared_secret.as_deref() else {
+            return Err((StatusCode::CONFLICT, "missing_configuration"));
+        };
+        let fetch_res = fetch_etsy_shops(
             &state.http_client,
             admin.etsy_api_origin_override.as_deref(),
             &cfg.keystring,
-            &refresh_token,
+            shared_secret,
+            &access_token,
         )
-        .await
-        {
-            Ok(bundle) => {
-                // Atomically commit rotated OAuth credentials before fetching shops,
-                // rejecting late writes if revision changed (e.g. disconnected or re-authorized).
-                let _write_guard = admin.etsy_write.lock().await;
-                let Ok(Some((latest_rev, mut latest_cfg))) =
-                    admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
-                else {
-                    return Err((StatusCode::CONFLICT, "missing_configuration"));
-                };
-                if latest_rev != rev || latest_cfg.refresh_token.is_none() {
-                    return Err((StatusCode::CONFLICT, "integration_changed"));
-                }
-                access_token = bundle.access_token.clone();
-                latest_cfg.access_token = Some(bundle.access_token);
-                latest_cfg.refresh_token = Some(bundle.refresh_token);
-                latest_cfg.token_expires_at =
-                    Some((Utc::now() + ChronoDuration::seconds(bundle.expires_in)).to_rfc3339());
-                match admin
-                    .store
-                    .write(Provider::Etsy, Some(latest_rev), &latest_cfg)
-                    .await
-                {
-                    Ok(Some(new_rev)) => {
-                        rev = new_rev;
-                        cfg = latest_cfg;
-                        refreshed = true;
-                    }
-                    Ok(None) => return Err((StatusCode::CONFLICT, "integration_changed")),
-                    Err(_) => {
-                        return Err((
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "integration_storage_unavailable",
-                        ));
-                    }
-                }
-            }
-            Err(err) => {
-                cfg.last_health = Some(etsy_health(&err).to_owned());
-                cfg.last_checked_at = Some(Utc::now().to_rfc3339());
-                cfg.last_error = Some(err.message().to_owned());
-                let _write_guard = admin.etsy_write.lock().await;
-                expect_verification_write(
-                    admin.store.write(Provider::Etsy, Some(rev), &cfg).await,
-                )?;
-                return Ok(EtsyVerifyResponse {
-                    state: err.code().to_owned(),
-                    refreshed: false,
-                    shops: cfg.shops,
-                    message: Some(err.message().to_owned()),
-                });
-            }
+        .await;
+        // A provider may revoke an access token before its stated expiry. On an
+        // explicit rejection only, refresh once; never retry 429/network/5xx.
+        if !refreshed && matches!(&fetch_res, Err(EtsyApiError::InvalidCredentials(_))) {
+            needs_refresh = true;
+            continue;
         }
-    }
-
-    let Some(shared_secret) = cfg.shared_secret.as_deref() else {
-        return Err((StatusCode::CONFLICT, "missing_configuration"));
+        break fetch_res;
     };
-    let fetch_res = fetch_etsy_shops(
-        &state.http_client,
-        admin.etsy_api_origin_override.as_deref(),
-        &cfg.keystring,
-        shared_secret,
-        &access_token,
-    )
-    .await;
 
     let _write_guard = admin.etsy_write.lock().await;
-    let Ok(Some((latest_rev, mut latest_cfg))) =
-        admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
-    else {
-        return Err((StatusCode::CONFLICT, "missing_configuration"));
-    };
+    let (latest_rev, mut latest_cfg) =
+        match admin.store.read::<SavedEtsySettings>(Provider::Etsy).await {
+            Ok(Some(value)) => value,
+            Ok(None) => return Err((StatusCode::CONFLICT, "missing_configuration")),
+            Err(_) => {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "integration_storage_unavailable",
+                ));
+            }
+        };
     if latest_rev != rev || latest_cfg.access_token.is_none() {
         return Err((StatusCode::CONFLICT, "integration_changed"));
     }

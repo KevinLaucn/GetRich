@@ -19,7 +19,7 @@ pub enum MailProviderMode {
     Gmail,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppConfig {
     pub runtime: RuntimeMode,
     pub mail_provider: MailProviderMode,
@@ -38,6 +38,22 @@ pub struct AppConfig {
     pub mail_pixel_origin: Option<String>,
     pub app_data_dir: PathBuf,
     pub dist_dir: PathBuf,
+}
+
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("runtime", &self.runtime)
+            .field("mail_provider", &self.mail_provider)
+            .field("dev_mode", &self.dev_mode)
+            .field("port", &self.port)
+            .field("public_port", &self.public_port)
+            .field("production_admin", &self.production_admin)
+            .field("admin_verifier", &"[REDACTED]")
+            .field("local_mail_sync", &self.local_mail_sync)
+            .field("web_push_enabled", &self.web_push_enabled)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AppConfig {
@@ -394,5 +410,35 @@ mod tests {
             })
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod secret_debug_tests {
+    use super::*;
+    #[test]
+    fn config_debug_never_exposes_admin_verifier() {
+        let config = AppConfig {
+            runtime: RuntimeMode::Host,
+            mail_provider: MailProviderMode::None,
+            dev_mode: false,
+            port: 4180,
+            public_port: 4180,
+            public_origin: "http://localhost:4180".into(),
+            allowed_hosts: vec![],
+            admin_email: Some("fixture@example.test".into()),
+            admin_verifier: Some("VERIFIER_MARKER".into()),
+            production_admin: false,
+            local_mail_sync: false,
+            frankfurter_defaults: None,
+            web_push_enabled: false,
+            web_push_vapid_file: String::new(),
+            mail_pixel_origin: None,
+            app_data_dir: PathBuf::new(),
+            dist_dir: PathBuf::new(),
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("VERIFIER_MARKER"));
+        assert!(debug.contains("4180"));
     }
 }

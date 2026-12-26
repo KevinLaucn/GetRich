@@ -2857,7 +2857,7 @@
             }
           },
           "403": {
-            "description": "Same-origin administrator required",
+            "description": "Same-origin administrator and explicit password verification required",
             "content": {
               "application/json": {
                 "schema": {
@@ -2878,6 +2878,16 @@
           },
           "409": {
             "description": "Configuration changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Password verification rate limited",
             "content": {
               "application/json": {
                 "schema": {
@@ -4639,6 +4649,16 @@
             }
           },
           "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
             "description": "",
             "content": {
               "application/json": {
@@ -10520,13 +10540,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "refreshToken": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "region": {
             "$ref": "#/components/schemas/CommerceAmazonRegion"
@@ -10683,13 +10705,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "refreshToken": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "region": {
             "$ref": "#/components/schemas/CommerceAmazonRegion"
@@ -10735,13 +10759,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "refreshToken": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "region": {
             "$ref": "#/components/schemas/CommerceAmazonRegion"
@@ -11251,6 +11277,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ChannelConnection"
+            }
+          },
+          "unavailableProviders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatProviderKind"
             }
           }
         }
@@ -13827,7 +13859,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "environment": {
             "$ref": "#/components/schemas/ShippingEnvironment"
@@ -13836,7 +13869,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           }
         },
         "additionalProperties": false
@@ -13855,7 +13889,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "environment": {
             "$ref": "#/components/schemas/ShippingEnvironment"
@@ -13870,7 +13905,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           }
         },
         "additionalProperties": false
@@ -14295,7 +14331,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "targetLanguage": {
             "type": [
@@ -14404,7 +14441,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "defaultTargetLanguage": {
             "type": [
@@ -14478,6 +14516,13 @@
           "revision"
         ],
         "properties": {
+          "account_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
           "credential": {
             "$ref": "#/components/schemas/IntegrationCredential"
           },
@@ -18752,8 +18797,20 @@
           "initiateConversation": {
             "type": "boolean"
           },
+          "internalMarkRead": {
+            "type": "boolean",
+            "description": "Internal unread acknowledgement; does not claim provider read receipts."
+          },
           "internalNotes": {
             "type": "boolean"
+          },
+          "listArchived": {
+            "type": "boolean",
+            "description": "Reading an archived inbox is distinct from modifying archive state."
+          },
+          "manualSendReconciliation": {
+            "type": "boolean",
+            "description": "The server supports explicit durable-send reconciliation."
           },
           "presence": {
             "type": "boolean"
@@ -18761,11 +18818,24 @@
           "readReceipts": {
             "type": "boolean"
           },
+          "recentHistoryLimit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Known provider-specific bound on available message history.",
+            "minimum": 0
+          },
           "replyWindowEnforced": {
             "type": "boolean"
           },
           "textReply": {
             "type": "boolean"
+          },
+          "unreadCounts": {
+            "type": "boolean",
+            "description": "Whether unread count is meaningful for this connection."
           },
           "unsendMessage": {
             "type": "boolean"
@@ -20783,7 +20853,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "environment": {
             "$ref": "#/components/schemas/ShippingEnvironment"
@@ -20809,7 +20880,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "writeOnly": true
           },
           "environment": {
             "$ref": "#/components/schemas/ShippingEnvironment"
@@ -20944,6 +21016,13 @@
           "origin"
         ],
         "properties": {
+          "accountPassword": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
           "challenge": {
             "type": [
               "string",

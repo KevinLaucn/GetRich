@@ -16,6 +16,7 @@ pub(crate) struct MetaGraphErrorEnvelope {
 pub(crate) struct MetaGraphErrorDetail {
     pub(crate) code: Option<i64>,
     pub(crate) error_subcode: Option<i64>,
+    pub(crate) is_transient: Option<bool>,
 }
 
 /// 构造共享的安全 Meta Graph API HTTP 客户端（禁止重定向、8 秒超时）。
@@ -48,37 +49,46 @@ pub(crate) async fn read_bounded_json<T: DeserializeOwned>(
 
 /// 将 Meta Graph API 错误映射为公共 `ChatCoreError`，保留 Token 失效、限流与回复窗口语义。
 pub(crate) fn map_meta_error(status: u16, detail: Option<MetaGraphErrorDetail>) -> ChatCoreError {
-    if let Some(d) = detail {
-        match d.code {
-            // OAuthException 190: Invalid/expired access token
-            Some(190) => return ChatCoreError::Unauthorized,
-            // App/Page rate limits (4, 17, 32, 613)
-            Some(4 | 17 | 32 | 613) => return ChatCoreError::RateLimited,
-            // Messaging outside 24h standard window (subcode 2018278 / code 10)
-            Some(10) if d.error_subcode == Some(2018278) => {
-                return ChatCoreError::ReplyWindowClosed;
-            }
-            _ => {
-                if d.error_subcode == Some(2018278) {
-                    return ChatCoreError::ReplyWindowClosed;
-                }
-                if status == 429 {
-                    return ChatCoreError::RateLimited;
-                }
-                return ChatCoreError::Refused {
-                    status,
-                    detail: None,
-                };
-            }
-        }
+    // A proxy or transient provider error is not evidence of revoked authorization.
+    // Send callers separately treat these responses as possibly accepted.
+    if status >= 500 || status == 408 || (300..400).contains(&status) {
+        return ChatCoreError::UncertainDelivery;
     }
+    if status == 429 {
+        return ChatCoreError::RateLimited;
+    }
+    if let Some(error) = detail {
+        // Meta Graph Error Handling: code 190 = invalid/expired access token;
+        // 10 and 200–299 = permissions. Recipient-specific 230/551 must not
+        // invalidate the entire account. Do not invent mappings for undocumented
+        // subcodes or assume every HTTP 403 is a revoked OAuth grant.
+        if error.is_transient == Some(true) || matches!(error.code, Some(1 | 2)) {
+            return ChatCoreError::UpstreamUnavailable;
+        }
+        if error.error_subcode == Some(2018278) {
+            return ChatCoreError::ReplyWindowClosed;
+        }
+        match error.code {
+            Some(190) => return ChatCoreError::Unauthorized,
+            Some(4 | 17 | 32 | 613 | 80002 | 80006) => return ChatCoreError::RateLimited,
+            Some(230 | 551) => return ChatCoreError::InvalidTarget,
+            Some(10 | 200..=299) if error.error_subcode.is_none() => {
+                return ChatCoreError::PermissionDenied;
+            }
+            _ => {}
+        }
+        return ChatCoreError::Refused {
+            status,
+            detail: None,
+        };
+    }
+    // Without an authenticated provider error envelope, do not classify a
+    // reverse-proxy 401/403 as an account-level OAuth revocation.
     match status {
-        401 | 403 => ChatCoreError::Unauthorized,
+        401 | 403 => ChatCoreError::UpstreamUnavailable,
         404 => ChatCoreError::InvalidTarget,
-        429 => ChatCoreError::RateLimited,
-        s if s >= 500 || s == 408 => ChatCoreError::UncertainDelivery,
-        s => ChatCoreError::Refused {
-            status: s,
+        _ => ChatCoreError::Refused {
+            status,
             detail: None,
         },
     }
@@ -217,4 +227,116 @@ pub(crate) async fn probe_conversations(
     }
     read_bounded_json::<Conversations>(response).await?;
     Ok(())
+}
+
+/// Classify only definitive credential failures. Temporary network failures or
+/// limits are returned as errors to the lifecycle supervisor; they do not revoke
+/// a valid connection.
+pub(crate) fn classify_scoped_health(
+    result: Result<(), ChatCoreError>,
+) -> Result<getrich_core::chat::AuthorizationState, ChatCoreError> {
+    use getrich_core::chat::AuthorizationState;
+    match result {
+        Ok(()) => Ok(AuthorizationState::Authorized),
+        Err(ChatCoreError::Unauthorized) => Ok(AuthorizationState::Expired),
+        Err(ChatCoreError::PermissionDenied) => Ok(AuthorizationState::InsufficientPermissions),
+        Err(error) => Err(error),
+    }
+}
+
+/// A scoped conversation was verified before history retrieval. A message with
+/// unrecognized/missing sender may be a system/deleted record; do not fail the
+/// entire page or expose the unknown party's body as an ordinary customer reply.
+pub(crate) fn history_message_fields(
+    sender: Option<&str>,
+    account: &str,
+    peer: &str,
+    text: Option<String>,
+    timestamp: Option<String>,
+) -> (
+    getrich_core::chat::MessageDirection,
+    String,
+    String,
+    getrich_core::chat::MessageDeliveryStatus,
+) {
+    use getrich_core::chat::{MessageDeliveryStatus, MessageDirection};
+    let direction = match sender {
+        Some(id) if id == account => MessageDirection::Outbound,
+        Some(id) if id == peer => MessageDirection::Inbound,
+        _ => MessageDirection::System,
+    };
+    let text = if direction == MessageDirection::System {
+        "平台消息（发送者未验证，内容不可用）".to_owned()
+    } else {
+        text.unwrap_or_else(|| "此消息的内容当前无法从平台读取".to_owned())
+    };
+    let timestamp = timestamp
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_default();
+    let delivery = if direction == MessageDirection::System {
+        MessageDeliveryStatus::Unknown
+    } else {
+        MessageDeliveryStatus::Sent
+    };
+    (direction, text, timestamp, delivery)
+}
+
+pub(crate) fn sort_history(items: &mut [getrich_core::chat::ChatMessage]) {
+    // Unknown times retain stable provider order after known timestamps.
+    items.sort_by(|a, b| match (a.sent_at.is_empty(), b.sent_at.is_empty()) {
+        (false, false) => a.sent_at.cmp(&b.sent_at),
+        (false, true) => std::cmp::Ordering::Less,
+        (true, false) => std::cmp::Ordering::Greater,
+        (true, true) => std::cmp::Ordering::Equal,
+    });
+}
+
+#[cfg(test)]
+mod error_contract_tests {
+    use super::*;
+    use getrich_core::chat::AuthorizationState;
+
+    fn error(code: i64, subcode: Option<i64>, transient: bool) -> MetaGraphErrorDetail {
+        MetaGraphErrorDetail {
+            code: Some(code),
+            error_subcode: subcode,
+            is_transient: Some(transient),
+        }
+    }
+
+    #[test]
+    fn permission_revocation_is_distinct_from_peer_denial_and_transport_failure() {
+        assert!(matches!(
+            classify_scoped_health(Err(map_meta_error(400, Some(error(190, None, false))))),
+            Ok(AuthorizationState::Expired)
+        ));
+        assert!(matches!(
+            classify_scoped_health(Err(map_meta_error(400, Some(error(200, None, false))))),
+            Ok(AuthorizationState::InsufficientPermissions)
+        ));
+        assert!(matches!(
+            map_meta_error(400, Some(error(551, None, false))),
+            ChatCoreError::InvalidTarget
+        ));
+        assert!(matches!(
+            map_meta_error(400, Some(error(230, None, false))),
+            ChatCoreError::InvalidTarget
+        ));
+        assert!(matches!(
+            map_meta_error(400, Some(error(10, Some(2018278), false))),
+            ChatCoreError::ReplyWindowClosed
+        ));
+        assert!(matches!(
+            map_meta_error(400, Some(error(10, Some(2018065), false))),
+            ChatCoreError::Refused { .. }
+        ));
+        assert!(
+            classify_scoped_health(Err(map_meta_error(503, Some(error(190, None, false)))))
+                .is_err()
+        );
+        assert!(classify_scoped_health(Err(map_meta_error(403, None))).is_err());
+        assert!(
+            classify_scoped_health(Err(map_meta_error(400, Some(error(190, None, true))))).is_err()
+        );
+    }
 }

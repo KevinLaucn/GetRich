@@ -128,7 +128,6 @@ export interface DashboardWorkspaceResult {
   tasks: DashboardWorkspaceTask[];
   sections: DashboardWorkspaceFixtures['sections'];
   backlogs: {
-    quotes: number;
     messages: number;
     customers: number;
   };
@@ -378,7 +377,6 @@ export function dashboardWorkspace(
     tasks,
     sections,
     backlogs: {
-      quotes: sections.quotes.slice(0, 2).reduce((total, [, value]) => total + value, 0),
       messages: sections.messages.reduce((total, [, value]) => total + value, 0),
       customers: sections.customers.reduce((total, [, value]) => total + value, 0),
     },

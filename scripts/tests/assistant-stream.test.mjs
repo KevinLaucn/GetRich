@@ -9,7 +9,7 @@ import {
 const immediate = async (_, signal) => signal?.throwIfAborted();
 
 test('stream reports work, yields multiple deltas, then enables record actions', async () => {
-  const input = { question: '哪些询价还没报价？', route: 'quotes', delay: immediate };
+  const input = { question: '查看客户跟进情况', route: 'contacts', delay: immediate };
   const events = [];
   for await (const event of streamAssistantReply(input)) events.push(event);
   assert.deepEqual(
@@ -22,13 +22,13 @@ test('stream reports work, yields multiple deltas, then enables record actions',
   assert(deltas.length > 5);
   assert.equal(deltas.map((event) => event.text).join(''), assistantPlan(input).text);
   assert.equal(events.at(-1).type, 'result');
-  assert.equal(events.at(-1).records.length, 1);
-  assert(events.at(-1).records.every((row) => row.page === 'quotes' && row.status === '待报价'));
+  assert.equal(events.at(-1).records.length, 3);
+  assert(events.at(-1).records.every((row) => row.page === 'contacts' && Boolean(row.status)));
 });
 
 test('removed order, inventory, and traffic data do not produce fixture records or page links', () => {
   for (const question of ['哪些库存需要补货？', '今天哪些订单要发货？', '最近的访客情况如何？']) {
-    const plan = assistantPlan({ question, route: 'quotes' });
+    const plan = assistantPlan({ question, route: 'contacts' });
     assert.equal(plan.page, undefined);
     assert.deepEqual(plan.records, []);
     assert.match(plan.text, /没有|尚未/);
@@ -74,8 +74,15 @@ test('demo transport failure is recoverable on retry', async () => {
 });
 
 test('attachment-only requests disclose metadata-only demo handling', () => {
-  const plan = assistantPlan({ files: [{ name: '印刷说明.txt', size: 100 }], route: 'quotes' });
+  const plan = assistantPlan({ files: [{ name: '印刷说明.txt', size: 100 }], route: 'contacts' });
   assert.match(plan.text, /印刷说明.txt/);
   assert.match(plan.text, /不读取或上传/);
-  assert.equal(plan.page, 'quotes');
+  assert.equal(plan.page, 'contacts');
+});
+
+test('removed quotation page does not return fixture records or page links', () => {
+  const plan = assistantPlan({ question: '哪些询价还没报价？', route: 'home' });
+  assert.equal(plan.page, undefined);
+  assert.deepEqual(plan.records, []);
+  assert.match(plan.text, /没有独立的询价报价记录/);
 });

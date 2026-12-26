@@ -1,3 +1,4 @@
+import { requestCredentialPassword } from '@/components/common/CredentialStepUpDialog';
 import {useEffect,useLayoutEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {LayoutGrid,Star,KeyRound,FileText,CreditCard,Contact,Terminal,Timer,Archive,Trash2,LockKeyhole,Plus,Eye,EyeOff,Copy,RefreshCw,ChevronDown,ChevronRight,ArrowLeft,Folder,ShieldCheck,EllipsisVertical,Pencil,ExternalLink,TriangleAlert,CircleAlert} from 'lucide-react';
 import {WorkspaceSplit,WorkspaceSplitSidebar,WorkspaceSplitMain,WorkspaceListHeader} from '@/components/common/WorkspaceSplit';
@@ -113,9 +114,10 @@ export function NativeVaultPage({origin}:{origin:string}){
   const [folderOpen,setFolderOpen]=useState(false),[folderName,setFolderName]=useState('');
   const [confirmTrash,setConfirmTrash]=useState(false),[confirmDiscard,setConfirmDiscard]=useState(false),[pane,setPane]=useState<'sidebar'|'main'>('main');
   const [readbackWarning,setReadbackWarning]=useState(''),[sort,setSort]=useState<'recent'|'name'>('recent');
+  const credentialPrompt=useRef<AbortController|null>(null);
   const manualLocked=()=>{try{return sessionStorage.getItem(lockKey)==='1'}catch{return false}};
   const markLocked=(value:boolean)=>{try{if(value)sessionStorage.setItem(lockKey,'1');else sessionStorage.removeItem(lockKey)}catch{}};
-  function clear(){generation.current++;setPendingReconcile(false);setReadbackWarning('');setMasterPassword('');setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
+  function clear(){credentialPrompt.current?.abort();credentialPrompt.current=null;generation.current++;setPendingReconcile(false);setReadbackWarning('');setMasterPassword('');setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
   function watchWorker(w:VaultClient){w.bindLifecycle(origin,owner);w.onUnexpectedClose=reason=>{if(active.current&&worker.current===w)reset(true,reason+' 如有提交，请重新解锁后核对结果。');};return w;}
   function reset(lock=false,message=''){
     worker.current?.close();clear();worker.current=watchWorker(new VaultClient());setError(message);setMode(lock?'locked':'login');if(lock)markLocked(true);
@@ -123,14 +125,14 @@ export function NativeVaultPage({origin}:{origin:string}){
   useEffect(()=>{
     active.current=true;clear();setMode('loading');setError('');
     const handed=claimVaultHandoff(owner,origin),w=handed??new VaultClient();worker.current=watchWorker(w);const g=generation.current;
-    if(!handed&&manualLocked())setMode('locked');
-    else void w.rpc<VaultDataset>(handed?'list':'autoLogin',...(handed?[]:[origin])).then(result=>{
+    if(!handed)setMode(manualLocked()?'locked':'login');
+    else void w.rpc<VaultDataset>('list').then(result=>{
       if(active.current&&g===generation.current){setData(result);setMode('open');markLocked(false);}
     },e=>{if(active.current&&g===generation.current){setMode('login');setError((e as VaultError)?.status===404?'':e instanceof Error?e.message:'保险库登录失败。');}});
     const onSessionClear=()=>{markLocked(false);reset(false);};
     const onPageHide=()=>{worker.current?.close();clear();setMode('login');};
     window.addEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.addEventListener('pagehide',onPageHide);
-    return()=>{active.current=false;generation.current++;worker.current?.close();worker.current=null;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.removeEventListener('pagehide',onPageHide);};
+    return()=>{credentialPrompt.current?.abort();credentialPrompt.current=null;active.current=false;generation.current++;worker.current?.close();worker.current=null;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.removeEventListener('pagehide',onPageHide);};
   },[owner,origin]);
   function rpc<T>(kind:string,...args:unknown[]):Promise<T>{
     return worker.current?worker.current.rpc<T>(kind,...args):Promise.reject(Object.assign(new Error('加密工作单元尚未启动'),{workerClosed:true}));
@@ -146,7 +148,14 @@ export function NativeVaultPage({origin}:{origin:string}){
   };
   async function authenticate(event?:FormEvent<HTMLFormElement>){
     event?.preventDefault();const secret=masterPassword;setMasterPassword('');
-    await perform(async g=>{const result=await rpc<VaultDataset>(event?'login':'autoLogin',origin,...(event?[email,secret]:[]));if(active.current&&g===generation.current){setData(result);markLocked(false);setMode('open');}});
+    await perform(async g=>{
+      const controller=new AbortController();credentialPrompt.current=controller;
+      const accountPassword=event?null:await requestCredentialPassword(controller.signal);
+      if(credentialPrompt.current===controller)credentialPrompt.current=null;
+      if(controller.signal.aborted||!active.current||g!==generation.current||(!event&&!accountPassword))return;
+      const result=await rpc<VaultDataset>(event?'login':'autoLogin',origin,...(event?[email,secret]:['',accountPassword]));
+      if(active.current&&g===generation.current){setData(result);markLocked(false);setMode('open');}
+    });
   }
   function lock(){reset(true);}
   function logout(){markLocked(true);reset(true);}
@@ -206,7 +215,7 @@ export function NativeVaultPage({origin}:{origin:string}){
   };
   if(mode==='loading')return <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">正在解锁保险库…</div>;
   if(mode!=='open')return <div className="flex min-h-0 flex-1 items-center justify-center p-4"><form onSubmit={event=>void authenticate(event)} className="flex w-full max-w-sm flex-col gap-4 rounded-xl border bg-background p-6">
-    <LockKeyhole className="size-7 text-muted-foreground"/><h1 className="text-lg font-medium">{mode==='locked'?'保险库已锁定':'登录密码保险库'}</h1><p className="text-sm text-muted-foreground">已保存的主密码可用于明确解锁；手动锁定不会自动绕过。</p>
+    <LockKeyhole className="size-7 text-muted-foreground"/><h1 className="text-lg font-medium">{mode==='locked'?'保险库已锁定':'登录密码保险库'}</h1><p className="text-sm text-muted-foreground">使用已保存主密码时，需要重新验证搞钱办登录密码。也可直接使用保险库账号与主密码登录。</p>
     <label className="flex flex-col gap-2 text-sm">邮箱<WorkspaceInput name="email" type="email" value={email} onChange={e=>setEmail(e.target.value)} autoComplete="username" required/></label>
     <label className="flex flex-col gap-2 text-sm">主密码<WorkspaceSecretInput id="masterPassword" label="主密码" autoComplete="current-password" value={masterPassword} required disabled={busy} onChange={setMasterPassword}/></label>
     <Button type="submit" disabled={busy}>{busy?'正在验证…':'登录'}</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>void authenticate()}>使用已保存凭据解锁</Button>

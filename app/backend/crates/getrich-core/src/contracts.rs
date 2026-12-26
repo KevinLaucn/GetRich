@@ -89,6 +89,14 @@ pub struct VaultwardenUpdateRequest {
 pub struct VaultwardenUnlockRequest {
     pub origin: String,
     pub challenge: Option<String>,
+    #[schema(write_only = true)]
+    pub account_password: Option<String>,
+}
+impl Drop for VaultwardenUnlockRequest {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.account_password.zeroize();
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -115,11 +123,26 @@ pub struct VaultwardenTestResponse {
     pub version: String,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoginRequest {
     pub email: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for LoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginRequest")
+            .field("email", &"[REDACTED]")
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for LoginRequest {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.password);
+    }
 }
 
 impl LoginRequest {
@@ -615,7 +638,7 @@ pub struct IntegrationToggleResponse {
     pub integration: IntegrationLifecycleSummary,
 }
 
-#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IntegrationCredential {
     GmailClientSecret,
@@ -639,6 +662,14 @@ pub enum IntegrationCredential {
 pub struct IntegrationCredentialRevealRequest {
     pub credential: IntegrationCredential,
     pub revision: String,
+    #[schema(write_only = true)]
+    pub account_password: Option<String>,
+}
+impl Drop for IntegrationCredentialRevealRequest {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.account_password.zeroize();
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -659,17 +690,19 @@ pub struct GoogleTranslateConfigurationResponse {
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GoogleTranslateUpdateRequest {
+    #[schema(write_only = true)]
     pub api_key: Option<String>,
     pub default_target_language: Option<String>,
     pub revision: Option<Option<String>>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GoogleTranslateTestRequest {
+    #[schema(write_only = true)]
     pub api_key: Option<String>,
     pub target_language: Option<String>,
 }
@@ -740,23 +773,27 @@ pub struct AmazonSpApiConfigurationResponse {
     pub revision: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AmazonSpApiUpdateRequest {
     pub region: CommerceAmazonRegion,
     pub client_id: String,
+    #[schema(write_only = true)]
     pub client_secret: Option<String>,
+    #[schema(write_only = true)]
     pub refresh_token: Option<String>,
     pub selected_marketplace_id: Option<String>,
     pub revision: Option<Option<String>>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AmazonSpApiTestRequest {
     pub region: CommerceAmazonRegion,
     pub client_id: Option<String>,
+    #[schema(write_only = true)]
     pub client_secret: Option<String>,
+    #[schema(write_only = true)]
     pub refresh_token: Option<String>,
 }
 
@@ -797,12 +834,14 @@ pub struct AmazonAdsConfigurationResponse {
     pub revision: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AmazonAdsUpdateRequest {
     pub region: CommerceAmazonRegion,
     pub client_id: String,
+    #[schema(write_only = true)]
     pub client_secret: Option<String>,
+    #[schema(write_only = true)]
     pub refresh_token: Option<String>,
     pub selected_profile_id: Option<Option<String>>,
     pub revision: Option<Option<String>>,
@@ -972,22 +1011,26 @@ pub struct FedExConfigurationResponse {
     pub revision: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FedExUpdateRequest {
     pub environment: ShippingEnvironment,
     pub account_number: String,
+    #[schema(write_only = true)]
     pub api_key: Option<String>,
+    #[schema(write_only = true)]
     pub secret_key: Option<String>,
     pub revision: Option<Option<String>>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FedExTestRequest {
     pub environment: ShippingEnvironment,
     pub account_number: Option<String>,
+    #[schema(write_only = true)]
     pub api_key: Option<String>,
+    #[schema(write_only = true)]
     pub secret_key: Option<String>,
 }
 
@@ -1006,22 +1049,24 @@ pub struct UpsConfigurationResponse {
     pub revision: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpsUpdateRequest {
     pub environment: ShippingEnvironment,
     pub account_number: String,
     pub client_id: String,
+    #[schema(write_only = true)]
     pub client_secret: Option<String>,
     pub revision: Option<Option<String>>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpsTestRequest {
     pub environment: ShippingEnvironment,
     pub account_number: Option<String>,
     pub client_id: Option<String>,
+    #[schema(write_only = true)]
     pub client_secret: Option<String>,
 }
 
@@ -3508,5 +3553,20 @@ pub mod job_queue {
             let json = serde_json::to_string(&req).unwrap();
             assert!(!json.contains("stagedAttachments"));
         }
+    }
+}
+
+#[cfg(test)]
+mod login_request_debug_tests {
+    use super::LoginRequest;
+    #[test]
+    fn login_request_debug_never_exposes_password() {
+        let req = LoginRequest {
+            email: "fixture@example.test".to_owned(),
+            password: "PASSWORD_MARKER".to_owned(),
+        };
+        let debug = format!("{req:?}");
+        assert!(!debug.contains("PASSWORD_MARKER"));
+        assert!(req.validate_and_normalize().is_some());
     }
 }

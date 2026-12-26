@@ -651,11 +651,15 @@ export function watchNotificationStream(
   onMail: (event: ForegroundMailPayload) => void | Promise<void>,
   onNotification?: (event: WorkspaceNotificationPayload) => void | Promise<void>,
   signal?: AbortSignal,
+  onTransportChange?: (open: boolean) => void,
 ): () => void {
   // Native HTTP sessions live in the desktop bridge, not the webview cookie
   // jar. Until that bridge supports SSE, its existing notification poller owns
   // delivery; opening a webview EventSource would use the wrong session.
-  if (signal?.aborted || isDesktopRuntime() || typeof EventSource === 'undefined') return () => {};
+  if (signal?.aborted || isDesktopRuntime() || typeof EventSource === 'undefined') {
+    onTransportChange?.(false);
+    return () => {};
+  }
   const context = captureRequestContext(signal);
   const source = new EventSource(new URL(routes.pushForeground.path, context.baseUrl).href);
   let closed = false;
@@ -664,6 +668,7 @@ export function watchNotificationStream(
     if (closed) return;
     closed = true;
     source.close();
+    onTransportChange?.(false);
     unsubscribe?.();
     signal?.removeEventListener('abort', close);
   };
@@ -679,6 +684,8 @@ export function watchNotificationStream(
   };
   unsubscribe = subscribeCacheScope(current);
   signal?.addEventListener('abort', close, { once: true });
+  source.addEventListener('open', () => { if (current()) onTransportChange?.(true); });
+  source.addEventListener('error', () => { if (current()) onTransportChange?.(false); });
   source.addEventListener('mail', (event: MessageEvent<string>) => {
     if (!current()) return;
     try {

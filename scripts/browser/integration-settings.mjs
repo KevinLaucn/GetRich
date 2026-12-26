@@ -197,8 +197,12 @@ integrationAudit: try {
         }
         if(pathname==='/api/account/integrations/credentials/reveal'){
           if(method!=='POST' || req.cache!=='no-store') throw Error('Unsafe reveal request');
-          const {credential,revision}=await readBody();
+          const {credential,revision,account_password}=await readBody();
+          if(!account_password) throw Error('Missing explicit password verification');
           window.revealCalls.push(credential);
+          if(account_password==='fixture-wrong-password') return Response.json({error:'credential_reauthentication_failed'},{status:403});
+          if(account_password==='fixture-rate-limited-password') return Response.json({error:'too_many_attempts'},{status:429,headers:{'Retry-After':'60'}});
+          if(account_password!=='fixture-account-password') throw Error('Unexpected fixture password');
           const keys={gmail_client_secret:'fixture-gmail-key',zernio_api_key:'fixture-zernio-key'};
           const expected=credential==='zernio_api_key'?window.zernio.revision:window.gmail.revision;
           if(revision!==expected || !(credential in keys)) return Response.json({error:'integration_changed'},{status:409});
@@ -330,12 +334,20 @@ integrationAudit: try {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});
     input.dispatchEvent(new Event('input',{bubbles:true}));
   })()`);
+  const credentialPrompt = "document.getElementById('credential-step-up-password')";
+  const confirmCredentialPassword = async (password='fixture-account-password') => {
+    await check(credentialPrompt + "?.type==='password'");
+    await enter('#credential-step-up-password', password);
+    await evaluate(credentialPrompt + ".closest('form').requestSubmit()");
+    await check('!'+credentialPrompt);
+  };
   const revealSaved = async (label, id, expectedValue, hideWhenBackgrounded = false) => {
     const input = `document.getElementById(${JSON.stringify(id)})`;
     const show = `document.querySelector(${JSON.stringify('[role=dialog] button[aria-label="显示' + label + '"]')})`;
     const hide = `document.querySelector(${JSON.stringify('[role=dialog] button[aria-label="隐藏' + label + '"]')})`;
     await check(input + "?.type==='password' && " + input + ".value==='' && " + show + " && !" + show + ".disabled");
     await evaluate(show + '.click()');
+    await confirmCredentialPassword();
     await check(input + "?.type==='text' && " + input + ".readOnly && " + input + ".value===" + JSON.stringify(expectedValue));
     assert.equal(await evaluate(`[JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(x=>x.includes(${JSON.stringify(expectedValue)}))`), false);
     if (hideWhenBackgrounded) {
@@ -439,6 +451,12 @@ integrationAudit: try {
   await check("document.querySelector('[role=dialog] [role=switch]').getAttribute('aria-checked')==='false' && document.querySelector('[role=dialog] input[placeholder=\"my-gcp-project\"]').value==='fixture-project'");
   await check("!!document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]')");
   await evaluate("document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]').click()");
+  await check(credentialPrompt + "?.type==='password'");
+  await evaluate("[..."+credentialPrompt + ".closest('form').querySelectorAll('button')].find(button=>button.textContent.trim()==='取消').click()");
+  await check('!'+credentialPrompt);
+  assert.deepEqual(await evaluate('window.revealCalls'), []);
+  await evaluate("document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]').click()");
+  await confirmCredentialPassword();
   await check("document.querySelector('[role=dialog] input[type=text][readonly]')?.value === 'fixture-gmail-key'");
   assert.equal(await evaluate("[JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(x=>x.includes('fixture-gmail-key'))"), false);
   await evaluate("document.querySelector('[role=dialog] button[aria-label=\"隐藏密钥\"]')?.click()");
@@ -476,6 +494,17 @@ integrationAudit: try {
   await check(
     "document.querySelector('[role=article][aria-label=Zernio]').textContent.includes('授权过期')",
   );
+  for (const [password,message] of [
+    ['fixture-wrong-password','搞钱办登录密码验证失败。'],
+    ['fixture-rate-limited-password','验证次数过多，请稍后重试。'],
+  ]) {
+    const show = "document.querySelector('[role=dialog] button[aria-label=\"显示API Key\"]')";
+    await check(show + " && !" + show + ".disabled");
+    await evaluate(show + '.click()');
+    await confirmCredentialPassword(password);
+    await check("document.querySelector('[role=dialog]').textContent.includes(" + JSON.stringify(message) + ")");
+    await check("document.getElementById('zernio_api_key')?.type==='password' && document.getElementById('zernio_api_key').value===''");
+  }
   await revealSaved('API Key', 'zernio_api_key', 'fixture-zernio-key');
   await check("document.querySelector('[role=dialog]').textContent.includes('Studio Business')");
   await check("document.querySelector('[role=dialog]').textContent.includes('Studio FB page')");

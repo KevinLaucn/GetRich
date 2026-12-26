@@ -25,6 +25,7 @@ import { IntegrationCard, type IntegrationCardApp } from './IntegrationCard';
 import { IntegrationBrand } from '@/components/common/IntegrationBrand';
 import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
 import { chatChannelNames } from '@/config/chat-channels';
+import { requestCredentialPassword } from '@/components/common/CredentialStepUpDialog';
 import { getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
 
 type Provider = 'zernio';
@@ -41,6 +42,9 @@ const resultMessages: Record<string, string> = {
 };
 
 const apiErrorMessages: Record<string, string> = {
+  credential_reauthentication_failed: '搞钱办登录密码验证失败。',
+  credential_reauthentication_required: '请重新验证搞钱办登录密码。',
+  too_many_attempts: '验证次数过多，请稍后重试。',
   invalid_key: '服务商拒绝了此 API Key，请检查后重试。',
   insufficient_access: '这组凭据权限不足。',
   billing_required: '请先检查 Zernio 工作区的账单状态。',
@@ -265,8 +269,10 @@ function ProviderConnectionDialog({
     revealRequest.current = controller;
     setRevealed({ credential, pending: true });
     try {
+      const account_password = await requestCredentialPassword(controller.signal);
+      if (!account_password) { if (!controller.signal.aborted) hideCredential(); return; }
       const data = await requestAccountOperation('integrationCredentialReveal', {
-        body: { credential, revision: config.revision },
+        body: { credential, revision: config.revision, account_password },
         signal: controller.signal,
       });
       if (controller.signal.aborted || accountScope !== getMemoryCacheScope()) return;

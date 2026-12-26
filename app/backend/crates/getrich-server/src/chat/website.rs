@@ -5,8 +5,7 @@ use getrich_core::chat::{
     AuthorizationState, ChannelConnection, ChatChannel, ChatConversation, ChatCoreError,
     ChatMessage, ChatProviderAdapter, ChatProviderKind, ConnectionState, ConversationPage,
     MessageDeliveryStatus, MessageDirection, MessagePage, MessageVisibility, PresenceStatus,
-    ProviderAccountSummary, ProviderAuthContext, ProviderCapabilities, SendMessageCommand,
-    SendMessageReceipt,
+    ProviderAuthContext, SendMessageCommand, SendMessageReceipt,
 };
 use getrich_db::chat::{ChatConversationStore, ChatMessageStore};
 use hmac::{Hmac, Mac};
@@ -143,44 +142,6 @@ fn map_store_error(error: sqlx::Error) -> ChatCoreError {
 
 #[async_trait]
 impl ChatProviderAdapter for WebsiteNativeChatAdapter {
-    fn provider_kind(&self) -> ChatProviderKind {
-        ChatProviderKind::NativeWebsite
-    }
-
-    fn supported_channels(&self) -> &'static [ChatChannel] {
-        &[ChatChannel::Website]
-    }
-
-    fn capabilities_for(&self, channel: ChatChannel) -> ProviderCapabilities {
-        match channel {
-            ChatChannel::Website => ProviderCapabilities::native_website(),
-            _ => ProviderCapabilities::none(),
-        }
-    }
-
-    async fn list_accessible_accounts(
-        &self,
-        _auth: &ProviderAuthContext,
-    ) -> Result<Vec<ProviderAccountSummary>, ChatCoreError> {
-        Ok(vec![ProviderAccountSummary {
-            provider: ChatProviderKind::NativeWebsite,
-            channel: ChatChannel::Website,
-            provider_account_id: "default".to_owned(),
-            native_account_ref: Some("default".to_owned()),
-            display_name: "独立站实时聊天".to_owned(),
-            username: None,
-            avatar_url: None,
-            connection_state: ConnectionState::Connected,
-        }])
-    }
-
-    async fn check_authorization(
-        &self,
-        _auth: &ProviderAuthContext,
-    ) -> Result<AuthorizationState, ChatCoreError> {
-        Ok(AuthorizationState::Authorized)
-    }
-
     async fn list_conversations(
         &self,
         _auth: &ProviderAuthContext,
@@ -405,7 +366,12 @@ mod tests {
             connection_state: ConnectionState::Connected,
             auth_generation: Uuid::new_v4(),
             configuration_revision: Uuid::new_v4(),
-            capabilities: ProviderCapabilities::native_website(),
+            capabilities: getrich_core::chat::chat_provider_policy(
+                ChatProviderKind::NativeWebsite,
+                ChatChannel::Website,
+            )
+            .unwrap()
+            .capabilities,
             created_at: now,
             updated_at: now,
         };

@@ -18,7 +18,6 @@ import {
 } from '@/components/common/context-panel';
 import { useWorkbenchAssistant } from '@/features/assistant/useWorkbenchAssistant';
 import { WorkspacePage } from '@/pages/WorkspacePage';
-import { quotes } from '@/services/demo-records';
 import { readCRM, crmStorageKey } from '@/features/crm/crm-browser-store';
 import { availableNav, views, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
 import { useSocialInbox } from '@/features/chat/useSocialInbox';
@@ -38,6 +37,7 @@ import { useAccountMailPreferences } from '@/features/mail/useAccountMailPrefere
 import { MailSyncProvider, useMailSendQueue, useWatchMailSyncAccounts, type SyncAccountEntry } from '@/features/mail/MailSyncProvider';
 import { useQuietHours } from './useQuietHours';
 import { useMailNotifications } from '@/features/mail/useMailNotifications';
+import { CredentialStepUpDialog } from '@/components/common/CredentialStepUpDialog';
 import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrationHealthAlerts';
 import { canUseMailEndpoint, readMailAccounts } from '@/services/integrations/mail';
 import { integrationStatuses } from '@/services/integrations/connection-state';
@@ -48,8 +48,6 @@ const WorkbenchAssistantContent = lazy(() => import('@/features/assistant/Workbe
   .then(({ WorkbenchAssistantContent }) => ({ default: WorkbenchAssistantContent })));
 const GlobalSearch = lazy(() => import('@/features/search/GlobalSearch')
   .then(({ GlobalSearch }) => ({ default: GlobalSearch })));
-const RecordDetails = lazy(() => import('@/features/records/RecordDetails')
-  .then(({ RecordDetails }) => ({ default: RecordDetails })));
 const DesktopUpdateDialog = lazy(() => import('@/features/desktop/DesktopUpdateDialog')
   .then(({ DesktopUpdateDialog }) => ({ default: DesktopUpdateDialog })));
 const DesktopUpdateFooterButton = lazy(() => import('@/features/desktop/DesktopUpdateDialog')
@@ -135,6 +133,7 @@ export function App(props: AppProps) {
   return (
     <MailSyncProvider>
       <AuthenticatedWorkspace {...props} />
+      <CredentialStepUpDialog />
     </MailSyncProvider>
   );
 }
@@ -252,7 +251,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   const suppressUnreadHints = useQuietHours(profile);
   useWatchMailSyncAccounts(liveMode ? liveMailboxes : noLiveMailboxes, suppressUnreadHints);
   const example = usesExampleData(profile);
-  const visibleQuotes: WorkspaceRecord[] = example ? (quotes as unknown as WorkspaceRecord[]) : [];
   const lastProfile = useRef<LocalProfile>(localProfile);
   const updateProfile = (patch: Partial<LocalProfile>): boolean => {
     const next: LocalProfile = { ...lastProfile.current, ...patch };
@@ -261,7 +259,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
       normalizeDataSource(lastProfile.current.dataSource) !== normalizeDataSource(next.dataSource)
     ) {
       setContactsByRoute({});
-      setDetail(null);
       setSearch(false);
       setFocusId(null);
     }
@@ -304,7 +301,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     };
   }, [profile.font]);
   const [search, setSearch] = useState<boolean>(false);
-  const [detail, setDetail] = useState<WorkspaceRecord | null>(null);
   // Native HTTP does not yet support the assistant's SSE streaming transport.
   const liveAiAccount = usesLiveData(profile) && usesWebAccountApi ? accountEmail : null;
   const [openedAssistantFor, setOpenedAssistantFor] = useState<string | null>(null);
@@ -376,7 +372,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     if (page === 'contacts' && record?.id) {
       const kind = record.type === 'company' ? 'company' : 'contact';
       navigateTo(contactDetailPath(record.id, 'overview', kind));
-      setDetail(null);
       return;
     }
     if (page !== route || location.pathname !== workspacePaths[page]) {
@@ -385,17 +380,15 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     if (record) {
       setSelections((x) => ({ ...x, [page]: views[page][0] }));
       setFocusId(record.id);
-      setDetail(page === 'contacts' ? null : record);
     } else {
       setFocusId(null);
-      setDetail(null);
     }
   };
   const crmMode = resolveCrmMode(profile);
   const localCrmKey = crmStorageKey(profile, accountEmail);
   const openAlert = ({ page, id }: AlertTarget): void => {
     if (page !== 'contacts') {
-      go(page, visibleQuotes.find((record) => record.id === id));
+      if (isWorkspaceRoute(page)) go(page);
       return;
     }
     const openMatch = (record: WorkspaceRecord | undefined): void => {
@@ -503,10 +496,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
             socialInbox,
           }}
           onFocusHandled={setFocusId}
-          open={(record: WorkspaceRecord) => {
-            setDetail(record);
-            onContactChange(record);
-          }}
         />
       </AppShell>
       <NotificationHost />
@@ -520,18 +509,12 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
           <GlobalSearch
             records={[
               ...availableNav(vaultEnabled, toolsEnabled).map(([page, name]) => ({ name, page })),
-              ...visibleQuotes.map((x) => ({ ...x, page: 'quotes' as const })),
             ]}
             crmScope={crmMode === 'live' ? formatCacheScopeKey(cacheScope) : null}
             localCrmKey={crmMode === 'live' ? null : localCrmKey}
             go={(requestedPage, record) => go(requestedPage, record as WorkspaceRecord | undefined)}
             close={() => setSearch(false)}
           />
-        </OptionalFeatureBoundary>
-      )}
-      {detail && (
-        <OptionalFeatureBoundary label="记录详情" onFailure={() => setDetail(null)}>
-          <RecordDetails detail={{ ...detail, status: detail.status ?? '' }} close={() => setDetail(null)} />
         </OptionalFeatureBoundary>
       )}
       {isDesktopRuntime() && (

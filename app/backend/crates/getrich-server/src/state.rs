@@ -31,18 +31,6 @@ use crate::gmail_auth::GmailTokenManager;
 use crate::integration_settings::IntegrationAdministration;
 
 #[derive(Debug, Clone)]
-pub struct PendingGmailOAuthState {
-    pub state: String,
-    pub origin: String,
-    pub session_id: Option<String>,
-    pub client_id: String,
-    pub expected_email: Option<String>,
-    pub code_verifier: String,
-    pub expires_ms: i64,
-    pub return_to: Option<String>,
-}
-
-#[derive(Debug, Clone)]
 pub enum HandleEntry {
     Thread {
         scope: String,
@@ -576,7 +564,6 @@ pub struct AppState {
     pub gmail_client: GmailClient,
     pub gmail_store: Option<PostgresGmailStore>,
     pub gmail_token_manager: GmailTokenManager,
-    pub gmail_oauth_states: Mutex<HashMap<String, PendingGmailOAuthState>>,
     pub mail: Option<Arc<MailRuntime>>,
     pub push: Option<Arc<PushRuntime>>,
     pub notifications: Option<Arc<NotificationRuntime>>,

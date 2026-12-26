@@ -235,20 +235,6 @@ pub struct SendMessageReceipt {
     pub delivery_status: MessageDeliveryStatus,
 }
 
-/// 服务商可访问账号摘要（用于设置页授权与绑定）。
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderAccountSummary {
-    pub provider: ChatProviderKind,
-    pub channel: ChatChannel,
-    pub provider_account_id: String,
-    pub native_account_ref: Option<String>,
-    pub display_name: String,
-    pub username: Option<String>,
-    pub avatar_url: Option<String>,
-    pub connection_state: ConnectionState,
-}
-
 /// 规范化 Webhook 事件类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NormalizedWebhookEventKind {

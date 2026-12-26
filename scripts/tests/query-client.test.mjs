@@ -11,6 +11,8 @@ import {
   disposeQuerySyncChannel,
   formatCacheScopeKey,
   getCacheSessionGeneration,
+  getActiveCacheScopeKey,
+  getMemoryCacheScope,
   getUiViewState,
   invalidateMailAfterSend,
   persistentCacheStorageKey,
@@ -240,6 +242,37 @@ test('a peer logout rejects late cache writes and forgets view state without reb
   assert.equal(appQueryClient.getQueryData(queryKeys.account.session()), undefined);
   assert.deepEqual(posted, [{ type: 'invalidate', key: queryKeys.social.all }]);
   assert.equal(writePersistentCache('integrationStatuses', key, {}, getCacheSessionGeneration()), true);
+});
+
+test('peer legacy chat invalidation translates the same workspace generation only', async (t) => {
+  const original = globalThis.BroadcastChannel;
+  const peer = new EventTarget();
+  disposeQuerySyncChannel();
+  globalThis.BroadcastChannel = class {
+    addEventListener = peer.addEventListener.bind(peer);
+    postMessage() {}
+    close() {}
+  };
+  t.after(() => {
+    disposeQuerySyncChannel();
+    globalThis.BroadcastChannel = original;
+    resetPersistentCacheScopeForTests();
+    appQueryClient.clear();
+  });
+  setActiveCacheScope({ accountEmail: 'chat@example.com', dataSource: 'live' });
+  const key = queryKeys.social.messages(getMemoryCacheScope(), 'account', 'thread');
+  appQueryClient.setQueryData(key, { messages: ['fixture'] });
+  broadcastQueryInvalidation(queryKeys.social.all);
+  const remote = JSON.stringify([getActiveCacheScopeKey(), getCacheSessionGeneration() + 8]);
+  peer.dispatchEvent(new MessageEvent('message', { data: { type: 'invalidate',
+    key: queryKeys.social.messages(remote, 'account', 'thread') } }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(appQueryClient.getQueryState(key)?.isInvalidated, true);
+  appQueryClient.setQueryData(key, { messages: ['other-fixture'] });
+  peer.dispatchEvent(new MessageEvent('message', { data: { type: 'invalidate',
+    key: queryKeys.social.messages(JSON.stringify(['different-workspace', 2]), 'account', 'thread') } }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(appQueryClient.getQueryState(key)?.isInvalidated, false);
 });
 
 test('persistent cache isolates scopes, expires diskTtl, blocks late writes, and preserves CRM data', (t) => {

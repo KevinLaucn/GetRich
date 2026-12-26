@@ -83,15 +83,6 @@ export const zAmazonAdsConfigurationResponse = z.object({
     selectedProfileId: z.string().nullish()
 });
 
-export const zAmazonAdsUpdateRequest = z.object({
-    clientId: z.string(),
-    clientSecret: z.string().nullish(),
-    refreshToken: z.string().nullish(),
-    region: zCommerceAmazonRegion,
-    revision: z.string().nullish(),
-    selectedProfileId: z.string().nullish()
-});
-
 export const zAmazonSpApiConfigurationResponse = z.object({
     clientId: z.string().nullish(),
     configured: z.boolean(),
@@ -102,22 +93,6 @@ export const zAmazonSpApiConfigurationResponse = z.object({
     lastCheckedAt: z.string().nullish(),
     lastError: z.string().nullish(),
     marketplaces: z.array(zAmazonMarketplaceInfo),
-    region: zCommerceAmazonRegion,
-    revision: z.string().nullish(),
-    selectedMarketplaceId: z.string().nullish()
-});
-
-export const zAmazonSpApiTestRequest = z.object({
-    clientId: z.string().nullish(),
-    clientSecret: z.string().nullish(),
-    refreshToken: z.string().nullish(),
-    region: zCommerceAmazonRegion
-});
-
-export const zAmazonSpApiUpdateRequest = z.object({
-    clientId: z.string(),
-    clientSecret: z.string().nullish(),
-    refreshToken: z.string().nullish(),
     region: zCommerceAmazonRegion,
     revision: z.string().nullish(),
     selectedMarketplaceId: z.string().nullish()
@@ -261,11 +236,6 @@ export const zGoogleTranslateConfigurationResponse = z.object({
     revision: z.string().nullish()
 });
 
-export const zGoogleTranslateTestRequest = z.object({
-    apiKey: z.string().nullish(),
-    targetLanguage: z.string().nullish()
-});
-
 export const zGoogleTranslateTestResponse = z.object({
     detectedSourceLanguage: z.string().nullish(),
     message: z.string().nullish(),
@@ -287,12 +257,6 @@ export const zGoogleTranslateTextRequest = z.object({
 export const zGoogleTranslateTextResponse = z.object({
     targetLanguage: z.string(),
     translations: z.array(zGoogleTranslateTextItem)
-});
-
-export const zGoogleTranslateUpdateRequest = z.object({
-    apiKey: z.string().nullish(),
-    defaultTargetLanguage: z.string().nullish(),
-    revision: z.string().nullish()
 });
 
 export const zIntegrationCapabilities = z.object({
@@ -320,11 +284,6 @@ export const zIntegrationCredential = z.enum([
     'ups_client_secret',
     'yuntu_app_secret'
 ]);
-
-export const zIntegrationCredentialRevealRequest = z.object({
-    credential: zIntegrationCredential,
-    revision: z.string()
-});
 
 export const zIntegrationCredentialRevealResponse = z.object({
     value: z.string()
@@ -475,21 +434,6 @@ export const zFedExConfigurationResponse = z.object({
     revision: z.string().nullish()
 });
 
-export const zFedExTestRequest = z.object({
-    accountNumber: z.string().nullish(),
-    apiKey: z.string().nullish(),
-    environment: zShippingEnvironment,
-    secretKey: z.string().nullish()
-});
-
-export const zFedExUpdateRequest = z.object({
-    accountNumber: z.string(),
-    apiKey: z.string().nullish(),
-    environment: zShippingEnvironment,
-    revision: z.string().nullish(),
-    secretKey: z.string().nullish()
-});
-
 export const zShippingTestResponse = z.object({
     message: z.string().nullish(),
     state: z.string()
@@ -528,21 +472,6 @@ export const zUpsConfigurationResponse = z.object({
     revision: z.string().nullish()
 });
 
-export const zUpsTestRequest = z.object({
-    accountNumber: z.string().nullish(),
-    clientId: z.string().nullish(),
-    clientSecret: z.string().nullish(),
-    environment: zShippingEnvironment
-});
-
-export const zUpsUpdateRequest = z.object({
-    accountNumber: z.string(),
-    clientId: z.string(),
-    clientSecret: z.string().nullish(),
-    environment: zShippingEnvironment,
-    revision: z.string().nullish()
-});
-
 export const zVaultwardenConfigurationResponse = z.object({
     enabled: z.boolean(),
     hasPassword: z.boolean().optional(),
@@ -559,11 +488,6 @@ export const zVaultwardenTestRequest = z.object({
 export const zVaultwardenTestResponse = z.object({
     origin: z.string(),
     version: z.string()
-});
-
-export const zVaultwardenUnlockRequest = z.object({
-    challenge: z.string().nullish(),
-    origin: z.string()
 });
 
 export const zVaultwardenUnlockResponse = z.object({
@@ -663,6 +587,63 @@ export const zZernioStatusResponse = z.union([
     })
 ]);
 
+export const zAmazonAdsUpdateRequestWritable = z.object({
+    clientId: z.string(),
+    clientSecret: z.string().nullish(),
+    refreshToken: z.string().nullish(),
+    region: zCommerceAmazonRegion,
+    revision: z.string().nullish(),
+    selectedProfileId: z.string().nullish()
+});
+
+export const zAmazonSpApiTestRequestWritable = z.object({
+    clientId: z.string().nullish(),
+    clientSecret: z.string().nullish(),
+    refreshToken: z.string().nullish(),
+    region: zCommerceAmazonRegion
+});
+
+export const zAmazonSpApiUpdateRequestWritable = z.object({
+    clientId: z.string(),
+    clientSecret: z.string().nullish(),
+    refreshToken: z.string().nullish(),
+    region: zCommerceAmazonRegion,
+    revision: z.string().nullish(),
+    selectedMarketplaceId: z.string().nullish()
+});
+
+export const zFedExTestRequestWritable = z.object({
+    accountNumber: z.string().nullish(),
+    apiKey: z.string().nullish(),
+    environment: zShippingEnvironment,
+    secretKey: z.string().nullish()
+});
+
+export const zFedExUpdateRequestWritable = z.object({
+    accountNumber: z.string(),
+    apiKey: z.string().nullish(),
+    environment: zShippingEnvironment,
+    revision: z.string().nullish(),
+    secretKey: z.string().nullish()
+});
+
+export const zGoogleTranslateTestRequestWritable = z.object({
+    apiKey: z.string().nullish(),
+    targetLanguage: z.string().nullish()
+});
+
+export const zGoogleTranslateUpdateRequestWritable = z.object({
+    apiKey: z.string().nullish(),
+    defaultTargetLanguage: z.string().nullish(),
+    revision: z.string().nullish()
+});
+
+export const zIntegrationCredentialRevealRequestWritable = z.object({
+    account_password: z.string().nullish(),
+    credential: zIntegrationCredential,
+    revision: z.string()
+});
+
 export const zIntegrationGmailTestRequestWritable = z.object({
     clientId: z.string(),
     clientSecret: z.string().nullish(),
@@ -695,9 +676,30 @@ export const zIntegrationZernioUpdateRequestWritable = z.object({
     webhookSecret: z.string().nullish()
 });
 
+export const zUpsTestRequestWritable = z.object({
+    accountNumber: z.string().nullish(),
+    clientId: z.string().nullish(),
+    clientSecret: z.string().nullish(),
+    environment: zShippingEnvironment
+});
+
+export const zUpsUpdateRequestWritable = z.object({
+    accountNumber: z.string(),
+    clientId: z.string(),
+    clientSecret: z.string().nullish(),
+    environment: zShippingEnvironment,
+    revision: z.string().nullish()
+});
+
+export const zVaultwardenUnlockRequestWritable = z.object({
+    accountPassword: z.string().nullish(),
+    challenge: z.string().nullish(),
+    origin: z.string()
+});
+
 export const zAmazonAdsConfigGetResponse = zAmazonAdsConfigurationResponse;
 
-export const zAmazonAdsConfigUpdateBody = zAmazonAdsUpdateRequest;
+export const zAmazonAdsConfigUpdateBody = zAmazonAdsUpdateRequestWritable;
 
 export const zAmazonAdsConfigUpdateResponse = zAmazonAdsConfigurationResponse;
 
@@ -709,11 +711,11 @@ export const zAmazonAdsVerifyProfilesResponse = zAmazonAdsVerifyResponse;
 
 export const zAmazonSpApiConfigGetResponse = zAmazonSpApiConfigurationResponse;
 
-export const zAmazonSpApiConfigUpdateBody = zAmazonSpApiUpdateRequest;
+export const zAmazonSpApiConfigUpdateBody = zAmazonSpApiUpdateRequestWritable;
 
 export const zAmazonSpApiConfigUpdateResponse = zAmazonSpApiConfigurationResponse;
 
-export const zAmazonSpApiConfigTestBody = zAmazonSpApiTestRequest;
+export const zAmazonSpApiConfigTestBody = zAmazonSpApiTestRequestWritable;
 
 export const zAmazonSpApiConfigTestResponse = zAmazonSpApiTestResponse;
 
@@ -735,7 +737,7 @@ export const zCodexTestResponse2 = zCodexTestResponse;
 
 export const zCodexUsageResponse2 = zCodexUsageResponse;
 
-export const zIntegrationCredentialRevealBody = zIntegrationCredentialRevealRequest;
+export const zIntegrationCredentialRevealBody = zIntegrationCredentialRevealRequestWritable;
 
 export const zIntegrationCredentialRevealResponse2 = zIntegrationCredentialRevealResponse;
 
@@ -753,11 +755,11 @@ export const zEtsyVerifyShopsResponse = zEtsyVerifyResponse;
 
 export const zFedexConfigGetResponse = zFedExConfigurationResponse;
 
-export const zFedexConfigUpdateBody = zFedExUpdateRequest;
+export const zFedexConfigUpdateBody = zFedExUpdateRequestWritable;
 
 export const zFedexConfigUpdateResponse = zFedExConfigurationResponse;
 
-export const zFedexConfigTestBody = zFedExTestRequest;
+export const zFedexConfigTestBody = zFedExTestRequestWritable;
 
 export const zFedexConfigTestResponse = zShippingTestResponse;
 
@@ -773,11 +775,11 @@ export const zFrankfurterTestResponse2 = zFrankfurterTestResponse;
 
 export const zGoogleTranslateConfigGetResponse = zGoogleTranslateConfigurationResponse;
 
-export const zGoogleTranslateConfigUpdateBody = zGoogleTranslateUpdateRequest;
+export const zGoogleTranslateConfigUpdateBody = zGoogleTranslateUpdateRequestWritable;
 
 export const zGoogleTranslateConfigUpdateResponse = zGoogleTranslateConfigurationResponse;
 
-export const zGoogleTranslateConfigTestBody = zGoogleTranslateTestRequest;
+export const zGoogleTranslateConfigTestBody = zGoogleTranslateTestRequestWritable;
 
 export const zGoogleTranslateConfigTestResponse = zGoogleTranslateTestResponse;
 
@@ -819,11 +821,11 @@ export const zShippingQuoteRatesResponse = zShippingRateQuoteResponse;
 
 export const zUpsConfigGetResponse = zUpsConfigurationResponse;
 
-export const zUpsConfigUpdateBody = zUpsUpdateRequest;
+export const zUpsConfigUpdateBody = zUpsUpdateRequestWritable;
 
 export const zUpsConfigUpdateResponse = zUpsConfigurationResponse;
 
-export const zUpsConfigTestBody = zUpsTestRequest;
+export const zUpsConfigTestBody = zUpsTestRequestWritable;
 
 export const zUpsConfigTestResponse = zShippingTestResponse;
 
@@ -837,7 +839,7 @@ export const zVaultwardenConfigTestBody = zVaultwardenTestRequest;
 
 export const zVaultwardenConfigTestResponse = zVaultwardenTestResponse;
 
-export const zVaultwardenUnlockBody = zVaultwardenUnlockRequest;
+export const zVaultwardenUnlockBody = zVaultwardenUnlockRequestWritable;
 
 export const zVaultwardenUnlockResponse2 = zVaultwardenUnlockResponse;
 

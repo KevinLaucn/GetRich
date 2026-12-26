@@ -198,11 +198,16 @@ export const zProviderCapabilities = z.object({
     historyPagination: z.boolean(),
     imageAttachments: z.boolean(),
     initiateConversation: z.boolean(),
+    internalMarkRead: z.boolean().optional(),
     internalNotes: z.boolean(),
+    listArchived: z.boolean().optional(),
+    manualSendReconciliation: z.boolean().optional(),
     presence: z.boolean(),
     readReceipts: z.boolean(),
+    recentHistoryLimit: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     replyWindowEnforced: z.boolean(),
     textReply: z.boolean(),
+    unreadCounts: z.boolean().optional(),
     unsendMessage: z.boolean()
 });
 
@@ -228,7 +233,8 @@ export const zChannelConnection = z.object({
 });
 
 export const zChatConnectionsResponse = z.object({
-    connections: z.array(zChannelConnection)
+    connections: z.array(zChannelConnection),
+    unavailableProviders: z.array(zChatProviderKind).optional()
 });
 
 export const zSocialInboxChannelUpdateRequest = z.object({

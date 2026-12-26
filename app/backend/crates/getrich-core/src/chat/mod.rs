@@ -10,13 +10,14 @@ pub mod error;
 pub mod models;
 pub mod provider;
 
-pub use capabilities::{CapabilitySupport, ProviderCapabilities};
+pub use capabilities::{
+    ChatProviderPolicy, ChatSendMode, ProviderCapabilities, chat_provider_policy,
+};
 pub use error::ChatCoreError;
 pub use models::{
     AuthorizationState, ChannelConnection, ChatAttachmentMeta, ChatChannel, ChatConversation,
     ChatMessage, ChatProviderKind, ConnectionState, ConversationPage, MessageDeliveryStatus,
     MessageDirection, MessagePage, MessageVisibility, NormalizedWebhookEvent,
-    NormalizedWebhookEventKind, PresenceStatus, ProviderAccountSummary, SendMessageCommand,
-    SendMessageReceipt,
+    NormalizedWebhookEventKind, PresenceStatus, SendMessageCommand, SendMessageReceipt,
 };
 pub use provider::{ChatProviderAdapter, ProviderAuthContext};

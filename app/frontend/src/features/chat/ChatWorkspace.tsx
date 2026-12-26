@@ -79,6 +79,7 @@ import { ChatStatusMenu } from './ChatStatusMenu';
 import { ChatSidebar, type ChatNavFilter } from './ChatSidebar';
 import {
   connectionIdentity,
+  connectionAuthority,
   connectionPrecondition,
   socialReplyFailure,
   useSocialInboxMessages,
@@ -97,8 +98,9 @@ import { dayKey } from '@/lib/local-date';
 import { chatChannelNames, type ChatChannelKey } from '@/config/chat-channels';
 import { workspacePaths } from '@/config/page-paths';
 import { requestAccountOperation, type ChatUnresolvedSendIntent, type ChatSendIntentResolution } from '@/services/http-client';
-import { inspectConnectionSendIntent, markNativeWebsiteRead, resolveConnectionSendIntent, sendConnectionMessage } from '@/services/chat';
+import { inspectConnectionSendIntent, markConnectionRead, resolveConnectionSendIntent, sendConnectionMessage } from '@/services/chat';
 import { refreshChatConnection } from '@/services/chat/cache';
+import { chatCapabilities, chatProviderLabel } from '@/services/chat/capabilities';
 import './chat-workspace.css';
 
 function readChatConversationRoute(): string | null {
@@ -138,7 +140,7 @@ function formatViaAccount(account: string | undefined, channel: string): string 
   return clean;
 }
 
-function readOptionalString(record: object, key: 'avatarUrl' | 'handle'): string | undefined {
+function readOptionalString(record: object, key: 'avatarUrl' | 'handle' | 'providerLabel'): string | undefined {
   const value = (record as Record<string, unknown>)[key];
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
@@ -176,6 +178,8 @@ export function ChatWorkspace({
       accountId: row.accountId,
       displayNumber: row.displayNumber,
       presence: row.presence,
+      providerLabel: row.providerLabel,
+      unreadCounts: row.unreadCounts,
       from: row.name,
       avatarUrl: row.participantPicture ?? undefined,
       handle: row.participantUsername ?? undefined,
@@ -230,7 +234,8 @@ export function ChatWorkspace({
   const [taskDialogDraft, setTaskDialogDraft] = useState<QuickTaskDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [resolutionCandidate, setResolutionCandidate] = useState<{
-    draftKey: string; text: string; intent: ChatUnresolvedSendIntent;
+    draftKey: string; text: string; intent?: ChatUnresolvedSendIntent;
+    localAttempt?: { requestId: string; legacyStorageKey?: string; legacyDigest?: string };
   } | null>(null);
   const [resolutionOpen, setResolutionOpen] = useState(false);
   const sending = useRef(false);
@@ -393,9 +398,9 @@ export function ChatWorkspace({
     ? chatMessages(exampleConversation, exampleChatHistory(exampleConversation))
     : history.messages.map((message) => ({
         id: message.id,
-        text: message.text,
+        text: message.text || (message.attachments?.length ? `${message.attachments.length} 个附件（当前仅支持文本预览）` : ''),
         sentAt: message.sentAt ?? undefined,
-        author: message.outgoing ? ('operator' as const) : ('visitor' as const),
+        author: message.direction === 'system' ? ('system' as const) : message.outgoing ? ('operator' as const) : ('visitor' as const),
         status: message.deliveryStatus ?? undefined,
         ...chatTime({ sentAt: message.sentAt }),
       })), [exampleConversation, example, history.messages, prefs, today]);
@@ -423,14 +428,24 @@ export function ChatWorkspace({
     (example || (globalThis.isSecureContext && (!liveRow?.connection || liveRow.connection.capabilities.textReply)))
   );
   const currentId = current?.id ?? '';
-  const composeMode: ChatComposerMode = canReply ? (composeModes[currentId] ?? 'reply') : 'note';
-  const draftKey = (example ? '' : JSON.stringify([getActiveCacheScopeKey(), getCacheSessionGeneration()]) + ':') +
-    (liveRow?.connection ? connectionIdentity(liveRow.connection) + ':' : '') + currentId + ':' + composeMode;
+  // Configuration changes retire HTTP/cache revisions, not the user's unsent
+  // draft. Only a change of authorization identity isolates the editor.
+  const viewIdentity = example ? currentId : JSON.stringify([
+    getActiveCacheScopeKey(), getCacheSessionGeneration(),
+    liveRow?.connection ? connectionAuthority(liveRow.connection) : liveRow?.accountId, currentId,
+  ]);
+  const composeMode: ChatComposerMode = canReply ? (composeModes[viewIdentity] ?? 'reply') : 'note';
+  const draftKey = viewIdentity + ':' + composeMode;
   const draft = drafts[draftKey] ?? {};
   const attachments = fileDrafts[draftKey] ?? [];
-  const fileNotice = fileNotices[currentId] ?? '';
+  const fileNotice = fileNotices[viewIdentity] ?? '';
+  const capabilities = liveRow?.connection ? chatCapabilities(liveRow.connection) : undefined;
+  const unreadIncomplete = !example && (inbox?.data?.accounts ?? []).some((account) =>
+    (selectedAccountId === 'all' || account.id === selectedAccountId) && account.unreadCounts === false);
+  const unavailableProviderLabel = inbox?.data?.unavailableProviders?.map(chatProviderLabel).join('、');
   const activeResolution = resolutionCandidate?.draftKey === draftKey &&
     resolutionCandidate.text === draft.body?.trim() ? resolutionCandidate : null;
+  const activeResolutionCanResolve = Boolean(activeResolution?.localAttempt || activeResolution?.intent?.canResolve);
   useEffect(() => {
     if (!activeResolution) setResolutionOpen(false);
   }, [activeResolution]);
@@ -471,7 +486,7 @@ export function ChatWorkspace({
   }
 
   function setFileNotice(id: string, message: string) {
-    setFileNotices((prev) => ({ ...prev, [id]: message }));
+    setFileNotices((prev) => ({ ...prev, [id === currentId ? viewIdentity : id]: message }));
   }
 
   function pickFiles(
@@ -562,8 +577,8 @@ export function ChatWorkspace({
           }
           setResolutionCandidate(null);
         };
-        async function inspectMetaIntent(requestId?: string): Promise<boolean> {
-          if (liveRow?.connection?.provider !== 'meta') return false;
+        async function inspectExistingIntent(requestId?: string): Promise<boolean> {
+          if (!liveRow?.connection || !chatCapabilities(liveRow.connection).manualSendReconciliation) return false;
           const result = await inspectConnectionSendIntent({
             ...connectionPrecondition(liveRow.connection), externalThreadKey: liveRow.id,
             text: value, requestId: requestId ?? undefined,
@@ -601,8 +616,23 @@ export function ChatWorkspace({
         // A different tab/device might have claimed the same content, even
         // when no local fingerprint exists. Check the authoritative ledger
         // before minting a Meta request ID.
-        if (await inspectMetaIntent(existingAttempt?.key)) return;
+        if (await inspectExistingIntent(existingAttempt?.key)) return;
         if (!isCurrent()) return;
+        // Pre-durable Zernio clients stored a scoped request key locally. A
+        // different/unknown authorization cannot safely replay that key. If
+        // the server now has an intent, the inspection above owns resolution.
+        if (liveRow.connection?.provider === 'zernio' && existingAttempt &&
+            (!existingAttempt.authGeneration || existingAttempt.authGeneration !== authGeneration)) {
+          setResolutionCandidate({
+            draftKey, text: value, localAttempt: {
+              requestId: existingAttempt.key,
+              legacyStorageKey: legacyAttempt && legacyStorageKey ? legacyStorageKey : undefined,
+              legacyDigest: legacyAttempt && legacyDigest ? legacyDigest : undefined,
+            },
+          });
+          setFileNotice(id, '此前回复只有本地未确认记录，且授权已变化或无法核实。请先到原平台核对；不会自动再次发送。');
+          return;
+        }
         if (existingAttempt?.authGeneration && existingAttempt.authGeneration !== authGeneration) {
           setFileNotice(id, '上次发送结果尚未确认，而账号已重新授权。请先核对原会话，系统不会自动再次发送。');
           return;
@@ -642,10 +672,10 @@ export function ChatWorkspace({
           const failure = socialReplyFailure(error);
           if ((error as { code?: string } | null)?.code === 'inbox_reply_terminal_refused' ||
             (!existingKey && failure.definitelyNotSent)) settle();
-          if (!failure.definitelyNotSent && liveRow.connection?.provider === 'meta') {
+          if (!failure.definitelyNotSent && liveRow.connection && chatCapabilities(liveRow.connection).manualSendReconciliation) {
             // An ambiguous response may already have a durable intent; expose
             // that status immediately rather than inviting a blind resend.
-            try { if (await inspectMetaIntent(key)) return; } catch { /* preserve uncertain local marker */ }
+            try { if (await inspectExistingIntent(key)) return; } catch { /* preserve uncertain local marker */ }
           }
           if (!isCurrent()) return;
           setFileNotice(id, failure.message + (!failure.definitelyNotSent && !persisted
@@ -721,7 +751,7 @@ export function ChatWorkspace({
   async function resolveReplyIntent(resolution: ChatSendIntentResolution) {
     const connection = liveRow?.connection;
     const candidate = activeResolution;
-    if (!connection || connection.provider !== 'meta' || !candidate?.intent.canResolve ||
+    if (!connection || !candidate || !activeResolutionCanResolve ||
         sending.current || !liveRow || !current) return;
     const scope = getActiveCacheScopeKey();
     if (!scope) return;
@@ -735,19 +765,51 @@ export function ChatWorkspace({
     sending.current = true;
     setBusy(true);
     try {
-      const response = await resolveConnectionSendIntent({
-        ...connectionPrecondition(connection), externalThreadKey: thread, text: candidate.text,
-        requestId: candidate.intent.requestId, resolution,
-      });
-      if (!response.resolved || !stillCurrent()) return;
+      const requestId = candidate.intent?.requestId ?? candidate.localAttempt?.requestId;
+      if (!requestId) return;
+      if (candidate.localAttempt) {
+        if (connection.provider !== 'zernio') return;
+        // A newer server may now own this request. Never clear a durable
+        // intent locally, even if it appeared after the prior inspection.
+        if (chatCapabilities(connection).manualSendReconciliation) {
+          const inspected = await inspectConnectionSendIntent({
+            ...connectionPrecondition(connection), externalThreadKey: thread,
+            text: candidate.text, requestId,
+          });
+          if (!stillCurrent()) return;
+          if (inspected.intent || inspected.exactStatus) {
+            setResolutionOpen(false);
+            setFileNotice(id, '服务端发送状态已变化，请重新检查后核对。');
+            setResolutionCandidate(inspected.intent
+              ? { draftKey: candidate.draftKey, text: candidate.text, intent: inspected.intent } : null);
+            return;
+          }
+        }
+      } else {
+        if (!candidate.intent || !chatCapabilities(connection).manualSendReconciliation) return;
+        const response = await resolveConnectionSendIntent({
+          ...connectionPrecondition(connection), externalThreadKey: thread, text: candidate.text,
+          requestId, resolution,
+        });
+        if (!response.resolved || !stillCurrent()) return;
+      }
       const key = chatReplyAttemptStorageKey(scope, 'connection:' + connection.connectionId, thread);
       const digest = await chatReplyFingerprint(key, candidate.text);
       if (!stillCurrent()) return;
       const entries = replyAttempts.current.byConversation.get(key) ?? loadChatReplyLedger(key);
-      if (entries.get(digest)?.key === candidate.intent.requestId) entries.delete(digest);
+      if (entries.get(digest)?.key === requestId) entries.delete(digest);
       if (entries.size) replyAttempts.current.byConversation.set(key, entries);
       else replyAttempts.current.byConversation.delete(key);
       saveChatReplyLedger(key, entries);
+      // A pre-unified attempt may exist only under its old provider account
+      // key. Remove just the explicitly resolved fingerprint and UUID.
+      if (candidate.localAttempt?.legacyStorageKey && candidate.localAttempt.legacyDigest) {
+        const legacy = loadChatReplyLedger(candidate.localAttempt.legacyStorageKey);
+        if (legacy.get(candidate.localAttempt.legacyDigest)?.key === requestId) {
+          legacy.delete(candidate.localAttempt.legacyDigest);
+          saveChatReplyLedger(candidate.localAttempt.legacyStorageKey, legacy);
+        }
+      }
       setResolutionCandidate(null);
       setResolutionOpen(false);
       if (resolution === 'user_confirmed_sent') {
@@ -797,7 +859,7 @@ export function ChatWorkspace({
   useEffect(() => {
     const connection = liveRow?.connection;
     const viewport = scroll.current;
-    if (connection?.provider !== 'native_website' || !liveRow?.unread || !latestNativeMessageId ||
+    if (!connection || !chatCapabilities(connection).internalMarkRead || !liveRow?.unread || !latestNativeMessageId ||
         !viewport || history.loading || history.refreshing) return;
     const scope = getActiveCacheScopeKey();
     const generation = getCacheSessionGeneration();
@@ -813,7 +875,7 @@ export function ChatWorkspace({
             !document.hasFocus() || scroll.current !== viewport ||
             viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 8) return;
         record.pending = true;
-        void markNativeWebsiteRead({
+        void markConnectionRead({
           ...connectionPrecondition(connection), externalThreadKey: liveRow.id, seenMessageId: latestNativeMessageId,
         }).then(() => {
           record.complete = true;
@@ -995,7 +1057,7 @@ export function ChatWorkspace({
                 )}
                 <small>
                   {displayNumber && <span data-slot="chat-display-number">{displayNumber} · </span>}
-                  {current.name}
+                  {current.name}{liveRow?.providerLabel ? ` · ${liveRow.providerLabel}` : ''}
                 </small>
               </div>
               {example && (
@@ -1055,6 +1117,16 @@ export function ChatWorkspace({
                       <MessageScrollerContent className={undefined}>
                         <div className="cx-thread workspace-content-width" data-content-width="reading">
                           <div data-chat-history-controls="">
+                            {capabilities?.recentHistoryLimit != null && (
+                              <p className="text-xs text-muted-foreground" role="note">
+                                此平台接口仅提供最近 {capabilities.recentHistoryLimit} 条消息，更早历史目前未接入。
+                              </p>
+                            )}
+                            {capabilities?.textReply && !globalThis.isSecureContext && !liveRow?.archived && (
+                              <p className="text-xs text-muted-foreground" role="note">
+                                当前页面不是安全来源，请通过 HTTPS 或 localhost 打开后再回复。
+                              </p>
+                            )}
                             {history.more && (
                               <Button
                                 type="button"
@@ -1126,6 +1198,9 @@ export function ChatWorkspace({
                     className="cx-bottom-panel"
                   >
                     <div className="cx-bottom workspace-content-width" data-content-width="reading">
+                      {!example && capabilities?.replyWindowEnforced && (
+                        <p className="text-xs text-muted-foreground" role="note">回复须符合平台规定的时限，是否可发送以平台实际校验为准。</p>
+                      )}
                       <ChatComposer
                         key={draftKey}
                         recipient={current.from}
@@ -1136,7 +1211,7 @@ export function ChatWorkspace({
                           if (busy || (mode === 'reply' && !canReply)) return;
                           setNotice('');
                           setFileNotice(current.id, '');
-                          setComposeModes((prev) => ({ ...prev, [current.id]: mode }));
+                          setComposeModes((prev) => ({ ...prev, [viewIdentity]: mode }));
                         }}
                         draft={draft}
                         attachments={attachments}
@@ -1154,8 +1229,8 @@ export function ChatWorkspace({
                       )}
                       {activeResolution && (
                         <Button type="button" variant="outline" size="sm" disabled={busy}
-                          onClick={() => activeResolution.intent.canResolve ? setResolutionOpen(true) : void submit()}>
-                          {activeResolution.intent.canResolve ? '核对发送结果' : '重新检查发送状态'}
+                          onClick={() => activeResolutionCanResolve ? setResolutionOpen(true) : void submit()}>
+                          {activeResolutionCanResolve ? '核对发送结果' : '重新检查发送状态'}
                         </Button>
                       )}
                     </div>
@@ -1225,11 +1300,21 @@ export function ChatWorkspace({
                   }}
                 />
               )}
+              {filter === 'unread' && unreadIncomplete && (
+                <p className="px-3 py-2 text-xs text-muted-foreground" role="note">
+                  未读统计仅包含可提供可信未读数量的渠道；部分渠道的未读状态不可取得。
+                </p>
+              )}
+              {unavailableProviderLabel && visible.length > 0 && (
+                <p className="px-3 py-2 text-xs text-muted-foreground" role="status">
+                  部分连接暂时无法读取（{unavailableProviderLabel}），其他可用连接仍可使用。
+                </p>
+              )}
               {loadingConversations && !visible.length ? (
                 <ListSkeleton rows={8} />
               ) : !linkError && !loadingConversations && !visible.length &&
-                (inbox?.error || inbox?.data?.failedAccountIds.length) ? (
-                <ListError message={inbox?.error || '有账号的会话未能读取，无法确认列表为空。'}
+                (inbox?.error || inbox?.data?.failedAccountIds.length || unavailableProviderLabel) ? (
+                <ListError message={inbox?.error || (unavailableProviderLabel ? unavailableProviderLabel + ' 暂时无法读取，无法确认列表为空。' : '有账号的会话未能读取，无法确认列表为空。')}
                   onRetry={() => inbox?.refresh(selectedPage?.connectionId)} />
               ) : !visible.length && !linkError ? (
                 <ListEmpty
@@ -1301,7 +1386,7 @@ export function ChatWorkspace({
                                 <span className="cx-row-handle">· {handleLabel}</span>
                               )}
                               {viaLabel && (
-                                <span className="cx-row-via">· via {viaLabel}</span>
+                                <span className="cx-row-via">· via {viaLabel}{readOptionalString(x, 'providerLabel') ? ` · ${readOptionalString(x, 'providerLabel')}` : ''}</span>
                               )}
                               {Boolean(x.starred) && (
                                 <Star
@@ -1357,9 +1442,10 @@ export function ChatWorkspace({
           <AlertDialogHeader>
             <AlertDialogTitle>核对聊天回复的发送结果</AlertDialogTitle>
             <AlertDialogDescription>
-              请在原来的 Meta 平台账号中打开对应会话，核实这条回复是否确实发出。
+              请在原来的平台账号中打开对应会话，核实这条回复是否确实发出。
               选择未发送可能允许下一次重新提交，只有在确定原消息未发出时才能选择。
               本操作只记录核实结果，不直接发送消息。
+              {activeResolution?.localAttempt ? ' 此为旧版浏览器的本地记录，不是平台送达回执。' : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { requestCredentialPassword } from '@/components/common/CredentialStepUpDialog';
 import { Modal } from '@/components/common/Modal';
 import { Input } from '@/components/ui/input';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
@@ -42,7 +43,8 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
   const candidate=useRef<VaultClient|null>(null);
   const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const alive=useRef(true);
-  const discard=()=>{clearTimeout(timer.current);candidate.current?.close();candidate.current=null;if(alive.current)setAccountVerified(false);};
+  const stepUp=useRef<AbortController|null>(null);
+  const discard=()=>{stepUp.current?.abort();stepUp.current=null;clearTimeout(timer.current);candidate.current?.close();candidate.current=null;if(alive.current)setAccountVerified(false);};
   useEffect(()=>{
     alive.current=true;
     window.addEventListener(VAULTWARDEN_SESSION_CLEAR,discard);
@@ -62,7 +64,14 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
     if(!alive.current)throw new Error('保险库验证已取消。');
     const c=new VaultClient();candidate.current=c;
     try{
-      const login=credentials.secret?c.rpc('loginVerified',address,credentials.email,credentials.secret):c.rpc('autoLogin',address,credentials.email);credentials.secret='';
+      let accountPassword: string|null=null;
+      if(!credentials.secret){
+        const controller=new AbortController();stepUp.current=controller;
+        accountPassword=await requestCredentialPassword(controller.signal);
+        if(!accountPassword||!alive.current||candidate.current!==c)throw new Error('保险库验证已取消。');
+        stepUp.current=null;
+      }
+      const login=credentials.secret?c.rpc('loginVerified',address,credentials.email,credentials.secret):c.rpc('autoLogin',address,credentials.email,accountPassword);credentials.secret='';accountPassword=null;
       await login;
       if(!alive.current||candidate.current!==c)throw new Error('保险库验证已取消。');
       setAccountVerified(true);

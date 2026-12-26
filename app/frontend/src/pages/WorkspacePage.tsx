@@ -33,7 +33,6 @@ export interface WorkspacePageProps {
   focusId: string | null;
   onFocusHandled: Dispatch<SetStateAction<string | null>>;
   onContactChange: (contact: WorkspaceRecord | null) => void;
-  open: (record: WorkspaceRecord) => void;
 }
 
 const ToolsPage = lazy(() => import('@/features/tools/ToolsPage'));
@@ -54,9 +53,6 @@ function GuardedToolsPage({profile}: WorkspacePageProps) {
 
 const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
   home: lazy(() => import('./dashboard/HomePage').then(({ HomePage }) => ({ default: HomePage }))),
-  quotes: lazy(() =>
-    import('./quotes/QuotesPage').then(({ QuotesPage }) => ({ default: QuotesPage })),
-  ),
   contacts: lazy(() =>
     import('./contacts/ContactsPage').then(({ ContactsPage }) => ({ default: ContactsPage })),
   ),
@@ -76,7 +72,7 @@ const ContactDetailPage = lazy(() =>
     default: ContactDetailPage,
   })),
 );
-const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'tasks', 'quotes', 'vault']);
+const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'tasks', 'vault']);
 
 export function WorkspacePage(props: WorkspacePageProps) {
   const { route } = props;

@@ -56,7 +56,6 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         gmail_client: getrich_integrations::gmail::GmailClient::new(),
         gmail_store: None,
         gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
-        gmail_oauth_states: Mutex::new(HashMap::new()),
         mail: None,
         push: None,
         notifications: None,
@@ -599,7 +598,6 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         gmail_write: Default::default(),
         zernio_write: Mutex::default(),
         meta_write: Mutex::default(),
-        meta_oauth_states: Mutex::default(),
         codex_write: Mutex::default(),
         google_translate_write: Mutex::default(),
         amazon_sp_write: Mutex::default(),
@@ -613,7 +611,6 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         yuntu_write: Mutex::default(),
         shipping_token_cache: Default::default(),
         shipping_quote_slots: tokio::sync::Semaphore::new(2),
-        commerce_oauth_states: Default::default(),
         gmail_origin_override: None,
         zernio_origin_override: None,
         google_translate_origin_override: None,
@@ -664,7 +661,6 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         gmail_client: getrich_integrations::gmail::GmailClient::new(),
         gmail_store: None,
         gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
-        gmail_oauth_states: Mutex::new(HashMap::new()),
         mail: Some(Arc::clone(&mail_runtime)),
         push: None,
         notifications: None,
@@ -1695,6 +1691,29 @@ async fn website_chat_guest_http_lifecycle_is_scoped_idempotent_and_revocable() 
     assert_eq!(left.0, StatusCode::OK, "{}", left.1);
     assert_eq!(right.0, StatusCode::OK, "{}", right.1);
     assert_eq!(left.1["id"], right.1["id"]);
+    let (status, normalized_replay) = call(
+        &app,
+        "POST",
+        MESSAGES,
+        &a,
+        Some(json!({"text":"  hello from A\n","idempotencyKey":key})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{normalized_replay}");
+    assert_eq!(normalized_replay["id"], left.1["id"]);
+    assert_eq!(normalized_replay["text"], "hello from A");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            MESSAGES,
+            &a,
+            Some(json!({"text":"hello  from A","idempotencyKey":key}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(
         call(
             &app,
@@ -1892,6 +1911,72 @@ async fn website_chat_guest_http_lifecycle_is_scoped_idempotent_and_revocable() 
         )
         .await
         .0,
+        StatusCode::OK
+    );
+
+    // Saturate fresh guest issuance using varying untrusted forwarding headers.
+    // A verified established guest must retain an independent resume budget.
+    let mut limited = false;
+    for i in 0..=120 {
+        let fake_address = format!("192.0.2.{}", i % 250 + 1);
+        let (status, response) = call(
+            &app,
+            "POST",
+            SESSION,
+            &[
+                origin[0],
+                origin[1],
+                ("x-forwarded-for", fake_address.as_str()),
+            ],
+            Some(json!({})),
+        )
+        .await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            limited = true;
+            break;
+        }
+        assert_eq!(status, StatusCode::OK, "{response}");
+    }
+    assert!(
+        limited,
+        "fresh issuance must be bounded independently of spoofed client addresses"
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            SESSION,
+            &[origin[0], origin[1], ("x-forwarded-for", "203.0.113.99")],
+            Some(json!({}))
+        )
+        .await
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            SESSION,
+            &origin,
+            Some(json!({"existingToken":"forged"}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, resumed) = call(
+        &app,
+        "POST",
+        SESSION,
+        &origin,
+        Some(json!({"existingToken":fresh_token})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resumed}");
+    assert!(!resumed["conversationId"].is_null());
+    assert_eq!(
+        call(&app, "GET", MESSAGES, &fresh_headers, None).await.0,
         StatusCode::OK
     );
 

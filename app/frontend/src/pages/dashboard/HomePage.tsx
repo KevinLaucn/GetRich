@@ -3,10 +3,7 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
-  BadgeCheck,
   CircleHelp,
-  FileClock,
-  FileText,
   Instagram,
   Mail,
   MessageCircle,
@@ -79,12 +76,10 @@ const metricIcons: Record<string, readonly [LucideIcon, string]> = {
   newCustomers: [UserPlus, 'text-(--color-chart-context)'],
 };
 const rowIcons: Record<string, Record<string, LucideIcon>> = {
-  quotes: { 待报价: FileText, 跟进中: FileClock, 本周已成交: BadgeCheck },
   messages: { 邮件: Mail, 网站聊天: MessageCircle, Instagram, WhatsApp: Phone },
   customers: { 潜在客户: UserPlus, 老客户: UsersRound },
 };
 const summaryLabels: Record<string, string> = {
-  quotes: '待处理询价',
   messages: '待我回复',
   customers: '客户总数',
 };

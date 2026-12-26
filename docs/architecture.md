@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-前端是 React + Vite 的中文运营工作台，采用本项目维护的工作台布局（GetRich Workspace Shell）及 shadcn/Base UI 等基础组件。第三方源码来源与许可单独记录于 [第三方声明](notices/BRICKLANE-THIRD-PARTY.md)。真实模式已接入 CRM、待办、Gmail、Zernio 与 Codex 助手的服务端契约；首页销售与询价等尚未完成真实业务接入的部分保持演示或空态，不能把示例当真实业务。CRM 浏览器模式与服务器模式隔离。Gmail OAuth 邮箱绑定、归档及账号邮件偏好使用 [PostgreSQL](postgresql.md)；邮件接入见 [Gmail](gmail-mail.md)。
+前端是 React + Vite 的中文运营工作台，采用本项目维护的工作台布局（GetRich Workspace Shell）及 shadcn/Base UI 等基础组件。第三方源码来源与许可单独记录于 [第三方声明](notices/BRICKLANE-THIRD-PARTY.md)。真实模式已接入 CRM、待办、Gmail、Zernio 与 Codex 助手的服务端契约；首页销售与独立站表单统计等尚未完成真实业务接入的部分保持演示或空态，不能把示例当真实业务。CRM 浏览器模式与服务器模式隔离。Gmail OAuth 邮箱绑定、归档及账号邮件偏好使用 [PostgreSQL](postgresql.md)；邮件接入见 [Gmail](gmail-mail.md)。
 
 ## 目录
 
@@ -93,7 +93,7 @@ flowchart LR
 - 账号页在 `sections/AccountSettings.tsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区偏好用于工作台邮件和聊天日期格式，不改变服务端原始时间戳。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
 - 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.tsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
 - 集成目录读取 `app/frontend/src/config/integrations/index.ts`。连接状态按会话共享；静态目录不代替配置。管理员在「服务连接」配置 Gmail、Zernio、Frankfurter 及其他已实现连接器。Gmail、Zernio 凭据经服务端加密后写入 PostgreSQL，普通状态/配置接口只返回元数据；管理员按需回显受[专门权限约束](contracts/integrations.md)。Frankfurter 预填官方公开 URL，启停、币种和验证状态按账户保存在数据库；当前没有定时汇率同步。
-- 凭据有效、OAuth 回调登记及具体账号授权分别显示。邮箱设置和渠道设置可跳到相应服务配置，不把已保存的 API Key 当作已绑定邮箱或已接通社媒同步。部署密钥和公开 Origin 仍由服务器提供。
+- 凭据有效、OAuth 回调登记及具体账号授权分别显示。邮箱设置和渠道设置可跳到相应服务配置，不把已保存的 API Key 当作已绑定邮箱或已接通社媒同步。部署密钥和公开 Origin 仍由服务器提供。OAuth 协议公共工具、一次性意图和凭据安全分别属于集成协议层、站内授权编排与加密存储，详见[外部集成契约](contracts/integrations.md#oauth-公共基础层)。
 
 前端目录、连接状态和真实操作分别维护，不再为目录卡片提供空表单。后端厂商客户端与业务持久化分开，见 [外部集成接入约定](contracts/integrations.md)。演示会话不授予生产权限；生产使用[服务端管理员会话](admin-auth.md)。
 

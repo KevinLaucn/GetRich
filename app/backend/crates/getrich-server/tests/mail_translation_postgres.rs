@@ -249,7 +249,6 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
         gmail_client: getrich_integrations::gmail::GmailClient::new(),
         gmail_store: Some(gmail_store),
         gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
-        gmail_oauth_states: Mutex::new(Default::default()),
         mail: Some(Arc::clone(&mail)),
         push: None,
         notifications: None,

@@ -9,6 +9,9 @@ pub enum ChatCoreError {
     #[error("provider authorization is missing, expired, or invalid")]
     Unauthorized,
 
+    #[error("provider permission denied")]
+    PermissionDenied,
+
     #[error("chat connection or channel is disabled")]
     ConnectionDisabled,
 
@@ -61,6 +64,7 @@ impl ChatCoreError {
         matches!(
             self,
             Self::Unauthorized
+                | Self::PermissionDenied
                 | Self::ConnectionDisabled
                 | Self::CapabilityUnsupported(_)
                 | Self::RateLimited

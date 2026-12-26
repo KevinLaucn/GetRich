@@ -4,14 +4,14 @@ use super::error::{ZernioReadError, ZernioSendError};
 use super::{compact, platform, safe_picture_url, timestamp, valid_zernio_id};
 use async_trait::async_trait;
 use getrich_core::chat::{
-    AuthorizationState, ChannelConnection, ChatChannel, ChatConversation, ChatCoreError,
-    ChatMessage, ChatProviderAdapter, ChatProviderKind, ConversationPage, MessageDeliveryStatus,
-    MessageDirection, MessagePage, MessageVisibility, ProviderAccountSummary, ProviderAuthContext,
-    ProviderCapabilities, SendMessageCommand, SendMessageReceipt,
+    ChannelConnection, ChatChannel, ChatConversation, ChatCoreError, ChatMessage,
+    ChatProviderAdapter, ChatProviderKind, ConversationPage, MessageDeliveryStatus,
+    MessageDirection, MessagePage, MessageVisibility, ProviderAuthContext, SendMessageCommand,
+    SendMessageReceipt,
 };
 use getrich_core::contracts::{
     SocialInboxAccount, SocialInboxChannel, SocialInboxConversation, SocialInboxMessage,
-    SocialInboxMessages, SocialInboxReplyResponse, ZernioStatusResponse,
+    SocialInboxMessages, SocialInboxReplyResponse,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -424,63 +424,6 @@ fn map_delivery_status(status: Option<&str>) -> MessageDeliveryStatus {
 
 #[async_trait]
 impl ChatProviderAdapter for ZernioChatAdapter {
-    fn provider_kind(&self) -> ChatProviderKind {
-        ChatProviderKind::Zernio
-    }
-
-    fn supported_channels(&self) -> &'static [ChatChannel] {
-        &[
-            ChatChannel::Facebook,
-            ChatChannel::Instagram,
-            ChatChannel::Whatsapp,
-        ]
-    }
-
-    fn capabilities_for(&self, channel: ChatChannel) -> ProviderCapabilities {
-        match channel {
-            ChatChannel::Whatsapp => ProviderCapabilities::zernio_social(true),
-            ChatChannel::Facebook | ChatChannel::Instagram => {
-                ProviderCapabilities::zernio_social(false)
-            }
-            ChatChannel::Website => ProviderCapabilities::none(),
-        }
-    }
-
-    async fn list_accessible_accounts(
-        &self,
-        auth: &ProviderAuthContext,
-    ) -> Result<Vec<ProviderAccountSummary>, ChatCoreError> {
-        let client = self.client(auth);
-        let accounts = client.fetch_accounts().await.map_err(ChatCoreError::from)?;
-        Ok(accounts
-            .iter()
-            .filter_map(|account| account.to_provider_summary())
-            .collect())
-    }
-
-    async fn check_authorization(
-        &self,
-        auth: &ProviderAuthContext,
-    ) -> Result<AuthorizationState, ChatCoreError> {
-        let status = super::check_zernio_connection_with_client(
-            &self.http_client,
-            &auth.access_token,
-            self.override_base.as_deref(),
-        )
-        .await;
-        Ok(match status {
-            ZernioStatusResponse::Verified { .. } => AuthorizationState::Authorized,
-            ZernioStatusResponse::NotConfigured => AuthorizationState::Unconfigured,
-            ZernioStatusResponse::Disabled => AuthorizationState::Unconfigured,
-            ZernioStatusResponse::InvalidKey => AuthorizationState::Expired,
-            ZernioStatusResponse::InsufficientAccess => AuthorizationState::InsufficientPermissions,
-            ZernioStatusResponse::BillingRequired => AuthorizationState::BillingLimited,
-            ZernioStatusResponse::RateLimited | ZernioStatusResponse::Unavailable => {
-                AuthorizationState::Unavailable
-            }
-        })
-    }
-
     async fn list_conversations(
         &self,
         auth: &ProviderAuthContext,

@@ -1,13 +1,3 @@
-export interface DemoQuote {
-  id: string;
-  name: string;
-  customer: string;
-  channel: string;
-  status: string;
-  note: string;
-  due: string;
-}
-
 export interface DemoPerson {
   id: string;
   name: string;
@@ -27,35 +17,6 @@ export interface DemoChat {
   body: string;
 }
 
-export const quotes: DemoQuote[] = [
-  {
-    id: 'BJ-0128',
-    name: '方形烫金名片',
-    customer: '白汐设计',
-    channel: '独立站',
-    status: '待报价',
-    note: '250 张或 500 张，想对比素边与小口箔押。',
-    due: '今天 15:20',
-  },
-  {
-    id: 'BJ-0127',
-    name: '活版婚礼邀请函',
-    customer: '橙木婚礼',
-    channel: '邮件',
-    status: '等设计稿',
-    note: '180 套，米白手工纸；客户将提供矢量文件。',
-    due: '今天 11:35',
-  },
-  {
-    id: 'BJ-0126',
-    name: '黑卡哑光铜箔',
-    customer: '远山建筑',
-    channel: '独立站',
-    status: '已报价',
-    note: '两版各 100 张，按版本单独确认数量。',
-    due: '昨天 16:10',
-  },
-];
 export const people: DemoPerson[] = [
   {
     id: 'KH-001',

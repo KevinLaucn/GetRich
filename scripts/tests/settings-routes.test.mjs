@@ -65,6 +65,8 @@ test('server fallback does not serve the app for missing assets or APIs', () => 
     assert.equal(isAppPagePath(path), true);
   }
   for (const path of [
+    '/app/quotes',
+    '/app/quotes/',
     '/assets/missing.js',
     '/api/mail',
     '/app/settings/account/extra',

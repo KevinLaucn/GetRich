@@ -1,7 +1,7 @@
 use super::client::{Page, ZernioClient};
 use super::error::ZernioReadError;
 use super::{channel, compact, platform, valid_zernio_id};
-use getrich_core::chat::{ChatChannel, ChatProviderKind, ConnectionState, ProviderAccountSummary};
+use getrich_core::chat::ChatChannel;
 use getrich_core::contracts::{
     SocialInboxAccount, SocialInboxChannel, ZernioAuthorizedAccount, ZernioChannelAuthorization,
     ZernioStatusResponse,
@@ -42,35 +42,6 @@ impl Account {
             id: self.id,
             channel,
             label,
-        })
-    }
-
-    pub(crate) fn to_provider_summary(&self) -> Option<ProviderAccountSummary> {
-        let chat_channel = match self.platform.as_str() {
-            "facebook" => ChatChannel::Facebook,
-            "instagram" => ChatChannel::Instagram,
-            "whatsapp" => ChatChannel::Whatsapp,
-            _ => return None,
-        };
-        let connection_state = if self.is_enabled == Some(false) {
-            ConnectionState::Disabled
-        } else if self.effective_status() == "connected" {
-            ConnectionState::Connected
-        } else {
-            ConnectionState::Disconnected
-        };
-        let display_name = compact(self.display_name.clone(), 120)
-            .or_else(|| compact(self.username.clone(), 120))
-            .unwrap_or_else(|| self.platform.clone());
-        Some(ProviderAccountSummary {
-            provider: ChatProviderKind::Zernio,
-            channel: chat_channel,
-            provider_account_id: self.id.clone(),
-            native_account_ref: None,
-            display_name,
-            username: compact(self.username.clone(), 120),
-            avatar_url: None,
-            connection_state,
         })
     }
 }

@@ -1,11 +1,11 @@
 // Local demo transport. Replace this adapter, not the UI, when a real AI endpoint exists.
-import { quotes, people, type DemoQuote, type DemoPerson } from './demo-records.ts';
+import { people, type DemoPerson } from './demo-records.ts';
 import { dashboardSummary } from './dashboard.ts';
 
 export type AssistantPlanKind =
   | 'orders'
   | 'inventory'
-  | 'quotes'
+  | 'inquiryUnavailable'
   | 'contacts'
   | 'traffic'
   | 'overview';
@@ -52,13 +52,12 @@ export function assistantPlan({
   const q = question.trim();
   let kind: AssistantPlanKind = 'overview';
   if (/库存|补货|缺货/.test(q)) kind = 'inventory';
-  else if (/报价|询价|校样/.test(q)) kind = 'quotes';
+  else if (/报价|询价|校样/.test(q)) kind = 'inquiryUnavailable';
   else if (/订单|发货|生产/.test(q)) kind = 'orders';
   else if (/访客|销售|进账|经营/.test(q)) kind = 'traffic';
   else if (/客户|联系人/.test(q)) kind = 'contacts';
   else if (
     route === 'inventory' ||
-    route === 'quotes' ||
     route === 'orders' ||
     route === 'traffic' ||
     route === 'contacts'
@@ -66,9 +65,8 @@ export function assistantPlan({
     kind = route;
   }
 
-  const pending = quotes.filter((row) => row.status === '待报价');
   const record = (
-    row: DemoQuote | DemoPerson,
+    row: DemoPerson,
     page: string,
     detail: string,
   ): AssistantRecord => ({
@@ -91,14 +89,11 @@ export function assistantPlan({
       text: '工作台目前没有库存数据，无法判断库存余量或补货需求。',
       records: [],
     },
-    quotes: {
-      title: '询价与校样跟进',
-      page: 'quotes',
-      steps: ['读取本地询价样例', '核对报价与校样状态', '整理待跟进记录'],
-      text: `目前有 ${pending.length} 条新询价待报价：白汐设计的方形烫金名片。另外，山岚设计事务所的棉纸名片正在等校样确认。\n\n可以先确认纸张、数量和边缘工艺，再回复报价。这里只展示样例，不会向客户发送消息。`,
-      records: pending.map((row) =>
-        record(row, 'quotes', `${row.customer} · ${row.channel} · ${row.due}`),
-      ),
+    inquiryUnavailable: {
+      title: '询价记录未接入',
+      steps: ['检查询价记录来源'],
+      text: '工作台目前没有独立的询价报价记录，无法统计待报价或校样状态。可从邮件和聊天查看客户的原始沟通。',
+      records: [],
     },
     contacts: {
       title: '客户',
@@ -116,9 +111,9 @@ export function assistantPlan({
     overview: {
       title: '今天的运营重点',
       page: 'home',
-      steps: ['读取本地询价样例', '整理下一步查看入口'],
-      text: `还有 ${pending.length} 条演示询价待报价。工作台尚未接入订单、库存或访客数据。你可以在「询价与报价」查看演示记录，也可以继续问客户跟进情况。`,
-      records: pending.map((row) => record(row, 'quotes', row.customer)),
+      steps: ['读取本地客户样例', '整理下一步查看入口'],
+      text: `当前有 ${people.length} 位演示客户。工作台尚未接入订单、库存或访客数据。你可以在客户页面查看演示记录，也可以继续问客户跟进情况。`,
+      records: people.map((row) => record(row, 'contacts', row.channel)),
     },
   };
   let plan = plans[kind];

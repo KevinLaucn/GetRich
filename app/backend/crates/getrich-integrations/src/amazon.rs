@@ -1,3 +1,4 @@
+use crate::oauth::{self, StandardTokenError};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -92,10 +93,42 @@ struct LwaTokenResponse {
     refresh_token: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct LwaErrorResponse {
-    error: Option<String>,
-    error_description: Option<String>,
+fn map_lwa_token_error(status: u16, body: &[u8], refreshing: bool) -> AmazonApiError {
+    match oauth::standard_token_error(status, body) {
+        StandardTokenError::InvalidGrant => {
+            AmazonApiError::InvalidCredentials("Amazon LWA 授权码或刷新令牌无效。".to_owned())
+        }
+        StandardTokenError::InvalidClient if !refreshing => {
+            AmazonApiError::InvalidCredentials("Amazon LWA 应用凭据无效。".to_owned())
+        }
+        StandardTokenError::InvalidClient => {
+            AmazonApiError::Unavailable("Amazon LWA 应用配置无效。".to_owned())
+        }
+        StandardTokenError::InvalidScope => {
+            AmazonApiError::InsufficientAccess("Amazon LWA 授权范围无效。".to_owned())
+        }
+        StandardTokenError::RateLimited => AmazonApiError::RateLimited,
+        _ => AmazonApiError::Unavailable(format!("Amazon LWA 返回状态 {status}。")),
+    }
+}
+
+async fn read_lwa_response(
+    res: reqwest::Response,
+    refreshing: bool,
+) -> Result<LwaTokenResponse, AmazonApiError> {
+    let status = res.status();
+    let body = oauth::read_oauth_body(res).await;
+    if !status.is_success() {
+        return Err(map_lwa_token_error(
+            status.as_u16(),
+            body.as_deref().unwrap_or_default(),
+            refreshing,
+        ));
+    }
+    let body =
+        body.map_err(|_| AmazonApiError::Unavailable("Amazon LWA 返回了无效响应。".to_owned()))?;
+    serde_json::from_slice(&body)
+        .map_err(|_| AmazonApiError::Unavailable("Amazon LWA 返回了无效响应。".to_owned()))
 }
 
 pub async fn exchange_lwa_authorization_code(
@@ -115,33 +148,17 @@ pub async fn exchange_lwa_authorization_code(
     };
     let res = client
         .post(&endpoint)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-        ])
+        .form(&oauth::code_token_form(
+            client_id,
+            Some(client_secret),
+            redirect_uri,
+            code,
+            None,
+        ))
         .send()
         .await
         .map_err(|_| AmazonApiError::Unavailable("无法连接 Amazon LWA 授权服务。".to_owned()))?;
-    let status = res.status();
-    let bytes = res.bytes().await.unwrap_or_default();
-    if !status.is_success() {
-        let err = serde_json::from_slice::<LwaErrorResponse>(&bytes).ok();
-        let code = err.as_ref().and_then(|e| e.error.as_deref()).unwrap_or("");
-        if status == StatusCode::UNAUTHORIZED || code == "invalid_client" || code == "invalid_grant"
-        {
-            return Err(AmazonApiError::InvalidCredentials(
-                "Amazon LWA 授权码或应用凭据无效。".to_owned(),
-            ));
-        }
-        return Err(AmazonApiError::Unavailable(format!(
-            "Amazon LWA 返回状态 {status}。"
-        )));
-    }
-    let parsed: LwaTokenResponse = serde_json::from_slice(&bytes)
-        .map_err(|_| AmazonApiError::Unavailable("Amazon LWA 返回了无效响应。".to_owned()))?;
+    let parsed = read_lwa_response(res, false).await?;
     let access_token = parsed
         .access_token
         .filter(|v| !v.is_empty())
@@ -173,42 +190,15 @@ pub async fn refresh_lwa_access_token(
     };
     let res = client
         .post(&endpoint)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-        ])
+        .form(&oauth::refresh_token_form(
+            client_id,
+            Some(client_secret),
+            refresh_token,
+        ))
         .send()
         .await
         .map_err(|_| AmazonApiError::Unavailable("无法连接 Amazon LWA 令牌服务。".to_owned()))?;
-    let status = res.status();
-    let bytes = res.bytes().await.unwrap_or_default();
-    if !status.is_success() {
-        let err = serde_json::from_slice::<LwaErrorResponse>(&bytes).ok();
-        let detail = err
-            .as_ref()
-            .and_then(|e| e.error_description.as_deref())
-            .unwrap_or("");
-        if status == StatusCode::BAD_REQUEST || status == StatusCode::UNAUTHORIZED {
-            return Err(AmazonApiError::InvalidCredentials(if detail.is_empty() {
-                "Amazon LWA Client ID、Client Secret 或 Refresh Token 无效。".to_owned()
-            } else {
-                format!(
-                    "Amazon LWA 拒绝凭据：{}",
-                    detail.chars().take(120).collect::<String>()
-                )
-            }));
-        }
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(AmazonApiError::RateLimited);
-        }
-        return Err(AmazonApiError::Unavailable(format!(
-            "Amazon LWA 返回状态 {status}。"
-        )));
-    }
-    let parsed: LwaTokenResponse = serde_json::from_slice(&bytes)
-        .map_err(|_| AmazonApiError::Unavailable("Amazon LWA 返回了无效响应。".to_owned()))?;
+    let parsed = read_lwa_response(res, true).await?;
     parsed
         .access_token
         .filter(|v| !v.is_empty())
@@ -374,4 +364,89 @@ pub async fn fetch_ads_profiles(
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod lwa_secret_redaction_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn refresh_does_not_expose_upstream_error_description() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let listen = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut received = Vec::new();
+            loop {
+                let mut buf = [0_u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buf[..n]);
+                if received.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let body = r#"{"error":"invalid_grant","error_description":"SECRET_MARKER echoed credential"}"#;
+            let response = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let err = refresh_lwa_access_token(
+            &client,
+            Some(&origin),
+            "fixture-id",
+            "fixture-secret",
+            "fixture-refresh",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), "invalid_credentials");
+        assert!(!err.message().contains("SECRET_MARKER"));
+        assert!(!format!("{err:?}").contains("SECRET_MARKER"));
+        listen.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod oauth_standard_error_tests {
+    use super::*;
+    #[test]
+    fn lwa_refresh_does_not_invalidate_existing_grant_on_client_or_transient_error() {
+        let invalid_grant = br#"{"error":"invalid_grant"}"#;
+        let invalid_client = br#"{"error":"invalid_client","error_description":"secret"}"#;
+        assert!(matches!(
+            map_lwa_token_error(400, invalid_grant, true),
+            AmazonApiError::InvalidCredentials(_)
+        ));
+        assert!(matches!(
+            map_lwa_token_error(400, invalid_client, true),
+            AmazonApiError::Unavailable(_)
+        ));
+        assert!(matches!(
+            map_lwa_token_error(400, invalid_client, false),
+            AmazonApiError::InvalidCredentials(_)
+        ));
+        assert!(matches!(
+            map_lwa_token_error(503, invalid_grant, true),
+            AmazonApiError::Unavailable(_)
+        ));
+        assert!(matches!(
+            map_lwa_token_error(400, b"bad gateway", true),
+            AmazonApiError::Unavailable(_)
+        ));
+        assert!(matches!(
+            map_lwa_token_error(429, invalid_grant, true),
+            AmazonApiError::RateLimited
+        ));
+    }
 }

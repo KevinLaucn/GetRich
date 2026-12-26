@@ -5,10 +5,8 @@ use super::client::{
 use async_trait::async_trait;
 use getrich_core::chat::{
     AuthorizationState, ChannelConnection, ChatChannel, ChatConversation, ChatCoreError,
-    ChatMessage, ChatProviderAdapter, ChatProviderKind, ConnectionState, ConversationPage,
-    MessageDeliveryStatus, MessageDirection, MessagePage, MessageVisibility,
-    ProviderAccountSummary, ProviderAuthContext, ProviderCapabilities, SendMessageCommand,
-    SendMessageReceipt,
+    ChatMessage, ChatProviderAdapter, ChatProviderKind, ConversationPage, MessageDeliveryStatus,
+    MessagePage, MessageVisibility, ProviderAuthContext, SendMessageCommand, SendMessageReceipt,
 };
 use serde::Deserialize;
 
@@ -26,22 +24,86 @@ pub const INSTAGRAM_REQUIRED_SCOPES: &[&str] = &[
 /// 构造 Instagram Business Login 官方 OAuth 授权 URL。
 pub fn build_instagram_oauth_url(app_id: &str, redirect_uri: &str, state: &str) -> String {
     let scopes = INSTAGRAM_REQUIRED_SCOPES.join(",");
-    let mut url = reqwest::Url::parse(IG_OAUTH_AUTHORIZE_URL).expect("valid static ig oauth url");
-    url.query_pairs_mut()
-        .append_pair("enable_fb_login", "false")
-        .append_pair("force_reauth", "true")
-        .append_pair("client_id", app_id)
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("response_type", "code")
-        .append_pair("scope", &scopes)
-        .append_pair("state", state);
-    url.into()
+    crate::oauth::authorization_url(
+        IG_OAUTH_AUTHORIZE_URL,
+        app_id,
+        redirect_uri,
+        state,
+        &scopes,
+        None,
+        &[("enable_fb_login", "false"), ("force_reauth", "true")],
+    )
+    .expect("valid static ig oauth url")
 }
 
 #[derive(Deserialize)]
-pub struct InstagramShortTokenResponse {
-    pub access_token: String,
-    pub user_id: Option<serde_json::Value>,
+#[serde(untagged)]
+enum InstagramId {
+    Text(String),
+    Number(u64),
+}
+
+impl InstagramId {
+    fn into_valid_string(self) -> Result<String, ChatCoreError> {
+        let id = match self {
+            Self::Text(id) => id,
+            Self::Number(id) => id.to_string(),
+        };
+        super::client::valid_meta_peer_id(&id)
+            .then_some(id)
+            .ok_or(ChatCoreError::InvalidTarget)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GrantedScopes {
+    Csv(String),
+    List(Vec<String>),
+}
+
+impl GrantedScopes {
+    fn contains_required(&self) -> bool {
+        match self {
+            Self::Csv(scopes) => INSTAGRAM_REQUIRED_SCOPES.iter().all(|required| {
+                scopes
+                    .split([',', ' '])
+                    .any(|scope| scope.trim() == *required)
+            }),
+            Self::List(scopes) => INSTAGRAM_REQUIRED_SCOPES
+                .iter()
+                .all(|required| scopes.iter().any(|scope| scope == required)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct InstagramShortTokenResponse {
+    access_token: String,
+    user_id: InstagramId,
+    permissions: Option<GrantedScopes>,
+}
+
+// Official Business Login and /me examples use data:[{...}]. Some older
+// responses are bare objects; accept either but never accept ambiguous or
+// empty envelopes, and never derive a professional ID from an app-scoped ID.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SingleResponse<T> {
+    Wrapped { data: Vec<T> },
+    Bare(T),
+}
+
+impl<T> SingleResponse<T> {
+    fn into_one(self) -> Result<(T, bool), ChatCoreError> {
+        match self {
+            Self::Wrapped { mut data } if data.len() == 1 => {
+                Ok((data.pop().expect("one response"), true))
+            }
+            Self::Wrapped { .. } => Err(ChatCoreError::UpstreamUnavailable),
+            Self::Bare(value) => Ok((value, false)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -51,13 +113,40 @@ pub struct InstagramLongTokenResponse {
     pub expires_in: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+pub struct InstagramOAuthToken {
+    pub token: InstagramLongTokenResponse,
+    /// The authorization exchange's app-scoped ID. It is never the key by
+    /// which webhook events/conversations are routed.
+    pub authorization_subject: String,
+    legacy_bare: bool,
+}
+
+impl InstagramOAuthToken {
+    pub fn matches_profile(&self, profile: &InstagramProfile) -> bool {
+        // Current Business Login uses app-scoped ID in the token response.
+        // Older bare responses have also used the native ID; accept that only
+        // when it equals the independently verified professional user_id.
+        profile.app_scoped_id.as_deref() == Some(self.authorization_subject.as_str())
+            || (self.legacy_bare && profile.user_id == self.authorization_subject)
+    }
+}
+
+#[derive(Debug)]
 pub struct InstagramProfile {
-    pub user_id: Option<String>,
-    pub id: Option<String>,
+    pub user_id: String,
+    pub app_scoped_id: Option<String>,
     pub username: Option<String>,
     pub name: Option<String>,
     pub profile_picture_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct InstagramProfileResponse {
+    user_id: InstagramId,
+    id: Option<InstagramId>,
+    username: Option<String>,
+    name: Option<String>,
+    profile_picture_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -98,13 +187,40 @@ struct IgMessage {
     id: String,
     message: Option<String>,
     created_time: Option<String>,
-    from: Option<IgParticipant>,
+    from: Option<IgMessageActor>,
+}
+
+#[derive(Deserialize)]
+struct IgMessageActor {
+    id: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct IgSendResponse {
     message_id: Option<String>,
     recipient_id: Option<String>,
+}
+
+fn validate_short_response(
+    response: SingleResponse<InstagramShortTokenResponse>,
+) -> Result<(String, String, bool), ChatCoreError> {
+    let (short, wrapped) = response.into_one()?;
+    if short.access_token.trim().is_empty() {
+        return Err(ChatCoreError::Unauthorized);
+    }
+    // Explicitly denied scopes must fail immediately. Historical bare responses
+    // may omit the scope field: the callback still must verify profile access
+    // AND successfully probe/subscribe the messaging edge before persisting.
+    if short
+        .permissions
+        .as_ref()
+        .is_some_and(|permissions| !permissions.contains_required())
+        || (wrapped && short.permissions.is_none())
+    {
+        return Err(ChatCoreError::PermissionDenied);
+    }
+    let authorization_subject = short.user_id.into_valid_string()?;
+    Ok((short.access_token, authorization_subject, !wrapped))
 }
 
 /// 第一步：用授权码换取 Instagram 短期 Token；第二步：换取 60 天长期 Token。
@@ -114,16 +230,16 @@ pub async fn exchange_instagram_code_for_long_token(
     app_secret: &str,
     redirect_uri: &str,
     code: &str,
-) -> Result<InstagramLongTokenResponse, ChatCoreError> {
+) -> Result<InstagramOAuthToken, ChatCoreError> {
     let resp = http
         .post(IG_OAUTH_TOKEN_URL)
-        .form(&[
-            ("client_id", app_id),
-            ("client_secret", app_secret),
-            ("grant_type", "authorization_code"),
-            ("redirect_uri", redirect_uri),
-            ("code", code),
-        ])
+        .form(&crate::oauth::code_token_form(
+            app_id,
+            Some(app_secret),
+            redirect_uri,
+            code,
+            None,
+        ))
         .send()
         .await
         .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
@@ -135,14 +251,16 @@ pub async fn exchange_instagram_code_for_long_token(
             .map(|e| e.error);
         return Err(map_meta_error(status, err));
     }
-    let short: InstagramShortTokenResponse = read_bounded_json(resp).await?;
+    let response = read_bounded_json::<SingleResponse<InstagramShortTokenResponse>>(resp).await?;
+    let (short_access_token, authorization_subject, legacy_bare) =
+        validate_short_response(response)?;
 
     let long_resp = http
         .get(format!("{IG_GRAPH_BASE}/access_token"))
         .query(&[
             ("grant_type", "ig_exchange_token"),
             ("client_secret", app_secret),
-            ("access_token", short.access_token.as_str()),
+            ("access_token", short_access_token.as_str()),
         ])
         .send()
         .await
@@ -155,7 +273,19 @@ pub async fn exchange_instagram_code_for_long_token(
             .map(|e| e.error);
         return Err(map_meta_error(status, err));
     }
-    read_bounded_json(long_resp).await
+    let token: InstagramLongTokenResponse = read_bounded_json(long_resp).await?;
+    if token.access_token.trim().is_empty()
+        || token
+            .expires_in
+            .is_none_or(|seconds| seconds <= 24 * 60 * 60)
+    {
+        return Err(ChatCoreError::UpstreamUnavailable);
+    }
+    Ok(InstagramOAuthToken {
+        token,
+        authorization_subject,
+        legacy_bare,
+    })
 }
 
 /// Instagram Login refresh requires an unexpired long-lived token at least
@@ -183,6 +313,23 @@ pub async fn refresh_instagram_access_token(
     read_bounded_json(resp).await
 }
 
+/// Verify the actual bound messaging account, not merely a generic profile.
+pub async fn check_instagram_account_authorization(
+    http: &reqwest::Client,
+    ig_id: &str,
+    token: &str,
+) -> Result<AuthorizationState, ChatCoreError> {
+    let result = async {
+        let profile = fetch_instagram_profile(http, token).await?;
+        if profile.user_id != ig_id {
+            return Err(ChatCoreError::PermissionDenied);
+        }
+        super::client::probe_conversations(http, IG_GRAPH_BASE, ig_id, token, "instagram").await
+    }
+    .await;
+    super::client::classify_scoped_health(result)
+}
+
 pub async fn subscribe_instagram_account(
     http: &reqwest::Client,
     ig_id: &str,
@@ -201,7 +348,7 @@ pub async fn fetch_instagram_profile(
     let resp = http
         .get(format!("{IG_GRAPH_BASE}/{META_GRAPH_VERSION}/me"))
         .bearer_auth(access_token)
-        .query(&[("fields", "user_id,username,name,profile_picture_url")])
+        .query(&[("fields", "id,user_id,username,name,profile_picture_url")])
         .send()
         .await
         .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
@@ -213,7 +360,21 @@ pub async fn fetch_instagram_profile(
             .map(|e| e.error);
         return Err(map_meta_error(status, err));
     }
-    read_bounded_json(resp).await
+    let response = read_bounded_json::<SingleResponse<InstagramProfileResponse>>(resp).await?;
+    normalize_profile_response(response)
+}
+
+fn normalize_profile_response(
+    response: SingleResponse<InstagramProfileResponse>,
+) -> Result<InstagramProfile, ChatCoreError> {
+    let (raw, _) = response.into_one()?;
+    Ok(InstagramProfile {
+        user_id: raw.user_id.into_valid_string()?,
+        app_scoped_id: raw.id.map(InstagramId::into_valid_string).transpose()?,
+        username: raw.username,
+        name: raw.name,
+        profile_picture_url: raw.profile_picture_url,
+    })
 }
 
 /// Instagram 官方 `ChatProviderAdapter`（基于 Instagram API with Instagram Login）。
@@ -277,10 +438,11 @@ impl MetaInstagramChatAdapter {
         }
         let conversations: IgList<ConversationLookup> = read_bounded_json(lookup).await?;
         let mut matches = conversations.data.into_iter().filter(|c| {
-            c.participants
-                .data
-                .iter()
-                .any(|p| p.id == external_thread_key)
+            c.participants.data.len() == 2
+                && c.participants
+                    .data
+                    .iter()
+                    .any(|p| p.id == external_thread_key)
                 && c.participants.data.iter().any(|p| p.id == ig_id)
         });
         let conversation = matches.next().ok_or(ChatCoreError::InvalidTarget)?;
@@ -293,57 +455,6 @@ impl MetaInstagramChatAdapter {
 
 #[async_trait]
 impl ChatProviderAdapter for MetaInstagramChatAdapter {
-    fn provider_kind(&self) -> ChatProviderKind {
-        ChatProviderKind::Meta
-    }
-
-    fn supported_channels(&self) -> &'static [ChatChannel] {
-        &[ChatChannel::Instagram]
-    }
-
-    fn capabilities_for(&self, channel: ChatChannel) -> ProviderCapabilities {
-        match channel {
-            ChatChannel::Instagram => ProviderCapabilities::meta_instagram(),
-            _ => ProviderCapabilities::none(),
-        }
-    }
-
-    async fn list_accessible_accounts(
-        &self,
-        auth: &ProviderAuthContext,
-    ) -> Result<Vec<ProviderAccountSummary>, ChatCoreError> {
-        let profile = fetch_instagram_profile(&self.http, &auth.access_token).await?;
-        let ig_id = profile
-            .user_id
-            .or(profile.id)
-            .ok_or(ChatCoreError::UpstreamUnavailable)?;
-        let display_name = profile
-            .name
-            .or_else(|| profile.username.clone())
-            .unwrap_or_else(|| "Instagram Professional".to_owned());
-        Ok(vec![ProviderAccountSummary {
-            provider: ChatProviderKind::Meta,
-            channel: ChatChannel::Instagram,
-            provider_account_id: ig_id.clone(),
-            native_account_ref: Some(ig_id),
-            display_name,
-            username: profile.username,
-            avatar_url: profile.profile_picture_url,
-            connection_state: ConnectionState::Connected,
-        }])
-    }
-
-    async fn check_authorization(
-        &self,
-        auth: &ProviderAuthContext,
-    ) -> Result<AuthorizationState, ChatCoreError> {
-        match fetch_instagram_profile(&self.http, &auth.access_token).await {
-            Ok(_) => Ok(AuthorizationState::Authorized),
-            Err(ChatCoreError::Unauthorized) => Ok(AuthorizationState::Expired),
-            Err(_) => Ok(AuthorizationState::Unavailable),
-        }
-    }
-
     async fn list_conversations(
         &self,
         auth: &ProviderAuthContext,
@@ -415,15 +526,29 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
             .data
             .into_iter()
             .map(|c| {
-                let participant = c
+                let participants = c
                     .participants
-                    .and_then(|p| p.data.into_iter().find(|u| u.id != ig_id))
-                    .ok_or(ChatCoreError::UpstreamUnavailable)?;
+                    .ok_or(ChatCoreError::UpstreamUnavailable)?
+                    .data;
+                if participants.iter().filter(|p| p.id == ig_id).count() != 1 {
+                    return Err(ChatCoreError::InvalidTarget);
+                }
+                let mut peers = participants.into_iter().filter(|p| p.id != ig_id);
+                let participant = peers.next().ok_or(ChatCoreError::UpstreamUnavailable)?;
+                if peers.next().is_some() || !super::client::valid_meta_peer_id(&participant.id) {
+                    return Err(ChatCoreError::InvalidTarget);
+                }
                 let peer_id = participant.id.clone();
                 let preview = c
                     .messages
                     .and_then(|m| m.data.into_iter().next())
-                    .and_then(|m| m.message);
+                    .and_then(|m| {
+                        m.from
+                            .as_ref()
+                            .and_then(|a| a.id.as_deref())
+                            .filter(|id| *id == ig_id || *id == peer_id)
+                            .and(m.message)
+                    });
                 Ok(ChatConversation {
                     connection_id: connection.connection_id,
                     conversation_id: None,
@@ -437,7 +562,10 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
                     participant_username: participant.username,
                     participant_avatar: None,
                     last_message_preview: preview,
-                    updated_at: c.updated_time.unwrap_or_default(),
+                    updated_at: c
+                        .updated_time
+                        .filter(|time| !time.trim().is_empty())
+                        .unwrap_or_default(),
                     archived: false,
                     unread_count: 0,
                     presence: None,
@@ -510,34 +638,31 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
             .data
             .into_iter()
             .map(|m| {
-                let from = m.from.as_ref().ok_or(ChatCoreError::UpstreamUnavailable)?;
-                if from.id != ig_id && from.id != external_thread_key {
-                    return Err(ChatCoreError::InvalidTarget);
-                }
-                let outgoing = from.id == ig_id;
-                Ok(ChatMessage {
+                let (direction, text, sent_at, delivery_status) =
+                    super::client::history_message_fields(
+                        m.from.as_ref().and_then(|from| from.id.as_deref()),
+                        ig_id,
+                        external_thread_key,
+                        m.message,
+                        m.created_time,
+                    );
+                ChatMessage {
                     connection_id: connection.connection_id,
                     message_id: None,
                     external_message_id: m.id,
                     external_thread_key: external_thread_key.to_owned(),
                     channel: ChatChannel::Instagram,
                     provider: ChatProviderKind::Meta,
-                    direction: if outgoing {
-                        MessageDirection::Outbound
-                    } else {
-                        MessageDirection::Inbound
-                    },
+                    direction,
                     visibility: MessageVisibility::Public,
-                    text: m
-                        .message
-                        .unwrap_or_else(|| "此消息的内容当前无法从平台读取".to_owned()),
-                    sent_at: m.created_time.ok_or(ChatCoreError::UpstreamUnavailable)?,
-                    delivery_status: MessageDeliveryStatus::Sent,
+                    text,
+                    sent_at,
+                    delivery_status,
                     attachments: Vec::new(),
-                })
+                }
             })
-            .collect::<Result<Vec<_>, ChatCoreError>>()?;
-        items.sort_by(|a, b| a.sent_at.cmp(&b.sent_at));
+            .collect();
+        super::client::sort_history(&mut items);
         Ok(MessagePage {
             items,
             next_cursor,
@@ -584,7 +709,12 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
                 .await
                 .ok()
                 .map(|e| e.error);
-            return Err(map_meta_error(status, err));
+            let error = map_meta_error(status, err);
+            return Err(if matches!(error, ChatCoreError::UpstreamUnavailable) {
+                ChatCoreError::UncertainDelivery
+            } else {
+                error
+            });
         }
         let sent: IgSendResponse = read_bounded_json(resp)
             .await
@@ -601,5 +731,80 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
             external_message_id: Some(message_id),
             delivery_status: MessageDeliveryStatus::Accepted,
         })
+    }
+}
+
+#[cfg(test)]
+mod oauth_contract_tests {
+    use super::*;
+
+    // Official Business Login data-array example; token contents are synthetic.
+    #[test]
+    fn official_token_and_profile_envelopes_preserve_distinct_identity() {
+        let token: SingleResponse<InstagramShortTokenResponse> = serde_json::from_str(
+            r#"{"data":[{"access_token":"fixture","user_id":"1020","permissions":"instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments"}]}"#).unwrap();
+        let (access, subject, bare) = validate_short_response(token).unwrap();
+        assert_eq!(access, "fixture");
+        assert_eq!(subject, "1020");
+        assert!(!bare);
+        // The official /me user_id is the professional account identity and may
+        // differ from the id field (the app-scoped ID).
+        let profile = normalize_profile_response(
+            serde_json::from_str(
+                r#"{"data":[{"id":"1020","user_id":"17840001","username":"fixture"}]}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let grant = InstagramOAuthToken {
+            token: InstagramLongTokenResponse {
+                access_token: "long".to_owned(),
+                token_type: Some("bearer".to_owned()),
+                expires_in: Some(5183944),
+            },
+            authorization_subject: subject,
+            legacy_bare: bare,
+        };
+        assert_eq!(profile.user_id, "17840001");
+        assert!(grant.matches_profile(&profile));
+        let wrong = normalize_profile_response(
+            serde_json::from_str(r#"{"id":"888","user_id":"17840001"}"#).unwrap(),
+        )
+        .unwrap();
+        assert!(!grant.matches_profile(&wrong));
+
+        // Historical bare responses use numeric or string IDs. They never
+        // permit falling back to an id-only profile or ignoring denied scopes.
+        assert!(
+            validate_short_response(
+                serde_json::from_str(r#"{"access_token":"fixture","user_id":1020}"#).unwrap()
+            )
+            .unwrap()
+            .2
+        );
+        assert!(
+            serde_json::from_str::<SingleResponse<InstagramProfileResponse>>(r#"{"id":"1020"}"#)
+                .is_err()
+        );
+        assert!(matches!(validate_short_response(serde_json::from_str(r#"{"data":[{"access_token":"fixture","user_id":"1020","permissions":"instagram_business_basic"}]}"#).unwrap()), Err(ChatCoreError::PermissionDenied)));
+        assert!(matches!(
+            validate_short_response(
+                serde_json::from_str(r#"{"data":[{"access_token":"fixture","user_id":"1020"}]}"#)
+                    .unwrap()
+            ),
+            Err(ChatCoreError::PermissionDenied)
+        ));
+        assert!(
+            normalize_profile_response(
+                serde_json::from_str(r#"{"data":[{"user_id":"100"},{"user_id":"200"}]}"#).unwrap()
+            )
+            .is_err()
+        );
+        let documented_profile = normalize_profile_response(
+            serde_json::from_str(r#"{"data":[{"user_id":"17840001","username":"fixture"}]}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(documented_profile.user_id, "17840001");
     }
 }

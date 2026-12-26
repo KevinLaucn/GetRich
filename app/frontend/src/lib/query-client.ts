@@ -1108,9 +1108,19 @@ function ensureSyncChannel(): BroadcastChannel | null {
         removeSessionAuxiliaryEntries(undefined, false, true);
         for (const listener of peerClearListeners) listener();
       } else if (event.data?.type === 'invalidate' && isSafeQueryKey(event.data.key)) {
-        const key = event.data.key;
+        let key = event.data.key;
         const memoryScope = getMemoryCacheScope();
         if (key[0] === 'social') {
+          // Legacy message keys include this tab's session generation. Peers
+          // may differ after independent auth/cache setup; translate only a
+          // matching authenticated workspace to this tab's generation.
+          if (key[1] === 'messages' && typeof key[2] === 'string') {
+            try {
+              const remoteScope = JSON.parse(key[2]);
+              if (!Array.isArray(remoteScope) || remoteScope[0] !== getActiveCacheScopeKey()) return;
+              key = [key[0], key[1], memoryScope, ...key.slice(3)];
+            } catch { return; }
+          }
           // A chat event can arrive during the initial provider read; retire
           // that response before initiating a fresh read in this tab.
           void appQueryClient.cancelQueries({ queryKey: key }).then(() => {

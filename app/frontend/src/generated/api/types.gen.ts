@@ -207,8 +207,6 @@ export type AmazonAdsProfileInfo = {
 
 export type AmazonAdsUpdateRequest = {
     clientId: string;
-    clientSecret?: string | null;
-    refreshToken?: string | null;
     region: CommerceAmazonRegion;
     revision?: string | null;
     selectedProfileId?: string | null;
@@ -245,8 +243,6 @@ export type AmazonSpApiConfigurationResponse = {
 
 export type AmazonSpApiTestRequest = {
     clientId?: string | null;
-    clientSecret?: string | null;
-    refreshToken?: string | null;
     region: CommerceAmazonRegion;
 };
 
@@ -258,8 +254,6 @@ export type AmazonSpApiTestResponse = {
 
 export type AmazonSpApiUpdateRequest = {
     clientId: string;
-    clientSecret?: string | null;
-    refreshToken?: string | null;
     region: CommerceAmazonRegion;
     revision?: string | null;
     selectedMarketplaceId?: string | null;
@@ -411,6 +405,7 @@ export type ChatConnectionSendResponse = {
 
 export type ChatConnectionsResponse = {
     connections: Array<ChannelConnection>;
+    unavailableProviders?: Array<ChatProviderKind>;
 };
 
 /**
@@ -1015,17 +1010,13 @@ export type FedExConfigurationResponse = {
 
 export type FedExTestRequest = {
     accountNumber?: string | null;
-    apiKey?: string | null;
     environment: ShippingEnvironment;
-    secretKey?: string | null;
 };
 
 export type FedExUpdateRequest = {
     accountNumber: string;
-    apiKey?: string | null;
     environment: ShippingEnvironment;
     revision?: string | null;
-    secretKey?: string | null;
 };
 
 export type ForegroundMailEvent = {
@@ -1129,7 +1120,6 @@ export type GoogleTranslateConfigurationResponse = {
 };
 
 export type GoogleTranslateTestRequest = {
-    apiKey?: string | null;
     targetLanguage?: string | null;
 };
 
@@ -1157,7 +1147,6 @@ export type GoogleTranslateTextResponse = {
 };
 
 export type GoogleTranslateUpdateRequest = {
-    apiKey?: string | null;
     defaultTargetLanguage?: string | null;
     revision?: string | null;
 };
@@ -2210,11 +2199,31 @@ export type ProviderCapabilities = {
     historyPagination: boolean;
     imageAttachments: boolean;
     initiateConversation: boolean;
+    /**
+     * Internal unread acknowledgement; does not claim provider read receipts.
+     */
+    internalMarkRead?: boolean;
     internalNotes: boolean;
+    /**
+     * Reading an archived inbox is distinct from modifying archive state.
+     */
+    listArchived?: boolean;
+    /**
+     * The server supports explicit durable-send reconciliation.
+     */
+    manualSendReconciliation?: boolean;
     presence: boolean;
     readReceipts: boolean;
+    /**
+     * Known provider-specific bound on available message history.
+     */
+    recentHistoryLimit?: number | null;
     replyWindowEnforced: boolean;
     textReply: boolean;
+    /**
+     * Whether unread count is meaningful for this connection.
+     */
+    unreadCounts?: boolean;
     unsendMessage: boolean;
 };
 
@@ -2676,14 +2685,12 @@ export type UpsConfigurationResponse = {
 export type UpsTestRequest = {
     accountNumber?: string | null;
     clientId?: string | null;
-    clientSecret?: string | null;
     environment: ShippingEnvironment;
 };
 
 export type UpsUpdateRequest = {
     accountNumber: string;
     clientId: string;
-    clientSecret?: string | null;
     environment: ShippingEnvironment;
     revision?: string | null;
 };
@@ -2869,6 +2876,63 @@ export type ZernioStatusResponse = {
     state: 'rate_limited';
 };
 
+export type AmazonAdsUpdateRequestWritable = {
+    clientId: string;
+    clientSecret?: string | null;
+    refreshToken?: string | null;
+    region: CommerceAmazonRegion;
+    revision?: string | null;
+    selectedProfileId?: string | null;
+};
+
+export type AmazonSpApiTestRequestWritable = {
+    clientId?: string | null;
+    clientSecret?: string | null;
+    refreshToken?: string | null;
+    region: CommerceAmazonRegion;
+};
+
+export type AmazonSpApiUpdateRequestWritable = {
+    clientId: string;
+    clientSecret?: string | null;
+    refreshToken?: string | null;
+    region: CommerceAmazonRegion;
+    revision?: string | null;
+    selectedMarketplaceId?: string | null;
+};
+
+export type FedExTestRequestWritable = {
+    accountNumber?: string | null;
+    apiKey?: string | null;
+    environment: ShippingEnvironment;
+    secretKey?: string | null;
+};
+
+export type FedExUpdateRequestWritable = {
+    accountNumber: string;
+    apiKey?: string | null;
+    environment: ShippingEnvironment;
+    revision?: string | null;
+    secretKey?: string | null;
+};
+
+export type GoogleTranslateTestRequestWritable = {
+    apiKey?: string | null;
+    targetLanguage?: string | null;
+};
+
+export type GoogleTranslateUpdateRequestWritable = {
+    apiKey?: string | null;
+    defaultTargetLanguage?: string | null;
+    revision?: string | null;
+};
+
+export type IntegrationCredentialRevealRequestWritable = {
+    account_password?: string | null;
+    credential: IntegrationCredential;
+    revision: string;
+};
+
 export type IntegrationGmailTestRequestWritable = {
     clientId: string;
     clientSecret?: string | null;
@@ -2899,6 +2963,27 @@ export type IntegrationZernioUpdateRequestWritable = {
     apiKey?: string | null;
     revision: string | null;
     webhookSecret?: string | null;
+};
+
+export type UpsTestRequestWritable = {
+    accountNumber?: string | null;
+    clientId?: string | null;
+    clientSecret?: string | null;
+    environment: ShippingEnvironment;
+};
+
+export type UpsUpdateRequestWritable = {
+    accountNumber: string;
+    clientId: string;
+    clientSecret?: string | null;
+    environment: ShippingEnvironment;
+    revision?: string | null;
+};
+
+export type VaultwardenUnlockRequestWritable = {
+    accountPassword?: string | null;
+    challenge?: string | null;
+    origin: string;
 };
 
 export type AgentModelsListData = {
@@ -4106,7 +4191,7 @@ export type AmazonAdsConfigGetResponses = {
 export type AmazonAdsConfigGetResponse = AmazonAdsConfigGetResponses[keyof AmazonAdsConfigGetResponses];
 
 export type AmazonAdsConfigUpdateData = {
-    body: AmazonAdsUpdateRequest;
+    body: AmazonAdsUpdateRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/amazon-ads';
@@ -4287,7 +4372,7 @@ export type AmazonSpApiConfigGetResponses = {
 export type AmazonSpApiConfigGetResponse = AmazonSpApiConfigGetResponses[keyof AmazonSpApiConfigGetResponses];
 
 export type AmazonSpApiConfigUpdateData = {
-    body: AmazonSpApiUpdateRequest;
+    body: AmazonSpApiUpdateRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/amazon-sp-api';
@@ -4328,7 +4413,7 @@ export type AmazonSpApiConfigUpdateResponses = {
 export type AmazonSpApiConfigUpdateResponse = AmazonSpApiConfigUpdateResponses[keyof AmazonSpApiConfigUpdateResponses];
 
 export type AmazonSpApiConfigTestData = {
-    body: AmazonSpApiTestRequest;
+    body: AmazonSpApiTestRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/amazon-sp-api/test';
@@ -4495,7 +4580,7 @@ export type CodexUsageResponses = {
 export type CodexUsageResponse2 = CodexUsageResponses[keyof CodexUsageResponses];
 
 export type IntegrationCredentialRevealData = {
-    body: IntegrationCredentialRevealRequest;
+    body: IntegrationCredentialRevealRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/credentials/reveal';
@@ -4511,7 +4596,7 @@ export type IntegrationCredentialRevealErrors = {
      */
     401: ApiErrorResponse;
     /**
-     * Same-origin administrator required
+     * Same-origin administrator and explicit password verification required
      */
     403: ApiErrorResponse;
     /**
@@ -4522,6 +4607,10 @@ export type IntegrationCredentialRevealErrors = {
      * Configuration changed
      */
     409: ApiErrorResponse;
+    /**
+     * Password verification rate limited
+     */
+    429: ApiErrorResponse;
     /**
      * Storage unavailable
      */
@@ -4754,7 +4843,7 @@ export type FedexConfigGetResponses = {
 export type FedexConfigGetResponse = FedexConfigGetResponses[keyof FedexConfigGetResponses];
 
 export type FedexConfigUpdateData = {
-    body: FedExUpdateRequest;
+    body: FedExUpdateRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/fedex';
@@ -4795,7 +4884,7 @@ export type FedexConfigUpdateResponses = {
 export type FedexConfigUpdateResponse = FedexConfigUpdateResponses[keyof FedexConfigUpdateResponses];
 
 export type FedexConfigTestData = {
-    body: FedExTestRequest;
+    body: FedExTestRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/fedex/test';
@@ -4913,7 +5002,7 @@ export type GoogleTranslateConfigGetResponses = {
 export type GoogleTranslateConfigGetResponse = GoogleTranslateConfigGetResponses[keyof GoogleTranslateConfigGetResponses];
 
 export type GoogleTranslateConfigUpdateData = {
-    body: GoogleTranslateUpdateRequest;
+    body: GoogleTranslateUpdateRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/google-translate';
@@ -4954,7 +5043,7 @@ export type GoogleTranslateConfigUpdateResponses = {
 export type GoogleTranslateConfigUpdateResponse = GoogleTranslateConfigUpdateResponses[keyof GoogleTranslateConfigUpdateResponses];
 
 export type GoogleTranslateConfigTestData = {
-    body: GoogleTranslateTestRequest;
+    body: GoogleTranslateTestRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/google-translate/test';
@@ -5336,7 +5425,7 @@ export type UpsConfigGetResponses = {
 export type UpsConfigGetResponse = UpsConfigGetResponses[keyof UpsConfigGetResponses];
 
 export type UpsConfigUpdateData = {
-    body: UpsUpdateRequest;
+    body: UpsUpdateRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/ups';
@@ -5377,7 +5466,7 @@ export type UpsConfigUpdateResponses = {
 export type UpsConfigUpdateResponse = UpsConfigUpdateResponses[keyof UpsConfigUpdateResponses];
 
 export type UpsConfigTestData = {
-    body: UpsTestRequest;
+    body: UpsTestRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/ups/test';
@@ -5482,7 +5571,7 @@ export type VaultwardenConfigTestResponses = {
 export type VaultwardenConfigTestResponse = VaultwardenConfigTestResponses[keyof VaultwardenConfigTestResponses];
 
 export type VaultwardenUnlockData = {
-    body: VaultwardenUnlockRequest;
+    body: VaultwardenUnlockRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/vaultwarden/unlock';
@@ -5494,6 +5583,7 @@ export type VaultwardenUnlockErrors = {
     403: ApiErrorResponse;
     404: ApiErrorResponse;
     409: ApiErrorResponse;
+    429: ApiErrorResponse;
     503: ApiErrorResponse;
 };
 

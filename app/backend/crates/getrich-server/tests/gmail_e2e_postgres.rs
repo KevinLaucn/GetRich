@@ -1771,7 +1771,6 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
         gmail_client: GmailClient::new(),
         gmail_store: Some(gmail_store.clone()),
         gmail_token_manager: GmailTokenManager::new(),
-        gmail_oauth_states: tokio::sync::Mutex::new(Default::default()),
         mail: Some(mail_runtime),
         push: None,
         notifications: None,
@@ -1784,6 +1783,173 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
     });
     let app = getrich_server::routes::build_router(Arc::clone(&state));
+
+    // A canceled Google consent follows the exact bound intent through the
+    // two-step callback and returns to its initiating page, without provider I/O.
+    let mut intents = Vec::new();
+    for destination in ["mail", "settings"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/integrations/gmail/authorize")
+                    .header(header::HOST, HOST)
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::COOKIE, cookie.as_str())
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"returnTo":destination}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let scoped = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|h| h.to_str().unwrap())
+            .find(|s| s.starts_with("fcj_gmail_state_"))
+            .expect("scoped Gmail intent cookie")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let value: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let url = url::Url::parse(value["url"].as_str().unwrap()).unwrap();
+        let state = url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        intents.push((state, scoped));
+    }
+    let (first_state, first_cookie) = &intents[0];
+    let path = format!("/api/integrations/gmail/callback?error=access_denied&state={first_state}");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(&path)
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, first_cookie.as_str())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+
+    let sessions = state.sessions.as_ref().unwrap();
+    let (other_token, _) = sessions
+        .authenticate(EMAIL, "correct-horse-battery-staple", None)
+        .await
+        .unwrap();
+    let other_cookie = sessions.cookie_header(&other_token, 600);
+    let wrong_cookie = format!(
+        "{}; {first_cookie}",
+        other_cookie.split(';').next().unwrap()
+    );
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("{path}&finish=1"))
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, wrong_cookie.as_str())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert!(
+        response.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .ends_with("/app/settings/mail?gmail_oauth=denied")
+    );
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+
+    for (state, scoped) in &intents {
+        let path =
+            format!("/api/integrations/gmail/callback?error=access_denied&state={state}&finish=1");
+        let combined = format!("{cookie}; {scoped}");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&path)
+                    .header(header::HOST, HOST)
+                    .header(header::COOKIE, combined.as_str())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let destination = if state == first_state {
+            "/app/mail?gmail_oauth=denied"
+        } else {
+            "/app/settings/mail?gmail_oauth=denied"
+        };
+        assert!(
+            response.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .ends_with(destination)
+        );
+        let cleared = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cleared.starts_with(&format!("{}=;", scoped.split('=').next().unwrap())));
+        assert!(cleared.contains("Max-Age=0"));
+        assert_eq!(
+            response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .count(),
+            1
+        );
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&path)
+                    .header(header::HOST, HOST)
+                    .header(header::COOKIE, combined.as_str())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert!(
+            response.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .ends_with("/app/settings/mail?gmail_oauth=denied")
+        );
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+    }
 
     // 3. P0-1 Negative Auth Matrix: anonymous / wrong Origin / wrong Host must return 401/403 with 0 provider hits.
     for (method, path, body_str, send_cookie, origin_hdr) in [
@@ -2817,7 +2983,6 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         gmail_client: GmailClient::new(),
         gmail_store: Some(gmail_store.clone()),
         gmail_token_manager: GmailTokenManager::new(),
-        gmail_oauth_states: tokio::sync::Mutex::new(Default::default()),
         mail: Some(mail_runtime),
         push: None,
         notifications: None,

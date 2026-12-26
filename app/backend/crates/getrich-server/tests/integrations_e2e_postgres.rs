@@ -446,6 +446,13 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     let session_cookie = sessions.cookie_header(&token, 600);
     let session_cookie = session_cookie.split(';').next().unwrap().to_owned();
     let cookie = Some(session_cookie.as_str());
+    // A separately authenticated session for the same administrator is not the
+    // browser session that initiated OAuth and must never consume its intent.
+    let (other_token, _) = sessions.authenticate(email, password, None).await.unwrap();
+    let other_session_cookie = sessions.cookie_header(&other_token, 600);
+    let other_session_cookie = other_session_cookie.split(';').next().unwrap().to_owned();
+    assert_ne!(session_cookie, other_session_cookie);
+
     let crypto =
         CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
     let store = IntegrationSettingsStore::new(pool.clone(), crypto);
@@ -479,7 +486,6 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         gmail_client: getrich_integrations::gmail::GmailClient::new(),
         gmail_store: None,
         gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
-        gmail_oauth_states: Mutex::default(),
         mail: None,
         push: None,
         notifications: None,
@@ -744,12 +750,50 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(challenge.get("masterPassword").is_none());
-    let redemption = json!({"origin":fixture_url,"challenge":challenge["challenge"]});
+    assert_eq!(
+        unlock(
+            &app,
+            cookie,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":challenge["challenge"]})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let denied = unlock(&app, cookie, ORIGIN, true, json!({"origin":fixture_url,"challenge":challenge["challenge"],"accountPassword":"wrong-password"})).await;
+    assert_eq!(denied.0, StatusCode::FORBIDDEN);
+    assert!(denied.2.get("masterPassword").is_none());
+    let redemption =
+        json!({"origin":fixture_url,"challenge":challenge["challenge"],"accountPassword":password});
     let (status, headers, secret) = unlock(&app, cookie, ORIGIN, true, redemption.clone()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(secret["masterPassword"], fixture_password);
     assert_eq!(secret["email"], fixture_email);
+    let audit: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT actor,provider,outcome FROM facai.credential_access_audit ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.0 == email && row.1 == "vaultwarden" && row.2 == "missing_password")
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.1 == "vaultwarden" && row.2 == "verification_failed")
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.1 == "vaultwarden" && row.2 == "released")
+    );
+    assert!(!format!("{audit:?}").contains(fixture_password));
     assert_eq!(
         unlock(&app, cookie, ORIGIN, true, redemption).await.0,
         StatusCode::CONFLICT
@@ -834,7 +878,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             cookie,
             ORIGIN,
             true,
-            json!({"origin":fixture_url,"challenge":pending_challenge["challenge"]})
+            json!({"origin":fixture_url,"challenge":pending_challenge["challenge"],"accountPassword":password})
         )
         .await
         .0,
@@ -1021,18 +1065,103 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         .unwrap()
         .to_owned();
     let combined_cookie = format!("{session_cookie}; {ads_oauth_cookie}");
-    let (cb_st, cb_hdrs) = req_get_raw(
+    let (st, tab_headers, tab_start) = req_json(
         &app,
-        &format!("/api/integrations/amazon-ads/callback?code=ads-code-1&state={ads_state}"),
-        Some(&combined_cookie),
+        "POST",
+        "/api/account/integrations/amazon-ads/oauth/start",
+        cookie,
+        None,
     )
     .await;
+    assert_eq!(st, StatusCode::OK);
+    let tab_url = Url::parse(tab_start["authorizationUrl"].as_str().unwrap()).unwrap();
+    let tab_state = tab_url
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let tab_cookie = tab_headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    assert_ne!(
+        tab_cookie.split('=').next(),
+        ads_oauth_cookie.split('=').next()
+    );
+
+    // Cross-origin GET carries the Lax intent cookie, not the Strict admin
+    // session. The HTML response performs only a same-origin continuation.
+    let ads_path =
+        format!("/api/integrations/amazon-ads/callback?code=ads-code-1&state={ads_state}");
+    let (st, headers) = req_get_raw(&app, &ads_path, Some(&ads_oauth_cookie)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY));
+    assert!(!headers.contains_key(header::LOCATION));
+
+    let finish_path = format!("{ads_path}&finish=1");
+    let wrong_session_cookie = format!("{other_session_cookie}; {ads_oauth_cookie}");
+    let (st, headers) = req_get_raw(&app, &finish_path, Some(&wrong_session_cookie)).await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert!(
+        headers[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("oauth=state_expired")
+    );
+    // Mixing a sibling tab's cookie into this callback is also rejected, without
+    // consuming either intent.
+    let wrong_tab_cookie = format!("{session_cookie}; {tab_cookie}");
+    let (st, headers) = req_get_raw(&app, &finish_path, Some(&wrong_tab_cookie)).await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert!(
+        headers[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("oauth=state_mismatch")
+    );
+
+    let (cb_st, cb_hdrs) = req_get_raw(&app, &finish_path, Some(&combined_cookie)).await;
     assert_eq!(cb_st, StatusCode::FOUND);
     assert!(
         cb_hdrs[header::LOCATION]
             .to_str()
             .unwrap()
             .contains("oauth=connected")
+    );
+
+    let (st, headers) = req_get_raw(&app, &finish_path, Some(&combined_cookie)).await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert!(
+        headers[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("oauth=state_expired")
+    );
+
+    // Tab B is independent of consumed tab A, even though A updated config.
+    let (st, headers) = req_get_raw(
+        &app,
+        &format!(
+            "/api/integrations/amazon-ads/callback?error=access_denied&state={tab_state}&finish=1"
+        ),
+        Some(&wrong_tab_cookie),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert!(
+        headers[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("oauth=denied")
     );
 
     let (st, _, ads_cfg) = req_json(
@@ -1046,6 +1175,72 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ads_cfg["authorized"], true);
     assert_eq!(ads_cfg["selectedProfileId"], "99887766");
+
+    // Both Meta callback paths use the same durable, one-time browser intent.
+    // Use provider denial (no authorization code) so this never contacts Meta.
+    for service in ["facebook", "instagram"] {
+        let prefix = format!("/api/account/integrations/meta/{service}");
+        let (st, _, _) = req_json(
+            &app,
+            "PUT",
+            &format!("{prefix}/configuration"),
+            cookie,
+            Some(json!({
+                "enabled": true,
+                "appId": "1234567890",
+                "appSecret": "synthetic-fixture-secret",
+                "verifyToken": "synthetic-fixture-token"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{service} config");
+        let (st, headers, started) =
+            req_json(&app, "GET", &format!("{prefix}/oauth/start"), cookie, None).await;
+        assert_eq!(st, StatusCode::OK, "{service} oauth start");
+        let url = Url::parse(started["authorizeUrl"].as_str().unwrap()).unwrap();
+        let state = url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let intent_cookie = headers[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let path = format!("{prefix}/oauth/callback?state={state}&error=access_denied");
+        let (st, _) = req_get_raw(&app, &path, Some(intent_cookie)).await;
+        assert_eq!(st, StatusCode::OK, "{service} lax first hop");
+        let path = format!("{path}&finish=1");
+        let wrong = format!("{other_session_cookie}; {intent_cookie}");
+        let (st, headers) = req_get_raw(&app, &path, Some(&wrong)).await;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert!(
+            headers[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .contains("meta=state_expired")
+        );
+        let right = format!("{session_cookie}; {intent_cookie}");
+        let (st, headers) = req_get_raw(&app, &path, Some(&right)).await;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert!(
+            headers[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .contains("meta=denied")
+        );
+        let (st, headers) = req_get_raw(&app, &path, Some(&right)).await;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert!(
+            headers[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .contains("meta=state_expired")
+        );
+    }
 
     // Profiles can temporarily fail after authorization succeeds. Persist the
     // credential, but do not present this as a verified connection.
@@ -1286,6 +1481,73 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(reused["state"], "verified");
     assert_eq!(reused["refreshed"], false);
     assert_eq!(counters.etsy_refresh_calls.load(Ordering::SeqCst), 2);
+
+    // Disabled providers refuse both new and previously started consent, while
+    // retaining previously saved grants. Re-enabling is explicit.
+    for service in ["amazon-ads", "etsy"] {
+        let path = format!("/api/account/integrations/{service}");
+        let (st, _, before) = req_json(&app, "GET", &path, cookie, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(before["enabled"], true);
+        let (st, headers, started) =
+            req_json(&app, "POST", &format!("{path}/oauth/start"), cookie, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let url = Url::parse(started["authorizationUrl"].as_str().unwrap()).unwrap();
+        let state = url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let intent_cookie = headers[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let callback_cookie = format!("{session_cookie}; {intent_cookie}");
+        let (st, _, _) = req_json(
+            &app,
+            "PATCH",
+            &format!("{path}/enabled"),
+            cookie,
+            Some(json!({"enabled":false,"revision":before["revision"]})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _, blocked) =
+            req_json(&app, "POST", &format!("{path}/oauth/start"), cookie, None).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(blocked["error"], "integration_disabled");
+        let (st, headers) = req_get_raw(
+            &app,
+            &format!(
+                "/api/integrations/{service}/callback?code=must-not-exchange&state={state}&finish=1"
+            ),
+            Some(&callback_cookie),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FOUND);
+        assert!(
+            headers[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .contains("oauth=disabled")
+        );
+        let (st, _, disabled) = req_json(&app, "GET", &path, cookie, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(disabled["enabled"], false);
+        assert_eq!(disabled["authorized"], before["authorized"]);
+        let (st, _, _) = req_json(
+            &app,
+            "PATCH",
+            &format!("{path}/enabled"),
+            cookie,
+            Some(json!({"enabled":true,"revision":disabled["revision"]})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
 
     let (st, _, etsy_disc) = req_json(
         &app,

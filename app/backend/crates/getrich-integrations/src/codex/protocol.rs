@@ -6,7 +6,7 @@ use getrich_core::agent::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
     pub id: i64,
     pub method: String,
@@ -14,22 +14,19 @@ pub struct JsonRpcRequest {
     pub params: Option<Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct JsonRpcNotification {
     pub method: String,
     #[serde(default)]
     pub params: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct JsonRpcErrorObj {
     pub code: i64,
-    pub message: String,
-    #[serde(default)]
-    pub data: Option<Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct JsonRpcIncoming {
     #[serde(default)]
     pub id: Option<Value>,
@@ -41,6 +38,36 @@ pub struct JsonRpcIncoming {
     pub result: Option<Value>,
     #[serde(default)]
     pub error: Option<JsonRpcErrorObj>,
+}
+
+// Protocol payloads are arbitrary values containing credentials and private prompts.
+impl std::fmt::Debug for JsonRpcRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonRpcRequest")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for JsonRpcNotification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonRpcNotification")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for JsonRpcErrorObj {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonRpcErrorObj")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for JsonRpcIncoming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonRpcIncoming").finish_non_exhaustive()
+    }
 }
 
 pub fn build_initialize_params() -> Value {

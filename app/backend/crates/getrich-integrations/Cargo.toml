@@ -9,6 +9,7 @@ publish.workspace = true
 local-vaultwarden-test = []
 
 [dependencies]
+zeroize.workspace = true
 aes-gcm.workspace = true
 async-trait.workspace = true
 base64.workspace = true

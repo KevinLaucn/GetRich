@@ -6,6 +6,7 @@ pub mod commerce_integrations;
 pub mod crm;
 pub mod gmail;
 pub mod google_translate;
+mod integration_oauth;
 pub mod integration_settings;
 pub mod mail;
 pub mod mail_conversations;

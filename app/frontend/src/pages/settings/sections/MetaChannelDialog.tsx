@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ExternalLink, RefreshCw } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
@@ -18,6 +18,7 @@ import {
 } from '@/services/integrations/meta';
 import { SettingsRow } from '../components/SettingsGroup';
 import { desktopPlatform, getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
+import { getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
 
 export type MetaChannelKind = 'facebook' | 'instagram';
 
@@ -45,6 +46,10 @@ export function MetaChannelDialog({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
+  const epoch = useRef(0);
+  const readController = useRef<AbortController | null>(null);
+  const writeBusy = useRef(false);
   const isFacebook = channel === 'facebook';
   const title = isFacebook
     ? 'Facebook Messenger 官方 API'
@@ -53,33 +58,56 @@ export function MetaChannelDialog({
     ? 'pages_messaging, pages_manage_metadata, pages_read_engagement, pages_show_list'
     : 'instagram_business_basic, instagram_business_manage_messages';
 
-  const loadConfig = useCallback(async () => {
+  const loadConfig = useCallback(async (conflictMessage?: string) => {
+    readController.current?.abort();
+    const controller = new AbortController();
+    readController.current = controller;
+    const version = epoch.current;
+    const current = () => !controller.signal.aborted && epoch.current === version && scope === getMemoryCacheScope();
     setLoading(true);
     setError('');
+    setAppSecret('');
+    setVerifyToken('');
     try {
       const data = isFacebook
-        ? await fetchMetaFacebookConfig()
-        : await fetchMetaInstagramConfig();
+        ? await fetchMetaFacebookConfig(controller.signal)
+        : await fetchMetaInstagramConfig(controller.signal);
+      if (!current()) return;
       setConfig(data);
       setEnabled(data.enabled);
       setAppId(data.appId ?? '');
-      setAppSecret('');
-      setVerifyToken('');
+      if (conflictMessage) setError(conflictMessage);
     } catch {
-      setError('暂时无法读取 Meta 官方接入配置，请稍后重试。');
+      if (!current()) return;
+      setConfig(null);
+      setError(conflictMessage ? conflictMessage + ' 暂无法读取最新配置，请重试。' : '暂时无法读取 Meta 官方接入配置，请稍后重试。');
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [isFacebook]);
+  }, [isFacebook, scope]);
 
   useEffect(() => {
     if (open) {
+      epoch.current += 1;
+      setConfig(null);
+      setAppId('');
+      setAppSecret('');
+      setVerifyToken('');
       setNotice('');
+      setError('');
+      setLoading(true);
+      setSaving(false);
+      setAuthorizing(false);
       void loadConfig();
     }
+    return () => { epoch.current += 1; readController.current?.abort(); };
   }, [open, loadConfig]);
 
   async function handleSave() {
+    if (!config || writeBusy.current) return;
+    writeBusy.current = true;
+    const version = epoch.current;
+    const current = () => epoch.current === version && scope === getMemoryCacheScope();
     setSaving(true);
     setError('');
     setNotice('');
@@ -94,19 +122,31 @@ export function MetaChannelDialog({
       const updated = isFacebook
         ? await saveMetaFacebookConfig(payload)
         : await saveMetaInstagramConfig(payload);
+      if (scope === getMemoryCacheScope()) onSaved?.();
+      if (!current()) return;
       setConfig(updated);
       setAppSecret('');
       setVerifyToken('');
       setNotice('配置已加密保存。');
-      onSaved?.();
-    } catch {
-      setError('保存 Meta 配置失败，请检查表单或刷新后重试。');
+    } catch (reason) {
+      if (!current()) return;
+      const code = reason && typeof reason === 'object' && 'code' in reason ? String(reason.code) : '';
+      if (['integration_changed', 'configuration_changed', 'save_conflict'].includes(code)) {
+        await loadConfig('配置已在其他窗口更新，请核对最新配置后重新保存。');
+      } else {
+        setError('保存 Meta 配置失败，请检查表单或刷新后重试。');
+      }
     } finally {
-      setSaving(false);
+      writeBusy.current = false;
+      if (current()) setSaving(false);
     }
   }
 
   async function handleAuthorize() {
+    if (!config?.configured || !config.enabled || writeBusy.current) return;
+    writeBusy.current = true;
+    const version = epoch.current;
+    const current = () => epoch.current === version && scope === getMemoryCacheScope();
     setAuthorizing(true);
     setError('');
     try {
@@ -116,17 +156,19 @@ export function MetaChannelDialog({
         const server = getActiveDesktopServer();
         if (!server) throw new Error('未连接到搞钱办服务器。');
         await desktopPlatform.openExternalUrl(new URL('/app/settings/chat', server).href);
-        setNotice('请在系统浏览器登录后，从聊天渠道设置发起并完成 Meta 授权。');
-        setAuthorizing(false);
+        if (current()) setNotice('请在系统浏览器登录后，从聊天渠道设置发起并完成 Meta 授权。');
         return;
       }
       const res = isFacebook ? await startMetaFacebookOAuth() : await startMetaInstagramOAuth();
+      if (!current()) return;
       const url = new URL(res.authorizeUrl);
       if (url.protocol !== 'https:') throw new Error('授权地址无效。');
       window.location.assign(url.href);
     } catch {
-      setError('请先保存有效的 App ID 与 App Secret，再发起官方 OAuth 授权。');
-      setAuthorizing(false);
+      if (current()) setError('请先保存有效的 App ID 与 App Secret，再发起官方 OAuth 授权。');
+    } finally {
+      writeBusy.current = false;
+      if (current()) setAuthorizing(false);
     }
   }
 
@@ -142,7 +184,11 @@ export function MetaChannelDialog({
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             关闭
           </Button>
-          <Button type="button" disabled={loading || saving} onClick={() => void handleSave()}>
+          {!config && !loading && (
+            <Button type="button" variant="outline" disabled={saving || authorizing}
+              onClick={() => void loadConfig()}>重新读取配置</Button>
+          )}
+          <Button type="button" disabled={!config || loading || saving || authorizing} onClick={() => void handleSave()}>
             {saving ? '保存中…' : '保存配置'}
           </Button>
         </div>
@@ -192,7 +238,7 @@ export function MetaChannelDialog({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  disabled={loading}
+                  disabled={loading || saving || authorizing}
                   onClick={() => void loadConfig()}
                 >
                   <RefreshCw className="size-3.5" />

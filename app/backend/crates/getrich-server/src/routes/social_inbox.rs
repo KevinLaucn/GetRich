@@ -349,12 +349,14 @@ pub async fn put_configuration(
         if selected.is_empty() {
             // Disconnect even if Zernio is offline or the key has expired.
             saved.inbox_accounts.clear();
-            let revision = admin
-                .store
-                .write(Provider::Zernio, Some(revision), &saved)
-                .await
-                .map_err(|_| unavailable())?
-                .ok_or_else(changed)?;
+            let revision = crate::chat::zernio_lifecycle::persist_zernio_configuration(
+                admin,
+                Some(revision),
+                &saved,
+            )
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(changed)?;
             return Ok(json_ok(
                 StatusCode::OK,
                 &configuration(Some(revision), Some(&saved), vec![], false),
@@ -377,12 +379,14 @@ pub async fn put_configuration(
                 "inbox_account_unavailable",
             ));
         }
-        let revision = admin
-            .store
-            .write(Provider::Zernio, Some(revision), &saved)
-            .await
-            .map_err(|_| unavailable())?
-            .ok_or_else(changed)?;
+        let revision = crate::chat::zernio_lifecycle::persist_zernio_configuration(
+            admin,
+            Some(revision),
+            &saved,
+        )
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(changed)?;
         Ok(json_ok(
             StatusCode::OK,
             &configuration(Some(revision), Some(&saved), available, false),
@@ -472,12 +476,14 @@ pub async fn patch_channel_configuration(
                 .insert(req.channel, SavedSocialChannelSettings { enabled });
         }
 
-        let revision = admin
-            .store
-            .write(Provider::Zernio, Some(revision), &saved)
-            .await
-            .map_err(|_| unavailable())?
-            .ok_or_else(changed)?;
+        let revision = crate::chat::zernio_lifecycle::persist_zernio_configuration(
+            admin,
+            Some(revision),
+            &saved,
+        )
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(changed)?;
         Ok(json_ok(
             StatusCode::OK,
             &configuration(Some(revision), Some(&saved), available_accounts, false),

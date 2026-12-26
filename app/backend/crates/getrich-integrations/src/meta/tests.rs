@@ -2,6 +2,7 @@ use super::*;
 use getrich_core::chat::{
     AuthorizationState, ChannelConnection, ChatChannel, ChatProviderAdapter, ChatProviderKind,
     ConnectionState, MessageDeliveryStatus, ProviderAuthContext, SendMessageCommand,
+    chat_provider_policy,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -21,9 +22,9 @@ async fn run_peer_identity_roundtrip(channel: ChatChannel) {
             (
                 2,
                 if channel == ChatChannel::Instagram {
-                    r#"{"messages":{"data":[{"id":"m1","message":"hello","created_time":"2026-12-26T12:00:00Z","from":{"id":"200"}}],"paging":{"next":"ignored","cursors":{"after":"old-id-only"}}}}"#
+                    r#"{"messages":{"data":[{"id":"m1","message":"hello","created_time":"2026-12-26T12:00:00Z","from":{"id":"200"}},{"id":"system","message":"unverified body","from":{"id":"999"}}],"paging":{"next":"ignored","cursors":{"after":"old-id-only"}}}}"#
                 } else {
-                    r#"{"data":[{"id":"m1","message":"hello","created_time":"2026-12-26T12:00:00Z","from":{"id":"200"}}]}"#
+                    r#"{"data":[{"id":"m1","message":"hello","created_time":"2026-12-26T12:00:00Z","from":{"id":"200"}},{"id":"system","message":"unverified body","from":{"id":"999"}}]}"#
                 },
             ),
             (
@@ -115,7 +116,9 @@ async fn run_peer_identity_roundtrip(channel: ChatChannel) {
         connection_state: ConnectionState::Connected,
         auth_generation: uuid::Uuid::new_v4(),
         configuration_revision: uuid::Uuid::new_v4(),
-        capabilities: adapter.capabilities_for(channel),
+        capabilities: chat_provider_policy(ChatProviderKind::Meta, channel)
+            .unwrap()
+            .capabilities,
         created_at: now,
         updated_at: now,
     };
@@ -138,6 +141,13 @@ async fn run_peer_identity_roundtrip(channel: ChatChannel) {
         .await
         .unwrap();
     assert_eq!(messages.items[0].external_thread_key, "200");
+    assert_eq!(messages.items[0].text, "hello");
+    assert_eq!(
+        messages.items[1].direction,
+        getrich_core::chat::MessageDirection::System
+    );
+    assert!(!messages.items[1].text.contains("unverified body"));
+    assert!(messages.items[1].sent_at.is_empty());
     assert!(!messages.has_more && messages.next_cursor.is_none());
     let receipt = adapter
         .send_message(

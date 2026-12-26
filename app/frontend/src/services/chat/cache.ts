@@ -2,7 +2,51 @@ import type { QueryClient } from '@tanstack/react-query';
 import {
   appQueryClient, broadcastQueryInvalidation, getActiveCacheScopeKey, getMemoryCacheScope, queryKeys,
 } from '@/lib/query-client';
-import type { ChannelConnection, WorkspaceNotificationPayload } from '@/services/http-client';
+import type { ChatConnectionsResponse, WorkspaceNotificationPayload } from '@/services/http-client';
+
+// Transport health is not provider health. Slow the bounded polling fallback
+// only for a connection that recently delivered an actual notification while
+// the foreground stream is open. Desktop/unknown providers remain on 30s.
+let transportScope = '';
+let transportOpen = false;
+let transportVersion = 0;
+const lastNotification = new Map<string, number>();
+const transportListeners = new Set<() => void>();
+const publishTransport = () => {
+  transportVersion++;
+  transportListeners.forEach((listener) => listener());
+};
+export const subscribeChatTransport = (listener: () => void) => {
+  transportListeners.add(listener);
+  return () => { transportListeners.delete(listener); };
+};
+export const chatTransportVersion = () => transportVersion;
+export const chatTransportOpen = () => transportScope === getMemoryCacheScope() && transportOpen;
+export function setChatTransportHealth(scope: string, open: boolean) {
+  if (scope !== getMemoryCacheScope()) return;
+  if (scope !== transportScope) {
+    transportScope = scope;
+    transportOpen = false;
+    lastNotification.clear();
+  }
+  if (transportOpen === open) return;
+  transportOpen = open;
+  publishTransport();
+}
+function observeChatNotification(connectionId: string) {
+  if (!chatTransportOpen()) return;
+  lastNotification.set(connectionId, Date.now());
+  publishTransport();
+}
+export function chatPollingInterval(connectionId: string): number {
+  return chatTransportOpen() && Date.now() - (lastNotification.get(connectionId) ?? 0) < 5 * 60_000
+    ? 90_000 : 30_000;
+}
+export function broadcastChatDirectoryChange() {
+  const scope = getActiveCacheScopeKey();
+  if (!scope) return;
+  broadcastQueryInvalidation(queryKeys.social.connections(scope));
+}
 
 // Scope prefixes deliberately omit the session generation, so an event can
 // invalidate the same authenticated workspace in other tabs. Actual cache
@@ -32,20 +76,24 @@ export function invalidateChatNotification(target: WorkspaceNotificationPayload[
   if (target.type === 'chat_connection_conversation') {
     // Only a missing/pending directory row needs a directory refresh. An
     // already verified event targets exactly its connection and thread.
-    const directory = appQueryClient.getQueryData<ChannelConnection[]>(
+    const directory = appQueryClient.getQueryData<ChatConnectionsResponse>(
       queryKeys.social.connections(scope, getMemoryCacheScope()),
-    );
+    )?.connections;
     const verified = directory?.some((item) => item.connectionId === target.connectionId && item.enabled &&
       item.authorizationState === 'authorized' && item.connectionState === 'connected');
+    observeChatNotification(target.connectionId);
     refreshChatConnection(target.connectionId, target.externalThreadKey, !verified);
     return;
   }
   if (target.type === 'chat_conversation') {
-    const directory = appQueryClient.getQueryData<ChannelConnection[]>(
+    const directory = appQueryClient.getQueryData<ChatConnectionsResponse>(
       queryKeys.social.connections(scope, getMemoryCacheScope()),
-    );
+    )?.connections;
     const connection = directory?.find((item) => item.provider === 'zernio' && item.providerAccountId === target.accountId);
-    if (connection) refreshChatConnection(connection.connectionId, target.conversationId);
+    if (connection) {
+      observeChatNotification(connection.connectionId);
+      refreshChatConnection(connection.connectionId, target.conversationId);
+    }
     else {
       const key = queryKeys.social.connections(scope);
       void refreshChatKeys([key]);

@@ -1,8 +1,10 @@
 use chrono::{DateTime, Utc};
 use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 use crate::notifications::{NewNotificationEvent, UnifiedNotificationStore};
 use crate::pool::DbError;
@@ -91,7 +93,7 @@ pub struct StoredGmailCredentials {
     pub auth_generation: i32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct StoredOAuthPendingState {
     pub client_id: String,
     pub expected_email: Option<String>,
@@ -99,6 +101,27 @@ pub struct StoredOAuthPendingState {
     pub return_to: Option<String>,
     pub issued_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for StoredOAuthPendingState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredOAuthPendingState")
+            .field("code_verifier", &"[redacted]")
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for StoredOAuthPendingState {
+    fn drop(&mut self) {
+        self.code_verifier.zeroize();
+    }
+}
+
+// AAD uses a bounded, deterministic state digest, not the plaintext verifier.
+fn gmail_oauth_intent_context_id(state: &str) -> String {
+    format!("{:x}", Sha256::digest(state.as_bytes()))
 }
 
 #[derive(Debug, Clone)]
@@ -723,13 +746,23 @@ impl PostgresGmailStore {
         return_to: Option<&str>,
         ttl_seconds: i32,
     ) -> Result<(), DbError> {
+        let state_id = gmail_oauth_intent_context_id(state);
+        let context = EncryptionContext {
+            purpose: "gmail-oauth-intent-pkce",
+            workspace_id: "studio",
+            record_id: &state_id,
+        };
+        let sealed_verifier = self
+            .crypto
+            .encrypt(code_verifier, &context)
+            .map_err(|_| DbError::InvalidSecret)?;
         sqlx::query("SELECT facai.gmail_create_oauth_intent($1, $2, $3, $4, $5, $6, $7, $8)")
             .bind(state)
             .bind(origin)
             .bind(session_binding)
             .bind(client_id)
             .bind(expected_email)
-            .bind(code_verifier)
+            .bind(sealed_verifier)
             .bind(return_to)
             .bind(ttl_seconds)
             .execute(&self.pool)
@@ -752,17 +785,31 @@ impl PostgresGmailStore {
         .bind(session_binding)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|r| {
-            Ok(StoredOAuthPendingState {
-                client_id: r.try_get("client_id")?,
-                expected_email: r.try_get("expected_email")?,
-                code_verifier: r.try_get("code_verifier")?,
-                return_to: r.try_get("return_to")?,
-                issued_at: r.try_get("issued_at")?,
-                expires_at: r.try_get("expires_at")?,
-            })
-        })
-        .transpose()
+        let Some(row) = row else { return Ok(None) };
+        let sealed_verifier: String = row.try_get("code_verifier")?;
+        // An unfinished pre-upgrade authorization can be restarted. Never
+        // accept plaintext or create a long-lived legacy decryption path.
+        if !sealed_verifier.starts_with("v1.") {
+            return Ok(None);
+        }
+        let state_id = gmail_oauth_intent_context_id(state);
+        let context = EncryptionContext {
+            purpose: "gmail-oauth-intent-pkce",
+            workspace_id: "studio",
+            record_id: &state_id,
+        };
+        let code_verifier = self
+            .crypto
+            .decrypt(&sealed_verifier, &context)
+            .map_err(|_| DbError::InvalidSecret)?;
+        Ok(Some(StoredOAuthPendingState {
+            client_id: row.try_get("client_id")?,
+            expected_email: row.try_get("expected_email")?,
+            code_verifier,
+            return_to: row.try_get("return_to")?,
+            issued_at: row.try_get("issued_at")?,
+            expires_at: row.try_get("expires_at")?,
+        }))
     }
 
     /// Atomically updates tokens only if `expected_version`, `expected_auth_generation`,

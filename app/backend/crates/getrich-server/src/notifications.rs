@@ -413,6 +413,37 @@ pub async fn deliver_stored_event(
     // normalized events carry the canonical connection and authorization generation;
     // preserve delivery semantics of historical Zernio notifications without them.
     let current_chat_generation = if stored.kind == "chat_message"
+        && let Some(fence) = stored.target_payload.get("zernioFence")
+    {
+        let parse_uuid = |value: Option<&serde_json::Value>| {
+            value
+                .and_then(|v| v.as_str())
+                .and_then(|id| Uuid::parse_str(id).ok())
+        };
+        let revision = parse_uuid(fence.get("revision"));
+        let projection = match (fence.get("connectionId"), fence.get("authGeneration")) {
+            (None, None) => Some(None),
+            (Some(connection), Some(generation)) => parse_uuid(Some(connection))
+                .zip(parse_uuid(Some(generation)))
+                .map(Some),
+            _ => None,
+        };
+        match (revision, projection, stored.channel.as_deref()) {
+            (Some(revision), Some(projection), Some(channel))
+                if parse_channel(Some(channel)).is_some() =>
+            {
+                store
+                    .zernio_notification_current(
+                        revision,
+                        &stored.source_account_id,
+                        channel,
+                        projection,
+                    )
+                    .await?
+            }
+            _ => false,
+        }
+    } else if stored.kind == "chat_message"
         && let Some(connection) = stored.target_payload.get("connectionId")
         && let Some(generation) = stored.target_payload.get("authGeneration")
     {

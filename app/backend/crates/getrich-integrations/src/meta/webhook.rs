@@ -4,7 +4,7 @@ use getrich_core::chat::{
 };
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 /// 校验 Meta `X-Hub-Signature-256: sha256=<hex>`（严格基于原始请求体）。
@@ -48,14 +48,14 @@ pub fn verify_meta_challenge<'a>(
 struct MetaWebhookPayload {
     object: String,
     #[serde(default)]
-    entry: Vec<MetaEntry>,
+    entry: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
 struct MetaEntry {
     id: String,
     #[serde(default)]
-    messaging: Vec<MetaMessagingItem>,
+    messaging: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -82,7 +82,7 @@ struct MetaInboundMessage {
 #[derive(Deserialize)]
 struct MetaDelivery {
     #[serde(default)]
-    mids: Vec<String>,
+    mids: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +108,29 @@ pub fn meta_webhook_channel(raw_body: &[u8]) -> Result<Option<ChatChannel>, Meta
     })
 }
 
+// Preserve existing receipt identifiers for ordinary Meta events, but use a
+// length-delimited digest for opaque IDs that cannot fit the database contract.
+// This is a receipt key only: do not truncate/rewrite provider message identity.
+fn bounded_event_id(kind: &str, parts: &[&str]) -> String {
+    let raw = format!("{kind}:{}", parts.join(":"));
+    if raw.len() <= 512 && !raw.contains('\0') {
+        return raw;
+    }
+    let mut digest = Sha256::new();
+    digest.update(kind.as_bytes());
+    for part in parts {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part.as_bytes());
+    }
+    format!("{kind}-sha256:{}", hex::encode(digest.finalize()))
+}
+
+fn usable_thread(value: Option<String>) -> Option<String> {
+    // Preserve the durable notice even when a malformed peer cannot be routed
+    // to a conversation. Do not manufacture a different provider thread ID.
+    value.filter(|id| super::client::valid_meta_peer_id(id))
+}
+
 /// 将已验签的 Meta Webhook 载荷解析为规范化事件列表。
 pub fn parse_meta_webhook_events(
     raw_body: &[u8],
@@ -120,8 +143,17 @@ pub fn parse_meta_webhook_events(
         _ => return Ok(Vec::new()),
     };
     let mut events = Vec::new();
-    for entry in payload.entry {
-        for item in entry.messaging {
+    let mut malformed = 0usize;
+    for raw_entry in payload.entry {
+        let Ok(entry) = serde_json::from_value::<MetaEntry>(raw_entry) else {
+            malformed += 1;
+            continue;
+        };
+        for raw_item in entry.messaging {
+            let Ok(item) = serde_json::from_value::<MetaMessagingItem>(raw_item) else {
+                malformed += 1;
+                continue;
+            };
             let sender_id = item.sender.as_ref().map(|s| s.id.clone());
             let recipient_id = item.recipient.as_ref().map(|r| r.id.clone());
             // Ignore metadata events without well-formed scoped identity; never
@@ -139,17 +171,24 @@ pub fn parse_meta_webhook_events(
                     continue;
                 }
                 let Some(mid) = msg.mid.filter(|id| !id.is_empty()) else {
+                    malformed += 1;
                     continue;
                 };
                 events.push(NormalizedWebhookEvent {
                     provider: ChatProviderKind::Meta,
                     channel: Some(channel),
-                    event_id: format!("message:{}:{mid}", entry.id),
+                    event_id: bounded_event_id("message", &[&entry.id, &mid]),
                     provider_account_id: Some(entry.id.clone()),
-                    external_thread_key: if is_echo { recipient_id } else { sender_id },
+                    external_thread_key: usable_thread(if is_echo {
+                        recipient_id
+                    } else {
+                        sender_id
+                    }),
                     external_message_id: Some(mid),
                     sender_name: None,
-                    message_preview: msg.text.map(|t| t.trim().chars().take(240).collect()),
+                    message_preview: msg
+                        .text
+                        .map(|t| t.trim().chars().filter(|c| *c != '\0').take(240).collect()),
                     kind: if is_echo {
                         NormalizedWebhookEventKind::MessageDeliveryUpdated(
                             MessageDeliveryStatus::Sent,
@@ -162,13 +201,21 @@ pub fn parse_meta_webhook_events(
                 if recipient_id.as_deref() != Some(entry.id.as_str()) || sender_id.is_none() {
                     continue;
                 }
-                for mid in delivery.mids.into_iter().filter(|mid| !mid.is_empty()) {
+                for raw_mid in delivery.mids {
+                    let Some(mid) = raw_mid
+                        .as_str()
+                        .filter(|mid| !mid.is_empty())
+                        .map(str::to_owned)
+                    else {
+                        malformed += 1;
+                        continue;
+                    };
                     events.push(NormalizedWebhookEvent {
                         provider: ChatProviderKind::Meta,
                         channel: Some(channel),
-                        event_id: format!("delivery:{}:{mid}", entry.id),
+                        event_id: bounded_event_id("delivery", &[&entry.id, &mid]),
                         provider_account_id: Some(entry.id.clone()),
-                        external_thread_key: sender_id.clone(),
+                        external_thread_key: usable_thread(sender_id.clone()),
                         external_message_id: Some(mid),
                         sender_name: None,
                         message_preview: None,
@@ -187,9 +234,9 @@ pub fn parse_meta_webhook_events(
                 events.push(NormalizedWebhookEvent {
                     provider: ChatProviderKind::Meta,
                     channel: Some(channel),
-                    event_id: format!("read:{}:{peer}:{wm}", entry.id),
+                    event_id: bounded_event_id("read", &[&entry.id, peer, &wm.to_string()]),
                     provider_account_id: Some(entry.id.clone()),
-                    external_thread_key: sender_id,
+                    external_thread_key: usable_thread(sender_id),
                     external_message_id: None,
                     sender_name: None,
                     message_preview: None,
@@ -199,6 +246,10 @@ pub fn parse_meta_webhook_events(
                 });
             }
         }
+    }
+    if malformed > 0 {
+        // Do not log raw messages, identifiers or secrets.
+        tracing::warn!(malformed, "Skipped malformed Meta webhook items");
     }
     Ok(events)
 }
@@ -244,6 +295,35 @@ mod tests {
         assert_eq!(events[0].provider, ChatProviderKind::Meta);
         assert_eq!(events[0].kind, NormalizedWebhookEventKind::MessageReceived);
     }
+    #[test]
+    fn bounds_opaque_receipt_ids_and_isolates_malformed_batch_items() {
+        let long_mid = "m".repeat(1024);
+        let payload = serde_json::json!({"object":"page","entry":[{"id":"100","messaging":[
+            {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":long_mid,"text":"a\0b"}},
+            {"sender":{"id":"200"},"recipient":{"id":"100"},"message":42},
+            {"sender":{"id":"200"},"recipient":{"id":"100"},"delivery":{"mids":[5,"ok-delivery"]}},
+            {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"m-normal","text":"after"}}
+        ]}]});
+        let events = parse_meta_webhook_events(payload.to_string().as_bytes()).unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(events[0].event_id.starts_with("message-sha256:"));
+        assert!(events[0].event_id.len() <= 512);
+        assert_eq!(
+            events[0].external_message_id.as_deref(),
+            Some(long_mid.as_str())
+        );
+        assert_eq!(events[0].message_preview.as_deref(), Some("ab"));
+        assert_eq!(events[1].event_id, "delivery:100:ok-delivery");
+        assert_eq!(events[2].event_id, "message:100:m-normal");
+        assert_eq!(
+            events[0].event_id,
+            bounded_event_id("message", &["100", &long_mid])
+        );
+        let a = bounded_event_id("message", &["100", "bad\0mid"]);
+        assert!(!a.contains('\0'));
+        assert_ne!(a, bounded_event_id("message", &["100", "badmid"]));
+    }
+
     #[test]
     fn rejects_missing_ids_and_wrong_account_binding_without_synthetic_receipts() {
         let body = br#"{"object":"page","entry":[{"id":"100","messaging":[

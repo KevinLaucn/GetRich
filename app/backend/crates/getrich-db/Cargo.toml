@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+zeroize.workspace = true
 base64.workspace = true
 chrono.workspace = true
 getrich-core = { path = "../getrich-core" }

@@ -1,9 +1,10 @@
-//! Durable submit fence for providers without a native idempotency mechanism.
+//! Durable submit fence for registered external providers.
 //! Incomplete claims are deliberately never recycled: after a crash a POST
 //! might have reached the remote provider even if no receipt was committed.
+use super::connections::checked_stored_policy;
 use chrono::{DateTime, Utc};
-use getrich_core::chat::SendMessageReceipt;
-use sqlx::{PgPool, types::Json};
+use getrich_core::chat::{ChatSendMode, SendMessageReceipt};
+use sqlx::{FromRow, PgPool, Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 pub struct ChatSendIntentStore {
@@ -33,7 +34,20 @@ pub struct UnresolvedChatSendIntent {
     pub request_id: Uuid,
     pub auth_generation: Uuid,
     pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
     pub status: String,
+}
+
+impl<'r> FromRow<'r, PgRow> for UnresolvedChatSendIntent {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            request_id: row.try_get("request_id")?,
+            auth_generation: row.try_get("auth_generation")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+            status: row.try_get("status")?,
+        })
+    }
 }
 
 impl ChatSendIntentStore {
@@ -45,9 +59,10 @@ impl ChatSendIntentStore {
         let mut tx = self.pool.begin().await?;
         // Serialize only the short durable claim and same-digest lookup for this
         // connection. No provider HTTP request runs while this row is locked.
-        let current: Option<Uuid> = sqlx::query_scalar(
-            "SELECT auth_generation FROM facai.chat_connections
-             WHERE workspace_id=$1 AND connection_id=$2 AND enabled AND provider='meta'
+        let current: Option<(Uuid, String, String, String)> = sqlx::query_as(
+            "SELECT auth_generation,provider,channel,provider_integration_ref
+             FROM facai.chat_connections
+             WHERE workspace_id=$1 AND connection_id=$2 AND enabled
                AND authorization_state='authorized' AND connection_state='connected'
              FOR NO KEY UPDATE",
         )
@@ -55,7 +70,16 @@ impl ChatSendIntentStore {
         .bind(intent.connection_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if current != Some(intent.auth_generation) {
+        let Some((current_generation, provider, channel, integration_ref)) = current else {
+            return Ok(ChatSendClaim::Conflict);
+        };
+        let policy = checked_stored_policy(&provider, &channel, &integration_ref)?;
+        if current_generation != intent.auth_generation
+            || !matches!(
+                policy.send_mode,
+                ChatSendMode::DurableFence | ChatSendMode::UpstreamKey
+            )
+        {
             return Ok(ChatSendClaim::Conflict);
         }
 
@@ -67,10 +91,30 @@ impl ChatSendIntentStore {
             .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.external_thread_key).bind(intent.request_id)
             .fetch_optional(&mut *tx).await?;
         if let Some((generation, digest, status, receipt)) = existing {
-            tx.commit().await?;
             if generation != intent.auth_generation || digest != intent.content_digest {
                 return Ok(ChatSendClaim::Conflict);
             }
+            // Only an upstream provider with registered request-key idempotency
+            // can retry an explicitly uncertain completed/cancelled attempt with
+            // the exact same authority and key. A still-claimed attempt is never
+            // recycled, including after a crash.
+            if status == "uncertain" && matches!(policy.send_mode, ChatSendMode::UpstreamKey) {
+                let changed = sqlx::query(
+                    "UPDATE facai.chat_send_intents SET status='claimed', updated_at=clock_timestamp()
+                     WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3 AND external_thread_key=$4
+                       AND request_id=$5 AND content_digest=$6 AND status='uncertain'",
+                )
+                .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.auth_generation)
+                .bind(intent.external_thread_key).bind(intent.request_id).bind(intent.content_digest)
+                .execute(&mut *tx).await?.rows_affected();
+                tx.commit().await?;
+                return Ok(if changed == 1 {
+                    ChatSendClaim::Claimed
+                } else {
+                    ChatSendClaim::Uncertain
+                });
+            }
+            tx.commit().await?;
             return Ok(match (status.as_str(), receipt) {
                 ("accepted", Some(Json(receipt))) => ChatSendClaim::Accepted(receipt),
                 ("refused", _) => ChatSendClaim::Refused,
@@ -131,8 +175,8 @@ impl ChatSendIntentStore {
         external_thread_key: &str,
         content_digest: &str,
     ) -> Result<Option<UnresolvedChatSendIntent>, sqlx::Error> {
-        let row: Option<(Uuid, Uuid, DateTime<Utc>, String)> = sqlx::query_as(
-            "SELECT request_id,auth_generation,created_at,status
+        sqlx::query_as(
+            "SELECT request_id,auth_generation,created_at,updated_at,status
              FROM facai.chat_send_intents
              WHERE workspace_id=$1 AND connection_id=$2 AND external_thread_key=$3
                AND content_digest=$4 AND status IN ('claimed','uncertain')
@@ -143,15 +187,7 @@ impl ChatSendIntentStore {
         .bind(external_thread_key)
         .bind(content_digest)
         .fetch_optional(executor)
-        .await?;
-        Ok(row.map(
-            |(request_id, auth_generation, created_at, status)| UnresolvedChatSendIntent {
-                request_id,
-                auth_generation,
-                created_at,
-                status,
-            },
-        ))
+        .await
     }
 
     /// Return only the terminal/outstanding state of an exact scoped request.
@@ -179,15 +215,12 @@ impl ChatSendIntentStore {
     }
 
     /// Record explicit operator review, never a fabricated provider receipt.
-    /// Callers must hold the Meta writer fence, excluding an active remote POST.
+    /// Callers must hold the provider writer fence, excluding an active remote POST.
     /// The age guard additionally rejects fresh incomplete claims.
+    /// Here intent.auth_generation is the current expected authority, not the old request generation.
     pub async fn resolve_unconfirmed(
         &self,
-        workspace_id: Uuid,
-        connection_id: Uuid,
-        external_thread_key: &str,
-        request_id: Uuid,
-        content_digest: &str,
+        intent: &ChatSendIntent<'_>,
         resolution: &str,
     ) -> Result<bool, sqlx::Error> {
         if !matches!(
@@ -197,26 +230,36 @@ impl ChatSendIntentStore {
             return Err(sqlx::Error::Protocol("invalid chat send resolution".into()));
         }
         let mut tx = self.pool.begin().await?;
-        let current: Option<Uuid> = sqlx::query_scalar(
-            "SELECT connection_id FROM facai.chat_connections
-             WHERE workspace_id=$1 AND connection_id=$2 AND provider='meta'
+        let current: Option<(Uuid,String,String,String)> = sqlx::query_as(
+            "SELECT auth_generation,provider,channel,provider_integration_ref FROM facai.chat_connections
+             WHERE workspace_id=$1 AND connection_id=$2 AND enabled
+               AND authorization_state='authorized' AND connection_state='connected'
              FOR NO KEY UPDATE",
         )
-        .bind(workspace_id)
-        .bind(connection_id)
+        .bind(intent.workspace_id)
+        .bind(intent.connection_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if current.is_none() {
+        let Some((generation, provider, channel, integration_ref)) = current else {
+            return Ok(false);
+        };
+        let policy = checked_stored_policy(&provider, &channel, &integration_ref)?;
+        if generation != intent.auth_generation
+            || !matches!(
+                policy.send_mode,
+                ChatSendMode::DurableFence | ChatSendMode::UpstreamKey
+            )
+        {
             return Ok(false);
         }
         let result = sqlx::query(
             "UPDATE facai.chat_send_intents SET status='resolved', resolution=$6, updated_at=clock_timestamp()
              WHERE workspace_id=$1 AND connection_id=$2 AND external_thread_key=$3
                AND request_id=$4 AND content_digest=$5
-               AND (status='uncertain' OR (status='claimed' AND created_at < clock_timestamp() - interval '60 seconds'))",
+               AND (status='uncertain' OR (status='claimed' AND updated_at < clock_timestamp() - interval '60 seconds'))",
         )
-        .bind(workspace_id).bind(connection_id).bind(external_thread_key).bind(request_id)
-        .bind(content_digest).bind(resolution)
+        .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.external_thread_key).bind(intent.request_id)
+        .bind(intent.content_digest).bind(resolution)
         .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(result.rows_affected() == 1)

@@ -219,8 +219,7 @@ async fn receive(
                     c.connection_state,
                     ConnectionState::Connected | ConnectionState::PendingVerification
                 ))
-                || (channel == ChatChannel::Instagram
-                    && c.authorization_state == AuthorizationState::Expired
+                || (c.authorization_state == AuthorizationState::Expired
                     && c.connection_state != ConnectionState::Disabled))
             && config.account_ids.contains(&c.provider_account_id)
     });

@@ -10,16 +10,17 @@ const accountFetch=globalThis.fetch.bind(globalThis);
 installVaultFetch();
 async function accountRequest(path,method,body){
  const r=await accountTransport(path,method,body,accountFetch);
- if(!r.ok)throw Object.assign(new Error(r.status===404?'保险库未保存主密码。':r.status===401||r.status===403?'保险库自动解锁需要当前管理员登录。':r.status===409?'保险库配置已变化，请重新验证。':'保险库保存或解锁失败，请重新验证。'),{status:r.status});
+ if(!r.ok)throw Object.assign(new Error(r.status===404?'保险库未保存主密码。':r.status===401||r.status===403?'保险库解锁需要正确的搞钱办管理员登录密码。':r.status===429?'验证次数过多，请稍后重试。':r.status===409?'保险库配置已变化，请重新验证。':'保险库保存或解锁失败，请重新验证。'),{status:r.status});
  return r.json();
 }
 let verifiedCredential=null;let verifyTimer;let verifiedOrigin=null;
 function forgetCredential(){clearTimeout(verifyTimer);verifiedCredential=null;}
-async function readSaved(origin){
+async function readSaved(origin,accountPassword){
+ if(typeof accountPassword!=='string'||!accountPassword)throw new Error('保险库解锁需要重新验证搞钱办登录密码。');
  const path='/api/account/integrations/vaultwarden/unlock';
  const challenge=await accountRequest(path,'POST',{origin,challenge:null});
  if(typeof challenge.challenge!=='string')throw new Error('保险库解锁挑战无效。');
- const saved=await accountRequest(path,'POST',{origin,challenge:challenge.challenge});
+ const saved=await accountRequest(path,'POST',{origin,challenge:challenge.challenge,accountPassword});
  if(typeof saved.email!=='string'||typeof saved.masterPassword!=='string'||!saved.masterPassword)throw new Error('保险库未保存主密码。');
  return saved;
 }
@@ -119,7 +120,7 @@ self.onmessage=e=>{
      }
    else if(kind==='autoLogin'){
      verifiedOrigin=null;forgetCredential();clear();session?.destroy();session=new VaultSession(args[0]);
-     const saved=await readSaved(args[0]);
+     const saved=await readSaved(args[0],args[2]);args[2]='';
      try{if(args[1]&&saved.email.toLowerCase()!==args[1].toLowerCase())throw new Error('保险库账号已变化，请重新验证。');
        await session.signIn(saved.email,saved.masterPassword);const data=await refresh();verifiedOrigin=args[0];result=args[1]?true:data;
      }finally{saved.masterPassword='';}

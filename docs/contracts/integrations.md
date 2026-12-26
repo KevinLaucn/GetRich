@@ -17,9 +17,16 @@
 
 连接状态区分「当前配置通过测试」「配置已保存」「账号已授权」。只读测试不修改业务数据、不更新已保存集成配置、不启动同步或发送邮件；Gmail 允许受控 OAuth Token 刷新及 CAS 持久化凭据；允许分阶段保存尚未完整的 Gmail 推送配置，但推送开关保持关闭；真正联通的测试结果必须对应当前已保存配置及授权身份，不把结构校验、Watch 注册或草稿结果当作真实投递。启停来自配置，不能用健康徽章倒推。显式保存失败不得覆盖之前已生效的连接；授权、断开与同步单独处理。普通接口只返回非敏感状态，OAuth Token 和原始厂商错误响应不交回浏览器。厂商地址由后端按服务限定，不信任表单传入的目标 URL。
 
-已保存的 Google OAuth Client Secret 及 Zernio API Key 默认遮挡。管理员明确点击眼睛时，浏览器经同源 POST 提交单个字段和当前配置版本；服务器重新检查管理员会话，并仅在 HTTPS 或本机可信地址解密该字段，响应为 `no-store`。明文只在弹窗内临时展示，30 秒后、切走页面或更换配置时清除，不能当作编辑草稿，不写浏览器持久化存储。部署密钥、数据库密码和邮箱 OAuth 令牌不属于可回显凭据。
+已保存的 Google OAuth Client Secret 及 Zernio API Key 默认遮挡。管理员明确点击眼睛时，浏览器要求重新输入当前搞钱办登录密码，经同源 POST 提交单个字段、当前配置版本及本次密码验证；服务器共享登录的频率与并发限制，重新检查当前管理员会话，并仅在 HTTPS 或本机可信地址解密该字段，响应为 `no-store`。明文只在弹窗内临时展示，30 秒后、切走页面或更换配置时清除，不能当作编辑草稿，不写浏览器持久化存储。部署密钥、数据库密码、邮箱 OAuth 令牌及 Amazon Ads 自动签发的刷新令牌不属于可回显凭据；Amazon SP-API 手动提供的刷新令牌需同样显式验证后才可回显。服务端以 PostgreSQL 记录敏感凭据访问的操作者、服务商、字段、修订号、时间和结果，最多保留最近 10,000 条及 90 天（新访问时清理）。审计写入失败不释放明文。旧客户端未提交本次验证时拒绝释放。
 
 Frankfurter 用的是[按来源发布的参考汇率](https://frankfurter.dev/)，不是交易实时价。已选择的非基准资产都需有有效报价才通过验证。当前没有定时同步，旧频率字段只保留兼容。Zernio 的检测不修改外部账号；生产复用正式管理员会话，并单独验收真实授权、Webhook 和发送能力。
+
+## OAuth 公共基础层
+
+- GetRich 身份认证仍由 `getrich-server/src/auth.rs` 管理；第三方授权不会创建 GetRich 登录身份。当前 OAuth 协议公共工具在 `getrich-integrations/src/oauth.rs`，复用现有 Reqwest 0.13 与成熟密码学依赖构造标准协议 URL、S256 PKCE、授权码及刷新表单、限制响应大小并安全分类异常。Gmail、Etsy、Amazon LWA 与适用的 Meta 流程复用；Facebook Page Token、Instagram 长期 Token、厂商特殊错误或 API 仍由各自适配器负责。未引入第二个 HTTP/TLS 运行栈或独立认证服务。
+- Amazon Ads、Etsy、Meta Facebook/Instagram 使用 `routes/integration_oauth.rs` 与 PostgreSQL 一次性授权意图：State 和发起会话保存摘要，PKCE/协议材料以用途及状态 AAD 加密，限制容量与 TTL。独立标签页 Cookie 按 intent 和回调路径隔离；跨站回调经同源完成页重新验证真实管理员会话，错误会话或错误厂商无法消费其他意图。配置修订及会话再次验证后才能保存凭据；当前单 App 实例用短时会话变更栅栏串行化最终本地 CAS 与注销、会话替换，不跨第三方网络请求持锁，多实例部署需另行使用数据库级协调。旧版本尚未完成的短期授权过程可重新发起，已有授权配置不变。
+- Gmail 继续使用现有持久化邮箱级授权意图和提交栅栏，PKCE verifier 按 state 摘要绑定加密；不改变 Google subject、Auth Generation、Token Version、Watch、History 或发送对账。一次性尚未完成的旧明文 PKCE 意图不再接受，用户可重新发起该次授权；已有账号不受影响。Gmail 集成健康状态来自实际邮箱授权状态，混合异常不显示全部健康。
+- 商务验证按实际配置 revision 合并在途请求，旋转 Token 在单次持久化结果前不会因请求方断线丢弃；Etsy 已明确拒绝的未过期令牌最多一次受控刷新，临时错误不触发盲重试。物流保留独立 client-credentials 缓存；Gmail 邮箱级刷新、Meta 官方长期令牌策略继续复用各自既有 CAS。外部错误不记录厂商原始描述或 Token。
 
 ## 数据权威、同步恢复与请求预算
 
@@ -32,14 +39,14 @@ Frankfurter 用的是[按来源发布的参考汇率](https://frankfurter.dev/)�
 
 ### Vaultwarden（可选工具集成）
 
-Vaultwarden 是兼容 Bitwarden 客户端协议的 Rust 服务端。它独立部署、保存保险库和管理用户登录，GetRich 不存储保险库数据密钥、API 明文或保险库内容，也不代理客户端认证；用户明确选择服务器加密保存模式时，经过真实客户端验证的主密码由 GetRich 使用现有 AEAD 密钥存储、当前管理员会话一次性授权释放。此模式不是对 GetRich 的零知识。
+Vaultwarden 是兼容 Bitwarden 客户端协议的 Rust 服务端。它独立部署、保存保险库和管理用户登录，GetRich 不存储保险库数据密钥、API 明文或保险库内容，也不代理客户端认证；用户明确选择服务器加密保存模式时，经过真实客户端验证的主密码由 GetRich 使用现有 AEAD 密钥存储、当前管理员会话及本次搞钱办登录密码验证一次性授权释放。此模式不是对 GetRich 的零知识。
 
 - 默认无配置、无保险库导航、无 Vaultwarden 运行时请求/轮询/后台任务。独立服务不会随 GetRich 默认 Compose 自动启动或拉取。可选 vault profile 使用独立镜像、网络及外部数据卷。
 - 管理员可在「设置 → 集成服务 → 工具 → Vaultwarden」填写独立服务公网 HTTPS 根地址或固定的 `/vault` 前缀（标准 443 端口）；服务测试通过 DNS pinning、禁止重定向及内网目标限制，仅访问固定的 `/api/alive`、`/api/config`、`/api/version`，验证实际协议和同一公开域名及路径前缀。服务验证不代表账号已登录。
 - 服务卡片通过统一 `GET /api/account/integrations/lifecycle` 与 `PATCH /api/account/integrations/vaultwarden/enabled` 读取和修改权威启停状态；必须提交当前修订号。启用时实际验证保存的地址；停用无需上游在线，原地址、账号归属、加密主密码全部保留并重新绑定修订号，同时撤销 GetRich 自动解锁挑战及导航能力。打开的原生保险库在本机变更时立即关闭 Worker，其他客户端在下次业务操作或开放页面 15 秒状态复查时关闭；不影响独立官方客户端的登录或容器本身。
 - 管理员启用时再次实际验证服务，成功后保存公开地址及版本和配置修订号。停用保留配置且不访问独立服务。自托管服务可在同一机器上独立启动，通过独立 HTTPS 域名或精确 `/vault/` 路由连接；不扫描 Docker socket，不自动控制容器生命周期。停用或解除集成不会删除独立数据。
 - 会话接口需要客户端主动发送 `x-getrich-vaultwarden: 1` 才返回已启用且已验证的可选 `vaultwardenOrigin`。普通旧客户端不会收到该新字段；关闭或未配置时不返回。Web 与桌面均按会话能力控制导航，按需加载页面。
-- 保险库入口固定为 GetRich 原生 /app/vault，不跳转到容器的 Web Vault、不使用 iframe。正式 Web 与桌面构建使用固定版本官方开源 @bitwarden/sdk-internal 0.2.0-main.1277 Worker，启用时按需加载；发布需保留对应源码、许可证与声明，禁止通过私有 SDK 替换，浏览器直接访问配置后的 HTTPS Vaultwarden API；Token、数据密钥和保险库完整明文不经过 GetRich 后端，也不持久化在浏览器存储；已明确开启服务器加密保存时，主密码通过独立 Worker 同源请求存储及自动解锁。详见 [原生开发验收](../integrations/vaultwarden-client.md)。
+- 保险库入口固定为 GetRich 原生 /app/vault，不跳转到容器的 Web Vault、不使用 iframe。正式 Web 与桌面构建使用固定版本官方开源 @bitwarden/sdk-internal 0.2.0-main.1277 Worker，启用时按需加载；发布需保留对应源码、许可证与声明，禁止通过私有 SDK 替换，浏览器直接访问配置后的 HTTPS Vaultwarden API；Token、数据密钥和保险库完整明文不经过 GetRich 后端，也不持久化在浏览器存储；已明确开启服务器加密保存时，主密码通过独立 Worker 同源请求存储及经显式登录密码验证后的保存凭据解锁；重新打开页面不会静默释放主密码。详见 [原生开发验收](../integrations/vaultwarden-client.md)。
 
 本机隔离测试仅在显式构建参数 `--build-arg GETRICH_LOCAL_VAULTWARDEN_TEST=1` 的独立开发镜像、Docker 4178 回环入口及运行时 `FACAI_VAULTWARDEN_DEV_ORIGIN=http://127.0.0.1:8222` 同时存在时允许这一精确的测试地址。服务应仅监听回环 8222 端口，使用固定的开发网络别名 `getrich-vaultwarden-dev`，且公开 DOMAIN 一致；除此之外任何 HTTP、内网地址均拒绝。HTTP 仅供探活（Vaultwarden 1.38.0 的 Web Vault 注册/登录要求受信任的 HTTPS）；不应使用该 HTTP 测试入口录入真实主密码。正式镜像不启用该编译特性。账户会话读取仅使用单应用启动时载入并在配置成功提交后立即更新的非敏感内存能力快照，不查询数据库、不访问保险库。
 

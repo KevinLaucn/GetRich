@@ -1,8 +1,8 @@
 import {
   requestAccountOperation,
-  type AmazonAdsUpdateRequest,
-  type AmazonSpApiTestRequest,
-  type AmazonSpApiUpdateRequest,
+  type AmazonAdsUpdateRequestWritable,
+  type AmazonSpApiTestRequestWritable,
+  type AmazonSpApiUpdateRequestWritable,
   type EtsyUpdateRequest,
   type MedusaTestRequest,
   type MedusaUpdateRequest,
@@ -12,15 +12,15 @@ export const commerceIntegrationsApi = {
   // Amazon SP-API
   getAmazonSpApi: (signal?: AbortSignal) =>
     requestAccountOperation('amazonSpApiConfigGet', { signal }),
-  saveAmazonSpApi: (body: AmazonSpApiUpdateRequest) =>
+  saveAmazonSpApi: (body: AmazonSpApiUpdateRequestWritable) =>
     requestAccountOperation('amazonSpApiConfigUpdate', { body }),
-  testAmazonSpApi: (body: AmazonSpApiTestRequest) =>
+  testAmazonSpApi: (body: AmazonSpApiTestRequestWritable) =>
     requestAccountOperation('amazonSpApiConfigTest', { body }),
 
   // Amazon Ads
   getAmazonAds: (signal?: AbortSignal) =>
     requestAccountOperation('amazonAdsConfigGet', { signal }),
-  saveAmazonAds: (body: AmazonAdsUpdateRequest) =>
+  saveAmazonAds: (body: AmazonAdsUpdateRequestWritable) =>
     requestAccountOperation('amazonAdsConfigUpdate', { body }),
   startAmazonAdsOAuth: () => requestAccountOperation('amazonAdsOAuthStart', {}),
   verifyAmazonAds: () => requestAccountOperation('amazonAdsVerifyProfiles', {}),

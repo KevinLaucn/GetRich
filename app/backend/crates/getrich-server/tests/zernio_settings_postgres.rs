@@ -333,7 +333,6 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         gmail_client: GmailClient::new(),
         gmail_store: Some(gmail_store.clone()),
         gmail_token_manager: GmailTokenManager::new(),
-        gmail_oauth_states: Mutex::default(),
         mail: Some(Arc::new(getrich_server::state::MailRuntime {
             archive: None,
             handles: Default::default(),
@@ -658,6 +657,66 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
     assert_eq!(incomplete_gmail["pubsubTopic"], "gmail-push-topic");
     assert_eq!(incomplete_gmail["hasClientSecret"], true);
 
+    // Integration health must follow persisted Gmail authorization, not the
+    // presence of a stored client secret or a previously bound account.
+    let check_gmail_health = |expected: &'static str, count: i64| {
+        let app = app.clone();
+        async move {
+            let (status, body) = request(
+                &app,
+                "GET",
+                "/api/account/integrations/lifecycle",
+                cookie,
+                ORIGIN,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let gmail = body["integrations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["providerId"] == "gmail")
+                .unwrap();
+            assert_eq!(gmail["health"], expected);
+            assert_eq!(gmail["connectedAccounts"], count);
+        }
+    };
+    check_gmail_health("healthy", 1).await;
+    let before_revoke = gmail_store
+        .read_credentials(ws, acct)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        gmail_store
+            .mark_auth_revoked_guarded(
+                ws,
+                acct,
+                before_revoke.token_version,
+                before_revoke.auth_generation,
+                before_revoke.oauth_client_id.as_deref(),
+                "revoked",
+                "fixture authorization revoked",
+            )
+            .await
+            .unwrap()
+    );
+    check_gmail_health("auth_expired", 0).await;
+    let (new_ws, new_acct) = gmail_store
+        .upsert_account_with_tokens(
+            GMAIL_CLIENT_ID,
+            "gmail:gmail-fixture@example.test",
+            "gmail-fixture@example.test",
+            Some("fixture-gmail-subject"),
+            None,
+            &before_revoke.tokens,
+        )
+        .await
+        .unwrap();
+    assert_eq!((new_ws, new_acct), (ws, acct));
+    check_gmail_health("healthy", 1).await;
+
     // Zernio preflight test & configuration
     let (status, result) = request(
         &app,
@@ -771,6 +830,143 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         (code, &bound["selectedAccountIds"]),
         (StatusCode::OK, &json!(["wa-1"]))
     );
+    // Simulate a pre-projection upgrade: saved binding exists, projection does not.
+    // GET must expose incomplete authority, not silently register or discard it.
+    assert_eq!(sqlx::query("DELETE FROM facai.chat_connections WHERE provider='zernio' AND provider_account_id='wa-1'").execute(&pool).await.unwrap().rows_affected(), 1);
+    let (status, incomplete) = request(
+        &app,
+        "GET",
+        "/api/account/chat/connections",
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(incomplete["unavailableProviders"], json!(["zernio"]));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.chat_connections WHERE provider='zernio'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+    let admin_ref = state.integrations.as_ref().unwrap();
+    getrich_server::chat::zernio_lifecycle::reconcile_saved_zernio(admin_ref)
+        .await
+        .unwrap();
+    let repaired: (uuid::Uuid,uuid::Uuid,uuid::Uuid) = sqlx::query_as("SELECT connection_id,auth_generation,configuration_revision FROM facai.chat_connections WHERE provider='zernio' AND provider_account_id='wa-1'").fetch_one(&pool).await.unwrap();
+    getrich_server::chat::zernio_lifecycle::reconcile_saved_zernio(admin_ref)
+        .await
+        .unwrap();
+    let repeated: (uuid::Uuid,uuid::Uuid,uuid::Uuid) = sqlx::query_as("SELECT connection_id,auth_generation,configuration_revision FROM facai.chat_connections WHERE provider='zernio' AND provider_account_id='wa-1'").fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        repaired, repeated,
+        "startup reconciliation must preserve the same identity and generation"
+    );
+
+    // Directory reads must never wait for a slow Zernio credential/send writer.
+    let native_path = "/api/account/chat/connections/native-website";
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            native_path,
+            cookie,
+            ORIGIN,
+            json!({"enabled": true})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let before: (uuid::Uuid, uuid::Uuid, uuid::Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT connection_id, auth_generation, configuration_revision, updated_at FROM facai.chat_connections WHERE provider='zernio' AND provider_account_id='wa-1'"
+    ).fetch_one(&pool).await.unwrap();
+    let writer = state
+        .integrations
+        .as_ref()
+        .unwrap()
+        .zernio_write
+        .lock()
+        .await;
+    let (status, directory) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        request(
+            &app,
+            "GET",
+            "/api/account/chat/connections",
+            cookie,
+            ORIGIN,
+            Value::Null,
+        ),
+    )
+    .await
+    .expect("directory blocked on unrelated Zernio writer");
+    drop(writer);
+    assert_eq!(status, StatusCode::OK);
+    let connections = directory["connections"].as_array().unwrap();
+    assert!(
+        connections
+            .iter()
+            .any(|row| row["provider"] == "native_website" && row["enabled"] == true)
+    );
+    assert!(
+        connections
+            .iter()
+            .any(|row| row["connectionId"] == before.0.to_string())
+    );
+    assert_eq!(directory["unavailableProviders"], json!([]));
+    let after: (uuid::Uuid, uuid::Uuid, uuid::Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT connection_id, auth_generation, configuration_revision, updated_at FROM facai.chat_connections WHERE provider='zernio' AND provider_account_id='wa-1'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(before, after, "directory GET must not write projection");
+
+    // Corrupt only the encrypted Zernio config in this isolated fixture.
+    // Other providers remain usable; unavailable must not appear as no accounts.
+    let ciphertext: String = sqlx::query_scalar(
+        "SELECT encrypted_config FROM facai.integration_settings WHERE provider='zernio'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE facai.integration_settings SET encrypted_config='corrupt-fixture-only' WHERE provider='zernio'").execute(&pool).await.unwrap();
+    let (status, degraded) = request(
+        &app,
+        "GET",
+        "/api/account/chat/connections",
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    sqlx::query(
+        "UPDATE facai.integration_settings SET encrypted_config=$1 WHERE provider='zernio'",
+    )
+    .bind(ciphertext)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(degraded["unavailableProviders"], json!(["zernio"]));
+    let connections = degraded["connections"].as_array().unwrap();
+    assert!(connections.iter().any(
+        |row| row["provider"] == "native_website" && row["authorizationState"] == "authorized"
+    ));
+    assert!(
+        connections
+            .iter()
+            .any(|row| row["provider"] == "zernio" && row["authorizationState"] == "unavailable")
+    );
+    let unchanged: (uuid::Uuid, uuid::Uuid, uuid::Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT connection_id, auth_generation, configuration_revision, updated_at FROM facai.chat_connections WHERE provider='zernio' AND provider_account_id='wa-1'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        before, unchanged,
+        "failed provider read must not retire its binding"
+    );
     let (code, inbox) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(inbox["conversations"][0]["preview"], "Real fixture preview");
@@ -848,7 +1044,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         request(&app, "GET", SOCIAL_HOOK_STATUS, cookie, ORIGIN, Value::Null).await;
     let event = |id: &str, account: &str| {
         json!({"id":id,"apiVersion":2,"type":"message.received",
-        "data":{"object":{"accountId":account,"platform":"whatsapp","message":"never persist fixture private text"}}})
+        "data":{"object":{"accountId":account,"platform":"whatsapp","conversationId":"wa-thread","message":"never persist fixture private text"}}})
     };
     // The app role must report a transient failure if durable enqueue fails,
     // not commit a receipt that can suppress notification on redelivery.
@@ -895,6 +1091,63 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
     assert_eq!(receipts, 1);
     let events: i64 = sqlx::query_scalar("SELECT count(*) FROM facai.notification_events WHERE kind='chat_message' AND source_account_id='wa-1'").fetch_one(&pool).await.unwrap();
     assert_eq!(events, 1);
+    let notice_store = &state.notifications.as_ref().unwrap().store;
+    let legacy_notice_id: uuid::Uuid = sqlx::query_scalar(
+        "SELECT id FROM facai.notification_events WHERE kind='chat_message' AND source_account_id='wa-1'",
+    ).fetch_one(&pool).await.unwrap();
+    let legacy_notice = notice_store
+        .read_event(legacy_notice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = &legacy_notice.target_payload["zernioFence"];
+    let zernio_revision = uuid::Uuid::parse_str(fence["revision"].as_str().unwrap()).unwrap();
+    let zernio_projection = fence.get("connectionId").map(|value| {
+        (
+            uuid::Uuid::parse_str(value.as_str().unwrap()).unwrap(),
+            uuid::Uuid::parse_str(fence["authGeneration"].as_str().unwrap()).unwrap(),
+        )
+    });
+    assert!(
+        notice_store
+            .zernio_notification_current(zernio_revision, "wa-1", "whatsapp", zernio_projection)
+            .await
+            .unwrap()
+    );
+    // The revision-only compatibility fallback is valid for an unmigrated
+    // binding only while its authoritative configuration remains identical.
+    assert!(
+        notice_store
+            .zernio_notification_current(zernio_revision, "wa-1", "whatsapp", None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !notice_store
+            .zernio_notification_current(uuid::Uuid::new_v4(), "wa-1", "whatsapp", None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !notice_store
+            .zernio_notification_current(
+                uuid::Uuid::new_v4(),
+                "wa-1",
+                "whatsapp",
+                zernio_projection
+            )
+            .await
+            .unwrap()
+    );
+    let legacy_wire = serde_json::to_value(getrich_server::notifications::build_event_for_target(
+        &legacy_notice,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(legacy_wire["target"]["type"], "chat_conversation");
+    assert_eq!(legacy_wire["target"]["accountId"], "wa-1");
+    assert_eq!(legacy_wire["target"]["conversationId"], "wa-thread");
+    assert!(legacy_wire["target"].get("zernioFence").is_none());
     // Real retention pruning leaves the terminal queue's dedupe key behind.
     // The legacy receipt used to permit retries before the notification existed,
     // so durable job proof (not receipt alone) must suppress a later re-delivery.
@@ -1030,11 +1283,29 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
     assert_eq!(code, StatusCode::OK);
     let (_, empty_again) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
     assert_eq!(empty_again["accounts"], json!([]));
+    assert!(
+        !notice_store
+            .zernio_notification_current(zernio_revision, "wa-1", "whatsapp", zernio_projection)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !notice_store
+            .zernio_notification_current(zernio_revision, "wa-1", "whatsapp", None)
+            .await
+            .unwrap()
+    );
 
     // Credential reveal & encrypted storage check
     let (_, current_gmail) = request(&app, "GET", GMAIL_CONFIG, cookie, ORIGIN, Value::Null).await;
     let (_, current_zernio) =
         request(&app, "GET", ZERNIO_CONFIG, cookie, ORIGIN, Value::Null).await;
+    for password in [None, Some("wrong-password")] {
+        let (status, denied) = request(&app, "POST", REVEAL_CREDENTIAL, cookie, ORIGIN,
+            json!({"credential":"zernio_api_key","revision":current_zernio["revision"],"account_password":password})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(denied.get("value").is_none());
+    }
     for (credential, config_val, expected) in [
         ("gmail_client_secret", &current_gmail, GMAIL_CLIENT_SECRET),
         ("zernio_api_key", &current_zernio, ZERNIO_KEY),
@@ -1047,7 +1318,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
             REVEAL_CREDENTIAL,
             cookie,
             ORIGIN,
-            json!({"credential": credential, "revision": config_val["revision"]}),
+            json!({"credential": credential, "revision": config_val["revision"], "account_password": password}),
         )
         .await;
         assert_eq!(
@@ -1081,12 +1352,95 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
             REVEAL_CREDENTIAL,
             caller,
             origin,
-            json!({"credential": "zernio_api_key", "revision": revision}),
+            json!({"credential": "zernio_api_key", "revision": revision, "account_password": password}),
         )
         .await;
         assert_eq!(status, expected);
         assert!(value.get("value").is_none());
     }
+
+    let (denied, value) = request(
+        &app,
+        "POST",
+        REVEAL_CREDENTIAL,
+        cookie,
+        ORIGIN,
+        json!({"credential":"amazon_ads_refresh_token","revision":current_zernio["revision"]}),
+    )
+    .await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    assert!(value.get("value").is_none());
+    let audit: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT actor,provider,credential,outcome FROM facai.credential_access_audit ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.1 == "zernio" && row.3 == "missing_password")
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.1 == "zernio" && row.3 == "verification_failed")
+    );
+    assert_eq!(audit.iter().filter(|row| row.3 == "released").count(), 3);
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.1 == "amazon-ads" && row.3 == "not_revealable")
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.1 == "zernio" && row.3 == "configuration_changed")
+    );
+    assert!(!format!("{audit:?}").contains(ZERNIO_KEY));
+    assert!(!format!("{audit:?}").contains(password));
+    // The real application role can record and prune policy-expired events,
+    // but may never directly DELETE recent rows, alter them, or forge their timestamp.
+    let delete_error = sqlx::query("DELETE FROM facai.credential_access_audit")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        delete_error
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
+        Some("42501")
+    );
+    let can_forge_timestamp: bool = sqlx::query_scalar(
+        "SELECT has_column_privilege(current_user, 'facai.credential_access_audit', 'occurred_at', 'INSERT')"
+    ).fetch_one(&pool).await.unwrap();
+    assert!(!can_forge_timestamp);
+    let mut audit_test = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO facai.credential_access_audit(request_id,actor,provider,credential,revision,outcome)
+         SELECT gen_random_uuid(), 'retention-fixture', 'gmail', 'synthetic', gen_random_uuid(), 'released'
+         FROM generate_series(1,10002)"
+    ).execute(&mut *audit_test).await.unwrap();
+    sqlx::query("SELECT facai.prune_credential_access_audit()")
+        .execute(&mut *audit_test)
+        .await
+        .unwrap();
+    let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM facai.credential_access_audit")
+        .fetch_one(&mut *audit_test)
+        .await
+        .unwrap();
+    assert_eq!(retained, 10000);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.credential_access_audit WHERE actor='retention-fixture'"
+        )
+        .fetch_one(&mut *audit_test)
+        .await
+        .unwrap(),
+        10000
+    );
+    audit_test.rollback().await.unwrap();
 
     let encrypted: Vec<String> =
         sqlx::query_scalar("SELECT encrypted_config FROM facai.integration_settings")
@@ -1212,6 +1566,129 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         .bind(&event_key).fetch_one(&pool).await.unwrap(), 1);
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.chat_webhook_receipts WHERE event_id='message:100:fixture-meta-1'")
         .fetch_one(&pool).await.unwrap(), 2);
+    // A provider batch with an opaque very long message ID, malformed item,
+    // embedded NUL preview and valid trailing event must not poison delivery.
+    let send_meta_batch = |messages: serde_json::Value| {
+        let payload =
+            json!({"object":"page","entry":[{"id":"100","messaging":messages}]}).to_string();
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(payload.as_bytes());
+        let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+        app.clone().oneshot(
+            Request::post("/webhooks/meta/facebook")
+                .header("host", HOST)
+                .header("content-type", "application/json")
+                .header("x-hub-signature-256", sig)
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+    };
+    let batch = json!([
+        {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"x".repeat(1024),"text":"left\0right"}},
+        {"sender":{"id":"200"},"recipient":{"id":"100"},"message":42},
+        {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"fixture-meta-after","text":"after"}}
+    ]);
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    let wake_channel = notice_store.job_queue().notify_channel_name();
+    listener.listen(&wake_channel).await.unwrap();
+    assert_eq!(
+        send_meta_batch(batch.clone()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), listener.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), listener.recv())
+            .await
+            .is_err(),
+        "one batch/connection must enqueue one queue wake, not one per event"
+    );
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM facai.chat_webhook_receipts WHERE event_id LIKE 'message-sha256:%'").fetch_one(&pool).await.unwrap(),1);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM facai.chat_webhook_receipts WHERE event_id='message:100:fixture-meta-after'").fetch_one(&pool).await.unwrap(),1);
+    let snippets = sqlx::query_scalar::<_,String>("SELECT preview_snippet FROM facai.notification_events WHERE source_account_id=$1 ORDER BY preview_snippet")
+        .bind(conn.connection_id.to_string()).fetch_all(&pool).await.unwrap();
+    assert_eq!(snippets, ["after", "leftright"]);
+    assert_eq!(
+        send_meta_batch(batch).await.unwrap().status(),
+        StatusCode::OK
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), listener.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.notification_events WHERE source_account_id=$1"
+        )
+        .bind(conn.connection_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        2
+    );
+
+    // A later transaction failure must not suppress the wakeup/commit of an
+    // earlier event; the provider retries safely after the trigger is removed.
+    sqlx::query("CREATE FUNCTION facai.test_fail_late_meta_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.preview_snippet='fixture late failure' THEN RAISE EXCEPTION 'fixture late failure'; END IF; RETURN NEW; END $$").execute(&owner_pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER test_fail_late_meta_notice BEFORE INSERT ON facai.notification_events FOR EACH ROW EXECUTE FUNCTION facai.test_fail_late_meta_notice()").execute(&owner_pool).await.unwrap();
+    let late_batch = json!([
+        {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"fixture-meta-first-commit","text":"fixture first commit"}},
+        {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"fixture-meta-late-fail","text":"fixture late failure"}}
+    ]);
+    assert_eq!(
+        send_meta_batch(late_batch.clone()).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), listener.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM facai.chat_webhook_receipts WHERE event_id='message:100:fixture-meta-first-commit'").fetch_one(&pool).await.unwrap(),1);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM facai.chat_webhook_receipts WHERE event_id='message:100:fixture-meta-late-fail'").fetch_one(&pool).await.unwrap(),0);
+    sqlx::query("DROP TRIGGER test_fail_late_meta_notice ON facai.notification_events")
+        .execute(&owner_pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION facai.test_fail_late_meta_notice()")
+        .execute(&owner_pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send_meta_batch(late_batch).await.unwrap().status(),
+        StatusCode::OK
+    );
+    drop(listener);
+    // A fresh signed event from a still-bound expired Facebook identity may be
+    // recorded without making the expired connection appear authorized again.
+    sqlx::query("UPDATE facai.chat_connections SET authorization_state='expired',connection_state='disconnected',auth_generation=gen_random_uuid(),configuration_revision=gen_random_uuid() WHERE connection_id=$1")
+        .bind(conn.connection_id).execute(&pool).await.unwrap();
+    assert_eq!(send_meta_batch(json!([{"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"fixture-facebook-expired","text":"expired inbound"}}])).await.unwrap().status(),StatusCode::OK);
+    let expired_facebook = conn_store
+        .get_by_id(workspace, conn.connection_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        expired_facebook.authorization_state,
+        AuthorizationState::Expired
+    );
+    assert_eq!(
+        expired_facebook.connection_state,
+        ConnectionState::Disconnected
+    );
+    assert!(
+        notice_store
+            .chat_generation_current(
+                expired_facebook.connection_id,
+                expired_facebook.auth_generation
+            )
+            .await
+            .unwrap()
+    );
     // A signed Instagram webhook remains trustworthy when its separate read/send
     // access token expires. It cannot promote PendingVerification or resurrect
     // a revoked connection, but still publishes a notice for its bound identity.

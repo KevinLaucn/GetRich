@@ -5,30 +5,70 @@ use crate::integration_settings::{
 use crate::state::AppState;
 use getrich_core::chat::{
     AuthorizationState, ChannelConnection, ChatChannel, ChatCoreError, ChatProviderAdapter,
-    ChatProviderKind, ConnectionState, ProviderAuthContext,
+    ChatProviderKind, ConnectionState, ProviderAuthContext, chat_provider_policy,
 };
 use getrich_core::contracts::SocialInboxChannel;
 use getrich_db::integration_settings::Provider;
 use getrich_integrations::meta::{MetaFacebookChatAdapter, MetaInstagramChatAdapter};
 use getrich_integrations::zernio::ZernioChatAdapter;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
+
+/// Shared, retry-disabled, redirect-disabled transport for Meta. No network
+/// client is recreated by an authority fence, and the pool is reused by probes.
+pub(crate) fn meta_http_client() -> Result<reqwest::Client, ChatCoreError> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let built = getrich_integrations::meta::client::build_meta_http_client()?;
+    let _ = CLIENT.set(built);
+    CLIENT
+        .get()
+        .cloned()
+        .ok_or(ChatCoreError::UpstreamUnavailable)
+}
+
+/// Connection mutation and sending must share the actual authorization resource
+/// lock. Native writes fence with a DB transaction instead. This registry is
+/// explicit; a send strategy alone does not choose credentials or a mutex.
+pub async fn lock_connection_writer<'a>(
+    state: &'a AppState,
+    connection: &ChannelConnection,
+) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, ChatCoreError> {
+    let admin = state
+        .integrations
+        .as_ref()
+        .ok_or(ChatCoreError::UpstreamUnavailable)?;
+    if chat_provider_policy(connection.provider, connection.channel)
+        .is_none_or(|policy| policy.integration_ref != connection.provider_integration_ref)
+    {
+        return Err(ChatCoreError::CapabilityUnsupported(
+            "provider_channel_pair",
+        ));
+    }
+    Ok(match connection.provider {
+        ChatProviderKind::Zernio => Some(admin.zernio_write.lock().await),
+        ChatProviderKind::Meta => Some(admin.meta_write.lock().await),
+        ChatProviderKind::NativeWebsite => None,
+    })
+}
 
 /// 根据连接配置与 `connection_id` 路由到对应的 `ChatProviderAdapter` 与凭据上下文。
 ///
 /// 核心原则：同一渠道（如 Facebook / Instagram）可通过官方 Meta API 或第三方 Zernio 接入，
 /// 路由严格依据绑定连接的 `provider` 与 `provider_integration_ref`，不得按渠道名称写死服务商。
-pub async fn resolve_adapter_and_auth(
+pub async fn resolve_connection_authority(
     state: &AppState,
     connection: &ChannelConnection,
-) -> Result<
-    (
-        Arc<dyn ChatProviderAdapter>,
-        ProviderAuthContext,
-        Option<Uuid>,
-    ),
-    ChatCoreError,
-> {
+) -> Result<(ProviderAuthContext, Option<Uuid>), ChatCoreError> {
+    if chat_provider_policy(connection.provider, connection.channel)
+        .is_none_or(|policy| policy.integration_ref != connection.provider_integration_ref)
+    {
+        return Err(ChatCoreError::CapabilityUnsupported(
+            "provider_channel_pair",
+        ));
+    }
     if !connection.enabled {
         return Err(ChatCoreError::ConnectionDisabled);
     }
@@ -72,12 +112,7 @@ pub async fn resolve_adapter_and_auth(
                 return Err(ChatCoreError::Unauthorized);
             }
             let api_key = saved.api_key;
-            let adapter = Arc::new(ZernioChatAdapter::new(
-                state.http_client.clone(),
-                admin.zernio_origin_override.clone(),
-            ));
             Ok((
-                adapter,
                 ProviderAuthContext {
                     access_token: api_key,
                     secondary_secret: saved.webhook_secret,
@@ -108,9 +143,7 @@ pub async fn resolve_adapter_and_auth(
                 .cloned()
                 .filter(|t| !t.trim().is_empty())
                 .ok_or(ChatCoreError::Unauthorized)?;
-            let adapter = Arc::new(MetaFacebookChatAdapter::new(None)?);
             Ok((
-                adapter,
                 ProviderAuthContext {
                     access_token: page_token,
                     secondary_secret: saved.app_secret,
@@ -137,7 +170,7 @@ pub async fn resolve_adapter_and_auth(
             }
             if saved
                 .access_token_expires_at_ms
-                .is_some_and(|expires| expires <= chrono::Utc::now().timestamp_millis())
+                .is_none_or(|expires| expires <= chrono::Utc::now().timestamp_millis())
             {
                 return Err(ChatCoreError::Unauthorized);
             }
@@ -145,9 +178,7 @@ pub async fn resolve_adapter_and_auth(
                 .access_token
                 .filter(|t| !t.trim().is_empty())
                 .ok_or(ChatCoreError::Unauthorized)?;
-            let adapter = Arc::new(MetaInstagramChatAdapter::new(None)?);
             Ok((
-                adapter,
                 ProviderAuthContext {
                     access_token: token,
                     secondary_secret: saved.app_secret,
@@ -159,9 +190,7 @@ pub async fn resolve_adapter_and_auth(
             if connection.provider_integration_ref == "native_website"
                 && connection.provider_account_id == "default" =>
         {
-            let adapter = Arc::new(WebsiteNativeChatAdapter::new(admin.store.pool().clone()));
             Ok((
-                adapter,
                 ProviderAuthContext {
                     access_token: String::new(),
                     secondary_secret: None,
@@ -173,4 +202,44 @@ pub async fn resolve_adapter_and_auth(
             "provider_channel_pair",
         )),
     }
+}
+
+/// Explicit transport construction, only after current authority has been checked.
+pub async fn resolve_adapter_and_auth(
+    state: &AppState,
+    connection: &ChannelConnection,
+) -> Result<
+    (
+        Arc<dyn ChatProviderAdapter>,
+        ProviderAuthContext,
+        Option<Uuid>,
+    ),
+    ChatCoreError,
+> {
+    let (auth, revision) = resolve_connection_authority(state, connection).await?;
+    let admin = state
+        .integrations
+        .as_ref()
+        .ok_or(ChatCoreError::UpstreamUnavailable)?;
+    let adapter: Arc<dyn ChatProviderAdapter> = match (connection.provider, connection.channel) {
+        (ChatProviderKind::Zernio, _) => Arc::new(ZernioChatAdapter::new(
+            state.http_client.clone(),
+            admin.zernio_origin_override.clone(),
+        )),
+        (ChatProviderKind::Meta, ChatChannel::Facebook) => Arc::new(
+            MetaFacebookChatAdapter::with_client(meta_http_client()?, None),
+        ),
+        (ChatProviderKind::Meta, ChatChannel::Instagram) => Arc::new(
+            MetaInstagramChatAdapter::with_client(meta_http_client()?, None),
+        ),
+        (ChatProviderKind::NativeWebsite, ChatChannel::Website) => {
+            Arc::new(WebsiteNativeChatAdapter::new(admin.store.pool().clone()))
+        }
+        _ => {
+            return Err(ChatCoreError::CapabilityUnsupported(
+                "provider_channel_pair",
+            ));
+        }
+    };
+    Ok((adapter, auth, revision))
 }

@@ -2045,6 +2045,7 @@ dependencies = [
  "thiserror 2.0.24",
  "utoipa",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2066,11 +2067,12 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
 name = "getrich-desktop-core"
-version = "0.1.72"
+version = "0.1.73"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2098,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-updates"
-version = "0.1.72"
+version = "0.1.73"
 dependencies = [
  "chrono",
  "semver",
@@ -2109,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-windows"
-version = "0.1.72"
+version = "0.1.73"
 dependencies = [
  "getrich-desktop-core",
  "getrich-desktop-updates",
@@ -2176,6 +2178,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2220,6 +2223,7 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

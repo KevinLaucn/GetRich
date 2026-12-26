@@ -744,33 +744,36 @@ pub async fn gmail_oauth_callback(
         res
     };
 
-    if params.contains_key("error") {
-        return redirect_with_outcome("denied", None);
-    }
-
-    let Some(code) = params
+    let denied = params.contains_key("error");
+    let code = params
         .get("code")
         .map(String::as_str)
-        .filter(|s| !s.is_empty())
-    else {
+        .filter(|s| !s.is_empty());
+    if !denied && code.is_none() {
         return redirect_with_outcome("invalid", None);
-    };
+    }
     let Some(state_param) = params
         .get("state")
         .map(String::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| valid_oauth_state(s))
     else {
-        return redirect_with_outcome("invalid", None);
+        return redirect_with_outcome(
+            if denied {
+                "denied"
+            } else if params.contains_key("state") {
+                "state_mismatch"
+            } else {
+                "invalid"
+            },
+            None,
+        );
     };
-    if !valid_oauth_state(state_param) {
-        return redirect_with_outcome("state_mismatch", None);
-    }
 
     let scoped_cookie_name = format!("{GMAIL_OAUTH_COOKIE}_{}", &state_param[..8]);
     let cookie_state = read_cookie(&headers, &scoped_cookie_name)
         .or_else(|| read_cookie(&headers, GMAIL_OAUTH_COOKIE));
     if cookie_state.as_deref() != Some(state_param) {
-        return redirect_with_outcome("state_mismatch", None);
+        return redirect_with_outcome(if denied { "denied" } else { "state_mismatch" }, None);
     }
 
     let tok = state
@@ -787,10 +790,10 @@ pub async fn gmail_oauth_callback(
         .await
         .is_err()
     {
-        return redirect_with_outcome("login_required", None);
+        return redirect_with_outcome(if denied { "denied" } else { "login_required" }, None);
     }
     let Some(token) = tok.as_deref() else {
-        return redirect_with_outcome("login_required", None);
+        return redirect_with_outcome(if denied { "denied" } else { "login_required" }, None);
     };
     let Some(gmail_store) = state.gmail_store.as_ref() else {
         return redirect_with_outcome("unavailable", None);
@@ -800,8 +803,33 @@ pub async fn gmail_oauth_callback(
         .await
     {
         Ok(Some(pending)) => pending,
-        Ok(None) => return redirect_with_outcome("expired", None),
+        Ok(None) => return redirect_with_outcome(if denied { "denied" } else { "expired" }, None),
         Err(_) => return redirect_with_outcome("unavailable", None),
+    };
+
+    // Consume the exact authorized intent before honoring a provider denial or
+    // exchanging a code. Clear this tab's scoped cookie on every terminal
+    // consumed outcome, leaving sibling intents and their cookies untouched.
+    let redirect_with_outcome = |status: &str, return_to: Option<&str>| {
+        let mut response = redirect_with_outcome(status, return_to);
+        let secure = if origin.starts_with("https://") {
+            "; Secure"
+        } else {
+            ""
+        };
+        let cookie = format!(
+            "{scoped_cookie_name}=; Path=/api/integrations/gmail; HttpOnly; SameSite=Lax; Max-Age=0{secure}"
+        );
+        if let Ok(value) = HeaderValue::from_str(&cookie) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+        response
+    };
+    if denied {
+        return redirect_with_outcome("denied", pending.return_to.as_deref());
+    }
+    let Some(code) = code else {
+        return redirect_with_outcome("invalid", pending.return_to.as_deref());
     };
 
     let Some(admin) = state.integrations.as_ref() else {
@@ -923,8 +951,12 @@ pub async fn gmail_oauth_callback(
         return redirect_with_outcome("state_mismatch", pending.return_to.as_deref());
     }
 
-    // Re-check the original administrator session after remote consent exchange.
-    // A session revoked during the provider request cannot commit a new grant.
+    // Linearize the final grant commit with logout/session replacement, not
+    // merely a preceding check. No provider I/O is performed under this gate.
+    let Some(sessions) = state.sessions.as_ref() else {
+        return redirect_with_outcome("login_required", pending.return_to.as_deref());
+    };
+    let _session_guard = sessions.lock_session_mutations().await;
     if require_admin_access_session(&state, Some(token))
         .await
         .is_err()
@@ -937,10 +969,16 @@ pub async fn gmail_oauth_callback(
     let refresh_token = token_res.refresh_token.unwrap_or_default();
 
     let expires_in = token_res.expires_in.unwrap_or(3600).max(60);
+    let Some(expires_at_ms) = expires_in
+        .checked_mul(1000)
+        .and_then(|ms| chrono::Utc::now().timestamp_millis().checked_add(ms))
+    else {
+        return redirect_with_outcome("exchange_failed", pending.return_to.as_deref());
+    };
     let tokens = GmailOAuthTokens {
         access_token: token_res.access_token,
         refresh_token,
-        expires_at_ms: chrono::Utc::now().timestamp_millis() + expires_in * 1000,
+        expires_at_ms,
         scopes: token_res
             .scope
             .map(|s| s.split_whitespace().map(str::to_string).collect())

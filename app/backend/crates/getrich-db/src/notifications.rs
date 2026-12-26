@@ -85,13 +85,40 @@ impl UnifiedNotificationStore {
             "SELECT EXISTS(SELECT 1 FROM facai.chat_connections
              WHERE connection_id=$1 AND auth_generation=$2 AND enabled
                AND ((authorization_state='authorized' AND connection_state IN ('connected','pending_verification'))
-                    OR (provider='meta' AND channel='instagram' AND authorization_state='expired'
+                    OR (provider='meta' AND authorization_state='expired'
                         AND connection_state<>'disabled')))",
         )
         .bind(connection_id)
         .bind(generation)
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// The authoritative configuration revision is required even when a
+    /// projection exists: an upgrade/recovery may not yet have reconciled it.
+    /// A legacy account without a projection is still fenced by that exact
+    /// revision. Conservatively suppress a notice queued before a config edit.
+    pub async fn zernio_notification_current(
+        &self,
+        revision: Uuid,
+        account_id: &str,
+        channel: &str,
+        projection: Option<(Uuid, Uuid)>,
+    ) -> Result<bool, DbError> {
+        if let Some((connection_id, generation)) = projection {
+            Ok(sqlx::query_scalar(
+              "SELECT EXISTS(SELECT 1 FROM facai.chat_connections c
+               JOIN facai.workspaces w ON w.id=c.workspace_id AND w.slug='studio'
+               WHERE c.connection_id=$1 AND c.auth_generation=$2 AND c.provider='zernio'
+                 AND c.provider_integration_ref='zernio' AND c.provider_account_id=$3 AND c.channel=$4
+                 AND c.enabled AND c.authorization_state='authorized' AND c.connection_state='connected'
+                 AND EXISTS (SELECT 1 FROM facai.integration_settings WHERE provider='zernio' AND revision=$5))",
+            ).bind(connection_id).bind(generation).bind(account_id).bind(channel).bind(revision).fetch_one(&self.pool).await?)
+        } else {
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM facai.integration_settings WHERE provider='zernio' AND revision=$1)",
+            ).bind(revision).fetch_one(&self.pool).await?)
+        }
     }
 
     pub fn job_queue(&self) -> BackgroundJobQueue {

@@ -22,6 +22,8 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub struct ChatConnectionsResponse {
     pub connections: Vec<ChannelConnection>,
+    #[schema(required = false)]
+    pub unavailable_providers: Vec<getrich_core::chat::ChatProviderKind>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -85,6 +87,9 @@ pub struct ChatConnectionSendResponse {
 fn map_chat_error(err: ChatCoreError) -> Response {
     match err {
         ChatCoreError::Unauthorized => json_error(StatusCode::UNAUTHORIZED, "chat_unauthorized"),
+        ChatCoreError::PermissionDenied => {
+            json_error(StatusCode::FORBIDDEN, "chat_permission_denied")
+        }
         ChatCoreError::ConnectionDisabled => {
             json_error(StatusCode::CONFLICT, "integration_disabled")
         }
@@ -326,7 +331,7 @@ pub async fn post_connection_send_intent(
                         can_resolve: value.status == "uncertain"
                             || (value.status == "claimed"
                                 && chrono::Utc::now()
-                                    .signed_duration_since(value.created_at)
+                                    .signed_duration_since(value.updated_at)
                                     .num_seconds()
                                     > 60),
                         status: value.status,
@@ -432,7 +437,13 @@ pub async fn get_connections(
     }
     let service = ChatCoreService::new(&state);
     match service.list_connections().await {
-        Ok(connections) => json_ok(StatusCode::OK, &ChatConnectionsResponse { connections }),
+        Ok((connections, unavailable_providers)) => json_ok(
+            StatusCode::OK,
+            &ChatConnectionsResponse {
+                connections,
+                unavailable_providers,
+            },
+        ),
         Err(err) => map_chat_error(err),
     }
 }

@@ -1,7 +1,6 @@
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use crate::oauth::{self, StandardTokenError};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub const ETSY_OAUTH_CONNECT_URL: &str = "https://www.etsy.com/oauth/connect";
 pub const ETSY_API_DEFAULT_ORIGIN: &str = "https://api.etsy.com";
@@ -44,11 +43,21 @@ pub struct EtsyShopSummary {
     pub url: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EtsyTokenBundle {
     pub access_token: String,
     pub refresh_token: String,
     pub expires_in: i64,
+}
+
+impl std::fmt::Debug for EtsyTokenBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EtsyTokenBundle")
+            .field("access_token", &"[REDACTED]")
+            .field("refresh_token", &"[REDACTED]")
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -56,12 +65,10 @@ struct EtsyTokenRaw {
     access_token: Option<String>,
     refresh_token: Option<String>,
     expires_in: Option<i64>,
+    token_type: Option<String>,
 }
 
-pub fn pkce_s256_challenge(code_verifier: &str) -> String {
-    let digest = Sha256::digest(code_verifier.as_bytes());
-    URL_SAFE_NO_PAD.encode(digest)
-}
+pub use crate::oauth::pkce_s256_challenge;
 
 pub fn sanitize_readonly_scopes(requested: Option<&[String]>) -> Vec<String> {
     let mut out = Vec::new();
@@ -92,17 +99,16 @@ pub fn build_etsy_authorize_url(
         .filter(|s| !s.is_empty())
         .map(|origin| format!("{origin}/oauth/connect"))
         .unwrap_or_else(|| ETSY_OAUTH_CONNECT_URL.to_owned());
-    let mut url = reqwest::Url::parse(&base)
-        .map_err(|_| EtsyApiError::Unavailable("Etsy 授权地址无效。".to_owned()))?;
-    url.query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", client_id)
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("scope", &scopes.join(" "))
-        .append_pair("state", state)
-        .append_pair("code_challenge", &pkce_s256_challenge(code_verifier))
-        .append_pair("code_challenge_method", "S256");
-    Ok(url.to_string())
+    oauth::authorization_url(
+        &base,
+        client_id,
+        redirect_uri,
+        state,
+        &scopes.join(" "),
+        Some(&pkce_s256_challenge(code_verifier)),
+        &[],
+    )
+    .map_err(|_| EtsyApiError::Unavailable("Etsy 授权地址无效。".to_owned()))
 }
 
 pub async fn exchange_etsy_code(
@@ -120,13 +126,13 @@ pub async fn exchange_etsy_code(
     let endpoint = format!("{base}/v3/public/oauth/token");
     let res = client
         .post(&endpoint)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("client_id", client_id),
-            ("redirect_uri", redirect_uri),
-            ("code", code),
-            ("code_verifier", code_verifier),
-        ])
+        .form(&oauth::code_token_form(
+            client_id,
+            None,
+            redirect_uri,
+            code,
+            Some(code_verifier),
+        ))
         .send()
         .await
         .map_err(|_| EtsyApiError::Unavailable("无法连接 Etsy OAuth 令牌服务。".to_owned()))?;
@@ -146,11 +152,7 @@ pub async fn refresh_etsy_token(
     let endpoint = format!("{base}/v3/public/oauth/token");
     let res = client
         .post(&endpoint)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("client_id", client_id),
-            ("refresh_token", refresh_token),
-        ])
+        .form(&oauth::refresh_token_form(client_id, None, refresh_token))
         .send()
         .await
         .map_err(|_| EtsyApiError::Unavailable("无法连接 Etsy OAuth 刷新服务。".to_owned()))?;
@@ -159,32 +161,64 @@ pub async fn refresh_etsy_token(
 
 async fn parse_token_response(res: reqwest::Response) -> Result<EtsyTokenBundle, EtsyApiError> {
     let status = res.status();
+    let body = oauth::read_oauth_body(res).await;
     if !status.is_success() {
-        return Err(match status {
-            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED => {
-                EtsyApiError::InvalidCredentials("Etsy OAuth 授权码或刷新令牌无效。".to_owned())
-            }
-            StatusCode::TOO_MANY_REQUESTS => EtsyApiError::RateLimited,
-            _ => EtsyApiError::Unavailable(format!("Etsy OAuth 返回状态 {status}。")),
-        });
+        return Err(map_token_error(
+            status.as_u16(),
+            body.as_deref().unwrap_or_default(),
+        ));
     }
-    let parsed: EtsyTokenRaw = res
-        .json()
-        .await
+    let body =
+        body.map_err(|_| EtsyApiError::Unavailable("Etsy OAuth 返回了无效响应。".to_owned()))?;
+    parse_token_body(&body)
+}
+
+fn parse_token_body(body: &[u8]) -> Result<EtsyTokenBundle, EtsyApiError> {
+    let parsed: EtsyTokenRaw = serde_json::from_slice(body)
         .map_err(|_| EtsyApiError::Unavailable("Etsy OAuth 返回了无效响应。".to_owned()))?;
+    if parsed
+        .token_type
+        .as_deref()
+        .is_some_and(|kind| !kind.eq_ignore_ascii_case("bearer"))
+    {
+        return Err(EtsyApiError::Unavailable(
+            "Etsy OAuth 返回了无效的令牌类型。".to_owned(),
+        ));
+    }
     let access_token = parsed
         .access_token
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| EtsyApiError::Unavailable("Etsy OAuth 未返回 access_token。".to_owned()))?;
     let refresh_token = parsed
         .refresh_token
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| EtsyApiError::Unavailable("Etsy OAuth 未返回 refresh_token。".to_owned()))?;
     Ok(EtsyTokenBundle {
         access_token,
         refresh_token,
-        expires_in: parsed.expires_in.unwrap_or(3600).max(60),
+        expires_in: parsed
+            .expires_in
+            .filter(|expires| (1..=86400).contains(expires))
+            .ok_or_else(|| {
+                EtsyApiError::Unavailable("Etsy OAuth 返回了无效的有效期。".to_owned())
+            })?,
     })
+}
+
+fn map_token_error(status: u16, body: &[u8]) -> EtsyApiError {
+    match oauth::standard_token_error(status, body) {
+        StandardTokenError::InvalidGrant => {
+            EtsyApiError::InvalidCredentials("Etsy OAuth 授权码或刷新令牌无效。".to_owned())
+        }
+        StandardTokenError::InvalidScope => {
+            EtsyApiError::InsufficientAccess("Etsy OAuth 授权范围无效。".to_owned())
+        }
+        StandardTokenError::RateLimited => EtsyApiError::RateLimited,
+        StandardTokenError::InvalidClient => {
+            EtsyApiError::Unavailable("Etsy OAuth 应用配置无效。".to_owned())
+        }
+        _ => EtsyApiError::Unavailable(format!("Etsy OAuth 返回状态 {status}。")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -282,4 +316,62 @@ pub async fn fetch_etsy_shops(
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod token_debug_tests {
+    use super::*;
+    #[test]
+    fn token_bundle_debug_never_exposes_tokens() {
+        let bundle = EtsyTokenBundle {
+            access_token: "ACCESS_MARKER".to_owned(),
+            refresh_token: "REFRESH_MARKER".to_owned(),
+            expires_in: 3600,
+        };
+        let debug = format!("{bundle:?}");
+        assert!(!debug.contains("ACCESS_MARKER") && !debug.contains("REFRESH_MARKER"));
+        assert!(debug.contains("3600"));
+    }
+}
+
+#[cfg(test)]
+mod standard_oauth_tests {
+    use super::*;
+
+    #[test]
+    fn only_authoritative_grant_failure_expires_etsy_credentials() {
+        let grant = br#"{"error":"invalid_grant","error_description":"credential-secret"}"#;
+        assert!(matches!(
+            map_token_error(400, grant),
+            EtsyApiError::InvalidCredentials(_)
+        ));
+        for (status, body) in [
+            (401, b"gateway".as_slice()),
+            (400, b"bad request"),
+            (503, grant.as_slice()),
+            (400, br#"{"error":"invalid_client"}"#),
+        ] {
+            let err = map_token_error(status, body);
+            assert!(matches!(err, EtsyApiError::Unavailable(_)));
+            assert!(!err.message().contains("credential-secret"));
+        }
+        assert!(matches!(
+            map_token_error(429, grant),
+            EtsyApiError::RateLimited
+        ));
+    }
+    #[test]
+    fn official_shaped_etsy_token_requires_valid_rotated_credentials_and_expiry() {
+        let body=br#"{"access_token":"12345.synthetic-access","refresh_token":"12345.synthetic-refresh","token_type":"Bearer","expires_in":3600,"scope":"shops_r"}"#;
+        let token = parse_token_body(body).unwrap();
+        assert_eq!(token.expires_in, 3600);
+        assert_eq!(token.refresh_token, "12345.synthetic-refresh");
+        assert!(parse_token_body(br#"{"access_token":"a","expires_in":3600}"#).is_err());
+        assert!(parse_token_body(br#"{"access_token":"a","refresh_token":"r"}"#).is_err());
+        assert!(
+            parse_token_body(br#"{"access_token":"a","refresh_token":"r","expires_in":-1}"#)
+                .is_err()
+        );
+        assert!(parse_token_body(br#"{"access_token":"a","refresh_token":"r","expires_in":3600,"token_type":"wrong"}"#).is_err());
+    }
 }
