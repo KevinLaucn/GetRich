@@ -532,13 +532,29 @@ export async function uploadBinaryApi<T>(
       file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
     context.ensureCurrent();
     options?.onProgress?.(0, rawBytes.byteLength);
-    const res = await desktopPlatform.httpUploadBinary(context.desktopServer, {
-      method: 'POST',
-      path: targetUrl.pathname + targetUrl.search,
-      contentType,
-      bytes: rawBytes,
-    });
-    context.ensureCurrent();
+    const transfer = new AbortController();
+    const checkContext = () => {
+      try { context.ensureCurrent(); }
+      catch (error) { transfer.abort(error); }
+    };
+    const unsubscribe = subscribeCacheScope(checkContext);
+    options?.signal?.addEventListener('abort', checkContext, { once: true });
+    checkContext();
+    let res;
+    try {
+      res = await desktopPlatform.httpUploadBinary(context.desktopServer, {
+        method: 'POST',
+        path: targetUrl.pathname + targetUrl.search,
+        contentType,
+        bytes: rawBytes,
+        signal: transfer.signal,
+        onProgress: options?.onProgress,
+      });
+      context.ensureCurrent();
+    } finally {
+      unsubscribe();
+      options?.signal?.removeEventListener('abort', checkContext);
+    }
     options?.onProgress?.(rawBytes.byteLength, rawBytes.byteLength);
     if (res.status < 200 || res.status >= 300) {
       let code = 'upload_failed';

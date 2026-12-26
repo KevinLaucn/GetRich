@@ -96,6 +96,7 @@ export function socialInboxError(error: unknown): string {
   const { code } = (error ?? {}) as Partial<ApiContractError>;
   if (code === 'inbox_access_unavailable') return '无法读取私信，请检查 Zernio 的消息权限。';
   if (code === 'integration_changed') return '渠道配置已更新，请刷新后重试。';
+  if (code === 'inbox_page_changed') return '分页期间会话列表已变化，请刷新后继续。';
   if (code === 'integration_disabled') return '该服务或聊天渠道已暂停，请先启用后再试。';
   if (code === 'provider_limit') return 'Zernio 暂时限流，请稍后刷新。';
   if (code === 'inbox_conversation_unavailable') return '此会话已不可用，请刷新会话列表。';
@@ -176,17 +177,30 @@ export function useSocialInbox(scope: string | null) {
     retry: () => false,
   });
 
-  const { refreshHead } = list;
-  const refresh = useCallback(() => {
-    if (!scope || getActiveCacheScopeKey() !== scope) return;
-    void refreshHead();
+  const { refreshHead, refreshLoadedPages } = list;
+  const nextPageRequiresRefresh = ['integration_changed', 'inbox_page_changed', 'invalid_request'].includes(
+    (list.nextPageError as Partial<ApiContractError> | undefined)?.code ?? '',
+  );
+  const refreshHistory = useCallback(() => {
     const memoryScope = getMemoryCacheScope();
     const historyKey = { queryKey: queryKeys.social.messageScope(memoryScope) };
     // A head request started before the event must not satisfy its invalidation.
     void queryClient.cancelQueries(historyKey).then(() => {
       if (getMemoryCacheScope() === memoryScope) return queryClient.invalidateQueries(historyKey);
     });
-  }, [queryClient, refreshHead, scope]);
+  }, [queryClient]);
+  const refreshPassive = useCallback(() => {
+    if (!scope || getActiveCacheScopeKey() !== scope) return;
+    void refreshHead();
+    refreshHistory();
+  }, [refreshHead, refreshHistory, scope]);
+  const refresh = useCallback(() => {
+    if (!scope || getActiveCacheScopeKey() !== scope) return;
+    if (nextPageRequiresRefresh) {
+      void refreshLoadedPages();
+      refreshHistory();
+    } else refreshPassive();
+  }, [nextPageRequiresRefresh, refreshHistory, refreshLoadedPages, refreshPassive, scope]);
 
   const data = useMemo<SocialInboxList | undefined>(() => {
     if (!scope || !list.pages.length) return undefined;
@@ -223,7 +237,7 @@ export function useSocialInbox(scope: string | null) {
         });
         if (controller.signal.aborted) return;
         if (status.changeToken !== token) {
-          refresh();
+          refreshPassive();
           return;
         }
       } catch {
@@ -246,7 +260,7 @@ export function useSocialInbox(scope: string | null) {
       controller.abort();
       clearTimeout(timeout);
     };
-  }, [scope, token, busy, refresh, zernioDisabled]);
+  }, [scope, token, busy, refreshPassive, zernioDisabled]);
 
   return {
     data,
@@ -257,6 +271,7 @@ export function useSocialInbox(scope: string | null) {
     isFetchingNextPage: list.isFetchingNextPage,
     nextPageError: scope && list.nextPageError ? socialInboxError(list.nextPageError) : undefined,
     fetchNextPage: list.fetchNextPage,
+    nextPageRequiresRefresh,
     refresh,
   };
 }

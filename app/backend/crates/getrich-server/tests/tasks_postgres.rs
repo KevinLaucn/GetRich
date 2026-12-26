@@ -224,3 +224,93 @@ async fn tasks_lifecycle_reminders_permissions_and_notifications_work_in_postgre
     assert!(!updated_prefs.mail_notifications_enabled);
     assert!(updated_prefs.task_notifications_enabled);
 }
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture via app/backend/tests/run-rust-postgres.sh"]
+async fn task_due_date_filters_use_client_timezone_and_agree_with_summary() {
+    let url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL").unwrap();
+    let pool = open_url_pool(&url, 5).await.unwrap();
+    let store = TaskStore::new(pool.clone());
+    for offset in [-840, 0, 480, 840] {
+        let subject = format!("task-timezone-{offset}@example.test");
+        let workspace = store.resolve_workspace_id(&subject).await.unwrap();
+        let now = Utc::now();
+        let shift = Duration::minutes(i64::from(offset));
+        let start = (now + shift)
+            .date_naive()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            - shift;
+        let end = start + Duration::days(1);
+        for (title, due) in [
+            ("previous-day", start - Duration::microseconds(1)),
+            ("start-today", start),
+            ("end-today", end - Duration::microseconds(1)),
+            ("next-day", end),
+        ] {
+            sqlx::query(
+                "INSERT INTO facai.tasks
+                (workspace_id, account_subject, created_by, title, due_at, due_has_time)
+                VALUES ($1,$2,$2,$3,$4,false)",
+            )
+            .bind(workspace)
+            .bind(&subject)
+            .bind(title)
+            .bind(due)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let today = store
+            .list_tasks(
+                &subject,
+                &TaskListFilter {
+                    due_today: true,
+                    tz_offset_minutes: offset,
+                    limit: 100,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let names = today
+            .items
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            names,
+            std::collections::HashSet::from(["start-today", "end-today"])
+        );
+        let overdue = store
+            .list_tasks(
+                &subject,
+                &TaskListFilter {
+                    overdue: true,
+                    tz_offset_minutes: offset,
+                    limit: 100,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(overdue.items.len(), 1);
+        assert_eq!(overdue.items[0].title, "previous-day");
+        let summary = store.summary(&subject, offset).await.unwrap();
+        assert_eq!(summary.due_today_count, 2);
+        assert_eq!(summary.overdue_count, 1);
+        assert!(matches!(
+            store
+                .list_tasks(
+                    &subject,
+                    &TaskListFilter {
+                        cursor: Some("not-a-cursor".to_string()),
+                        ..Default::default()
+                    }
+                )
+                .await,
+            Err(TaskStoreError::Validation(_))
+        ));
+    }
+}

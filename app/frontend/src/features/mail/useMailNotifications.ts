@@ -4,6 +4,7 @@ import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath, taskDetailPat
 import { mailNotificationContent, recoveredMailSummaryContent } from '../../../../contracts/mail/notification-content.mjs';
 import { appQueryClient, broadcastQueryInvalidation, queryKeys, getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope, readSessionAuxiliaryStorage, sessionAuxiliaryStorageKey, subscribeCacheScope, writeSessionAuxiliaryStorage } from '@/lib/query-client';
 import { invalidatePagedListHeads } from '@/lib/list/head-refresh';
+import { invalidateTaskQueries } from '@/lib/task-cache';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
   acknowledgeForegroundMail,
@@ -352,8 +353,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.all });
         broadcastQueryInvalidation(queryKeys.social.all);
       } else if (event.kind === 'task_reminder') {
-        void appQueryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
-        broadcastQueryInvalidation(queryKeys.tasks.all);
+        invalidateTaskQueries();
       }
       const isHealthAlert = event.path === '/app/settings/mail' || isSendFailure;
       const allowed =

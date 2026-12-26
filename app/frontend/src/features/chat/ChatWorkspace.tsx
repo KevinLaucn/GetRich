@@ -953,7 +953,7 @@ export function ChatWorkspace({
                     clientHeight: el.clientHeight,
                     thresholdPx: LIST_DEFAULTS.prefetchDistancePx,
                     hasNextPage: Boolean(inbox.hasNextPage),
-                    isFetchingNextPage: Boolean(inbox.isFetchingNextPage),
+                    isFetchingNextPage: Boolean(inbox.isFetching),
                     hasError: Boolean(inbox.error || linkError),
                   })
                 ) {
@@ -968,7 +968,7 @@ export function ChatWorkspace({
                   message={linkError}
                   onRetry={() => {
                     if (!inbox) return;
-                    if (inbox.hasNextPage) {
+                    if (inbox.hasNextPage && !inbox.nextPageRequiresRefresh) {
                       void inbox.fetchNextPage().then(() => setLinkFailure((failure) =>
                         failure?.id === openedId ? null : failure));
                     } else {
@@ -1076,16 +1076,25 @@ export function ChatWorkspace({
                       );
                     }}
                   />
-                  {inbox && !linkError ? (
-                    <ListLoadingMore
-                      hasNextPage={Boolean(inbox.hasNextPage)}
-                      isFetchingNextPage={Boolean(inbox.isFetchingNextPage)}
-                      isError={Boolean(inbox.error) && visible.length > 0}
-                      onLoadMore={() => void inbox.fetchNextPage()}
-                    />
-                  ) : null}
                 </>
               )}
+              {inbox && !linkError && (visible.length > 0 || inbox.hasNextPage) ? (
+                inbox.nextPageError ? (
+                  <ListError
+                    title="加载下一页失败"
+                    message={inbox.nextPageError}
+                    retryLabel={inbox.nextPageRequiresRefresh ? '刷新列表' : '重试'}
+                    onRetry={inbox.nextPageRequiresRefresh ? inbox.refresh : () => void inbox.fetchNextPage()}
+                  />
+                ) : (
+                  <ListLoadingMore
+                    hasNextPage={Boolean(inbox.hasNextPage)}
+                    isFetchingNextPage={Boolean(inbox.isFetching)}
+                    isError={Boolean(inbox.error) && visible.length > 0}
+                    onLoadMore={() => void inbox.fetchNextPage()}
+                  />
+                )
+              ) : null}
             </div>
           </>
         )}

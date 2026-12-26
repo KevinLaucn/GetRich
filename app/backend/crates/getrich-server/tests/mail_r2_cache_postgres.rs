@@ -763,8 +763,21 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
     // 10. 0151 Durable staged draft attachments: 18,000,000-byte boundary, concurrent 10MB race,
     // idempotent client_upload_key vs intentional duplicate, cross-scope isolation, exact MIME size, and release.
     let draft_id = Uuid::new_v4();
-    let part_a = vec![0x41u8; 10_000_000];
-    let part_b = vec![0x42u8; 8_000_000];
+    // Reproducible, substantially incompressible bytes; repeated ASCII would
+    // hide PostgreSQL TOAST/WAL costs by compressing 18 MB to a tiny page set.
+    let mut rng = 0x4d59_5df4_d0f3_3173_u64;
+    let mut pseudo_random_bytes = |size| -> Vec<u8> {
+        (0..size)
+            .map(|_| {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                rng as u8
+            })
+            .collect()
+    };
+    let part_a = pseudo_random_bytes(10_000_000);
+    let part_b = pseudo_random_bytes(8_000_000);
     let sha_a = {
         use sha2::{Digest, Sha256};
         hex::encode(Sha256::digest(&part_a))
@@ -774,6 +787,16 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
         hex::encode(Sha256::digest(&part_b))
     };
     type StageOut = (Uuid, String, String, Option<String>, i64, String, i64);
+    let stage_start = std::time::Instant::now();
+    let wal_before: String = sqlx::query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+        .fetch_one(&owner_pool)
+        .await
+        .unwrap();
+    let table_before: i64 =
+        sqlx::query_scalar("SELECT pg_table_size('facai.mail_staged_attachments')")
+            .fetch_one(&owner_pool)
+            .await
+            .unwrap();
     let staged_a: StageOut = sqlx::query_as(
         "SELECT id, filename, content_type, content_id, byte_size, sha256, auth_generation
          FROM facai.stage_mail_draft_attachment($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
@@ -835,6 +858,32 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
     .await
     .unwrap();
     assert_eq!(staged_a.4 + staged_b.4, 18_000_000);
+    let elapsed = stage_start.elapsed();
+    let wal_bytes: i64 = sqlx::query_scalar(
+        "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),$1::pg_lsn)::bigint",
+    )
+    .bind(&wal_before)
+    .fetch_one(&owner_pool)
+    .await
+    .unwrap();
+    let table_after: i64 =
+        sqlx::query_scalar("SELECT pg_table_size('facai.mail_staged_attachments')")
+            .fetch_one(&owner_pool)
+            .await
+            .unwrap();
+    let stored: i64 = sqlx::query_scalar("SELECT sum(pg_column_size(content_bytes))::bigint FROM facai.mail_staged_attachments WHERE draft_local_id=$1")
+        .bind(draft_id).fetch_one(&owner_pool).await.unwrap();
+    assert!(
+        stored >= 17_000_000,
+        "perf fixture must not be highly compressible"
+    );
+    eprintln!(
+        "18MB isolated stage (includes idempotent 10MB retry): wall_ms={} wal_bytes={} heap_plus_toast_growth={} stored_bytes={}",
+        elapsed.as_millis(),
+        wal_bytes,
+        table_after - table_before,
+        stored
+    );
 
     // 18,000,001 bytes total must be rejected with mail_size_limit.
     let over_res: Result<(Uuid,), sqlx::Error> = sqlx::query_as(
@@ -903,6 +952,12 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
     )
     .await
     .unwrap();
+    // A regular upload must include generated CID/forward parts in the same
+    // live budget even when it arrives after the preparation's upload.
+    let mixed_over = add("regular-after-cid".into(), vec![0x55], None)
+        .await
+        .unwrap_err();
+    assert!(mixed_over.to_string().contains("mail_size_limit"));
     // Same begin is idempotent; old generated parts remain until the new attempt.
     assert!(begin(first_key, false, prep_owner).await.unwrap());
     assert_eq!(
@@ -1037,8 +1092,15 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
             },
         ],
     };
+    let mime_start = std::time::Instant::now();
     let (raw_mime, raw_mime_b64) =
         getrich_integrations::gmail::mime::build_outbound_mime(&mime_spec).unwrap();
+    eprintln!(
+        "18MB isolated MIME: wall_ms={} mime_bytes={} gmail_b64_bytes={}",
+        mime_start.elapsed().as_millis(),
+        raw_mime.len(),
+        raw_mime_b64.len()
+    );
     assert!(raw_mime.len() <= getrich_core::contracts::MAIL_SEND_MAX_MIME_BYTES);
     assert!(raw_mime_b64.len() <= getrich_core::contracts::MAIL_SEND_MAX_GMAIL_RAW_B64_BYTES);
 
@@ -1207,6 +1269,17 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
         read().await.is_empty(),
         "job admission atomically binds attachments"
     );
+    let blocked: i32 =
+        sqlx::query_scalar("SELECT facai.discard_mail_draft_staged_attachments($1,$2,$3,$4,$5)")
+            .bind(ws)
+            .bind(acct)
+            .bind(i64::from(new_gen))
+            .bind(&source.owner_scope)
+            .bind(draft_id)
+            .fetch_one(&app_pool)
+            .await
+            .unwrap();
+    assert_eq!(blocked, -1, "bound send must keep durable discard pending");
     assert!(
         queue
             .cancel_unsent_mail(cancelled.id)
@@ -1434,4 +1507,76 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
     .await
     .unwrap();
     assert_eq!(discarded, 1);
+
+    // Retired authorization data and stale generated preparation can be
+    // reclaimed; current-generation offline originals and bound uncertain
+    // sends are protected regardless of their age.
+    let garbage_draft = Uuid::new_v4();
+    let garbage_preparation = Uuid::new_v4();
+    let owner_scope = prep_owner;
+    let old_generation = i64::from(new_gen) - 1;
+    sqlx::query("INSERT INTO facai.mail_staged_attachment_preparations (workspace_id,account_id,auth_generation,owner_scope,draft_local_id,preparation_key,updated_at) VALUES ($1,$2,$3,$4,$5,$6,now()-interval '2 days')")
+        .bind(ws).bind(acct).bind(i64::from(new_gen)).bind(owner_scope).bind(garbage_draft).bind(garbage_preparation)
+        .execute(&owner_pool).await.unwrap();
+    let current_original = Uuid::new_v4();
+    let retired_original = Uuid::new_v4();
+    let bound_original = Uuid::new_v4();
+    let generated = Uuid::new_v4();
+    for (id, generation, key, bound) in [
+        (
+            current_original,
+            i64::from(new_gen),
+            "selected-current".to_string(),
+            None,
+        ),
+        (
+            retired_original,
+            old_generation,
+            "selected-stale".to_string(),
+            None,
+        ),
+        (
+            bound_original,
+            old_generation,
+            "selected-bound".to_string(),
+            Some(Uuid::new_v4()),
+        ),
+        (
+            generated,
+            i64::from(new_gen),
+            format!("prep:{garbage_preparation}:0"),
+            None,
+        ),
+    ] {
+        sqlx::query("INSERT INTO facai.mail_staged_attachments (id,workspace_id,account_id,auth_generation,owner_scope,draft_local_id,client_upload_key,filename,byte_size,sha256,content_bytes,bound_send_job_id,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,'old.bin',1,$8,$9,$10,now()-interval '180 days',now()-interval '180 days')")
+            .bind(id).bind(ws).bind(acct).bind(generation).bind(owner_scope).bind(garbage_draft)
+            .bind(key).bind("0".repeat(64)).bind(vec![1_u8]).bind(bound)
+            .execute(&owner_pool).await.unwrap();
+    }
+    assert!(
+        sqlx::query_scalar::<_, i32>("SELECT facai.prune_mail_staging_garbage(100)")
+            .fetch_one(&app_pool)
+            .await
+            .is_err()
+    );
+    let mut maintenance = owner_pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE getrich_mail_sync")
+        .execute(&mut *maintenance)
+        .await
+        .unwrap();
+    let removed = sqlx::query_scalar::<_, i32>("SELECT facai.prune_mail_staging_garbage(100)")
+        .fetch_one(&mut *maintenance)
+        .await
+        .unwrap();
+    assert!(removed >= 3);
+    maintenance.commit().await.unwrap();
+    let live_ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM facai.mail_staged_attachments WHERE draft_local_id=$1")
+            .bind(garbage_draft)
+            .fetch_all(&owner_pool)
+            .await
+            .unwrap();
+    assert_eq!(live_ids.len(), 2);
+    assert!(live_ids.contains(&current_original));
+    assert!(live_ids.contains(&bound_original));
 }

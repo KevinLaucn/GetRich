@@ -99,8 +99,8 @@ export function ContactFilesTab({ kind, recordId, profile }: ContactFilesTabProp
         profile,
         signal,
       ),
-    staleTime: cachePolicies.mailList.staleTime,
-    gcTime: cachePolicies.mailList.gcTime,
+    staleTime: cachePolicies.crmList.staleTime,
+    gcTime: cachePolicies.crmList.gcTime,
   });
 
   async function handleFileSelect(event: ChangeEvent<HTMLInputElement>) {

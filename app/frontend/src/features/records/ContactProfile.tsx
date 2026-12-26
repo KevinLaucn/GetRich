@@ -92,8 +92,8 @@ function useMatchedCrmContact(source?: ContactSource | null, route?: string) {
     queryKey: [...queryKeys.crm.all, 'lookup', scope, channel, lookupValue.trim().toLowerCase()],
     queryFn: () => lookupCrmIdentityApi(channel, lookupValue.trim()),
     enabled: isLiveServer && Boolean(lookupValue.trim()),
-    staleTime: cachePolicies.mailDetail.staleTime,
-    gcTime: cachePolicies.mailDetail.gcTime,
+    staleTime: cachePolicies.crmDetail.staleTime,
+    gcTime: cachePolicies.crmDetail.gcTime,
   });
 
   const contacts = localSnapshot.contacts;
@@ -154,7 +154,7 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
     queryKey: queryKeys.crm.snapshot(scope),
     queryFn: ({ signal }) => fetchCrmSnapshot({ dataSource: 'live' }, null, signal),
     enabled: isLiveServer && linking,
-    ...cachePolicies.mailList,
+    ...cachePolicies.crmList,
   });
 
 

@@ -13,7 +13,7 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
     let db_url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL")
         .expect("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL must be set");
     let pool = open_url_pool(&db_url, 5).await.expect("open fixture pool");
-    let store = CrmStore::new(pool);
+    let store = CrmStore::new(pool.clone());
     let subject = "crm-pg-test@example.test";
 
     let level = store
@@ -131,6 +131,60 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
         .await
         .expect("add whatsapp identity");
     assert_eq!(added.identity.external_value, "+12125550199");
+
+    // Regression: directly supplied UUIDs previously bypassed owner checks
+    // and let another authenticated account mutate the contact's identities.
+    let foreign_subject = "crm-foreign-actor@example.test";
+    let identity_id = Uuid::parse_str(&added.identity.id).unwrap();
+    assert!(matches!(
+        store
+            .add_identity(
+                foreign_subject,
+                &contact.id,
+                &CrmIdentityInput {
+                    channel: "email".to_string(),
+                    identity_scope: None,
+                    integration_account_id: None,
+                    external_value: "unauthorized@example.test".to_string(),
+                    display_name: None,
+                    is_primary: Some(true),
+                    link_source: Some("manual".to_string()),
+                }
+            )
+            .await,
+        Err(CrmError::NotFound)
+    ));
+    assert!(matches!(
+        store
+            .remove_identity(foreign_subject, &contact.id, identity_id)
+            .await,
+        Err(CrmError::NotFound)
+    ));
+    assert!(matches!(
+        store
+            .set_primary_identity(foreign_subject, &contact.id, identity_id)
+            .await,
+        Err(CrmError::NotFound)
+    ));
+    let owned_detail = store
+        .read_detail(subject, "contact", &contact.id)
+        .await
+        .unwrap();
+    assert_eq!(owned_detail.record.identities.len(), 2);
+    assert!(
+        owned_detail
+            .record
+            .identities
+            .iter()
+            .any(|i| i.id == added.identity.id)
+    );
+    assert!(
+        !owned_detail
+            .record
+            .identities
+            .iter()
+            .any(|i| i.external_value == "unauthorized@example.test")
+    );
 
     let contact2 = store
         .create_record(
@@ -260,6 +314,152 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
         .await
         .expect("delete task");
 
+    // Regression: records after the TaskStore's 100-row page cap must still
+    // appear; the status filter must be applied before paging, not after it.
+    let task_store = getrich_db::tasks::TaskStore::new(pool.clone());
+    let workspace_id = task_store.resolve_workspace_id(subject).await.unwrap();
+    let mut created = 0;
+    for target in [100, 200, 1000] {
+        sqlx::query(
+            "WITH new_tasks AS (
+                 INSERT INTO facai.tasks (workspace_id, account_subject, created_by, title, status,
+                                          completed_at, updated_at)
+                 SELECT $1, $2, $2, 'bulk CRM regression ' || n,
+                        CASE WHEN n % 2 = 0 THEN 'completed' ELSE 'not_started' END,
+                        CASE WHEN n % 2 = 0 THEN now() ELSE NULL END,
+                        now() + n * interval '1 second'
+                 FROM generate_series($3::int + 1, $4::int) n
+                 RETURNING id
+             )
+             INSERT INTO facai.task_links (workspace_id, task_id, entity_type, entity_ref)
+             SELECT $1, id, link_type, link_ref
+             FROM new_tasks CROSS JOIN
+                  (VALUES ('contact', $5::text), ('customer', $6::text)) links(link_type, link_ref)",
+        )
+        .bind(workspace_id)
+        .bind(subject)
+        .bind(created)
+        .bind(target)
+        .bind(&contact.id)
+        .bind(&company.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        created = target;
+        for (status, expected) in [
+            (None, target),
+            (Some("pending"), target / 2),
+            (Some("completed"), target / 2),
+        ] {
+            let result = store
+                .list_tasks(subject, Some(&contact.id), Some(&company.id), status)
+                .await
+                .unwrap();
+            assert_eq!(result.total_count, i64::from(target));
+            assert_eq!(result.pending_count, i64::from(target / 2));
+            assert_eq!(result.tasks.len(), expected as usize);
+            let ids = result
+                .tasks
+                .iter()
+                .map(|t| &t.id)
+                .collect::<std::collections::HashSet<_>>();
+            assert_eq!(ids.len(), expected as usize);
+            // New clients request bounded pages, with the same total/pending
+            // counts on every page irrespective of selected status.
+            let mut cursor = None;
+            let mut paged_ids = std::collections::HashSet::new();
+            loop {
+                let page = store
+                    .list_tasks_page(
+                        subject,
+                        Some(&contact.id),
+                        Some(&company.id),
+                        status,
+                        Some(50),
+                        cursor.as_deref(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(page.total_count, i64::from(target));
+                assert_eq!(page.pending_count, i64::from(target / 2));
+                assert!(page.tasks.len() <= 50);
+                for task in page.tasks {
+                    assert!(paged_ids.insert(task.id), "duplicate task in pagination");
+                }
+                if page.next_cursor.is_none() {
+                    break;
+                }
+                assert_ne!(page.next_cursor, cursor);
+                cursor = page.next_cursor;
+            }
+            assert_eq!(paged_ids.len(), expected as usize);
+        }
+    }
+    let detail = store
+        .read_detail(subject, "contact", &contact.id)
+        .await
+        .unwrap();
+    assert_eq!(detail.recent_tasks.len(), 5);
+    assert_eq!(detail.pending_task_count, 500);
+    assert_eq!(
+        detail.record.company.as_deref(),
+        Some(company.name.as_str())
+    );
+    assert!(detail.company_contacts.iter().all(|c| c.id != contact2.id));
+    assert!(detail.company_contacts.iter().all(|c| c.id != contact.id));
+    let company_detail = store
+        .read_detail(subject, "company", &company.id)
+        .await
+        .unwrap();
+    assert_eq!(company_detail.record.contact_count, Some(1));
+    assert_eq!(company_detail.company_contacts.len(), 1);
+    // Both relation predicates must match the same task, and cancelled tasks
+    // with both relations must still be excluded.
+    sqlx::query(
+        "WITH extra AS (
+            INSERT INTO facai.tasks (workspace_id, account_subject, created_by, title, status, cancelled_at)
+            VALUES ($1,$2,$2,'wrong company','not_started',NULL),
+                   ($1,$2,$2,'cancelled both','cancelled',now())
+            RETURNING id,title
+        )
+        INSERT INTO facai.task_links (workspace_id, task_id, entity_type, entity_ref)
+        SELECT $1,id,'contact',$3 FROM extra
+        UNION ALL
+        SELECT $1,id,'customer',CASE WHEN title='wrong company' THEN 'other-company' ELSE $4 END FROM extra",
+    ).bind(workspace_id).bind(subject).bind(&contact.id).bind(&company.id)
+    .execute(&pool).await.unwrap();
+    let page = store
+        .list_tasks_page(
+            subject,
+            Some(&contact.id),
+            Some(&company.id),
+            None,
+            Some(50),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.total_count, 1000);
+    assert_eq!(page.pending_count, 500);
+    assert!(
+        page.tasks
+            .iter()
+            .all(|task| task.title.starts_with("bulk CRM regression "))
+    );
+    assert!(matches!(
+        store
+            .list_tasks_page(
+                "other@example.test",
+                Some(&contact.id),
+                Some(&company.id),
+                None,
+                Some(50),
+                None
+            )
+            .await,
+        Err(CrmError::NotFound)
+    ));
+
     // Files upload, blob read, and delete.
     let uploaded = store
         .upload_file(
@@ -330,4 +530,195 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
         .expect("idempotent second import");
     assert_eq!(second.imported_companies, 0);
     assert_eq!(second.imported_contacts, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture via app/backend/tests/run-rust-postgres.sh"]
+async fn crm_mail_projections_are_accessible_to_app_role_but_scoped_to_owned_record_and_shared_gmail()
+ {
+    let app = open_url_pool(
+        &std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL").unwrap(),
+        5,
+    )
+    .await
+    .unwrap();
+    let owner = open_url_pool(
+        &std::env::var("GETRICH_PROVIDER_SETTINGS_OWNER_DB_URL").unwrap(),
+        2,
+    )
+    .await
+    .unwrap();
+    let store = CrmStore::new(app.clone());
+    let subject = "crm-mail-scope@example.test";
+    let matching_email = "crm-matching-address@example.test";
+    let record = store
+        .create_record(
+            subject,
+            &CrmRecordCreateRequest {
+                record_type: "contact".to_string(),
+                name: "CRM mail fixture".to_string(),
+                contact: Some(matching_email.to_string()),
+                company_id: None,
+                source_id: None,
+                level_id: None,
+                status: None,
+                owner: None,
+                note: None,
+                region_label: None,
+                starred: None,
+                identities: None,
+            },
+        )
+        .await
+        .unwrap();
+    let record_id = Uuid::parse_str(&record.id).unwrap();
+    let ws: Uuid = sqlx::query_scalar("SELECT id FROM facai.workspaces WHERE slug='studio'")
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    let owner_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO facai.users(auth_subject,display_name)
+        VALUES('crm-private-mail-owner-fixture','private fixture') RETURNING id",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO facai.workspace_members(workspace_id,user_id,role) VALUES($1,$2,'member')",
+    )
+    .bind(ws)
+    .bind(owner_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    for (tag, connector, visibility, disconnected, related) in [
+        ("shared-match", "gmail", "workspace", false, true),
+        ("shared-unrelated", "gmail", "workspace", false, false),
+        ("private-match", "gmail", "private", false, true),
+        ("disconnected-match", "gmail", "workspace", true, true),
+        ("legacy-match", "nylas", "workspace", false, true),
+    ] {
+        let account: Uuid = sqlx::query_scalar(
+            "INSERT INTO facai.mail_accounts(workspace_id,owner_user_id,address,provider,connector,
+                    grant_id,visibility,provider_application_id,provider_region,disconnected_at)
+             VALUES($1,$2,$3,'google',$4,$5,$6,'crm-fixture',$7,CASE WHEN $8 THEN now() ELSE NULL END)
+             RETURNING id",
+        ).bind(ws)
+         .bind((visibility == "private").then_some(owner_id))
+         .bind(format!("{tag}@example.test"))
+         .bind(connector)
+         .bind(format!("crm-fixture-{tag}"))
+         .bind(visibility).bind(if connector == "gmail" {"google"} else {"us"})
+         .bind(disconnected).fetch_one(&owner).await.unwrap();
+        let thread: Uuid = sqlx::query_scalar(
+            "INSERT INTO facai.mail_threads(workspace_id,account_id,external_id,subject,last_activity_at)
+             VALUES($1,$2,$3,$4,now()) RETURNING id")
+            .bind(ws).bind(account).bind(format!("thread-{tag}")).bind(tag)
+            .fetch_one(&owner).await.unwrap();
+        let message: Uuid = sqlx::query_scalar(
+            "INSERT INTO facai.mail_messages(workspace_id,account_id,thread_id,external_id,
+                                    message_at,subject,snippet,unread,starred)
+             VALUES($1,$2,$3,$4,now(),$5,'fixture preview',true,false) RETURNING id",
+        )
+        .bind(ws)
+        .bind(account)
+        .bind(thread)
+        .bind(format!("message-{tag}"))
+        .bind(tag)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO facai.mail_message_participants(workspace_id,account_id,message_id,address_type,address)
+             VALUES($1,$2,$3,'from',$4)")
+            .bind(ws).bind(account).bind(message)
+            .bind(if related {matching_email} else {"unrelated@example.test"})
+            .execute(&owner).await.unwrap();
+        sqlx::query(
+            "INSERT INTO facai.mail_attachments(workspace_id,message_id,external_id,filename,mime_type,byte_size,is_inline)
+             VALUES($1,$2,'attachment','fixture.pdf','application/pdf',12,false),
+                   ($1,$2,'inline','inline.png','image/png',10,true)")
+            .bind(ws).bind(message).execute(&owner).await.unwrap();
+    }
+
+    // App role remains unable to read any raw mail rows.
+    assert!(
+        sqlx::query("SELECT id FROM facai.mail_threads LIMIT 1")
+            .fetch_all(&app)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("SELECT external_id FROM facai.mail_attachments LIMIT 1")
+            .fetch_all(&app)
+            .await
+            .is_err()
+    );
+
+    let mail = store
+        .list_contact_mail(subject, "contact", &record.id, None, None, None, 50)
+        .await
+        .unwrap();
+    assert_eq!(mail.total_count, 1);
+    assert_eq!(mail.threads.len(), 1);
+    assert_eq!(mail.threads[0].account_id, "crm-fixture-shared-match");
+    assert_eq!(mail.threads[0].thread.subject, "shared-match");
+    let files = store
+        .list_files(subject, "contact", &record.id, None, None, None, &[])
+        .await
+        .unwrap();
+    assert_eq!(files.total_count, 1);
+    assert_eq!(files.files[0].filename, "fixture.pdf");
+    assert_eq!(
+        files.files[0].account_id.as_deref(),
+        Some("crm-fixture-shared-match")
+    );
+    let detail = store
+        .read_detail(subject, "contact", &record.id)
+        .await
+        .unwrap();
+    assert_eq!(detail.mail_count, 1);
+    assert_eq!(detail.file_count, 1);
+
+    // Even a caller constructing a definer invocation directly cannot supply
+    // an unrelated address or reference a record owned by another subject.
+    let count = |who: &str, email: &str| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT facai.crm_related_mail_count($1,$2,$3,$4,$5,NULL,NULL)",
+        )
+        .bind(ws)
+        .bind(who.to_owned())
+        .bind("contact")
+        .bind(record_id)
+        .bind(vec![email.to_owned()])
+    };
+    assert_eq!(
+        count("other-subject@example.test", matching_email)
+            .fetch_one(&app)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        count(subject, "unrelated@example.test")
+            .fetch_one(&app)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(matches!(
+        store
+            .list_contact_mail(
+                "other-subject@example.test",
+                "contact",
+                &record.id,
+                None,
+                None,
+                None,
+                50
+            )
+            .await,
+        Err(CrmError::NotFound)
+    ));
 }

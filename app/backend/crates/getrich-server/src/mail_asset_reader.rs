@@ -448,6 +448,7 @@ pub async fn read_mail_asset_bytes(
                 &account_clone,
                 workspace_id,
                 account_uuid,
+                auth_generation,
                 &ext_msg_id,
                 &part_id,
             )

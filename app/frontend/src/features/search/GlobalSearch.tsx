@@ -45,7 +45,7 @@ export function GlobalSearch({ records, crmScope, localCrmKey, go, close }: Glob
     queryKey: queryKeys.crm.search(crmScope ?? '', requestQuery),
     queryFn: ({ signal }) => searchCrmRecords(requestQuery, signal),
     enabled: Boolean(requestQuery),
-    ...cachePolicies.mailList,
+    ...cachePolicies.globalSearch,
     retry: false,
   });
   const readLocal = useCallback(() => readCRM(localCrmKey), [localCrmKey]);

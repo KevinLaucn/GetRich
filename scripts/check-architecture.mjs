@@ -143,6 +143,7 @@ const toolingScripts = new Set([
   'scripts/check-release-image.mjs',
   'scripts/check-tokens.mjs',
   'scripts/create-web-push-vapid.mjs',
+  'scripts/setup-pstack.mjs',
 ]);
 
 for (const entry of readdirSync(scriptsDir, { withFileTypes: true })) {
@@ -450,8 +451,14 @@ for (const dir of ['app/backend/crates', 'app/frontend/src', 'app/desktop', 'app
     const rel = relRoot(file);
     if (rel.includes('/target/') || nylasAllowed.has(rel)) continue;
     const text = readFileSync(file, 'utf8');
+    // The CRM permission regression seeds one historical connector row to
+    // prove it is excluded from Gmail-only projections. Allow only that
+    // exact test fixture, not additional references or runtime code.
+    const checkedText = rel === 'app/backend/crates/getrich-server/tests/crm_postgres.rs'
+      ? text.replace('("legacy-match", "nylas", "workspace", false, true),', '')
+      : text;
     assert(
-      !/nylas/i.test(text),
+      !/nylas/i.test(checkedText),
       `${rel}: unexpected Nylas reference after Gmail migration cleanup`,
     );
   }

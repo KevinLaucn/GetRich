@@ -124,12 +124,137 @@ impl CrmStore {
     }
 
     pub async fn read_snapshot(&self, subject: &str) -> Result<CrmSnapshotResponse, CrmError> {
+        self.read_scoped_snapshot(subject, None, None, false).await
+    }
+
+    // Full snapshot is reserved for the CRM overview. Record operations select
+    // only the target plus the relations required by their specific response.
+    async fn read_scoped_snapshot(
+        &self,
+        subject: &str,
+        kind: Option<&str>,
+        id: Option<Uuid>,
+        include_related: bool,
+    ) -> Result<CrmSnapshotResponse, CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
+        // Different fixed SQL shapes avoid nullable-parameter OR clauses
+        // that can defeat indexed record lookups in generic prepared plans.
+        let company_predicate = match (id, kind) {
+            (Some(_), Some("company")) => "AND id = $3",
+            (Some(_), Some("contact")) => {
+                "AND id = (SELECT customer_id FROM facai.contacts
+                     WHERE workspace_id = $1 AND account_subject = $2 AND id = $3)"
+            }
+            (Some(_), _) => return Err(CrmError::InvalidInput("invalid_record_type".to_string())),
+            (None, _) => "",
+        };
+        let company_count = if id.is_some() {
+            "(SELECT COUNT(*)::int FROM facai.contacts c
+               WHERE c.workspace_id = customers.workspace_id
+                 AND c.account_subject = customers.account_subject
+                 AND c.customer_id = customers.id)"
+        } else {
+            // The overview already loads all contacts; count those in memory.
+            "NULL::int"
+        };
+        let company_sql = format!(
+            "SELECT id, external_ref, source_id, name, status, level_id, primary_contact,
+                    owner_name, note, region_label, starred, order_count,
+                    sales_amount::text AS sales_amount, sales_currency, last_contact_at,
+                    created_at, updated_at, {company_count} AS contact_count
+             FROM facai.customers
+             WHERE workspace_id = $1 AND kind = 'company' AND account_subject = $2
+               {company_predicate}
+             ORDER BY created_at ASC, id ASC",
+        );
+        let company_query = sqlx::query(&company_sql).bind(workspace_id).bind(subject);
+        let company_rows = if let Some(record_id) = id {
+            company_query.bind(record_id).fetch_all(&self.pool).await?
+        } else {
+            company_query.fetch_all(&self.pool).await?
+        };
+
+        let contact_predicate = match (id, kind, include_related) {
+            (Some(_), Some("company"), true) => "AND customer_id = $3",
+            (Some(_), Some("company"), false) => "AND false",
+            (Some(_), Some("contact"), true) => {
+                "AND (id = $3 OR customer_id = (SELECT customer_id FROM facai.contacts
+                     WHERE workspace_id = $1 AND account_subject = $2 AND id = $3))"
+            }
+            (Some(_), Some("contact"), false) => "AND id = $3",
+            (None, _, _) => "",
+            _ => return Err(CrmError::InvalidInput("invalid_record_type".to_string())),
+        };
+        let contact_sql = format!(
+            "SELECT id, external_ref, customer_id, source_id, name, status, level_id,
+                    primary_contact, owner_name, note, region_label, starred, order_count,
+                    sales_amount::text AS sales_amount, sales_currency, last_contact_at,
+                    created_at, updated_at
+             FROM facai.contacts
+             WHERE workspace_id = $1 AND account_subject = $2
+               {contact_predicate}
+             ORDER BY created_at ASC, id ASC",
+        );
+        let contact_query = sqlx::query(&contact_sql).bind(workspace_id).bind(subject);
+        let contact_rows = match (id, kind, include_related) {
+            // Company create/patch needs the count, not contact records.
+            (Some(_), Some("company"), false) => Vec::new(),
+            (Some(record_id), _, _) => contact_query.bind(record_id).fetch_all(&self.pool).await?,
+            _ => contact_query.fetch_all(&self.pool).await?,
+        };
+
+        let identity_predicate = if id.is_some() {
+            "AND i.contact_id = ANY($3)"
+        } else {
+            ""
+        };
+        let identity_sql = format!(
+            "SELECT i.id, i.contact_id, i.channel, i.identity_scope, i.integration_account_id,
+                    i.external_value, i.display_name, i.is_primary, i.link_source,
+                    i.created_at, i.updated_at
+             FROM facai.contact_identities i
+             JOIN facai.contacts c ON c.workspace_id = i.workspace_id AND c.id = i.contact_id
+             WHERE i.workspace_id = $1 AND c.account_subject = $2
+               {identity_predicate}
+             ORDER BY i.is_primary DESC, i.created_at ASC",
+        );
+        let identity_query = sqlx::query(&identity_sql).bind(workspace_id).bind(subject);
+        let identity_rows = if id.is_some() {
+            let contact_ids = contact_rows
+                .iter()
+                .map(|r| r.get::<Uuid, _>("id"))
+                .collect::<Vec<_>>();
+            if contact_ids.is_empty() {
+                Vec::new()
+            } else {
+                identity_query
+                    .bind(contact_ids)
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+        } else {
+            identity_query.fetch_all(&self.pool).await?
+        };
+
+        let source_filter = id.map(|_| {
+            company_rows
+                .iter()
+                .chain(&contact_rows)
+                .filter_map(|r| r.get::<Option<Uuid>, _>("source_id"))
+                .collect::<Vec<_>>()
+        });
+        let level_filter = id.map(|_| {
+            company_rows
+                .iter()
+                .chain(&contact_rows)
+                .filter_map(|r| r.get::<Option<Uuid>, _>("level_id"))
+                .collect::<Vec<_>>()
+        });
         let sources = self
-            .list_classifications(workspace_id, subject, "source")
+            .list_classifications(workspace_id, subject, "source", source_filter.as_deref())
             .await?;
         let levels = self
-            .list_classifications(workspace_id, subject, "level")
+            .list_classifications(workspace_id, subject, "level", level_filter.as_deref())
             .await?;
         let source_names: HashMap<String, String> = sources
             .iter()
@@ -139,48 +264,6 @@ impl CrmStore {
             .iter()
             .map(|l| (l.id.clone(), l.name.clone()))
             .collect();
-
-        let company_rows = sqlx::query(
-            "SELECT id, external_ref, source_id, name, status, level_id, primary_contact, \
-                    owner_name, note, region_label, starred, order_count, \
-                    sales_amount::text AS sales_amount, sales_currency, last_contact_at, \
-                    created_at, updated_at \
-             FROM facai.customers \
-             WHERE workspace_id = $1 AND kind = 'company' AND account_subject = $2 \
-             ORDER BY created_at ASC, id ASC",
-        )
-        .bind(workspace_id)
-        .bind(subject)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let contact_rows = sqlx::query(
-            "SELECT id, external_ref, customer_id, source_id, name, status, level_id, \
-                    primary_contact, owner_name, note, region_label, starred, order_count, \
-                    sales_amount::text AS sales_amount, sales_currency, last_contact_at, \
-                    created_at, updated_at \
-             FROM facai.contacts \
-             WHERE workspace_id = $1 AND account_subject = $2 \
-             ORDER BY created_at ASC, id ASC",
-        )
-        .bind(workspace_id)
-        .bind(subject)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let identity_rows = sqlx::query(
-            "SELECT i.id, i.contact_id, i.channel, i.identity_scope, i.integration_account_id, \
-                    i.external_value, i.display_name, i.is_primary, i.link_source, \
-                    i.created_at, i.updated_at \
-             FROM facai.contact_identities i \
-             JOIN facai.contacts c ON c.workspace_id = i.workspace_id AND c.id = i.contact_id \
-             WHERE i.workspace_id = $1 AND c.account_subject = $2 \
-             ORDER BY i.is_primary DESC, i.created_at ASC",
-        )
-        .bind(workspace_id)
-        .bind(subject)
-        .fetch_all(&self.pool)
-        .await?;
 
         let mut identities_by_contact: HashMap<String, Vec<CrmChannelIdentityDto>> = HashMap::new();
         for row in identity_rows {
@@ -201,12 +284,10 @@ impl CrmStore {
 
         let mut contact_counts: HashMap<String, i32> = HashMap::new();
         for row in &contact_rows {
-            let company_id: Option<Uuid> = row.get("customer_id");
-            if let Some(cid) = company_id {
+            if let Some(cid) = row.get::<Option<Uuid>, _>("customer_id") {
                 *contact_counts.entry(cid.to_string()).or_insert(0) += 1;
             }
         }
-
         let companies = company_rows
             .iter()
             .map(|row| {
@@ -243,7 +324,10 @@ impl CrmStore {
                     last_contact_at: row
                         .get::<Option<DateTime<Utc>>, _>("last_contact_at")
                         .map(|t| t.to_rfc3339()),
-                    contact_count: Some(*contact_counts.get(&id_str).unwrap_or(&0)),
+                    contact_count: Some(
+                        row.get::<Option<i32>, _>("contact_count")
+                            .unwrap_or_else(|| *contact_counts.get(&id_str).unwrap_or(&0)),
+                    ),
                     identities: Vec::new(),
                     created_at: row.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
                     updated_at: row.get::<DateTime<Utc>, _>("updated_at").to_rfc3339(),
@@ -319,24 +403,36 @@ impl CrmStore {
         workspace_id: Uuid,
         subject: &str,
         kind: &str,
+        ids: Option<&[Uuid]>,
     ) -> Result<Vec<CrmClassificationDto>, CrmError> {
         let table = if kind == "level" {
             "facai.crm_levels"
         } else {
             "facai.crm_sources"
         };
+        let predicate = if ids.is_some() {
+            "AND id = ANY($3)"
+        } else {
+            ""
+        };
         let sql = format!(
-            "SELECT id, code, name, is_preset, sort_order \
-             FROM {table} \
-             WHERE workspace_id = $1 AND archived_at IS NULL \
-               AND (account_subject = '' OR account_subject = $2) \
+            "SELECT id, code, name, is_preset, sort_order
+             FROM {table}
+             WHERE workspace_id = $1 AND archived_at IS NULL
+               AND (account_subject = '' OR account_subject = $2)
+               {predicate}
              ORDER BY sort_order ASC, name ASC"
         );
-        let rows = sqlx::query(&sql)
-            .bind(workspace_id)
-            .bind(subject)
-            .fetch_all(&self.pool)
-            .await?;
+        let query = sqlx::query(&sql).bind(workspace_id).bind(subject);
+        let rows = if let Some(ids) = ids {
+            if ids.is_empty() {
+                Vec::new()
+            } else {
+                query.bind(ids).fetch_all(&self.pool).await?
+            }
+        } else {
+            query.fetch_all(&self.pool).await?
+        };
         Ok(rows
             .into_iter()
             .map(|r| CrmClassificationDto {
@@ -635,7 +731,9 @@ impl CrmStore {
             return Err(CrmError::InvalidInput("invalid_record_type".to_string()));
         };
         tx.commit().await?;
-        let snap = self.read_snapshot(subject).await?;
+        let snap = self
+            .read_scoped_snapshot(subject, Some(&req.record_type), Some(id), false)
+            .await?;
         let list = if req.record_type == "company" {
             snap.companies
         } else {
@@ -813,7 +911,9 @@ impl CrmStore {
         }
         tx.commit().await?;
 
-        let snap = self.read_snapshot(subject).await?;
+        let snap = self
+            .read_scoped_snapshot(subject, Some(kind), Some(id), false)
+            .await?;
         let list = if kind == "company" {
             snap.companies
         } else {
@@ -1088,9 +1188,11 @@ impl CrmStore {
         kind: &str,
         raw_id: &str,
     ) -> Result<CrmContactDetailResponse, CrmError> {
-        let snap = self.read_snapshot(subject).await?;
         let workspace_id = self.resolve_workspace_id().await?;
         let id = resolve_record_uuid(&self.pool, workspace_id, subject, kind, raw_id).await?;
+        let snap = self
+            .read_scoped_snapshot(subject, Some(kind), Some(id), true)
+            .await?;
         let id_str = id.to_string();
 
         let record = if kind == "company" {
@@ -1118,7 +1220,7 @@ impl CrmStore {
 
         let emails = collect_email_addresses(&record, &company_contacts);
         let task_resp = self
-            .list_tasks(
+            .list_tasks_page(
                 subject,
                 if kind == "contact" {
                     Some(&id_str)
@@ -1131,13 +1233,33 @@ impl CrmStore {
                     None
                 },
                 Some("pending"),
+                Some(5),
+                None,
             )
             .await?;
         let recent_tasks: Vec<CrmTaskDto> = task_resp.tasks.into_iter().take(5).collect();
         let pending_task_count = task_resp.pending_count;
 
         let mail_resp = self
-            .list_contact_mail(subject, kind, &id_str, None, None, None, 15)
+            .list_mail_by_addresses(
+                workspace_id,
+                subject,
+                kind,
+                id,
+                &record.name,
+                &collect_email_addresses(
+                    &record,
+                    if kind == "company" {
+                        &company_contacts
+                    } else {
+                        &[]
+                    },
+                ),
+                None,
+                None,
+                None,
+                15,
+            )
             .await?;
         let mail_count = mail_resp.total_count;
         let recent_communications: Vec<CrmCommunicationItemDto> = mail_resp
@@ -1193,9 +1315,11 @@ impl CrmStore {
         cursor: Option<&str>,
         limit: i64,
     ) -> Result<CrmMailListResponse, CrmError> {
-        let snap = self.read_snapshot(subject).await?;
         let workspace_id = self.resolve_workspace_id().await?;
         let id = resolve_record_uuid(&self.pool, workspace_id, subject, kind, raw_id).await?;
+        let snap = self
+            .read_scoped_snapshot(subject, Some(kind), Some(id), kind == "company")
+            .await?;
         let id_str = id.to_string();
         let record = if kind == "company" {
             snap.companies.iter().find(|r| r.id == id_str).cloned()
@@ -1213,6 +1337,35 @@ impl CrmStore {
             Vec::new()
         };
         let emails = collect_email_addresses(&record, &company_contacts);
+        self.list_mail_by_addresses(
+            workspace_id,
+            subject,
+            kind,
+            id,
+            &record.name,
+            &emails,
+            account_id_filter,
+            search,
+            cursor,
+            limit,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn list_mail_by_addresses(
+        &self,
+        workspace_id: Uuid,
+        subject: &str,
+        kind: &str,
+        record_id: Uuid,
+        record_name: &str,
+        emails: &[String],
+        account_id_filter: Option<&str>,
+        search: Option<&str>,
+        cursor: Option<&str>,
+        limit: i64,
+    ) -> Result<CrmMailListResponse, CrmError> {
         if emails.is_empty() {
             return Ok(CrmMailListResponse {
                 threads: Vec::new(),
@@ -1248,84 +1401,26 @@ impl CrmStore {
             .execute(&mut *tx)
             .await?;
 
-        let total_row = sqlx::query(
-            "SELECT COUNT(*) AS cnt \
-             FROM facai.mail_threads t \
-             JOIN facai.mail_accounts a ON a.workspace_id = t.workspace_id AND a.id = t.account_id \
-             WHERE t.workspace_id = $1 \
-               AND a.disconnected_at IS NULL \
-               AND ($3::text IS NULL OR a.grant_id = $3) \
-               AND EXISTS ( \
-                 SELECT 1 \
-                 FROM facai.mail_messages m \
-                 JOIN facai.mail_message_participants p ON p.workspace_id = m.workspace_id AND p.account_id = m.account_id AND p.message_id = m.id \
-                 WHERE m.workspace_id = t.workspace_id \
-                   AND m.account_id = t.account_id \
-                   AND m.thread_id = t.id \
-                   AND m.deleted_at IS NULL \
-                   AND p.normalized_address = ANY($2) \
-                   AND ($4::text IS NULL OR lower(COALESCE(t.subject, '')) LIKE $4 OR lower(COALESCE(m.snippet, '')) LIKE $4) \
-               )",
-        )
-        .bind(workspace_id)
-        .bind(&emails)
-        .bind(account_id_filter.filter(|s| !s.trim().is_empty()))
-        .bind(search_pat.as_deref())
-        .fetch_one(&mut *tx)
-        .await?;
-        let total_count: i64 = total_row.get("cnt");
+        let total_count: i64 =
+            sqlx::query_scalar("SELECT facai.crm_related_mail_count($1,$2,$3,$4,$5,$6,$7)")
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(kind)
+                .bind(record_id)
+                .bind(emails)
+                .bind(account_id_filter.filter(|s| !s.trim().is_empty()))
+                .bind(search_pat.as_deref())
+                .fetch_one(&mut *tx)
+                .await?;
 
         let rows = sqlx::query(
-            "WITH page_threads AS ( \
-               SELECT t.workspace_id, t.account_id, a.grant_id AS account_ext_id, \
-                      t.id, t.external_id, t.subject, t.last_activity_at \
-               FROM facai.mail_threads t \
-               JOIN facai.mail_accounts a ON a.workspace_id = t.workspace_id AND a.id = t.account_id \
-               WHERE t.workspace_id = $1 \
-                 AND a.disconnected_at IS NULL \
-                 AND ($3::text IS NULL OR a.grant_id = $3) \
-                 AND ($5::timestamptz IS NULL OR t.last_activity_at < $5 OR ($6::uuid IS NOT NULL AND t.last_activity_at = $5 AND t.id < $6)) \
-                 AND EXISTS ( \
-                   SELECT 1 \
-                   FROM facai.mail_messages m \
-                   JOIN facai.mail_message_participants p ON p.workspace_id = m.workspace_id AND p.account_id = m.account_id AND p.message_id = m.id \
-                   WHERE m.workspace_id = t.workspace_id \
-                     AND m.account_id = t.account_id \
-                     AND m.thread_id = t.id \
-                     AND m.deleted_at IS NULL \
-                     AND p.normalized_address = ANY($2) \
-                     AND ($4::text IS NULL OR lower(COALESCE(t.subject, '')) LIKE $4 OR lower(COALESCE(m.snippet, '')) LIKE $4) \
-                 ) \
-               ORDER BY t.last_activity_at DESC NULLS LAST, t.id DESC \
-               LIMIT $7 \
-             ) \
-             SELECT pt.workspace_id, pt.account_id, pt.account_ext_id, \
-                    pt.id, pt.external_id, pt.subject, pt.last_activity_at, \
-                    COALESCE(agg.snippet, '') AS snippet, \
-                    COALESCE(agg.unread, false) AS unread, \
-                    COALESCE(agg.starred, false) AS starred, \
-                    COALESCE(agg.has_attachments, false) AS has_attachments, \
-                    COALESCE(agg.message_count, 0) AS message_count \
-             FROM page_threads pt \
-             LEFT JOIN LATERAL ( \
-               SELECT MAX(m.snippet) AS snippet, \
-                      BOOL_OR(m.unread) AS unread, \
-                      BOOL_OR(m.starred) AS starred, \
-                      BOOL_OR(EXISTS ( \
-                        SELECT 1 FROM facai.mail_attachments att \
-                        WHERE att.workspace_id = m.workspace_id AND att.message_id = m.id \
-                      )) AS has_attachments, \
-                      COUNT(m.id)::int AS message_count \
-               FROM facai.mail_messages m \
-               WHERE m.workspace_id = pt.workspace_id \
-                 AND m.account_id = pt.account_id \
-                 AND m.thread_id = pt.id \
-                 AND m.deleted_at IS NULL \
-             ) agg ON true \
-             ORDER BY pt.last_activity_at DESC NULLS LAST, pt.id DESC",
+            "SELECT * FROM facai.crm_related_mail_page($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         )
         .bind(workspace_id)
-        .bind(&emails)
+        .bind(subject)
+        .bind(kind)
+        .bind(record_id)
+        .bind(emails)
         .bind(account_id_filter.filter(|s| !s.trim().is_empty()))
         .bind(search_pat.as_deref())
         .bind(cursor_ts)
@@ -1359,7 +1454,7 @@ impl CrmStore {
                         starred: r.get("starred"),
                         snippet: r.get::<Option<String>, _>("snippet").unwrap_or_default(),
                         participants: vec![MailContact {
-                            name: record.name.clone(),
+                            name: record_name.to_owned(),
                             email: emails.first().cloned().unwrap_or_default(),
                         }],
                         representative_from: None,
@@ -1392,6 +1487,19 @@ impl CrmStore {
         company_id: Option<&str>,
         status: Option<&str>,
     ) -> Result<CrmTaskListResponse, CrmError> {
+        self.list_tasks_page(subject, contact_id, company_id, status, None, None)
+            .await
+    }
+
+    pub async fn list_tasks_page(
+        &self,
+        subject: &str,
+        contact_id: Option<&str>,
+        company_id: Option<&str>,
+        status: Option<&str>,
+        max_items: Option<i64>,
+        cursor: Option<&str>,
+    ) -> Result<CrmTaskListResponse, CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
         let cid = match contact_id {
             Some(raw) if !raw.trim().is_empty() => {
@@ -1406,66 +1514,44 @@ impl CrmStore {
             _ => None,
         };
 
-        let cid_str = cid.map(|u| u.to_string());
-        let comp_id_str = comp_id.map(|u| u.to_string());
-        let customer_ref = cid_str.clone().or_else(|| comp_id_str.clone());
-
         let task_store = TaskStore::new(self.pool.clone());
-        let list_resp = task_store
-            .list_tasks(
-                subject,
-                &TaskListFilter {
-                    customer_ref,
-                    limit: 200,
-                    ..Default::default()
-                },
-            )
+        let mut filter = TaskListFilter {
+            customer_ref: cid.map(|id| id.to_string()),
+            crm_company_ref: comp_id.map(|id| id.to_string()),
+            exclude_cancelled: true,
+            completed: match status {
+                Some("pending") => Some(false),
+                Some("completed") => Some(true),
+                _ => None,
+            },
+            limit: max_items.unwrap_or(100),
+            cursor: cursor.map(str::to_owned),
+            ..Default::default()
+        };
+        let (total_count, pending_count) = task_store
+            .crm_counts(subject, &filter)
             .await
             .map_err(map_task_err)?;
-
-        let all_tasks: Vec<CrmTaskDto> = list_resp
-            .items
-            .iter()
-            .filter(|t| t.status != TaskStatus::Cancelled)
-            .filter(|t| {
-                let matches_contact = cid_str.as_ref().is_none_or(|c| {
-                    t.links.iter().any(|l| {
-                        matches!(
-                            l.entity_type,
-                            TaskLinkEntityType::Contact | TaskLinkEntityType::Customer
-                        ) && l.entity_ref == *c
-                    })
-                });
-                let matches_company = comp_id_str.as_ref().is_none_or(|c| {
-                    t.links.iter().any(|l| {
-                        l.entity_type == TaskLinkEntityType::Customer && l.entity_ref == *c
-                    })
-                });
-                matches_contact && matches_company
-            })
-            .map(task_record_to_crm_dto)
-            .collect();
-
-        let total_count = all_tasks.len() as i64;
-        let pending_count = all_tasks
-            .iter()
-            .filter(|t| t.completed_at.is_none())
-            .count() as i64;
-        let tasks = match status {
-            Some("pending") => all_tasks
-                .into_iter()
-                .filter(|t| t.completed_at.is_none())
-                .collect(),
-            Some("completed") => all_tasks
-                .into_iter()
-                .filter(|t| t.completed_at.is_some())
-                .collect(),
-            _ => all_tasks,
+        let mut tasks = Vec::new();
+        let next_cursor = loop {
+            let page = task_store
+                .list_tasks(subject, &filter)
+                .await
+                .map_err(map_task_err)?;
+            tasks.extend(page.items.iter().map(task_record_to_crm_dto));
+            if max_items.is_some() {
+                break page.next_cursor;
+            }
+            if !page.has_more || page.next_cursor.is_none() {
+                break None;
+            }
+            filter.cursor = page.next_cursor;
         };
         Ok(CrmTaskListResponse {
             tasks,
             total_count,
             pending_count,
+            next_cursor,
         })
     }
 
@@ -1667,7 +1753,9 @@ impl CrmStore {
         let id_str = id.to_string();
 
         let emails: Vec<String> = if precomputed_emails.is_empty() {
-            let snap = self.read_snapshot(subject).await?;
+            let snap = self
+                .read_scoped_snapshot(subject, Some(kind), Some(id), kind == "company")
+                .await?;
             let record = if kind == "company" {
                 snap.companies.iter().find(|r| r.id == id_str).cloned()
             } else {
@@ -1736,26 +1824,16 @@ impl CrmStore {
             sqlx::query("SET LOCAL statement_timeout = '5000ms'")
                 .execute(&mut *file_tx)
                 .await?;
-            let mail_att_rows = sqlx::query(
-                "SELECT DISTINCT ON (a.external_id, m.external_id) \
-                        a.external_id AS att_id, a.filename, a.mime_type, a.byte_size, \
-                        m.external_id AS msg_id, t.external_id AS thread_id, acc.grant_id AS account_id, \
-                        m.message_at \
-                 FROM facai.mail_attachments a \
-                 JOIN facai.mail_messages m ON m.workspace_id = a.workspace_id AND m.id = a.message_id \
-                 JOIN facai.mail_threads t ON t.workspace_id = m.workspace_id AND t.account_id = m.account_id AND t.id = m.thread_id \
-                 JOIN facai.mail_accounts acc ON acc.workspace_id = m.workspace_id AND acc.id = m.account_id \
-                 JOIN facai.mail_message_participants p ON p.workspace_id = m.workspace_id AND p.account_id = m.account_id AND p.message_id = m.id \
-                 WHERE m.workspace_id = $1 \
-                   AND acc.disconnected_at IS NULL AND m.deleted_at IS NULL \
-                   AND COALESCE(a.is_inline, false) = false \
-                   AND p.normalized_address = ANY($2) \
-                 ORDER BY a.external_id, m.external_id, m.message_at DESC",
-            )
-            .bind(workspace_id)
-            .bind(&emails)
-            .fetch_all(&mut *file_tx)
-            .await?;
+            let mail_att_rows =
+                sqlx::query("SELECT * FROM facai.crm_related_mail_attachments($1,$2,$3,$4,$5,$6)")
+                    .bind(workspace_id)
+                    .bind(subject)
+                    .bind(kind)
+                    .bind(id)
+                    .bind(&emails)
+                    .bind(kind == "contact" && !precomputed_emails.is_empty())
+                    .fetch_all(&mut *file_tx)
+                    .await?;
             file_tx.commit().await?;
 
             for row in mail_att_rows {
@@ -2189,24 +2267,38 @@ async fn resolve_record_uuid(
     kind: &str,
     raw_id: &str,
 ) -> Result<Uuid, CrmError> {
-    if let Ok(uuid) = Uuid::parse_str(raw_id) {
-        return Ok(uuid);
-    }
-    let table = if kind == "company" {
-        "facai.customers"
-    } else {
-        "facai.contacts"
+    let (table, kind_predicate) = match kind {
+        "company" => ("facai.customers", "AND kind = 'company'"),
+        "contact" => ("facai.contacts", ""),
+        _ => return Err(CrmError::InvalidInput("invalid_record_type".to_string())),
     };
-    let sql = format!(
-        "SELECT id FROM {table} WHERE workspace_id = $1 AND account_subject = $2 AND external_ref = $3 LIMIT 1"
-    );
-    let row = sqlx::query(&sql)
-        .bind(workspace_id)
-        .bind(subject)
-        .bind(raw_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or(CrmError::NotFound)?;
+    // UUIDs are identifiers, not authorization. Identity writes operate on
+    // workspace/contact keys, so resolve both UUID and legacy external ref
+    // against the caller's account before using either in downstream queries.
+    let row = if let Ok(uuid) = Uuid::parse_str(raw_id) {
+        let sql = format!(
+            "SELECT id FROM {table} WHERE workspace_id = $1 AND account_subject = $2
+                {kind_predicate} AND id = $3 LIMIT 1"
+        );
+        sqlx::query(&sql)
+            .bind(workspace_id)
+            .bind(subject)
+            .bind(uuid)
+            .fetch_optional(pool)
+            .await?
+    } else {
+        let sql = format!(
+            "SELECT id FROM {table} WHERE workspace_id = $1 AND account_subject = $2
+                {kind_predicate} AND external_ref = $3 LIMIT 1"
+        );
+        sqlx::query(&sql)
+            .bind(workspace_id)
+            .bind(subject)
+            .bind(raw_id)
+            .fetch_optional(pool)
+            .await?
+    }
+    .ok_or(CrmError::NotFound)?;
     Ok(row.get("id"))
 }
 

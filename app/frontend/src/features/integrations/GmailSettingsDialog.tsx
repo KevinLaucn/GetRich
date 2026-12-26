@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, CircleAlert, CircleCheck, Copy, Eye, EyeOff } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { notify } from '@/components/common/notifications';
@@ -20,7 +20,6 @@ import {
 } from '@/services/http-client';
 import {
   readGmailConfig,
-  revealGmailSecret,
   saveGmailConfig,
   testGmailConfig,
 } from '@/services/integrations/mail';
@@ -28,7 +27,7 @@ import { refreshIntegrationAfterWrite } from '@/services/integrations/connection
 import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
 import type { IntegrationCardApp } from './IntegrationCard';
 
-const credentialVisibilityMs = 30_000;
+import { useCredentialReveal } from './useCredentialReveal';
 
 export function GmailSettingsDialog({
   app,
@@ -47,8 +46,7 @@ export function GmailSettingsDialog({
   const [config, setConfig] = useState<GmailIntegrationConfigurationResponse | null>(null);
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
-  const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
-  const [revealBusy, setRevealBusy] = useState(false);
+  const secretReveal = useCredentialReveal('gmail_client_secret', config?.revision, open && !loading && Boolean(config?.hasClientSecret));
   const [pubsubProjectId, setPubsubProjectId] = useState('');
   const [pubsubTopic, setPubsubTopic] = useState('');
   const [pubsubSubscription, setPubsubSubscription] = useState('');
@@ -59,19 +57,9 @@ export function GmailSettingsDialog({
   const [copiedField, setCopiedField] = useState<'callback' | 'webhook' | null>(null);
   const [testResult, setTestResult] = useState<GmailIntegrationTestResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const revealTimer = useRef<number | null>(null);
-
-  const clearReveal = useCallback(() => {
-    if (revealTimer.current) {
-      window.clearTimeout(revealTimer.current);
-      revealTimer.current = null;
-    }
-    setRevealedSecret(null);
-  }, []);
-
   useEffect(() => {
     if (!open) {
-      clearReveal();
+      secretReveal.clear();
       return;
     }
     let cancelled = false;
@@ -101,9 +89,8 @@ export function GmailSettingsDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, clearReveal]);
+  }, [open, secretReveal.accountScope]);
 
-  useEffect(() => () => clearReveal(), [clearReveal]);
 
   async function handleCopy(kind: 'callback' | 'webhook', text: string) {
     try {
@@ -112,25 +99,6 @@ export function GmailSettingsDialog({
       window.setTimeout(() => setCopiedField(null), 2000);
     } catch {
       setErrorMsg('无法写入剪贴板，请手动复制。');
-    }
-  }
-
-  async function handleToggleReveal() {
-    if (revealedSecret !== null) {
-      clearReveal();
-      return;
-    }
-    if (!config?.revision || !config.hasClientSecret) return;
-    setRevealBusy(true);
-    setErrorMsg(null);
-    try {
-      const res = await revealGmailSecret(config.revision);
-      setRevealedSecret(res.value);
-      revealTimer.current = window.setTimeout(clearReveal, credentialVisibilityMs);
-    } catch {
-      setErrorMsg('无法回显 Client Secret，请确认当前处于 HTTPS 或本机可信地址。');
-    } finally {
-      setRevealBusy(false);
     }
   }
 
@@ -179,7 +147,7 @@ export function GmailSettingsDialog({
       setClientSecret('');
       setPubsubEnabled(res.pubsubEnabled);
       setPubsubAudience(res.pubsubAudience ?? res.pubsubWebhookUrl);
-      clearReveal();
+      secretReveal.clear();
       await refreshIntegrationAfterWrite('gmail');
       onSaved?.(res);
       if (pubsubEnabled && !res.pubsubEnabled) {
@@ -198,7 +166,7 @@ export function GmailSettingsDialog({
   return (
     <Modal
       close={() => {
-        clearReveal();
+        secretReveal.clear();
         onOpenChange(false);
       }}
       bodyLayout="flush"
@@ -261,10 +229,10 @@ export function GmailSettingsDialog({
         </div>
       ) : (
         <div className="space-y-4">
-          {errorMsg && (
+          {(errorMsg || secretReveal.revealError) && (
             <Alert variant="destructive">
               <CircleAlert className="size-4" />
-              <AlertDescription>{errorMsg}</AlertDescription>
+              <AlertDescription>{errorMsg || secretReveal.revealError}</AlertDescription>
             </Alert>
           )}
           {testResult && (
@@ -299,23 +267,24 @@ export function GmailSettingsDialog({
                 </label>
                 <InputGroup>
                   <InputGroupInput
-                    type={revealedSecret !== null ? 'text' : 'password'}
-                    value={revealedSecret ?? clientSecret}
-                    readOnly={revealedSecret !== null}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                      setClientSecret(e.target.value)
-                    }
+                    type={secretReveal.revealed !== null ? 'text' : 'password'}
+                    value={secretReveal.revealed ?? clientSecret}
+                    readOnly={secretReveal.revealed !== null}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                      secretReveal.clear();
+                      setClientSecret(e.target.value);
+                    }}
                     placeholder={config?.hasClientSecret ? '••••••••••••••••' : '输入 Google OAuth Client Secret'}
                   />
                   {config?.hasClientSecret && (
                     <InputGroupAddon align="inline-end">
                       <InputGroupButton
                         size="icon-xs"
-                        onClick={handleToggleReveal}
-                        disabled={revealBusy}
-                        aria-label={revealedSecret !== null ? '隐藏密钥' : '查看已保存密钥'}
+                        onClick={() => void secretReveal.toggle()}
+                        disabled={secretReveal.busy}
+                        aria-label={secretReveal.revealed !== null ? '隐藏密钥' : '查看已保存密钥'}
                       >
-                        {revealedSecret !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                        {secretReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                       </InputGroupButton>
                     </InputGroupAddon>
                   )}

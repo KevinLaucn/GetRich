@@ -5,8 +5,9 @@ use reqwest::StatusCode;
 use reqwest::redirect::Policy;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CACHE_ENTRIES: usize = 128;
@@ -141,7 +142,10 @@ struct CachedToken {
     expires_at: Instant,
 }
 
+type TokenFlight = OnceCell<Result<String, String>>;
+
 pub struct ShippingTokenCache {
+    flights: Mutex<HashMap<String, Weak<TokenFlight>>>,
     entries: Mutex<HashMap<String, CachedToken>>,
 }
 
@@ -149,6 +153,7 @@ impl Default for ShippingTokenCache {
     fn default() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            flights: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -191,9 +196,49 @@ impl ShippingTokenCache {
         );
     }
 
-    pub async fn invalidate(&self, key: &str) {
-        let mut guard = self.entries.lock().await;
-        guard.remove(key);
+    // Coalesce both cache misses and explicit refreshes by credential identity.
+    // Weak entries don't retain completed tokens or errors indefinitely.
+    async fn fetch(
+        &self,
+        key: String,
+        force_refresh: bool,
+        rejected_token: Option<&str>,
+        load: impl Future<Output = Result<(String, u64), String>>,
+    ) -> Result<String, String> {
+        let usable = |token: &str| {
+            !force_refresh || rejected_token.is_some_and(|rejected| token != rejected)
+        };
+        if let Some(token) = self.get(&key).await
+            && usable(&token)
+        {
+            return Ok(token);
+        }
+        let flight = {
+            let mut flights = self.flights.lock().await;
+            flights.retain(|_, flight| flight.strong_count() > 0);
+            if let Some(flight) = flights.get(&key).and_then(Weak::upgrade) {
+                flight
+            } else {
+                let flight = Arc::new(TokenFlight::new());
+                flights.insert(key.clone(), Arc::downgrade(&flight));
+                flight
+            }
+        };
+        flight
+            .get_or_init(|| async {
+                if let Some(token) = self.get(&key).await
+                    && usable(&token)
+                {
+                    return Ok(token);
+                }
+                // Do not retain a known rejected token or a failed forced verification.
+                self.entries.lock().await.remove(&key);
+                let (token, ttl) = load.await?;
+                self.put(key, token.clone(), ttl).await;
+                Ok(token)
+            })
+            .await
+            .clone()
     }
 }
 
@@ -310,6 +355,17 @@ pub async fn fetch_fedex_token(
     origin_override: Option<&str>,
     force_refresh: bool,
 ) -> Result<String, String> {
+    fetch_fedex_token_inner(client, cache, creds, origin_override, force_refresh, None).await
+}
+
+async fn fetch_fedex_token_inner(
+    client: &reqwest::Client,
+    cache: &ShippingTokenCache,
+    creds: &FedExCredentials,
+    origin_override: Option<&str>,
+    force_refresh: bool,
+    rejected_token: Option<&str>,
+) -> Result<String, String> {
     let base = creds.base_url(origin_override);
     let key = cache_key_hash(&[
         "fedex",
@@ -318,53 +374,44 @@ pub async fn fetch_fedex_token(
         &creds.secret_key,
         &creds.account_number,
     ]);
-    if force_refresh {
-        cache.invalidate(&key).await;
-    } else if let Some(cached) = cache.get(&key).await {
-        return Ok(cached);
-    }
-
-    let res = client
-        .post(format!("{base}/oauth/token"))
-        .form(&[
-            ("grant_type", "client_credentials"),
-            ("client_id", creds.api_key.as_str()),
-            ("client_secret", creds.secret_key.as_str()),
-        ])
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|err| {
-            if err.is_timeout() {
-                "FedEx OAuth 请求超时。".to_owned()
-            } else {
-                "无法连接 FedEx OAuth 服务。".to_owned()
-            }
-        })?;
-
-    let status = res.status();
-    let payload: serde_json::Value = bounded_json(res).await;
-    if !status.is_success() {
-        return Err(format!("FedEx 认证失败 ({status})。"));
-    }
-    let token = payload
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "FedEx OAuth 未返回 access_token。".to_owned())?
-        .to_owned();
-    let expires_in = payload
-        .get("expires_in")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
     cache
-        .put(
-            key,
-            token.clone(),
-            expires_in.min(86_400).saturating_sub(60),
-        )
-        .await;
-    Ok(token)
+        .fetch(key, force_refresh, rejected_token, async {
+            let res = client
+                .post(format!("{base}/oauth/token"))
+                .form(&[
+                    ("grant_type", "client_credentials"),
+                    ("client_id", creds.api_key.as_str()),
+                    ("client_secret", creds.secret_key.as_str()),
+                ])
+                .timeout(REQUEST_TIMEOUT)
+                .send()
+                .await
+                .map_err(|err| {
+                    if err.is_timeout() {
+                        "FedEx OAuth 请求超时。".to_owned()
+                    } else {
+                        "无法连接 FedEx OAuth 服务。".to_owned()
+                    }
+                })?;
+
+            let status = res.status();
+            let payload: serde_json::Value = bounded_json(res).await;
+            if !status.is_success() {
+                return Err(format!("FedEx 认证失败 ({status})。"));
+            }
+            let token = payload
+                .get("access_token")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "FedEx OAuth 未返回 access_token。".to_owned())?
+                .to_owned();
+            let expires_in = payload
+                .get("expires_in")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            Ok((token, expires_in.min(86_400).saturating_sub(60)))
+        })
+        .await
 }
 
 pub async fn query_fedex_rates(
@@ -496,7 +543,8 @@ pub async fn query_fedex_rates(
 
     if let Ok(ref response) = res
         && response.status() == StatusCode::UNAUTHORIZED
-        && let Ok(refreshed) = fetch_fedex_token(client, cache, creds, origin_override, true).await
+        && let Ok(refreshed) =
+            fetch_fedex_token_inner(client, cache, creds, origin_override, true, Some(&token)).await
     {
         token = refreshed;
         res = client
@@ -918,6 +966,17 @@ pub async fn fetch_ups_token(
     origin_override: Option<&str>,
     force_refresh: bool,
 ) -> Result<String, String> {
+    fetch_ups_token_inner(client, cache, creds, origin_override, force_refresh, None).await
+}
+
+async fn fetch_ups_token_inner(
+    client: &reqwest::Client,
+    cache: &ShippingTokenCache,
+    creds: &UpsCredentials,
+    origin_override: Option<&str>,
+    force_refresh: bool,
+    rejected_token: Option<&str>,
+) -> Result<String, String> {
     let base = creds.base_url(origin_override);
     let key = cache_key_hash(&[
         "ups",
@@ -926,55 +985,46 @@ pub async fn fetch_ups_token(
         &creds.client_secret,
         &creds.account_number,
     ]);
-    if force_refresh {
-        cache.invalidate(&key).await;
-    } else if let Some(cached) = cache.get(&key).await {
-        return Ok(cached);
-    }
-
-    let basic = STANDARD.encode(format!("{}:{}", creds.client_id, creds.client_secret));
-    let res = client
-        .post(format!("{base}/security/v1/oauth/token"))
-        .header("Authorization", format!("Basic {basic}"))
-        .header("x-merchant-id", &creds.account_number)
-        .form(&[("grant_type", "client_credentials")])
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|err| {
-            if err.is_timeout() {
-                "UPS OAuth 请求超时。".to_owned()
-            } else {
-                "无法连接 UPS OAuth 服务。".to_owned()
-            }
-        })?;
-
-    let status = res.status();
-    let payload: serde_json::Value = bounded_json(res).await;
-    if !status.is_success() {
-        return Err(format!("UPS 认证失败 ({status})。"));
-    }
-    let token = payload
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "UPS OAuth 未返回 access_token。".to_owned())?
-        .to_owned();
-    let expires_in = payload
-        .get("expires_in")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-        })
-        .unwrap_or(0);
     cache
-        .put(
-            key,
-            token.clone(),
-            expires_in.min(86_400).saturating_sub(300),
-        )
-        .await;
-    Ok(token)
+        .fetch(key, force_refresh, rejected_token, async {
+            let basic = STANDARD.encode(format!("{}:{}", creds.client_id, creds.client_secret));
+            let res = client
+                .post(format!("{base}/security/v1/oauth/token"))
+                .header("Authorization", format!("Basic {basic}"))
+                .header("x-merchant-id", &creds.account_number)
+                .form(&[("grant_type", "client_credentials")])
+                .timeout(REQUEST_TIMEOUT)
+                .send()
+                .await
+                .map_err(|err| {
+                    if err.is_timeout() {
+                        "UPS OAuth 请求超时。".to_owned()
+                    } else {
+                        "无法连接 UPS OAuth 服务。".to_owned()
+                    }
+                })?;
+
+            let status = res.status();
+            let payload: serde_json::Value = bounded_json(res).await;
+            if !status.is_success() {
+                return Err(format!("UPS 认证失败 ({status})。"));
+            }
+            let token = payload
+                .get("access_token")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "UPS OAuth 未返回 access_token。".to_owned())?
+                .to_owned();
+            let expires_in = payload
+                .get("expires_in")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                })
+                .unwrap_or(0);
+            Ok((token, expires_in.min(86_400).saturating_sub(300)))
+        })
+        .await
 }
 
 // The Rating API accepts at most six characters for PackageWeight.Weight.
@@ -1229,7 +1279,8 @@ pub async fn query_ups_rates(
 
     if let Ok(ref resp) = res
         && resp.status() == StatusCode::UNAUTHORIZED
-        && let Ok(refreshed) = fetch_ups_token(client, cache, creds, origin_override, true).await
+        && let Ok(refreshed) =
+            fetch_ups_token_inner(client, cache, creds, origin_override, true, Some(&token)).await
     {
         token = refreshed;
         res = client
@@ -1502,59 +1553,63 @@ pub async fn fetch_yuntu_token(
     origin_override: Option<&str>,
     force_refresh: bool,
 ) -> Result<String, String> {
+    fetch_yuntu_token_inner(client, cache, creds, origin_override, force_refresh, None).await
+}
+
+async fn fetch_yuntu_token_inner(
+    client: &reqwest::Client,
+    cache: &ShippingTokenCache,
+    creds: &YunTuCredentials,
+    origin_override: Option<&str>,
+    force_refresh: bool,
+    rejected_token: Option<&str>,
+) -> Result<String, String> {
     let base = creds.base_url(origin_override);
     let source = creds.source_key.as_deref().unwrap_or("");
     let key = cache_key_hash(&["yuntu", &base, &creds.app_id, &creds.app_secret, source]);
-    if force_refresh {
-        cache.invalidate(&key).await;
-    } else if let Some(cached) = cache.get(&key).await {
-        return Ok(cached);
-    }
-
-    let mut body = serde_json::json!({
-        "grantType": "client_credentials",
-        "appId": creds.app_id,
-        "appSecret": creds.app_secret,
-    });
-    if let Some(sk) = creds.source_key.as_deref().filter(|s| !s.is_empty()) {
-        body["sourceKey"] = serde_json::Value::String(sk.to_owned());
-    }
-
-    let res = client
-        .post(format!("{base}/openapi/oauth2/token"))
-        .json(&body)
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|err| {
-            if err.is_timeout() {
-                "云途 OAuth 请求超时。".to_owned()
-            } else {
-                "无法连接云途 OAuth 服务。".to_owned()
+    cache
+        .fetch(key, force_refresh, rejected_token, async {
+            let mut body = serde_json::json!({
+                "grantType": "client_credentials",
+                "appId": creds.app_id,
+                "appSecret": creds.app_secret,
+            });
+            if let Some(sk) = creds.source_key.as_deref().filter(|s| !s.is_empty()) {
+                body["sourceKey"] = serde_json::Value::String(sk.to_owned());
             }
-        })?;
 
-    let status = res.status();
-    let payload: serde_json::Value = bounded_json(res).await;
-    if !status.is_success() {
-        return Err(format!("云途认证失败 ({status})。"));
-    }
-    let token = payload
-        .get("accessToken")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "云途 OAuth 未返回 accessToken。".to_owned())?
-        .to_owned();
-    let expires_in = payload
-        .get("expiresIn")
-        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
-        .unwrap_or(0);
-    if expires_in > 60 {
-        cache
-            .put(key, token.clone(), expires_in.min(86_400) - 60)
-            .await;
-    }
-    Ok(token)
+            let res = client
+                .post(format!("{base}/openapi/oauth2/token"))
+                .json(&body)
+                .timeout(REQUEST_TIMEOUT)
+                .send()
+                .await
+                .map_err(|err| {
+                    if err.is_timeout() {
+                        "云途 OAuth 请求超时。".to_owned()
+                    } else {
+                        "无法连接云途 OAuth 服务。".to_owned()
+                    }
+                })?;
+
+            let status = res.status();
+            let payload: serde_json::Value = bounded_json(res).await;
+            if !status.is_success() {
+                return Err(format!("云途认证失败 ({status})。"));
+            }
+            let token = payload
+                .get("accessToken")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "云途 OAuth 未返回 accessToken。".to_owned())?
+                .to_owned();
+            let expires_in = payload
+                .get("expiresIn")
+                .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+                .unwrap_or(0);
+            Ok((token, expires_in.min(86_400).saturating_sub(60)))
+        })
+        .await
 }
 
 fn yuntu_sign(app_secret: &str, date_ms: &str, uri: &str) -> String {
@@ -1655,8 +1710,15 @@ pub async fn query_yuntu_rates(
                 if attempt == 1
                     && st == StatusCode::UNAUTHORIZED
                     && err_code == Some("0200401002")
-                    && let Ok(refreshed) =
-                        fetch_yuntu_token(client, cache, creds, origin_override, true).await
+                    && let Ok(refreshed) = fetch_yuntu_token_inner(
+                        client,
+                        cache,
+                        creds,
+                        origin_override,
+                        true,
+                        Some(&token),
+                    )
+                    .await
                 {
                     token = refreshed;
                     continue;
@@ -1881,6 +1943,86 @@ fn yuntu_fee_label(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn oauth_cache_coalesces_concurrent_credentials_and_retries_failure() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let parallel = Arc::new(tokio::sync::Barrier::new(2));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let step = counter.fetch_add(1, Ordering::SeqCst);
+                let parallel = parallel.clone();
+                tokio::spawn(async move {
+                    let mut request = vec![0; 4096];
+                    let _ = socket.read(&mut request).await.unwrap();
+                    // Overlap requests deterministically at the mock OAuth boundary.
+                    if step == 2 || step == 3 {
+                        tokio::time::timeout(Duration::from_secs(2), parallel.wait())
+                            .await
+                            .expect("different credentials must refresh independently");
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    let (status, body) = if step == 0 {
+                        ("503 Service Unavailable", "{}".to_owned())
+                    } else {
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "access_token": format!("fixture-token-{step}"),
+                                "expires_in": 3600
+                            })
+                            .to_string(),
+                        )
+                    };
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                });
+            }
+        });
+        let cache = ShippingTokenCache::new();
+        let client = crate::http_client_builder().no_proxy().build().unwrap();
+        let creds = FedExCredentials {
+            env: ShippingEnvMode::Sandbox,
+            api_key: "fixture-key".into(),
+            secret_key: "fixture-secret".into(),
+            account_number: "fixture-account".into(),
+        };
+        let fetch = || fetch_fedex_token(&client, &cache, &creds, Some(&base), false);
+        let (a, b, c) = tokio::join!(fetch(), fetch(), fetch());
+        assert!(a.is_err() && b.is_err() && c.is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let (a, b, c) = tokio::join!(fetch(), fetch(), fetch());
+        let token = a.unwrap();
+        assert_eq!(b.unwrap(), token);
+        assert_eq!(c.unwrap(), token);
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        let other = FedExCredentials {
+            api_key: "other-fixture".into(),
+            ..creds.clone()
+        };
+        let refresh =
+            || fetch_fedex_token_inner(&client, &cache, &creds, Some(&base), true, Some(&token));
+        let (a, b, other_token) = tokio::join!(
+            refresh(),
+            refresh(),
+            fetch_fedex_token(&client, &cache, &other, Some(&base), false)
+        );
+        let refreshed = a.unwrap();
+        assert_eq!(b.unwrap(), refreshed);
+        assert_ne!(other_token.unwrap(), refreshed);
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        // A late 401 for the old token must not invalidate the newer refresh.
+        assert_eq!(refresh().await.unwrap(), refreshed);
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        server.abort();
+    }
 
     #[test]
     fn fedex_picks_usable_account_rate_and_uses_only_reported_weight() {

@@ -167,6 +167,41 @@ DataGrid 使用公开样式插槽和统一 CSS 悬浮规则，不修改官方渲
 
 焦点审查、实测落点及浏览器回归入口见 [焦点审查与回归](focus-audit.md)。
 
+## pstack 工程工作流
+
+项目级自动触发和优先级只由 [AGENTS.md](../AGENTS.md#工程任务入口) 规定；[项目技能导航](../.agents/README.md) 继续负责 GetRich 业务知识。pstack 是通用执行框架而不是新的业务层。当前接入经核对的 [pstack standalone mirror 0.15.51](https://github.com/backnotprop/pstack/tree/8b6f0a1f7f2bb11009816b76701f03ed5ebb56c7)（MIT，原始 upstream 为 Cursor plugins/pstack）。根目录 `skills-lock.json` 记录 40 个必要 pstack 技能的同一完整 Commit SHA、固定 ref、路径及完整性 Hash；保留原有 shadcn 技能锁。不要按浮动分支、默认全量或独立 IDE 自动升级。
+
+### 安装、检查、更新与回退
+
+在任意 GetRich checkout 或 worktree 内使用现有 Node/npm 与 Git：
+
+```sh
+node scripts/setup-pstack.mjs
+node scripts/setup-pstack.mjs --check
+```
+
+脚本通过已固定版本的官方 Skills CLI 从冻结锁恢复到一个临时隔离项目，核对后安装到当前仓库 `.agents/skills/`。Codex 和 Antigravity 共读这一份物理文件，不分别安装，避免 symlink 与 IDE 扫描差异；只安装任务需要的通用技能及原则，未选个人会话挖掘、自动化服务、形式验证工具等额外技能；高风险辅助技能 `setup-pstack`、`no-comments`、`no-prose`、`show-me-your-work` 不安装到发现目录。全部选中技能必须保持其原生隐式调用禁用标记。安装记录与临时目录不提交，已存在的自有技能或被本机编辑的 pstack 文件不覆盖。重跑相同版本是只读检查，不重新下载；`--check` 不联网、不写入、不安装。其他项目不受影响。受限的只读会话不能运行本地命令时仅核对锁与安装记录的提交并读取流程参考；不为核验开放命令权限。完整执行仍需通过本地检查。
+
+更新时先在隔离目录审查上游新的精确提交、版本、依赖、权限冲突及原有保护；使用官方 CLI 从该提交生成候选锁（`npx --yes skills@1.12.2 add https://github.com/backnotprop/pstack/tree/<审查后的完整 SHA> --project --agent codex antigravity --skill <当前锁的 pstack 技能及经审查的新增依赖> --no-telemetry -y`）；只更新根锁的 pstack 条目及对应精确忽略规则，保留其他来源的条目，再运行安装脚本并重做双 IDE 新会话验收。禁止 `skills update` 浮动升级、IDE 独立安装或修改上游技能源文件。需要回滚时从上一已验收的锁恢复 pstack 条目（保留其他来源）、同步该版本的忽略规则并重跑安装；脚本仅替换它实际管理且未本机修改的 pstack 文件，不覆盖自有技能。若更新移除某个技能，暂保留该路径的精确忽略规则直至所有本机已完成迁移，再评估删除。中途进程异常保留本地安装互斥/暂存目录，先人工核对备份与安装记录，不清空整个技能目录。
+
+### IDE 适配（不改变上游技能）
+
+| 工具                    | 实际入口与限制                                                                                                                                                                                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex                   | 根 AGENTS.md 自动作为项目指令读取；共享目录为 `.agents/skills`。上游 `poteto-mode` 声明 `disable-model-invocation: true` 且 `agents/openai.yaml` 的 `allow_implicit_invocation: false`，因此不依赖原生隐式调用。按 AGENTS.md 主动读 skill 及对应 Playbook；显式专项仍可用 `$poteto-mode`。                       |
+| Antigravity CLI/App/IDE | [上游固定版本适配说明](https://github.com/backnotprop/pstack/blob/8b6f0a1f7f2bb11009816b76701f03ed5ebb56c7/docs/harness/antigravity.md) 支持根 AGENTS.md 和项目 `.agents/skills/`。采用 standalone 模式而非另装插件；显式可用 `/poteto-mode`，`/swarm` 若被 IDE 原生命令占用，直接读项目内的 pstack skill 文件。 |
+| 其他 IDE                | 保留其原有规则，支持 AGENTS.md/共享目录的工具按同一入口，若未识别则直接读取固定文件并遵守降级要求。不为每个 IDE 维护一套规则。                                                                                                                                                                                   |
+
+未安装的 `setup-pstack` 上游写入用户级 `~/.agents/pstack-models.md`（或 Cursor/Claude 对应规则），会影响其他项目。GetRich 不自动执行此配置；按根 AGENTS.md 使用当前已确认模型/能力或 inherit-parent。Antigravity 子 Agent 接口只支持 inherit、flash_lite、flash、pro tier，不能把 `agy models` 的精确 CLI slug 当作子 Agent tier；没有不同模型的实证就不冒称跨模型复核。Codex 使用其当前可用 subagent 工具和推理级别，无模型支持时沿用父模型。使用现有测试/浏览器脚本而不是另建控制或长期服务；上游 Cursor-only 能力无法直接用时标注并运行实际等效验证。
+
+上游部分 Playbook 默认执行 PR/合并、工作树清理、自动化、注释清理、安装脚本及会话审计，和 GetRich 安全/发布约束存在实质冲突（官方安装工具安全评估也对 `poteto-mode`、`no-comments`、`show-me-your-work` 给出 Critical 提示，不能视为无风险包）。具体风险来自 [poteto-mode 审计](https://www.skills.sh/backnotprop/pstack/poteto-mode/security/snyk) 的自动删除本地工作树/缓存、PR 评论注入及系统状态修改，[show-me-your-work 审计](https://www.skills.sh/backnotprop/pstack/show-me-your-work/security/snyk) 的完整会话向其他模型厂商披露，以及 [no-comments 审计](https://www.skills.sh/backnotprop/pstack/no-comments/security/snyk) 的删除未验证安全约束注释/抑制规则。不是安装即执行，但可由代理遵循不可信指令触发。GetRich 默认仅只读路由至受授权的本地工程方法，固定的辅助技能排除项与原生隐式调用禁用由安装器核对；危险步骤不自动调用，也不存在后台插件或脚本。宿主权限不能提供所需隔离时使用原有本地流程；AGENTS 是执行约束，不是操作系统强制沙箱。私密历史/密钥不能成为日志证据，用户授权不从上游技能自动产生。升级前重新审查实际内容；不把 pstack 放入任何业务依赖、CI 构建依赖、Docker 或 Windows 包。
+
+### 日常使用及新会话验收
+
+直接提出「检查邮件同步异常的原因」「开发一个新的业务功能」「审查现有缓存逻辑是否存在性能问题」「重构这个模块但不要改变现有功能」「检查 Windows 客户端内存占用」等；Agent 依据上游对应 Bug Fix/Feature/Investigation 或 Perf/Refactoring/Runtime Forensics 选择流程，并按实际范围加载业务技能。单纯文案修改不启用主流程。需要证明自动触发时，从两个 IDE 分别新建隔离会话，给这些普通需求和简单文案指令，不写手动技能名；用实际读取日志验证 AGENTS.md、pstack 主技能、相应流程、业务技能和验证计划，检查单次主流程及只读边界，不用模型自述替代证据。
+
+pstack 的分级验证不替代本页既有命令、架构/Token/API 检查及 CI。性能比较使用实际工作负载、`perf-issue` / `hillclimb` 和 `benchmark-checklist`；重构先固定行为基线再验证真实等价性。CI 不需要下载任何 pstack 源码，原有门禁继续执行。
+
 ## 可选：用 CodeGraph 辅助重构
 
 已安装本机 CLI 时，在仓库执行 `codegraph init --local-only` 生成本地索引；不提交 `.codegraph/`，也不把工具作为构建依赖。变更后用 `codegraph sync`，用 `codegraph callers <符号>` 核对调用方，用 `codegraph affected --filter 'scripts/tests/*.test.mjs' <文件>` 找受影响的单测。图索引是线索，动态导入、配置与浏览器行为仍需核对源码和跑回归。

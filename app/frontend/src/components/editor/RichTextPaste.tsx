@@ -4,6 +4,7 @@ import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Button } from '@/components/ui/button';
 import { cleanRichHtml } from './safe-rich-html';
 import { wholeRichLink } from './rich-text-auto-link';
+import { normalizePastedImage } from './pasted-image';
 import { $generateNodesFromDOM } from '@lexical/html';
 import { $createLinkNode } from '@lexical/link';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
@@ -28,7 +29,6 @@ import {
 
 const MAX_IMAGE_BYTES = 1024 * 1024;
 const MAX_IMAGE_DATA = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 32;
-const imageMime = /^image\/(png|jpeg|gif|webp)$/i;
 const imageData = /^data:image\/(png|jpeg|gif|webp);base64,[a-z0-9+/]+=*$/i;
 
 export function isImageData(src: unknown): src is string {
@@ -132,7 +132,7 @@ function createImage(src: string): RichImageNode {
   return $applyNodeReplacement(new RichImageNode(src));
 }
 
-function readImage(file: File): Promise<string | ArrayBuffer | null> {
+function readImage(file: Blob): Promise<string | ArrayBuffer | null> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
@@ -156,6 +156,7 @@ export function RichTextPaste({ onPendingChange, onFiles }: RichTextPasteProps) 
   useEffect(() => {
     let active = true;
     let busy = false;
+    const lifetime = new AbortController();
     const unregister = editor.registerCommand(
       PASTE_COMMAND,
       (event) => {
@@ -197,20 +198,27 @@ export function RichTextPaste({ onPendingChange, onFiles }: RichTextPasteProps) 
           setMessage('上一张图片还在处理，请稍后再粘贴。');
           return true;
         }
-        if (files.some((file) => !imageMime.test(file.type))) {
-          setMessage('请粘贴 PNG、JPEG、GIF 或 WebP 图片。');
-          return true;
-        }
         const used = $nodesOfType(RichImageNode).reduce((sum, node) => sum + node.getDataSize(), 0);
-        const added = files.reduce((sum, file) => sum + Math.ceil(file.size / 3) * 4 + 32, 0);
-        if (used + added > MAX_IMAGE_DATA) {
-          setMessage('本地草稿内的图片合计最多约 1 MB，请缩小图片后再粘贴。');
+        if (files.length > 40 || files.reduce((sum, file) => sum + file.size, 0) > 16 * 1024 * 1024) {
+          setMessage('粘贴的原始图片过大，请减少图片数量。');
           return true;
         }
         const insertAt = $getSelection()?.clone();
         busy = true;
         callback.current?.(true);
-        void Promise.all(files.map(readImage))
+        void (async () => {
+          // Normalize one file at a time so TIFF conversion cannot fan out into
+          // several large concurrent pixel buffers. Budget the encoded output.
+          const images = [];
+          let added = 0;
+          for (const file of files) {
+            const blob = await normalizePastedImage(file, lifetime.signal);
+            added += Math.ceil(blob.size / 3) * 4 + 32;
+            if (used + added > MAX_IMAGE_DATA) throw new Error('image_size_limit');
+            images.push(await readImage(blob));
+          }
+          return images;
+        })()
           .then((images) => {
             if (!active) return;
             if (!images.every(isImageData)) {
@@ -232,7 +240,16 @@ export function RichTextPaste({ onPendingChange, onFiles }: RichTextPasteProps) 
               { discrete: true },
             );
           })
-          .catch(() => active && setMessage('图片无法读取，请重新复制后再试。'))
+          .catch((error: unknown) => {
+            if (!active) return;
+            if (error instanceof Error && error.message === 'unsupported_image') {
+              setMessage('请粘贴 PNG、JPEG、GIF、WebP 或可转换的单页 TIFF 图片。');
+            } else if (error instanceof Error && error.message === 'image_size_limit') {
+              setMessage('本地草稿内的图片合计最多约 1 MB，请减少图片后再粘贴。');
+            } else {
+              setMessage('图片无法读取，请重新复制后再试。');
+            }
+          })
           .finally(() => {
             if (!active) return;
             busy = false;
@@ -244,6 +261,7 @@ export function RichTextPaste({ onPendingChange, onFiles }: RichTextPasteProps) 
     );
     return () => {
       active = false;
+      lifetime.abort();
       unregister();
     };
   }, [editor]);

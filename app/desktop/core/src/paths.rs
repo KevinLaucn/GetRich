@@ -266,13 +266,14 @@ impl DesktopPaths {
         let database_bytes = file_size_or_zero(&db_path)
             + file_size_or_zero(&PathBuf::from(format!("{}-wal", db_path.display())))
             + file_size_or_zero(&PathBuf::from(format!("{}-shm", db_path.display())));
-        let attachments_bytes = scope
-            .map(|s| {
-                dir_size_bytes(&self.account_attachments_dir(s))
-                    + dir_size_bytes(&self.account_thumbnails_dir(s))
-            })
-            .unwrap_or(0);
-        let total_cache_bytes = dir_size_bytes(&self.data_dir());
+        let attachment_dirs = scope.map(|s| {
+            [
+                self.account_attachments_dir(s),
+                self.account_thumbnails_dir(s),
+            ]
+        });
+        let (total_cache_bytes, attachments_bytes) =
+            dir_size_bytes(&self.data_dir(), attachment_dirs.as_ref(), false);
         StorageStats {
             install_root: self.install_root.display().to_string(),
             data_root: self.data_root.display().to_string(),
@@ -925,22 +926,46 @@ fn file_size_or_zero(path: &Path) -> u64 {
     fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-fn dir_size_bytes(dir: &Path) -> u64 {
+// Count account-specific attachment bytes during the total traversal, rather
+// than scanning the largest directories twice. Directory reparse points and
+// symlinks are not part of the managed cache and must not be traversed.
+fn dir_size_bytes(
+    dir: &Path,
+    attachment_dirs: Option<&[PathBuf; 2]>,
+    in_attachments: bool,
+) -> (u64, u64) {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return (0, 0);
+    };
+    if is_link_or_reparse(&meta) || !meta.is_dir() {
+        return (0, 0);
+    }
     let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
+        return (0, 0);
     };
     let mut total = 0u64;
+    let mut attachments = 0u64;
     for entry in entries.flatten() {
-        let path = entry.path();
         if let Ok(meta) = entry.metadata() {
+            if is_link_or_reparse(&meta) {
+                continue;
+            }
             if meta.is_file() {
                 total = total.saturating_add(meta.len());
+                if in_attachments {
+                    attachments = attachments.saturating_add(meta.len());
+                }
             } else if meta.is_dir() {
-                total = total.saturating_add(dir_size_bytes(&path));
+                let path = entry.path();
+                let selected =
+                    in_attachments || attachment_dirs.is_some_and(|dirs| dirs.contains(&path));
+                let (sub_total, sub_attachments) = dir_size_bytes(&path, attachment_dirs, selected);
+                total = total.saturating_add(sub_total);
+                attachments = attachments.saturating_add(sub_attachments);
             }
         }
     }
-    total
+    (total, attachments)
 }
 
 fn nearest_existing_ancestor(path: &Path) -> Option<PathBuf> {
@@ -1020,6 +1045,97 @@ mod tests {
         assert!(paths.logs_dir().exists());
         assert!(paths.updates_dir().exists());
         assert!(paths.account_attachments_dir(&scope).exists());
+    }
+
+    #[test]
+    fn storage_stats_count_active_attachment_bytes_once_and_exclude_other_accounts() {
+        let temp = tempdir().unwrap();
+        let paths = DesktopPaths::from_roots(temp.path().join("install"), temp.path().join("data"));
+        paths.ensure_account_initialized("active").unwrap();
+        paths.ensure_account_initialized("other").unwrap();
+        fs::write(paths.account_db_path("active"), [0u8; 20]).unwrap();
+        fs::write(paths.account_attachments_dir("active").join("a"), [0u8; 30]).unwrap();
+        fs::write(paths.account_thumbnails_dir("active").join("b"), [0u8; 10]).unwrap();
+        fs::write(paths.account_attachments_dir("other").join("c"), [0u8; 80]).unwrap();
+        let stats = paths.storage_stats(Some("active"));
+        assert_eq!(stats.database_bytes, 20);
+        assert_eq!(stats.attachments_bytes, 40);
+        assert_eq!(stats.total_cache_bytes, 140);
+        assert_eq!(paths.storage_stats(None).attachments_bytes, 0);
+
+        #[cfg(unix)]
+        {
+            let external = temp.path().join("external");
+            fs::create_dir(&external).unwrap();
+            fs::write(external.join("not-a-cache-file"), [0u8; 100]).unwrap();
+            std::os::unix::fs::symlink(
+                external,
+                paths.account_attachments_dir("active").join("link"),
+            )
+            .unwrap();
+            let stats = paths.storage_stats(Some("active"));
+            assert_eq!(stats.attachments_bytes, 40);
+            assert_eq!(stats.total_cache_bytes, 140);
+        }
+    }
+
+    #[test]
+    #[ignore = "many-file I/O benchmark; run explicitly"]
+    fn storage_stats_many_files_benchmark() {
+        fn old_scan(dir: &Path) -> u64 {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return 0;
+            };
+            let mut total = 0u64;
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        total = total.saturating_add(meta.len());
+                    } else if meta.is_dir() {
+                        total = total.saturating_add(old_scan(&entry.path()));
+                    }
+                }
+            }
+            total
+        }
+
+        let temp = tempdir().unwrap();
+        let paths = DesktopPaths::from_roots(temp.path().join("install"), temp.path().join("data"));
+        paths.ensure_account_initialized("active").unwrap();
+        paths.ensure_account_initialized("other").unwrap();
+        for (root, count) in [
+            (paths.account_attachments_dir("active"), 12_000),
+            (paths.account_thumbnails_dir("active"), 3000),
+            (paths.account_attachments_dir("other"), 5000),
+        ] {
+            for n in 0..count {
+                let dir = root.join((n / 100).to_string());
+                if n % 100 == 0 {
+                    fs::create_dir(&dir).unwrap();
+                }
+                fs::write(dir.join(n.to_string()), [0u8; 16]).unwrap();
+            }
+        }
+        let mut old_times = Vec::new();
+        let mut new_times = Vec::new();
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let expected_attachments = old_scan(&paths.account_attachments_dir("active"))
+                + old_scan(&paths.account_thumbnails_dir("active"));
+            let expected_total = old_scan(&paths.data_dir());
+            old_times.push(start.elapsed());
+            let start = std::time::Instant::now();
+            let stats = paths.storage_stats(Some("active"));
+            new_times.push(start.elapsed());
+            assert_eq!(stats.attachments_bytes, expected_attachments);
+            assert_eq!(stats.total_cache_bytes, expected_total);
+        }
+        old_times.sort();
+        new_times.sort();
+        println!(
+            "20,000-file fixture; baseline median {:?}; single-pass median {:?}",
+            old_times[2], new_times[2]
+        );
     }
 
     #[test]

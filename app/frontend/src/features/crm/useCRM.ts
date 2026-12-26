@@ -37,8 +37,8 @@ export function useCRM(
     queryKey: queryKeys.crm.snapshot(scope),
     queryFn: ({ signal }) => fetchCrmSnapshot(profile, accountEmail, signal),
     enabled: mode === 'live',
-    staleTime: cachePolicies.mailList.staleTime,
-    gcTime: cachePolicies.mailList.gcTime,
+    staleTime: cachePolicies.crmList.staleTime,
+    gcTime: cachePolicies.crmList.gcTime,
   });
 
   if (mode === 'live') {

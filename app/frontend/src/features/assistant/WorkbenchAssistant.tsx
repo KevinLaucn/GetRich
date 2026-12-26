@@ -109,6 +109,22 @@ function AssistantContent({ model, openAlert }: AssistantContentProps) {
               </SelectContent>
             </Select>
           ) : null}
+          {model.hasMoreSessions ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 text-xs"
+              disabled={model.loadingMoreSessions}
+              onClick={model.loadMoreSessions}
+            >
+              {model.loadingMoreSessions
+                ? '加载中…'
+                : model.sessionPageLoadFailed
+                  ? '重试加载会话'
+                  : '更多会话'}
+            </Button>
+          ) : null}
         </div>
       ) : null}
       {!model.thread.length ? (

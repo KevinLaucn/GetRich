@@ -118,6 +118,7 @@ pub async fn list_tasks(
         cursor: query.cursor,
         limit: query.limit.unwrap_or(40),
         tz_offset_minutes: query.tz_offset_minutes.unwrap_or(480),
+        ..Default::default()
     };
 
     match store.list_tasks(&session.email, &filter).await {

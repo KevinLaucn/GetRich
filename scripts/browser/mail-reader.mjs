@@ -253,6 +253,13 @@ regression: try {
      return Promise.resolve(Response.json(action==='archive'?{archived:true}:{unread:payload.unread}));
    }
    if (u.pathname.endsWith('/mail/drafts/attachments') && method === 'DELETE') {
+     if (${process.argv.includes('--compose-staged-discard-recovery')} && !u.searchParams.has('clientUploadKey') && !u.searchParams.has('prepareKey')) {
+       window.__wholeDraftDiscards ||= [];
+       window.__wholeDraftDiscards.push({account:u.searchParams.get('account'),draft:u.searchParams.get('draftLocalId')});
+       return sessionStorage.getItem('offline-discard') === 'yes'
+         ? Response.json({error:'provider_unavailable'},{status:503})
+         : Response.json({deleted:true});
+     }
      if (window.__stagedUploads && u.searchParams.has('clientUploadKey')) {
        window.__revokedUploadKeys ||= [];
        window.__revokedUploadKeys.push({account:u.searchParams.get('account'),key:u.searchParams.get('clientUploadKey')});
@@ -1527,9 +1534,13 @@ regression: try {
     break regression;
   }
 
-  if (process.argv.some(arg => ['--compose-staged-18mb','--compose-staged-preparation','--compose-staged-sender'].includes(arg))) {
+  if (process.argv.some(arg => ['--compose-staged-18mb','--compose-staged-preparation','--compose-staged-sender','--compose-staged-legacy','--compose-staged-resource-404','--compose-staged-discard-recovery'].includes(arg))) {
     const testPreparation = process.argv.includes('--compose-staged-preparation');
     const testSender = process.argv.includes('--compose-staged-sender');
+    const testLegacy = process.argv.includes('--compose-staged-legacy');
+    const testResource404 = process.argv.includes('--compose-staged-resource-404');
+    const test404 = testLegacy || testResource404;
+    const testDiscard = process.argv.includes('--compose-staged-discard-recovery');
     await openPath('/app/mail');
     await click('.mx-write');
     const modal = '.mx-mail-compose-dialog[data-open]';
@@ -1558,6 +1569,12 @@ regression: try {
               setTimeout(() => {
                 if (this._aborted) return;
                 this.upload.onprogress?.({ lengthComputable: true, loaded: byteSize, total: byteSize });
+                if (${test404}) {
+                  this.status = 404;
+                  this.responseText = JSON.stringify({error:${JSON.stringify(testLegacy ? 'not_found' : 'provider_not_found')}});
+                  this.onload?.();
+                  return;
+                }
                 if (contentId && window.__failNextCid) {
                   window.__failNextCid = false;
                   this.status = 503;
@@ -1597,12 +1614,53 @@ regression: try {
       toInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       setVal(m.querySelector('input[placeholder=主题]'), '18MB staged E2E');
       const dt = new DataTransfer();
-      dt.items.add(new File([new Uint8Array(10_000_000)], 'part-10mb.bin', { type: 'application/octet-stream' }));
-      if (!${testPreparation || testSender}) dt.items.add(new File([new Uint8Array(8_000_000)], 'part-8mb.bin', { type: 'application/octet-stream' }));
+      dt.items.add(new File([new Uint8Array(${test404 || testDiscard ? 1234 : 10_000_000})], 'part-10mb.bin', { type: 'application/octet-stream' }));
+      if (!${testPreparation || testSender || test404 || testDiscard}) dt.items.add(new File([new Uint8Array(8_000_000)], 'part-8mb.bin', { type: 'application/octet-stream' }));
       const fileInput = m.querySelector('input[type="file"]');
       fileInput.files = dt.files;
       fileInput.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
+    if (test404) {
+      await check('window.__stagedUploads.length === 1');
+      await check(`!document.querySelector('${modal}')?.textContent.includes('正在上传')`);
+      const editor = `${modal} [contenteditable=true]`;
+      await check(`!!document.querySelector('${editor}')`);
+      await evaluate(`document.querySelector('${editor}').focus()`);
+      await call('Input.insertText', { text: 'legacy 404 test' });
+      if (testLegacy) {
+        await click(`${modal} button[type=submit]:not(:disabled)`);
+        await check('window.signatureSends.length === 1');
+        const outgoing = await evaluate('window.signatureSends[0]');
+        assert.equal(outgoing.files.length, 1);
+        assert.equal(Buffer.from(outgoing.files[0].content, 'base64').length, 1234);
+        assert.ok(!outgoing.stagedAttachments?.length);
+      } else {
+        assert.equal(await evaluate('window.signatureSends.length'), 0);
+        assert.ok(await evaluate(`!!document.querySelector('${modal} button[type=submit]:disabled')`));
+      }
+      console.log('Verified staging 404: only exact legacy route fallback permits original bytes; provider 404 blocks send.');
+      break regression;
+    }
+    if (testDiscard) {
+      await check('window.__stagedUploads.length === 1');
+      await check(`!document.querySelector('${modal}')?.textContent.includes('正在上传')`);
+      await evaluate("sessionStorage.setItem('offline-discard','yes')");
+      await click(`${modal} button[aria-label="删除草稿"]`);
+      await check(`!document.querySelector('${modal}')`);
+      await check('window.__wholeDraftDiscards?.length === 1');
+      const expected = await evaluate('window.__wholeDraftDiscards[0]');
+      assert.ok(expected.draft, 'Discard is scoped to the precise draft');
+      const outbox = `new Promise((resolve,reject)=>{const r=indexedDB.open('getrich-mail-drafts',4);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result;const q=db.transaction('attachment-cleanup').objectStore('attachment-cleanup').getAll();q.onsuccess=()=>{db.close();resolve(q.result)};q.onerror=()=>reject(q.error)}})`;
+      const pending = await evaluate(outbox);
+      assert.ok(pending.some(row=>row.draft === expected.draft && row.uploadKey == null));
+      await evaluate("sessionStorage.removeItem('offline-discard')");
+      await openPath('/app/mail');
+      await check('window.__wholeDraftDiscards?.length === 1');
+      assert.deepEqual(await evaluate('window.__wholeDraftDiscards[0]'), expected);
+      await check(`(async()=>!(await (${outbox})).some(row=>row.draft===${JSON.stringify(expected.draft)}))()`);
+      console.log('Verified whole-draft discard remains durable after HTTP failure and is replayed on reload.');
+      break regression;
+    }
     if (testSender) {
       await check('window.__stagedUploads.length === 1');
       await check(`!document.querySelector('${modal}')?.textContent.includes('正在上传')`);
@@ -1628,18 +1686,50 @@ regression: try {
       await check(`!!document.querySelector('${editor}')`);
       await evaluate(`document.querySelector('${editor}').focus()`);
       await call('Input.insertText', { text: 'CID preparation test' });
+      const pasteFormat = process.argv.includes('--paste-tiff') ? 'tiff' :
+        process.argv.includes('--paste-generic-png') ? 'generic' : 'png';
+      let tiffBase64 = '';
+      if (pasteFormat === 'tiff') {
+        const { default: UTIF } = await import('utif');
+        const rgba = new Uint8Array(360 * 120 * 4);
+        for (let i = 0; i < rgba.length; i += 4) rgba.set([31, 75, 84, 255], i);
+        tiffBase64 = Buffer.from(UTIF.encodeImage(rgba.buffer, 360, 120)).toString('base64');
+      }
+      if (pasteFormat !== 'png') {
+        await evaluate(`(() => {
+          const clipboardData = new DataTransfer();
+          clipboardData.items.add(new File(['<svg onload="throw 1">'], 'disguised.png', {type:'image/png'}));
+          document.querySelector('${editor}').dispatchEvent(new ClipboardEvent('paste', {clipboardData,bubbles:true,cancelable:true}));
+        })()`);
+        await check(`document.querySelector('${modal} .mx-compose-paste-status')?.textContent.includes('请粘贴')`);
+        assert.equal(await evaluate(`document.querySelectorAll('${editor} img').length`), 0);
+      }
       await evaluate(`(() => {
         const clipboardData = new DataTransfer();
         const canvas = document.createElement('canvas');
         canvas.width = 360; canvas.height = 120;
         const paint = canvas.getContext('2d');
         paint.fillStyle = '#1f4b54'; paint.fillRect(0,0,360,120);
-        const png = canvas.toDataURL('image/png').split(',')[1];
-        clipboardData.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'screenshot.png', {type:'image/png'}));
+        window.__originalPastePng = canvas.toDataURL('image/png');
+        const png = window.__originalPastePng.split(',')[1];
+        const format = ${JSON.stringify(pasteFormat)};
+        const payload = format === 'tiff' ? ${JSON.stringify(tiffBase64)} : png;
+        const type = format === 'tiff' ? 'image/tiff' : format === 'generic' ? 'application/octet-stream' : 'image/png';
+        clipboardData.items.add(new File([Uint8Array.from(atob(payload), c => c.charCodeAt(0))], format === 'tiff' ? 'screenshot.tiff' : 'screenshot.png', {type}));
         document.querySelector('${editor}').dispatchEvent(new ClipboardEvent('paste', {clipboardData,bubbles:true,cancelable:true}));
         window.__failNextCid = true;
       })()`);
-      await check(`!!document.querySelector('${editor} img')`);
+      await check(`document.querySelector('${editor} img')?.naturalWidth===360 && document.querySelector('${editor} img')?.naturalHeight===120`);
+      if (pasteFormat !== 'tiff') {
+        assert.equal(await evaluate(`document.querySelector('${editor} img').src`), await evaluate('window.__originalPastePng'), 'Clipboard PNG bytes are unchanged');
+      } else {
+        assert.deepEqual(await evaluate(`(() => {
+          const image=document.querySelector('${editor} img');
+          const canvas=document.createElement('canvas'); canvas.width=360; canvas.height=120;
+          const ctx=canvas.getContext('2d'); ctx.drawImage(image,0,0);
+          return Array.from(ctx.getImageData(180,60,1,1).data);
+        })()`), [31,75,84,255], 'TIFF clipboard conversion keeps the original pixel values');
+      }
       await click(`${modal} button[type=submit]:not(:disabled)`);
       await check('window.__preparationCalls?.length === 2 && !window.__failNextCid');
       await check(`!!document.querySelector('${modal} button[type=submit]:not(:disabled)')`);
@@ -1662,7 +1752,7 @@ regression: try {
       assert.equal(outgoing.stagedAttachments.length, 2, 'Only selected file and current CID are sent');
       assert.equal(outgoing.stagedAttachments[0].byteSize, 10_000_000);
       assert.equal(outgoing.stagedAttachments[1].byteSize, uploads[2].byteSize);
-      console.log('Verified compose actual CID upload failure cleanup, new preparation retry, retained regular attachment and exact payload.');
+      console.log('Verified compose actual CID upload failure cleanup, preparation retry, retained regular attachment and exact payload, paste format: ' + pasteFormat);
       break regression;
     }
     await check(`window.__stagedUploads.length === 2`);

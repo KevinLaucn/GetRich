@@ -1532,26 +1532,26 @@ fn warmup_sent_inline_cids(
         if !crate::mail_asset_reader::validate_image_magic_bytes(&mime, &bytes) {
             continue;
         }
-        // Align part_ref with authoritative Gmail MIME walker: attachment_id first, then raw part_id.
-        let part_ref = part
-            .body
-            .as_ref()
-            .and_then(|b| b.attachment_id.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                part.part_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
+        // Use the same immutable part identity as the archive parser. Falling
+        // back to the exact provider token only when Gmail supplies no partId.
+        let stable_ref = getrich_integrations::gmail::mime::stable_message_part_ref(part);
+        let part_ref = stable_ref.as_deref().or_else(|| {
+            part.body
+                .as_ref()
+                .and_then(|b| b.attachment_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
         let Some(part_ref) = part_ref else {
             continue;
         };
         let source_revision = crate::mail_asset_reader::compute_part_source_revision(
             part_ref,
             &mime,
-            Some(bytes.len() as u64),
+            part.body
+                .as_ref()
+                .and_then(|body| body.size)
+                .and_then(|size| u64::try_from(size).ok()),
             Some(&cid),
         );
         let key = crate::mail_asset_reader::MailAssetCacheKey {

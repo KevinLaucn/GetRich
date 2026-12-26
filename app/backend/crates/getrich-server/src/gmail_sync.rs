@@ -2782,7 +2782,7 @@ impl GmailSyncEngine {
             "body_html": parsed.body_html,
             "body_text": parsed.body_text,
             "attachments": parsed.attachments.iter().map(|a| serde_json::json!({
-                "id": a.attachment_id,
+                "id": a.stable_part_ref,
                 "filename": a.filename,
                 "content_type": a.mime_type,
                 "size": a.size,
@@ -3227,7 +3227,7 @@ fn normalize_archive_message(
         || m.label_ids.iter().any(|id| !valid_archive_id(id))
         || m.attachments
             .iter()
-            .any(|a| !valid_archive_id(&a.attachment_id) || a.size < 0)
+            .any(|a| !valid_archive_id(&a.stable_part_ref) || a.size < 0)
         || DateTime::from_timestamp_millis(m.internal_date_ms).is_none()
     {
         return Err(invalid_archive_content(

@@ -30,11 +30,9 @@ import { fileBase64, mailSendRawFileLimit, prepareMailForwardFiles, rawFileBytes
 import { addMailRecipients, addressKey, mailRecipients, normalizeSendRecipients, recipientIdentity, replyRecipients } from './mail-recipients';
 import { defaultMailSignature } from './mail-send-identity';
 import {
-  deleteMailDraftAttachment,
-  discardMailDraftAttachments,
   listMailDraftAttachments,
+  isMailStagingUnavailable,
   prepareMailDraftAttachments,
-  revokeMailDraftAttachmentKey,
   stageMailDraftAttachmentFromMessage,
   uploadMailDraftAttachment,
 } from '@/services/integrations/mail';
@@ -407,9 +405,8 @@ export function LiveMailComposer({
       removedIdsRef.current.add(attId);
       uploadControllersRef.current.get(attId)?.abort();
       uploadControllersRef.current.delete(attId);
-      if (localDraftId.current) {
-        void revokeMailDraftAttachmentKey(currentSender.current, localDraftId.current, attId).catch(() => {});
-      }
+      // The edit's IndexedDB transaction durably records the scoped revoke,
+      // so an interrupted request cannot lose the removal intent.
     }
     prevSelectedUploadKeysRef.current = currentIds;
     for (const att of currentList) {
@@ -477,11 +474,18 @@ export function LiveMailComposer({
       }));
 
       let lastPct = -1;
-      void uploadMailDraftAttachment(uploadAccount, draftId, att.file, att.name, {
-        contentType: att.file.type || 'application/octet-stream',
-        clientUploadKey: att.id,
-        signal: controller.signal,
-        onProgress: (loaded, total) => {
+      const file = att.file;
+      // The durable local draft must own the upload key and bytes before any
+      // server write, including an interrupted first upload or lost ACK.
+      void flushDraft().then((saved) => {
+        if (!saved) throw new Error('无法保存本地附件草稿，请重试。');
+        if (sourceNeeded || controller.signal.aborted || uploadScope !== getMemoryCacheScope() ||
+            uploadAccount !== currentSender.current) throw new DOMException('Upload aborted', 'AbortError');
+        return uploadMailDraftAttachment(uploadAccount, draftId, file, att.name, {
+          contentType: file.type || 'application/octet-stream',
+          clientUploadKey: att.id,
+          signal: controller.signal,
+          onProgress: (loaded, total) => {
           const pct = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 0;
           if (pct !== lastPct) {
             lastPct = pct;
@@ -491,7 +495,8 @@ export function LiveMailComposer({
                 : x,
             );
           }
-        },
+          },
+        });
       })
         .then((meta) => {
           if (uploadControllersRef.current.get(att.id) === controller) uploadControllersRef.current.delete(att.id);
@@ -502,7 +507,8 @@ export function LiveMailComposer({
             uploadScope !== getMemoryCacheScope() ||
             uploadAccount !== currentSender.current
           ) {
-            void deleteMailDraftAttachment(uploadAccount, draftId, meta.id).catch(() => {});
+            // The saved editor removal/sender-switch outbox revokes this
+            // key even if the request finished after cancellation.
             return;
           }
           updateOne((x) => ({
@@ -527,8 +533,7 @@ export function LiveMailComposer({
           ) {
             return;
           }
-          const status = (err as { status?: number })?.status;
-          if (status === 405 || status === 501) {
+          if (isMailStagingUnavailable(err) && serverStagingSupportedRef.current !== true) {
             serverStagingSupportedRef.current = false;
             const canInline = (att.size ?? 0) <= 2_100_000;
             updateOne((x) => ({
@@ -804,15 +809,10 @@ export function LiveMailComposer({
       setError('部分附件的本地原件不可用，请先移除并重新添加，再切换发件邮箱。');
       return;
     }
-    const oldAccount = currentSender.current;
-    const draftId = localDraftId.current;
     for (const item of selected) {
       removedIdsRef.current.add(item.id);
       uploadControllersRef.current.get(item.id)?.abort();
       uploadControllersRef.current.delete(item.id);
-      if (draftId) {
-        void revokeMailDraftAttachmentKey(oldAccount, draftId, item.id).catch(() => {});
-      }
     }
     previous.current = null;
     setError('');
@@ -952,9 +952,9 @@ export function LiveMailComposer({
             if (!await prepareMailDraftAttachments(accountId, preparation.draftId, preparation.key)) {
               throw new Error('附件准备已失效，请重新打开草稿。');
             }
+            serverStagingSupportedRef.current = true;
           } catch (err) {
-            const status = (err as { status?: number })?.status;
-            if (status !== 405 && status !== 501) throw err;
+            if (!isMailStagingUnavailable(err) || serverStagingSupportedRef.current === true) throw err;
             preparation = undefined;
             serverStagingSupportedRef.current = false;
           }
@@ -989,8 +989,7 @@ export function LiveMailComposer({
               });
               continue;
             } catch (err) {
-              const status = (err as { status?: number })?.status;
-              if (status !== 405 && status !== 501) throw err;
+              if (!isMailStagingUnavailable(err) || serverStagingSupportedRef.current === true) throw err;
               serverStagingSupportedRef.current = false;
             }
           }
@@ -1052,8 +1051,7 @@ export function LiveMailComposer({
                   doneParts += 1;
                   if (!controller.signal.aborted) setForwardProgress({ done: doneParts, total: totalParts });
                 } catch (err) {
-                  const status = (err as { status?: number })?.status;
-                  if ((status === 405 || status === 501) && doneParts === 0) {
+                  if (isMailStagingUnavailable(err) && serverStagingSupportedRef.current !== true && doneParts === 0) {
                     serverStagingSupportedRef.current = false;
                     usedServerStaging = false;
                     break;
@@ -1228,16 +1226,12 @@ export function LiveMailComposer({
           setError('未能放弃草稿。当前编辑仍保留，请检查提示后重试。');
           return;
         }
-        const accountId = currentSender.current;
-        const draftId = localDraftId.current;
+        // removeLocalDraft atomically records a whole-draft cleanup intent.
         const selected = currentDraft.current.localAttachments ?? [];
         for (const item of selected) {
           removedIdsRef.current.add(item.id);
           uploadControllersRef.current.get(item.id)?.abort();
         }
-        void Promise.allSettled(selected.map((item) =>
-          revokeMailDraftAttachmentKey(accountId, draftId, item.id)))
-          .then(() => discardMailDraftAttachments(accountId, draftId)).catch(() => {});
       }
       queuedDraft.current = null;
       try { sessionStorage.removeItem(recoveryKey); } catch { /* Storage unavailable. */ }

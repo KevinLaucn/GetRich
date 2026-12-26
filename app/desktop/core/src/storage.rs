@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, backup::Backup, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -854,11 +854,23 @@ impl LocalDatabase {
 
     /// 使用 SQLite Backup API 进行一致性热备份。
     pub fn backup_to(&self, dest_path: &Path) -> Result<(), StorageError> {
+        Self::backup_connection(&self.conn, dest_path)
+    }
+
+    /// Open an existing source read-only; do not run migrations or create a
+    /// missing source. The online Backup API supplies a consistent snapshot.
+    pub fn backup_file(source_path: &Path, dest_path: &Path) -> Result<(), StorageError> {
+        let source = Connection::open_with_flags(source_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        source.busy_timeout(Duration::from_millis(5000))?;
+        Self::backup_connection(&source, dest_path)
+    }
+
+    fn backup_connection(source: &Connection, dest_path: &Path) -> Result<(), StorageError> {
         if let Some(parent) = dest_path.parent() {
             fs::create_dir_all(parent)?;
         }
         let mut dest = Connection::open(dest_path)?;
-        let backup = Backup::new(&self.conn, &mut dest)?;
+        let backup = Backup::new(source, &mut dest)?;
         backup.run_to_completion(64, Duration::from_millis(10), None)?;
         Ok(())
     }
@@ -2519,6 +2531,43 @@ pub fn rebuild_database_if_corrupt(db_path: &Path) -> Result<(LocalDatabase, boo
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn read_only_online_backup_preserves_committed_wal_data_without_creating_source() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source.db");
+        let target = temp.path().join("snapshots/backup.db");
+        let mut db = LocalDatabase::open(&source).unwrap();
+        db.conn()
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        db.put_kv("mail", "before", "{\"ok\":true}").unwrap();
+        assert!(
+            fs::metadata(temp.path().join("source.db-wal"))
+                .unwrap()
+                .len()
+                > 0
+        );
+        // A separate source connection must include committed WAL contents
+        // but not a currently uncommitted writer transaction.
+        let tx = db.conn_mut().transaction().unwrap();
+        tx.execute(
+            "UPDATE kv_cache SET payload_json = 'null' WHERE cache_key = 'before'",
+            [],
+        )
+        .unwrap();
+        LocalDatabase::backup_file(&source, &target).unwrap();
+        let copied = LocalDatabase::open(&target).unwrap();
+        assert_eq!(
+            copied.get_kv("before").unwrap().as_deref(),
+            Some("{\"ok\":true}")
+        );
+        tx.commit().unwrap();
+        assert_eq!(db.get_kv("before").unwrap().as_deref(), Some("null"));
+        let missing = temp.path().join("missing.db");
+        assert!(LocalDatabase::backup_file(&missing, &temp.path().join("bad.db")).is_err());
+        assert!(!missing.exists());
+    }
 
     #[test]
     fn sqlite_wal_migration_backup_and_cache_clear_preserve_pending_ops() {

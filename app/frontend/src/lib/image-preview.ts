@@ -178,7 +178,7 @@ export function extractPsdThumbnailJpeg(buffer: ArrayBuffer): ArrayBuffer | null
   return null;
 }
 
-async function decodeTiffToPngBlob(tiffBuffer: ArrayBuffer, signal?: AbortSignal): Promise<Blob | null> {
+export async function decodeTiffToPngBlob(tiffBuffer: ArrayBuffer, signal?: AbortSignal, singleFrame = false): Promise<Blob | null> {
   signal?.throwIfAborted();
   if (typeof Worker === 'undefined') return null;
   return new Promise((resolve, reject) => {
@@ -199,7 +199,7 @@ async function decodeTiffToPngBlob(tiffBuffer: ArrayBuffer, signal?: AbortSignal
     signal?.addEventListener('abort', abort, { once: true });
     worker.onmessage = ({ data }: MessageEvent<Blob | null>) => { cleanup(); resolve(data); };
     worker.onerror = () => { cleanup(); resolve(null); };
-    worker.postMessage(tiffBuffer, [tiffBuffer]);
+    worker.postMessage({ buffer: tiffBuffer, singleFrame }, [tiffBuffer]);
   });
 }
 

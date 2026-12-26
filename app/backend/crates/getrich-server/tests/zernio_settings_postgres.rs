@@ -186,14 +186,22 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
                 assert!(bearer(&headers, ZERNIO_KEY));
                 assert_eq!(query["accountId"], "wa-1");
                 assert_eq!(query["platform"], "whatsapp");
-                let data = if query["status"] == "active" {
-                    json!([{"id":"wa-thread","accountId":"wa-1","platform":"whatsapp","status":"active",
-                      "participantName":"Fixture customer","updatedTime":"2026-12-15T20:00:00Z","lastMessage":"Real fixture preview","unreadCount":1}])
-                } else {
-                    assert_eq!(query["status"], "archived");
-                    json!([])
-                };
-                Json(json!({"data":data,"pagination":{"hasMore":false},"meta":{"accountsFailed":0}}))
+                assert_eq!(query["limit"], "50");
+                assert_eq!(query["sort"], "last-message-desc");
+                let status = query["status"].as_str();
+                assert!(matches!(status, "active" | "archived"));
+                let start = query.get("cursor").map(|cursor| cursor.parse::<usize>().unwrap()).unwrap_or(0);
+                let end = (start + 50).min(55);
+                let data: Vec<_> = (start..end).map(|index| {
+                    let active = status == "active";
+                    let timestamp = chrono::DateTime::parse_from_rfc3339("2026-12-15T20:00:00Z").unwrap()
+                        - chrono::Duration::seconds((index * 2 + usize::from(!active)) as i64);
+                    json!({"id":if active && index == 0 { "wa-thread".to_owned() } else { format!("wa-{status}-{index}") },
+                      "accountId":"wa-1","platform":"whatsapp","status":status,
+                      "participantName":"Fixture customer","updatedTime":timestamp.to_rfc3339(),
+                      "lastMessage":"Real fixture preview","unreadCount":1})
+                }).collect();
+                Json(json!({"data":data,"pagination":{"hasMore":end < 55,"nextCursor":(end < 55).then(|| end.to_string())},"meta":{"accountsFailed":0}}))
             }),
         )
         .route(
@@ -764,6 +772,58 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
     assert_eq!(inbox["conversations"][0]["preview"], "Real fixture preview");
     assert_eq!(inbox["conversations"][0]["unread"], true);
     assert_eq!(inbox["failedAccountIds"], json!([]));
+    // Real authenticated endpoint pagination across both status streams. The query
+    // filter and integration revision are bound to the opaque continuation.
+    let mut listed = inbox["conversations"].as_array().unwrap().clone();
+    let mut cursor = inbox["nextCursor"].as_str().map(str::to_owned);
+    let first_cursor = cursor.clone().expect("first page not exhaustive");
+    let (mismatch, _) = request(
+        &app,
+        "POST",
+        "/api/account/chat/inbox/page",
+        cookie,
+        ORIGIN,
+        json!({"cursor": first_cursor, "archived": true}),
+    )
+    .await;
+    assert_eq!(mismatch, StatusCode::CONFLICT);
+    for _ in 0..10 {
+        let Some(next) = cursor.as_ref() else { break };
+        let (code, page) = request(
+            &app,
+            "POST",
+            "/api/account/chat/inbox/page",
+            cookie,
+            ORIGIN,
+            json!({"cursor": next}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(page["failedAccountIds"], json!([]));
+        assert!(page["conversations"].as_array().unwrap().len() <= 50);
+        listed.extend(page["conversations"].as_array().unwrap().iter().cloned());
+        cursor = page["nextCursor"].as_str().map(str::to_owned);
+    }
+    assert!(cursor.is_none(), "pagination must end");
+    assert_eq!(listed.len(), 110);
+    assert_eq!(
+        listed.iter().filter(|row| row["archived"] == true).count(),
+        55
+    );
+    assert_eq!(
+        listed
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        110
+    );
+    assert!(
+        listed
+            .windows(2)
+            .all(|pair| pair[0]["updatedAt"].as_str() >= pair[1]["updatedAt"].as_str())
+    );
+
     let (status, saved_hook) = request(
         &app,
         "PUT",

@@ -1,14 +1,22 @@
 # 项目约定
 
+## 工程任务入口
+
+- 功能开发、缺陷修复、审查、架构设计、重构、性能及运行异常排查默认采用 pstack，用户无需输入 `poteto-mode`。有本地命令权限时，任务开始只运行一次 `node scripts/setup-pstack.mjs --check`；只读规划且不能运行本地命令时，仅比对 `skills-lock.json` 与 `.agents/pstack-installed.json` 的固定提交并标注完整性未验证，不请求扩大权限。通过检查或只读参考时，将 `.agents/skills/poteto-mode/SKILL.md` 与对应 Playbook 作为本地只读工程参考主动读取（架构设计用 `architect`，审查按 Investigation / `blast-radius`），再按 [业务技能入口](.agents/README.md) 加载所需业务技能。上游技能继续禁用原生隐式调用；只读选择流程后，逐步按本项目授权及工具权限执行，不自动启动上游插件、脚本或任何对外动作。普通文案、翻译、文件定位及配置查询直接执行；只选择一个最匹配的主 Playbook（只读排查不转入修复），不遍历候选流程和原则；已选主流程不递归、不重复读取和验证，子 Agent 只继承相关流程、项目约束及验收标准。
+- 优先级：开发工具系统规则及权限 > 用户授权与本项目约束 > pstack 通用流程。未安装、版本不匹配或能力受限时，明确降级，仍执行本仓库工程与验证要求；不自动安装或升级。模型/推理级别只选当前工具实际支持的值，无法确认时继承父 Agent 模型，不伪造多模型结果。按项目使用 [pstack 接入、固定版本及恢复说明](docs/development.md#pstack-工程工作流)。
+- pstack 的 Opening a PR、Babysit、Shipping、Autopilot、Autonomous Run、Worktree Cleanup 不自动调用；`setup-pstack`、`no-comments`、`no-prose`、`show-me-your-work` 不在默认安装范围。只做当前授权的本地任务；没有分别授权不创建 PR/推送/合并/发布/部署，不 rebase、force-push、改写历史、删除工作区或执行外部业务操作（真实邮箱、客户、R2、数据库、社媒及生产配置）。不得自动读取会话历史、凭据或私有业务数据，不自动读取 PR 评论或运行上游脚本、依赖安装、外部命令与自动化；宿主不能提供所需安全隔离或权限时只作流程参考，并使用 GetRich 原有验证，不能假称上游执行。保留有实际价值的协议、并发、安全、平台兼容、迁移、许可注释及兼容机制；不因 pstack 减少代码或规则而削弱保护。
+- 高风险、共享底座、跨模块修改按需独立复审；简单任务不强制多 Agent。按实际 CPU/内存/构建资源决定并发，工作区、文件所有权、测试 PostgreSQL、Redis、端口、浏览器 Profile、桌面数据及临时存储隔离。VERSION、CHANGELOG、锁文件、迁移编号、OpenAPI/生成 SDK、Git 标签/Release、生产配置由单一负责人协调；不覆盖其他 Agent 或用户工作。开发前核对分支、远程基线、未提交改动及涉及的迁移编号，已发布迁移不改。
+- 分级验证：先受影响模块的真实入口和针对性测试；涉及共享契约、安全、性能、持久化时扩展回归；集成/发布继续遵守 [原有门禁](docs/development.md)。不以静态检查、构建或模拟结果替代真实用户行为、供应商联调和 Windows 实机验收。未验清楚的如实标注，不弱化测试、吞错或宣称完成。
+
+## 项目专属约束
+
 - 前端位于 `app/frontend/`；Rust 后端位于 `app/backend/crates/`，SQL 迁移和数据库回归位于 `app/backend/migrations/`、`app/backend/tests/`。PostgreSQL 基础见 [初始化说明](docs/postgresql.md)。
-- 先读 `docs/architecture.md`、`docs/development.md`；主题变更再读 `docs/theme.md`。
+- 工程改动按影响范围先读 `docs/architecture.md`、`docs/development.md` 对应约束；主题变更再读 `docs/theme.md`。
 - 从 [项目技能入口](.agents/README.md) 按任务选择技能，包括 UI、Gmail 官方 API 邮件集成与 Zernio 社媒集成。
-- 所有问题修复必须先读 [根因修复技能](.agents/skills/getrich-bugfix/SKILL.md)：凭证据定位根因，在责任层做最小充分修复，禁止只遮盖症状。
-- 可靠性、缓存、并发、持久化及邮件收发改动必须遵守上述技能的回归门禁：优先复现失败、保持权威状态与最小权限、测试实际入口与故障恢复、独立复审；验证未过不得声明完成。
+- 缺陷修复采用 pstack Bug Fix，并始终读 [项目根因修复补充与回归门禁](.agents/skills/getrich-bugfix/SKILL.md)；pstack 降级时仍按该技能完成。
 - 实际邮件服务为 Gmail 官方 API 直连，开发或排查邮件、授权、同步与发送时先读 [Gmail 运行说明](docs/gmail-mail.md) 与 [Gmail API 技能](.agents/skills/gmail-api/SKILL.md)。旧服务的历史迁移与数据升级约束保留，不恢复旧连接器、路由或凭据。
 - 部署或验收邮件 Pub/Sub Push 前，先走 [项目邮件部署技能](.agents/skills/facai-mail-deploy/SKILL.md) 和 [Gmail 迁移验收指南](docs/gmail-migration-acceptance.md)。普通应用上线不代表 Pub/Sub Push 已启用。
-- UI 任务先读 [UI 开发规范](docs/ui.md)，使用 `facai-ui` 技能；即使技能未自动加载，也要先读这份规范。所有 UI 优先用现有 ReUI 等组件库，包括基础控件和微交互；官方方案不满足时先说明缺口、征得用户确认再自定义。不在业务代码里硬编码视觉值、交互规则或复制组件。
-- 每次 UI 开发遵守 [UI 技能的硬性规则](.agents/skills/facai-ui/SKILL.md#硬性规则所有代理与-ide-一律执行)：不手搓或复制现成组件，不在业务层写死字体等视觉值，确需新增自定义组件先说明并获确认；异步区块按最终布局复用骨架。
+- UI 任务先读 [UI 开发规范](docs/ui.md) 与 [facai-ui 的硬性规则](.agents/skills/facai-ui/SKILL.md)，即使技能未自动加载也要主动读。优先复用现有官方组件及微交互，不硬编码视觉值、复制组件或交互；确需自定义先说明缺口并征得用户确认，异步区块按最终布局复用骨架。
 - 根目录使用 npm workspaces。统一执行 `npm run check`、`npm run build`；只维护根目录 `package-lock.json`。
 - 开发和生产共用业务权限规则，不按环境禁用已授权的业务操作。界面不展示开发／生产模式或内部部署状态，必要提示只说明实际能力、缺项和用户可采取的操作。
 - 所有颜色、字体和字号配置统一在 `app/frontend/src/styles/theme.css`。默认使用系统字体，保留已保存的鸿蒙字体偏好；工作台壳层沿用当前项目组件及 SVG 几何。

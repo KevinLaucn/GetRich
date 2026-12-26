@@ -458,6 +458,7 @@ export const zCrmContactDetailResponse = z.object({
 });
 
 export const zCrmTaskListResponse = z.object({
+    nextCursor: z.string().nullish(),
     pendingCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     tasks: z.array(zCrmTaskDto),
     totalCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
@@ -1764,7 +1765,8 @@ export const zAgentSessionRecord = z.object({
 });
 
 export const zAgentSessionListResponse = z.object({
-    items: z.array(zAgentSessionRecord)
+    items: z.array(zAgentSessionRecord),
+    nextCursor: z.string().nullish()
 });
 
 export const zCodexStatusResponse = z.object({
@@ -2766,6 +2768,7 @@ export const zAgentRunsCancelPath = z.object({
 export const zAgentRunsCancelResponse = zCancelAgentRunResponse;
 
 export const zAgentSessionsListQuery = z.object({
+    cursor: z.string().nullish(),
     limit: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 
@@ -3004,7 +3007,9 @@ export const zCrmGetSnapshotResponse = zCrmSnapshotResponse;
 export const zCrmListTasksQuery = z.object({
     contactId: z.string().nullish(),
     companyId: z.string().nullish(),
-    status: z.string().nullish()
+    status: z.string().nullish(),
+    cursor: z.string().nullish(),
+    limit: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 
 export const zCrmListTasksResponse = zCrmTaskListResponse;

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
@@ -41,11 +41,13 @@ export function ContactTasksTab({
   const [error, setError] = useState('');
 
   const scope = crmScopeKey();
-  const tasksQuery = useQuery({
+  const tasksQuery = useInfiniteQuery({
     queryKey: queryKeys.crm.tasks(scope, kind, recordId, statusFilter),
-    queryFn: ({ signal }) => fetchCrmTasksApi(kind, recordId, statusFilter, profile, signal),
-    staleTime: cachePolicies.mailDetail.staleTime,
-    gcTime: cachePolicies.mailDetail.gcTime,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ signal, pageParam }) => fetchCrmTasksApi(kind, recordId, statusFilter, profile, signal, pageParam),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    staleTime: cachePolicies.crmDetail.staleTime,
+    gcTime: cachePolicies.crmDetail.gcTime,
   });
 
   async function handleCreate(event: FormEvent) {
@@ -89,7 +91,7 @@ export function ContactTasksTab({
     await deleteCrmTaskApi(task.id, profile);
   }
 
-  const tasks = tasksQuery.data?.tasks ?? [];
+  const tasks = Array.from(new Map((tasksQuery.data?.pages.flatMap((page) => page.tasks) ?? []).map((task) => [task.id, task])).values());
 
   return (
     <Frame spacing="sm">
@@ -154,6 +156,8 @@ export function ContactTasksTab({
             <Skeleton className="h-11 w-full" />
             <Skeleton className="h-11 w-full" />
           </div>
+        ) : tasksQuery.isError && tasks.length === 0 ? (
+          <p role="alert" className="py-6 text-center text-sm text-destructive">任务加载失败，请重试。</p>
         ) : tasks.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">暂无符合条件的任务。</p>
         ) : (
@@ -202,6 +206,12 @@ export function ContactTasksTab({
             ))}
           </div>
         )}
+        {tasksQuery.hasNextPage && (
+          <Button type="button" variant="outline" size="sm" disabled={tasksQuery.isFetching} onClick={() => void tasksQuery.fetchNextPage()}>
+            {tasksQuery.isFetchingNextPage ? "加载中…" : "加载更多"}
+          </Button>
+        )}
+        {tasksQuery.isFetchNextPageError && <p role="alert" className="text-xs text-destructive">加载更多失败，请重试。</p>}
       </FramePanel>
     </Frame>
   );

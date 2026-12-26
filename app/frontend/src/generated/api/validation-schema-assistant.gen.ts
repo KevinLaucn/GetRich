@@ -76,7 +76,8 @@ export const zAgentSessionRecord = z.object({
 });
 
 export const zAgentSessionListResponse = z.object({
-    items: z.array(zAgentSessionRecord)
+    items: z.array(zAgentSessionRecord),
+    nextCursor: z.string().nullish()
 });
 
 export const zCreateAgentSessionRequest = z.object({

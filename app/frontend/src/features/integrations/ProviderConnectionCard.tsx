@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
@@ -25,6 +25,7 @@ import { IntegrationCard, type IntegrationCardApp } from './IntegrationCard';
 import { IntegrationBrand } from '@/components/common/IntegrationBrand';
 import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
 import { chatChannelNames } from '@/config/chat-channels';
+import { getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
 
 type Provider = 'zernio';
 const credentialVisibilityMs = 30_000;
@@ -147,6 +148,7 @@ function ProviderConnectionDialog({
   close: () => void;
 }) {
   const [config, setConfig] = useState<ZernioIntegrationConfigurationResponse>();
+  const accountScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const [apiKey, setApiKey] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [removeZernioWebhook, setRemoveZernioWebhook] = useState(false);
@@ -169,6 +171,10 @@ function ProviderConnectionDialog({
     clearReveal();
     setRevealed(undefined);
   }, [clearReveal]);
+  useLayoutEffect(() => {
+    hideCredential();
+    return clearReveal;
+  }, [accountScope, config?.revision, hideCredential, clearReveal]);
   useEffect(() => {
     function onVisibilityChange() {
       if (document.hidden) hideCredential();
@@ -220,7 +226,7 @@ function ProviderConnectionDialog({
         if (!signal.aborted) setReadError(true);
       });
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt, accountScope]);
 
   const canSubmit =
     secure &&
@@ -263,11 +269,11 @@ function ProviderConnectionDialog({
         body: { credential, revision: config.revision },
         signal: controller.signal,
       });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || accountScope !== getMemoryCacheScope()) return;
       setRevealed({ credential, value: data.value });
       timeout.current = setTimeout(hideCredential, credentialVisibilityMs);
     } catch (reason: unknown) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || accountScope !== getMemoryCacheScope()) return;
       hideCredential();
       applyFailure(reason, '无法显示已保存的密钥，请重新加载配置后重试。');
     }

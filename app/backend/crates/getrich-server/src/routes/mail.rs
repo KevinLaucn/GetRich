@@ -684,6 +684,7 @@ async fn hydrate_message_asset_refs(
     local_uuid_override: Option<uuid::Uuid>,
     attachments: &mut [MailAttachmentMeta],
     archived_ref: Option<&str>,
+    desktop: bool,
 ) -> Option<Vec<getrich_core::contracts::MailInlineAssetRef>> {
     let archive = mail.archive.as_ref()?;
     let local_uuid = local_uuid_override.or_else(|| {
@@ -691,7 +692,9 @@ async fn hydrate_message_asset_refs(
             .and_then(Value::as_str)
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
     })?;
-    let parts: Vec<ReaderAttachment<'_>> = reader_attachments(row, false).collect();
+    // Desktop delta rows use camelCase keys; web rows use provider-shaped
+    // snake_case. Never freeze a fabricated zero-size/empty-MIME revision.
+    let parts: Vec<ReaderAttachment<'_>> = reader_attachments(row, desktop).collect();
     if parts.is_empty() {
         return None;
     }
@@ -882,9 +885,15 @@ async fn project_message_with_body(
     } else {
         project_reader_attachments(mail, scope, msg_provider_id, row, false)
     };
-    let inline_asset_refs =
-        hydrate_message_asset_refs(mail, row, None, &mut attachments, archived_ref.as_deref())
-            .await;
+    let inline_asset_refs = hydrate_message_asset_refs(
+        mail,
+        row,
+        None,
+        &mut attachments,
+        archived_ref.as_deref(),
+        false,
+    )
+    .await;
 
     MailMessageDetail {
         id: opaque_msg_id,
@@ -1826,7 +1835,7 @@ pub(super) async fn load_scoped_message(
         "starred": parsed.starred,
         "folders": parsed.label_ids,
         "attachments": parsed.attachments.iter().map(|a| serde_json::json!({
-            "id": a.attachment_id,
+            "id": a.stable_part_ref,
             "filename": a.filename,
             "content_type": a.mime_type,
             "size": a.size,
@@ -5814,6 +5823,7 @@ pub async fn get_desktop_sync(
                 Some(cache_message_id),
                 &mut attachments,
                 Some(&message_id),
+                true,
             )
             .await
         } else {

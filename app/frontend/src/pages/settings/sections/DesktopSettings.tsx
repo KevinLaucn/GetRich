@@ -83,7 +83,7 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
     queryKey: syncKey,
     queryFn: desktopPlatform.getSyncStatus,
     enabled: section === 'desktop-sync',
-    gcTime: cachePolicies.mailList.gcTime,
+    gcTime: cachePolicies.desktopSettings.gcTime,
     refetchInterval: (query) => {
       const phase = query.state.data?.phase;
       return phase === 'initial_bootstrap' || phase === 'background_syncing' ? 2000 : false;
@@ -93,7 +93,7 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
     queryKey: updatesKey,
     queryFn: desktopPlatform.getUpdateStatus,
     enabled: section === 'desktop-updates',
-    gcTime: cachePolicies.mailList.gcTime,
+    gcTime: cachePolicies.desktopSettings.gcTime,
   });
   const aboutQuery = useQuery({
     queryKey: aboutKey,

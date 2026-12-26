@@ -1,7 +1,7 @@
 use crate::state::AppState;
 use futures::StreamExt;
 use getrich_db::jobs::BackgroundJobQueue;
-use getrich_infra::{InfraSignal, JobRef, QueuePriority};
+use getrich_infra::{InfraSignal, JobRef};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -95,7 +95,6 @@ pub fn start(state: &Arc<AppState>, stop: watch::Receiver<bool>) -> Option<Infra
                                 && let Ok(pending) = BackgroundJobQueue::list_upcoming_pending(pool, 900, 256).await
                             {
                                 for job in pending {
-                                    let prio = QueuePriority::from_queue_name(&job.queue);
                                     let job_ref = JobRef {
                                         job_id: job.id,
                                         workspace_id: job.workspace_id,
@@ -104,7 +103,7 @@ pub fn start(state: &Arc<AppState>, stop: watch::Receiver<bool>) -> Option<Infra
                                         run_at_ms: job.run_at.timestamp_millis(),
                                         version: 1,
                                     };
-                                    let _ = infra.dispatcher.dispatch(&job_ref, prio).await;
+                                    let _ = infra.dispatcher.dispatch(&job_ref).await;
                                 }
                             }
                         } else {

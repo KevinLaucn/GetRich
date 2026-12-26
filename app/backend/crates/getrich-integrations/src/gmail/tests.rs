@@ -1512,3 +1512,42 @@ fn alternative_selects_preferred_body_and_empty_html_does_not_discard_text() {
     assert_eq!(parsed.body_html, None);
     assert_eq!(parsed.body_text.as_deref(), Some("plain"));
 }
+
+#[test]
+fn stable_attachment_part_id_survives_provider_token_rotation_without_name_guessing() {
+    use super::{AttachmentSource, resolve_attachment_source};
+    let message = |token: &str, second: &str| -> super::types::MessageResource {
+        serde_json::from_value(serde_json::json!({
+            "id":"same-message","payload":{"mimeType":"multipart/mixed","parts":[
+                {"partId":"1","mimeType":"application/pdf","filename":"same.pdf","body":{"attachmentId":token,"size":69}},
+                {"partId":second,"mimeType":"application/pdf","filename":"same.pdf","body":{"attachmentId":"different","size":69}}
+            ]}
+        })).unwrap()
+    };
+    let old = message("old-token", "2");
+    let current = message("new-token", "2");
+    let old_parsed = parse_gmail_message(&old);
+    let new_parsed = parse_gmail_message(&current);
+    assert_eq!(old_parsed.attachments[0].stable_part_ref, "gmail-part:1");
+    assert_eq!(
+        old_parsed.attachments[0].stable_part_ref,
+        new_parsed.attachments[0].stable_part_ref
+    );
+    assert_eq!(new_parsed.attachments[0].attachment_id, "new-token");
+    let tree = current.payload.as_ref().unwrap();
+    assert_eq!(
+        resolve_attachment_source(tree, "gmail-part:1"),
+        Some(AttachmentSource::Provider("new-token".into()))
+    );
+    assert_eq!(
+        resolve_attachment_source(tree, "gmail-part:2"),
+        Some(AttachmentSource::Provider("different".into()))
+    );
+    assert_eq!(resolve_attachment_source(tree, "old-token"), None);
+    assert_eq!(resolve_attachment_source(tree, "same.pdf"), None);
+    let ambiguous = message("new-token", "1");
+    assert_eq!(
+        resolve_attachment_source(ambiguous.payload.as_ref().unwrap(), "gmail-part:1"),
+        None
+    );
+}

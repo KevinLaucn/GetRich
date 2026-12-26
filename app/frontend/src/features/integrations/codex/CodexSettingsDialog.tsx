@@ -65,21 +65,21 @@ export function CodexSettingsDialog({
     queryKey: queryKeys.integrations.codexStatus(scope),
     queryFn: () => readCodexStatus(),
     enabled: live && open,
-    staleTime: cachePolicies.mailList.staleTime,
+    staleTime: cachePolicies.integrationSettings.staleTime,
   });
 
   const modelsQuery = useQuery({
     queryKey: queryKeys.agent.models(scope, 'openai-codex'),
     queryFn: () => readCodexModels(),
     enabled: live && open && statusQuery.data?.state === 'connected',
-    staleTime: cachePolicies.mailList.staleTime,
+    staleTime: cachePolicies.integrationSettings.staleTime,
   });
 
   const usageQuery = useQuery({
     queryKey: queryKeys.integrations.codexUsage(scope),
     queryFn: () => readCodexUsage(),
     enabled: live && open && statusQuery.data?.state === 'connected',
-    staleTime: cachePolicies.mailList.staleTime,
+    staleTime: cachePolicies.integrationSettings.staleTime,
   });
 
   const refreshAll = async () => {

@@ -139,6 +139,7 @@ export type AgentRunStatus = 'queued' | 'starting' | 'running' | 'streaming' | '
 
 export type AgentSessionListResponse = {
     items: Array<AgentSessionRecord>;
+    nextCursor?: string | null;
 };
 
 export type AgentSessionRecord = {
@@ -664,6 +665,7 @@ export type CrmTaskDto = {
 };
 
 export type CrmTaskListResponse = {
+    nextCursor?: string | null;
     pendingCount: number;
     tasks: Array<CrmTaskDto>;
     totalCount: number;
@@ -2688,6 +2690,7 @@ export type AgentSessionsListData = {
     body?: never;
     path?: never;
     query?: {
+        cursor?: string | null;
         limit?: number | null;
     };
     url: '/api/account/agent/sessions';
@@ -2821,6 +2824,10 @@ export type SocialInboxReadErrors = {
      * Administrator required
      */
     403: ApiErrorResponse;
+    /**
+     * Integration changed during the request
+     */
+    409: ApiErrorResponse;
 };
 
 export type SocialInboxReadError = SocialInboxReadErrors[keyof SocialInboxReadErrors];
@@ -2978,6 +2985,10 @@ export type SocialInboxPageReadErrors = {
      * Administrator required
      */
     403: ApiErrorResponse;
+    /**
+     * Integration or partially consumed provider page changed
+     */
+    409: ApiErrorResponse;
 };
 
 export type SocialInboxPageReadError = SocialInboxPageReadErrors[keyof SocialInboxPageReadErrors];
@@ -3510,6 +3521,8 @@ export type CrmListTasksData = {
         contactId?: string | null;
         companyId?: string | null;
         status?: string | null;
+        cursor?: string | null;
+        limit?: number | null;
     };
     url: '/api/account/crm/tasks';
 };

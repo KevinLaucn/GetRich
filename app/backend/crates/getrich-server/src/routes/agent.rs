@@ -37,6 +37,7 @@ pub struct AgentModelsQuery {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentSessionsQuery {
+    pub cursor: Option<String>,
     pub limit: Option<i64>,
 }
 
@@ -197,10 +198,17 @@ pub async fn list_sessions(
         Err(resp) => return resp,
     };
     match store
-        .list_sessions(&session.email, query.limit.unwrap_or(40))
+        .list_sessions(
+            &session.email,
+            query.cursor.as_deref(),
+            query.limit.unwrap_or(40),
+        )
         .await
     {
         Ok(res) => json_ok(StatusCode::OK, &res),
+        Err(getrich_db::pool::DbError::InvalidInput(_)) => {
+            json_error(StatusCode::BAD_REQUEST, "invalid_agent_session_cursor")
+        }
         Err(_) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "agent_sessions_list_failed",

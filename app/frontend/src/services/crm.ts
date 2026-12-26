@@ -1,14 +1,15 @@
+import { invalidateTaskQueries } from '@/lib/task-cache';
 import { usesAccountApi } from '@/services/auth/account-session';
 import { requestAccountOperation, type ApiContractError } from '@/services/http-client';
 import {
   appQueryClient,
   getActiveCacheScopeKey,
+  getMemoryCacheScope,
   queryKeys,
 } from '@/lib/query-client';
 import {
   crmStorageKey,
   readCRM,
-  saveCRM,
   type CrmChannelIdentity,
   type CrmClassificationItem,
   type CrmDataSnapshot,
@@ -313,6 +314,7 @@ export async function fetchCrmTasksApi(
   status: 'all' | 'pending' | 'completed',
   profile: CrmDataProfile | null | undefined,
   signal?: AbortSignal,
+  cursor?: string,
 ): Promise<CrmTaskListResponse> {
   const mode = resolveCrmMode(profile);
   if (mode !== 'live') {
@@ -323,6 +325,8 @@ export async function fetchCrmTasksApi(
       contactId: kind === 'contact' ? id : undefined,
       companyId: kind === 'company' ? id : undefined,
       status: status === 'all' ? undefined : status,
+      limit: 50,
+      cursor,
     },
     signal,
   });
@@ -332,13 +336,14 @@ export async function createCrmTaskApi(
   body: CrmTaskCreateRequest,
   profile: CrmDataProfile | null | undefined,
 ): Promise<CrmTaskDto> {
+  const scope = getMemoryCacheScope();
   if (resolveCrmMode(profile) !== 'live') {
     const task = createLocalTask(body);
-    await invalidateCrmQueries();
+    invalidateTaskQueries(scope);
     return task;
   }
   const task = await requestAccountOperation('crmCreateTask', { body });
-  await invalidateCrmQueries();
+  invalidateTaskQueries(scope);
   return task;
 }
 
@@ -347,16 +352,17 @@ export async function patchCrmTaskApi(
   body: CrmTaskPatchRequest,
   profile: CrmDataProfile | null | undefined,
 ): Promise<CrmTaskDto> {
+  const scope = getMemoryCacheScope();
   if (resolveCrmMode(profile) !== 'live') {
     const task = patchLocalTask(id, body);
-    await invalidateCrmQueries();
+    invalidateTaskQueries(scope);
     return task;
   }
   const task = await requestAccountOperation('crmPatchTask', {
     path: { id },
     body,
   });
-  await invalidateCrmQueries();
+  invalidateTaskQueries(scope);
   return task;
 }
 
@@ -364,13 +370,14 @@ export async function deleteCrmTaskApi(
   id: string,
   profile: CrmDataProfile | null | undefined,
 ): Promise<void> {
+  const scope = getMemoryCacheScope();
   if (resolveCrmMode(profile) !== 'live') {
     deleteLocalTask(id);
-    await invalidateCrmQueries();
+    invalidateTaskQueries(scope);
     return;
   }
   await requestAccountOperation('crmDeleteTask', { path: { id } });
-  await invalidateCrmQueries();
+  invalidateTaskQueries(scope);
 }
 
 export function crmScopeKey(): string {
@@ -528,13 +535,4 @@ function patchLocalTask(id: string, body: CrmTaskPatchRequest): CrmTaskDto {
 
 function deleteLocalTask(id: string): void {
   writeAllLocalTasks(readAllLocalTasks().filter((t) => t.id !== id));
-}
-
-export function saveLocalCrmFallback(storageKey: string, next: CrmDataSnapshot): boolean {
-  try {
-    saveCRM(next, storageKey);
-    return true;
-  } catch {
-    return false;
-  }
 }

@@ -1,5 +1,5 @@
 use crate::events::{InfraSignal, RedisEventBus};
-use crate::queue::types::{JobRef, QueueKeys, QueuePriority};
+use crate::queue::types::{JobRef, QueueKeys};
 use crate::redis::client::{RedisClient, RedisInfraError};
 use chrono::Utc;
 use std::sync::atomic::Ordering;
@@ -31,11 +31,8 @@ impl RedisDispatcher {
         self.client.config().mode.queue_enabled() && self.client.is_available()
     }
 
-    pub async fn dispatch(
-        &self,
-        job: &JobRef,
-        _priority: QueuePriority,
-    ) -> Result<(), RedisInfraError> {
+    // Redis only wakes the authoritative PostgreSQL scheduler; it does not prioritize work.
+    pub async fn dispatch(&self, job: &JobRef) -> Result<(), RedisInfraError> {
         if !self.is_enabled() {
             return Err(RedisInfraError::Disabled);
         }

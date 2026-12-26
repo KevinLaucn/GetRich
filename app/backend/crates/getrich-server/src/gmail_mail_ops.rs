@@ -427,6 +427,7 @@ pub async fn fetch_attachment_bytes(
     account: &StoredGmailAccount,
     ws: Uuid,
     account_uuid: Uuid,
+    auth_generation: i64,
     external_message_id: &str,
     attachment_id: &str,
 ) -> Result<Vec<u8>, GmailError> {
@@ -438,15 +439,21 @@ pub async fn fetch_attachment_bytes(
         )
     })?;
     let settings = &settings;
-    authenticated_read(
+    let generation = i32::try_from(auth_generation)
+        .map_err(|_| mutation_error("mail_mutation_identity_changed"))?;
+    authorized_request(
         state,
         settings,
         ws,
         account_uuid,
         &account.grant_id,
+        Some(generation),
         |token| async move {
-            let is_synthetic_id =
-                attachment_id.starts_with("part-") || attachment_id.starts_with("embedded-");
+            let stable =
+                getrich_integrations::gmail::mime::is_stable_message_part_ref(attachment_id);
+            let is_synthetic_id = stable
+                || attachment_id.starts_with("part-")
+                || attachment_id.starts_with("embedded-");
             if !is_synthetic_id {
                 match state
                     .gmail_client
@@ -480,75 +487,190 @@ pub async fn fetch_attachment_bytes(
                 }
             }
 
-            let msg = state
-                .gmail_client
-                .get_message(
-                    settings,
-                    &account.grant_id,
-                    &token,
-                    external_message_id,
-                    "full",
-                    RequestPriority::Interactive,
-                )
-                .await?;
-            let source = if msg.id == external_message_id {
-                msg.payload.as_ref().and_then(|payload| {
-                    getrich_integrations::gmail::resolve_attachment_source(payload, attachment_id)
-                })
-            } else {
-                None
-            };
-            let provider_id = match source {
-                Some(getrich_integrations::gmail::AttachmentSource::Inline(bytes)) => {
-                    return Ok(bytes);
-                }
-                Some(getrich_integrations::gmail::AttachmentSource::Provider(id)) => {
-                    if !is_synthetic_id && id == attachment_id {
-                        // Already attempted direct get_attachment for this exact ID and received 404.
+            // A stable part ref needs a current retrieval token on a cold miss.
+            // If that token itself rotates before GET, recover once by the same
+            // immutable part ID; never substitute a name, MIME or ordinal match.
+            for attempt in 0..=usize::from(stable) {
+                let observed = if stable {
+                    None
+                } else {
+                    mutation_plan_started_at(state).await.ok()
+                };
+                let msg = state
+                    .gmail_client
+                    .get_message(
+                        settings,
+                        &account.grant_id,
+                        &token,
+                        external_message_id,
+                        "full",
+                        RequestPriority::Interactive,
+                    )
+                    .await?;
+                let source = if msg.id == external_message_id {
+                    msg.payload.as_ref().and_then(|payload| {
+                        getrich_integrations::gmail::resolve_attachment_source(
+                            payload,
+                            attachment_id,
+                        )
+                    })
+                } else {
+                    None
+                };
+                let provider_id = match source {
+                    Some(getrich_integrations::gmail::AttachmentSource::Inline(bytes)) => {
+                        return Ok(bytes);
+                    }
+                    Some(getrich_integrations::gmail::AttachmentSource::Provider(id)) => {
+                        if !is_synthetic_id && id == attachment_id {
+                            refresh_legacy_attachment_metadata(
+                                state,
+                                settings,
+                                account,
+                                ws,
+                                account_uuid,
+                                generation,
+                                external_message_id,
+                                observed,
+                                &msg,
+                            )
+                            .await;
+                            // Already attempted direct get_attachment for this exact ID and received 404.
+                            return Err(GmailError::new(
+                                getrich_integrations::gmail::types::GmailErrorKind::NotFound,
+                                "provider_not_found",
+                                "Attachment not present as downloadable data in this message",
+                            ));
+                        }
+                        id
+                    }
+                    _ => {
+                        if !stable {
+                            refresh_legacy_attachment_metadata(
+                                state,
+                                settings,
+                                account,
+                                ws,
+                                account_uuid,
+                                generation,
+                                external_message_id,
+                                observed,
+                                &msg,
+                            )
+                            .await;
+                        }
                         return Err(GmailError::new(
                             getrich_integrations::gmail::types::GmailErrorKind::NotFound,
                             "provider_not_found",
                             "Attachment not present as downloadable data in this message",
                         ));
                     }
-                    id
-                }
-                _ => {
-                    return Err(GmailError::new(
+                };
+                let att = match state
+                    .gmail_client
+                    .get_attachment(
+                        settings,
+                        &account.grant_id,
+                        &token,
+                        external_message_id,
+                        &provider_id,
+                        RequestPriority::Interactive,
+                    )
+                    .await
+                {
+                    Ok(att) => att,
+                    Err(err)
+                        if stable
+                            && attempt == 0
+                            && err.kind
+                                == getrich_integrations::gmail::types::GmailErrorKind::NotFound =>
+                    {
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+                let data = att.data.ok_or_else(|| {
+                    GmailError::new(
                         getrich_integrations::gmail::types::GmailErrorKind::NotFound,
                         "provider_not_found",
-                        "Attachment not present as downloadable data in this message",
-                    ));
-                }
-            };
-            let att = state
-                .gmail_client
-                .get_attachment(
-                    settings,
-                    &account.grant_id,
-                    &token,
-                    external_message_id,
-                    &provider_id,
-                    RequestPriority::Interactive,
-                )
-                .await?;
-            let data = att.data.ok_or_else(|| {
-                GmailError::new(
-                    getrich_integrations::gmail::types::GmailErrorKind::NotFound,
-                    "provider_not_found",
-                    "Attachment data missing",
-                )
-            })?;
-            decode_base64url(&data).ok_or_else(|| {
-                GmailError::new(
-                    getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
-                    "invalid_response",
-                    "Invalid attachment base64url",
-                )
-            })
+                        "Attachment data missing",
+                    )
+                })?;
+                return decode_base64url(&data).ok_or_else(|| {
+                    GmailError::new(
+                        getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
+                        "invalid_response",
+                        "Invalid attachment base64url",
+                    )
+                });
+            }
+            unreachable!("bounded attachment read loop always returns on last attempt")
         },
     )
     .await
+}
+
+// A rotating legacy retrieval token cannot identify an old part safely. Repair
+// the exact message's archive metadata, then let the reader expose fresh handles.
+#[allow(clippy::too_many_arguments)]
+async fn refresh_legacy_attachment_metadata(
+    state: &AppState,
+    settings: &GmailSettings,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+    generation: i32,
+    message_id: &str,
+    observed: Option<chrono::DateTime<chrono::Utc>>,
+    msg: &getrich_integrations::gmail::types::MessageResource,
+) {
+    let (Some(observed), Some(history), Some(store)) =
+        (observed, msg.history_id, state.gmail_store.as_ref())
+    else {
+        return;
+    };
+    if msg.id != message_id
+        || msg.payload.is_none()
+        || msg.label_ids.iter().any(|label| label == "DRAFT")
+    {
+        return;
+    }
+    let parsed = getrich_integrations::gmail::parse_gmail_message(msg);
+    if parsed.attachments.is_empty() {
+        return;
+    }
+    let parts = serde_json::Value::Array(
+        parsed
+            .attachments
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "id": a.stable_part_ref,
+                    "filename": a.filename,
+                    "content_type": a.mime_type,
+                    "size": a.size,
+                    "is_inline": a.is_inline,
+                    "content_id": a.content_id,
+                    "content_disposition": a.content_disposition,
+                })
+            })
+            .collect(),
+    );
+    let changed = sqlx::query_scalar::<_, bool>(
+        "SELECT facai.gmail_refresh_message_attachment_parts_guarded($1,$2,$3,$4,$5,$6,$7,$8::text::numeric,$9)"
+    ).bind(ws).bind(account_uuid).bind(generation).bind(&settings.client_id)
+      .bind(&account.grant_id).bind(message_id).bind(observed).bind(history.to_string())
+      .bind(parts).fetch_one(store.pool()).await;
+    if matches!(changed, Ok(true)) {
+        crate::state::invalidate_mail_scope_durable(
+            &state.infra,
+            store.pool(),
+            &settings.client_id,
+            "google",
+            &account.grant_id,
+        )
+        .await;
+    }
 }
 
 #[derive(Debug, Clone)]

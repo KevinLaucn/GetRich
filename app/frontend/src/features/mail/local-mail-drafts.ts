@@ -2,11 +2,13 @@ import type { LiveMailComposerSpec } from './LiveMailComposer';
 import { clearEmergencyDrafts, type EmergencyDraftIdentity } from '@/lib/mail-draft-emergency';
 import { getActiveCacheScopeKey } from '@/lib/query-client';
 import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
+import { discardMailDraftAttachments, isMailStagingUnavailable, revokeMailDraftAttachmentKey } from '@/services/integrations/mail';
 
 const storeName = 'drafts';
 const indexName = 'draft-index';
 const sendIndexName = 'pending-intent';
 const directoryName = 'mailbox-directory';
+const attachmentCleanupName = 'attachment-cleanup';
 const databaseName = 'getrich-mail-drafts';
 const previewLimit = 600;
 
@@ -133,11 +135,12 @@ async function draftTransaction<T>(
   work: (tx: IDBTransaction) => () => T,
 ): Promise<T> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 3);
+    const request = indexedDB.open(databaseName, 4);
     let blocked = false;
     request.onupgradeneeded = ({ oldVersion }) => {
       const database = request.result;
       const tx = request.transaction as IDBTransaction;
+      if (oldVersion < 4) database.createObjectStore(attachmentCleanupName);
       if (oldVersion < 3) database.createObjectStore(directoryName);
       if (oldVersion >= 2) return;
       const index = database.createObjectStore(indexName);
@@ -189,6 +192,82 @@ function directoryKey(owner: string): string[] | undefined {
   const normalizedOwner = owner.trim().toLowerCase();
   const server = isDesktopRuntime() ? getActiveDesktopServer() : globalThis.location?.origin;
   return normalizedOwner && server ? [server, normalizedOwner] : undefined;
+}
+
+interface AttachmentCleanupIntent {
+  key: string[];
+  account: string;
+  draft: string;
+  uploadKey?: string;
+}
+
+function recordAttachmentCleanup(
+  tx: IDBTransaction,
+  identity: string[],
+  account: string,
+  draft: string,
+  uploadKey?: string,
+): void {
+  const key = [...identity, account, draft, uploadKey ?? '*'];
+  const cleanup: AttachmentCleanupIntent = { key, account, draft, uploadKey };
+  tx.objectStore(attachmentCleanupName).put(cleanup, key);
+}
+
+const cleanupRunning = new Set<string>();
+// Rotate across the scoped outbox so a permanently failing first mailbox or
+// first 20 intents cannot indefinitely starve another draft's cleanup.
+const cleanupCursor = new Map<string, string[]>();
+
+/** Durable discard/removal outbox. Payloads contain only scoped opaque IDs;
+ * leave an intent pending on a failed request, logout or uncertain result. */
+export async function drainDraftAttachmentCleanup(
+  owner: string,
+  mailboxes: readonly string[],
+  isCurrent: () => boolean,
+  signal?: AbortSignal,
+): Promise<void> {
+  const identity = directoryKey(owner);
+  if (!identity || !isCurrent() || signal?.aborted) return;
+  const scope = JSON.stringify(identity);
+  if (cleanupRunning.has(scope)) return;
+  cleanupRunning.add(scope);
+  try {
+    const connected = new Set(mailboxes);
+    const cursor = cleanupCursor.get(scope);
+    const range = IDBKeyRange.bound(cursor ?? identity, [...identity, []], Boolean(cursor));
+    const pending = await draftTransaction('readonly', attachmentCleanupName, (tx) => {
+      const read = tx.objectStore(attachmentCleanupName).getAll(range, 20) as IDBRequest<AttachmentCleanupIntent[]>;
+      return () => read.result;
+    });
+    if (!pending.length) {
+      cleanupCursor.delete(scope);
+      return;
+    }
+    for (const intent of pending) {
+      if (!isCurrent() || signal?.aborted) return;
+      cleanupCursor.set(scope, intent.key);
+      if (!connected.has(intent.account)) continue;
+      let complete = false;
+      try {
+        complete = intent.uploadKey
+          ? await revokeMailDraftAttachmentKey(intent.account, intent.draft, intent.uploadKey, signal)
+          : await discardMailDraftAttachments(intent.account, intent.draft, signal);
+      } catch (error) {
+        // Old servers have no staging endpoint and hence no staged originals.
+        complete = isMailStagingUnavailable(error);
+      }
+      if (!isCurrent() || signal?.aborted) return;
+      if (complete) {
+        await draftTransaction('readwrite', attachmentCleanupName, (tx) => {
+          tx.objectStore(attachmentCleanupName).delete(intent.key);
+          return () => undefined;
+        });
+      }
+    }
+    if (pending.length < 20) cleanupCursor.delete(scope);
+  } finally {
+    cleanupRunning.delete(scope);
+  }
 }
 
 function deleteMailboxDrafts(
@@ -330,19 +409,36 @@ export function localMailDraftStore(owner: string, mailbox: string) {
         return () => request.result;
       });
     },
-    async update(id: string, apply: (previous?: StoredMailDraft) => StoredMailDraft | undefined): Promise<MailDraftIndexRow | undefined> {
+    async update(id: string, apply: (previous?: StoredMailDraft) => StoredMailDraft | undefined): Promise<(MailDraftIndexRow & { cleanupPending?: boolean }) | undefined> {
       const directoryScope = directoryKey(owner);
-      return transaction('readwrite', [storeName, indexName, directoryName], (tx) => {
+      return transaction('readwrite', [storeName, indexName, directoryName, attachmentCleanupName], (tx) => {
         const store = tx.objectStore(storeName);
-        let projection: MailDraftIndexRow | undefined;
+        let projection: (MailDraftIndexRow & { cleanupPending?: boolean }) | undefined;
         const write = () => {
           const request = store.get(key(id)) as IDBRequest<StoredMailDraft | undefined>;
           request.onsuccess = () => {
             const next = apply(request.result);
             if (next) {
-              projection = indexDraft(next, scope);
+              const index = indexDraft(next, scope);
+              projection = index;
+              // Record selected-file removals and sender changes in the same
+              // transaction as the saved edit. A crash cannot erase the only
+              // copy of a server cleanup intent.
+              const before = request.result?.composer;
+              const oldAccount = before?.accountId;
+              if (directoryScope && oldAccount && !before?.retryPayload) {
+                const nextKeys = new Set(next.composer.accountId === oldAccount
+                  ? (next.composer.draft?.localAttachments ?? []).map(({ id }) => id)
+                  : []);
+                for (const item of before?.draft?.localAttachments ?? []) {
+                  if (!nextKeys.has(item.id)) {
+                    recordAttachmentCleanup(tx, directoryScope, oldAccount, id, item.id);
+                    projection = { ...index, cleanupPending: true };
+                  }
+                }
+              }
               store.put(next, key(id));
-              tx.objectStore(indexName).put(projection, key(id));
+              tx.objectStore(indexName).put(index, key(id));
             }
           };
         };
@@ -359,15 +455,20 @@ export function localMailDraftStore(owner: string, mailbox: string) {
         return () => projection;
       });
     },
-    async removeIf(id: string, matches: (previous: MailDraftIndexRow) => boolean): Promise<boolean> {
+    async removeIf(id: string, matches: (previous: MailDraftIndexRow) => boolean, discardAttachments = false): Promise<boolean> {
       let removed = false;
-      return transaction('readwrite', [storeName, indexName], (tx) => {
+      const identity = directoryKey(owner);
+      return transaction('readwrite', [storeName, indexName, attachmentCleanupName], (tx) => {
         const store = tx.objectStore(storeName);
         const index = tx.objectStore(indexName);
         const request = index.get(key(id)) as IDBRequest<MailDraftIndexRow | undefined>;
         request.onsuccess = () => {
           if (request.result && matches(request.result)) {
             removed = true;
+            const account = request.result.accountId ?? mailbox;
+            if (discardAttachments && identity && account && !request.result.sendIntent) {
+              recordAttachmentCleanup(tx, identity, account, id);
+            }
             store.delete(key(id));
             index.delete(key(id));
           }

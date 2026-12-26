@@ -39,6 +39,8 @@ FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh migrate
 
 迁移按文件名顺序执行；每个文件在独立事务中运行，记录 SHA-256 并用数据库锁串行化。已应用的迁移不可改，变更写新编号。首次预设只填默认工作区一次；后续不覆盖改名或已归档的选项。将来开户页面应在创建工作区的同一事务中复制经确认的预设，不能从别的工作区读数据。
 
+**历史结构退役边界。** 已发布迁移中的早期报价、标签关系（`quotations`、`customer_labels`、`contact_labels`），旧聊天关系（`chat_channels`、`chat_conversations`、`chat_messages`、`chat_attachments`、`chat_conversation_labels`），以及店铺、订单、商品快照和广告日报（`store_accounts`、`orders`、`order_items`、`etsy_listing_snapshots`、`ad_daily_metrics`）不能仅凭未发现当前 Rust 读写入口视为可删除。旧聊天结构仍有 Schema 回归覆盖；店铺/订单等存在外键关系。应先核对真实数据、产品用途、升级兼容与外部消费者，再以新迁移完成明确退役；历史迁移不重写。
+
 **来源和标签分开。** 来源是客户怎么来的：独立站、Etsy、Amazon、邮件、Instagram、WhatsApp、Facebook、微信、客户转介绍、手动录入。渠道预设不是外部服务已经授权的状态。「公海」是分配状态，不是获客来源。标签是可叠加的业务筛选：重点客户、回头客、印刷定制、等设计稿确认、报价跟进、售后；它们不会自动给客户打标，也不改变邮箱原生标签或跟进状态。
 Macro 的 `crm_contact_sources` 存联系人从哪个已连接邮箱发现的证据，区别于这里的业务获客来源；它的标签选项可带颜色，按用户或团队区分。总局借鉴按工作区归属和独立标签选项，不复制 Macro 的通用属性体系。
 

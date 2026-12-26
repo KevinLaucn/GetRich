@@ -451,6 +451,36 @@ async fn main() {
             stop_rx.clone(),
         );
     }
+    // Staging originals outlive the optional R2 cache and even a disconnected
+    // mailbox. The mail-sync role owns this bounded, independent maintenance.
+    if let Some(pool) = worker_pool.as_ref() {
+        let pool = pool.clone();
+        let mut stopping = stop_rx.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                if *stopping.borrow() {
+                    break;
+                }
+                let due = tokio::select! {
+                    changed = stopping.changed() => {
+                        if changed.is_err() { break; }
+                        false
+                    },
+                    _ = ticker.tick() => true,
+                };
+                if due
+                    && let Err(error) =
+                        sqlx::query_scalar::<_, i32>("SELECT facai.prune_mail_staging_garbage(100)")
+                            .fetch_one(&pool)
+                            .await
+                {
+                    tracing::warn!(%error, "Mail staging garbage cleanup failed");
+                }
+            }
+        });
+    }
     let _infra_jobs = getrich_server::infra_jobs::start(&state, stop_rx.clone());
     let _notification_worker = notifications::start(&state, stop_rx.clone());
     let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());

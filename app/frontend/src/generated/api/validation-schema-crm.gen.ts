@@ -263,6 +263,7 @@ export const zCrmContactDetailResponse = z.object({
 });
 
 export const zCrmTaskListResponse = z.object({
+    nextCursor: z.string().nullish(),
     pendingCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     tasks: z.array(zCrmTaskDto),
     totalCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })

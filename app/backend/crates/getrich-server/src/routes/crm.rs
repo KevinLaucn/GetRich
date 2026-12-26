@@ -47,6 +47,8 @@ pub struct CrmTaskListQuery {
     pub contact_id: Option<String>,
     pub company_id: Option<String>,
     pub status: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -816,11 +818,13 @@ pub async fn crm_list_tasks(
         Err(res) => return res,
     };
     match store
-        .list_tasks(
+        .list_tasks_page(
             &session.email,
             query.contact_id.as_deref(),
             query.company_id.as_deref(),
             query.status.as_deref(),
+            query.limit.or_else(|| query.cursor.as_ref().map(|_| 50)),
+            query.cursor.as_deref(),
         )
         .await
     {

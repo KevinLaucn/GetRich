@@ -2,7 +2,6 @@ pub mod cache;
 pub mod events;
 pub mod lock;
 pub mod queue;
-pub mod rate_limit;
 pub mod redis;
 
 pub use cache::keys::CacheKeyBuilder;
@@ -12,8 +11,7 @@ pub use events::{InfraSignal, RedisEventBus};
 pub use lock::{DistributedLock, LockLease};
 pub use queue::dispatcher::RedisDispatcher;
 pub use queue::scheduler::RedisScheduler;
-pub use queue::types::{JobRef, QueueKeys, QueuePriority};
-pub use rate_limit::RateLimiter;
+pub use queue::types::{JobRef, QueueKeys};
 pub use redis::client::{RedisClient, RedisInfraError};
 pub use redis::config::{RedisConfig, RedisMode};
 pub use redis::metrics::{InfraMetrics, InfraMetricsSnapshot};
@@ -37,8 +35,6 @@ pub struct InfraRuntime {
     pub cache: CacheStore,
     pub dispatcher: RedisDispatcher,
     pub scheduler: RedisScheduler,
-    pub lock: DistributedLock,
-    pub rate_limiter: RateLimiter,
     pub events: RedisEventBus,
     pub metrics: Arc<InfraMetrics>,
     signals: broadcast::Sender<InfraSignal>,
@@ -65,8 +61,6 @@ impl InfraRuntime {
             cache: CacheStore::new(client.clone()),
             dispatcher: RedisDispatcher::new(client.clone()),
             scheduler: RedisScheduler::new(client.clone()),
-            lock: DistributedLock::new(client.clone()),
-            rate_limiter: RateLimiter::new(client.clone()),
             events: RedisEventBus::new(client.clone()),
             client,
             metrics,
@@ -255,21 +249,19 @@ mod tests {
         assert_eq!(v3, 200);
 
         // 2. Distributed lock with token verification
-        let lease = infra
-            .lock
+        let lock = DistributedLock::new(infra.client.clone());
+        let lease = lock
             .try_acquire("sync:acc1", std::time::Duration::from_secs(5))
             .await
             .unwrap()
             .expect("lock acquired");
         assert!(
-            infra
-                .lock
-                .try_acquire("sync:acc1", std::time::Duration::from_secs(5))
+            lock.try_acquire("sync:acc1", std::time::Duration::from_secs(5))
                 .await
                 .unwrap()
                 .is_none()
         );
-        assert!(infra.lock.release(&lease).await.unwrap());
+        assert!(lock.release(&lease).await.unwrap());
 
         // 3. Delayed ZSET dispatch, cancel_delayed, and promote_due wakeup
         let delayed_job_id = uuid::Uuid::new_v4();
@@ -281,11 +273,7 @@ mod tests {
             run_at_ms: chrono::Utc::now().timestamp_millis() + 60_000,
             version: 1,
         };
-        infra
-            .dispatcher
-            .dispatch(&delayed_job, QueuePriority::High)
-            .await
-            .unwrap();
+        infra.dispatcher.dispatch(&delayed_job).await.unwrap();
         infra
             .dispatcher
             .cancel_delayed(delayed_job_id)
@@ -301,11 +289,7 @@ mod tests {
             run_at_ms: chrono::Utc::now().timestamp_millis() + 1,
             version: 1,
         };
-        infra
-            .dispatcher
-            .dispatch(&due_job, QueuePriority::Normal)
-            .await
-            .unwrap();
+        infra.dispatcher.dispatch(&due_job).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let promoted = infra.scheduler.promote_due(64).await.unwrap();
         assert!(promoted.iter().any(|q| q == "task_reminders"));

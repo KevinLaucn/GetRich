@@ -75,6 +75,8 @@ audit: try {
   const inboxPageRequests = [];
   const deepLinkRetryAudit = process.argv.includes('--deep-link-retry');
   let failNextPage = deepLinkRetryAudit;
+  const stalePaginationAudit = process.argv.includes('--stale-pagination');
+  let stalePageRejected = false;
   let changeToken = '1:0';
   let statusReads = 0;
   const chatReplyRequests = [];
@@ -131,7 +133,11 @@ audit: try {
     if (path === '/api/account/chat/inbox/page') {
       const body = request.postData ? JSON.parse(request.postData) : {};
       inboxPageRequests.push(body);
-      if (body.cursor === 'page-2') {
+      if (body.cursor === 'page-2' || body.cursor === 'page-2-fresh') {
+        if (stalePaginationAudit && body.cursor === 'page-2') {
+          stalePageRejected = true;
+          return reply(409, { error: 'inbox_page_changed' });
+        }
         if (failNextPage) return reply(503, { error: 'inbox_access_unavailable' });
         return reply(200, {
           accounts: [{ id: 'acc-ig-1', channel: 'instagram', label: '@studio.ig' }],
@@ -158,7 +164,7 @@ audit: try {
         failedAccountIds: [],
         truncated: true,
         webhookChangeToken: changeToken,
-        nextCursor: 'page-2',
+        nextCursor: stalePageRejected ? 'page-2-fresh' : 'page-2',
       });
     }
     if (path === '/api/account/chat/inbox/messages') {
@@ -315,6 +321,64 @@ audit: try {
     tick();
   })`);
 
+  if (process.argv.includes('--filtered-pagination') || stalePaginationAudit) {
+    await evaluate(`(() => {
+      const search = document.querySelector('input[type="search"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, 'Customer 1000');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await evaluate(`new Promise((resolve, reject) => {
+      const deadline = Date.now() + 10000;
+      const tick = () => {
+        const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === '加载更多');
+        if (button && !document.querySelector('[data-chat-row-key]')) {
+          button.click();
+          return resolve(true);
+        }
+        if (Date.now() > deadline) return reject(new Error('No load-more control for an empty filtered page'));
+        setTimeout(tick, 30);
+      };
+      tick();
+    })`);
+    if (stalePaginationAudit) {
+      await evaluate(`new Promise((resolve, reject) => {
+        const deadline = Date.now() + 10000;
+        const tick = () => {
+          const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === '刷新列表');
+          if (button && document.body.innerText.includes('分页期间会话列表已变化')) {
+            button.click();
+            return resolve(true);
+          }
+          if (Date.now() > deadline) return reject(new Error('Stale cursor did not offer a refresh'));
+          setTimeout(tick, 30);
+        };
+        tick();
+      })`);
+      await evaluate(`new Promise((resolve, reject) => {
+        const deadline = Date.now() + 10000;
+        const tick = () => {
+          const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === '加载更多');
+          if (button && !button.disabled) { button.click(); return resolve(true); }
+          if (Date.now() > deadline) return reject(new Error('Fresh cursor not available'));
+          setTimeout(tick, 30);
+        };
+        tick();
+      })`);
+    }
+    await evaluate(`new Promise((resolve, reject) => {
+      const deadline = Date.now() + 10000;
+      const tick = () => {
+        if (document.querySelector('[data-chat-row-key="acc-ig-1:conv-1000"]')) return resolve(true);
+        if (Date.now() > deadline) return reject(new Error('Filtered match on the next page is unreachable'));
+        setTimeout(tick, 30);
+      };
+      tick();
+    })`);
+    assert.equal(inboxPageRequests.filter(({ cursor }) => cursor === 'page-2').length, 1);
+    if (stalePaginationAudit) assert.equal(inboxPageRequests.filter(({ cursor }) => cursor === 'page-2-fresh').length, 1);
+    console.log(stalePaginationAudit ? 'Chat stale pagination: explicitly refreshed and fetched the new cursor.' : 'Chat filtered pagination: no match on first page, load more reaches the older match.');
+    break audit;
+  }
   if (process.argv.includes('--composer-layout')) {
     await evaluate("document.querySelector('[data-chat-row-key=\"acc-ig-1:conv-0\"]').click()");
     await evaluate(`new Promise((resolve, reject) => {

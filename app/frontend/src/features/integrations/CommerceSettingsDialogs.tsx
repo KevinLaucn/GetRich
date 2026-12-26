@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CircleAlert, CircleCheck, ExternalLink, Link2Off, RefreshCw } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
@@ -17,7 +17,6 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import {
-  requestAccountOperation,
   type AmazonAdsConfigurationResponse,
   type AmazonAdsVerifyResponse,
   type AmazonSpApiConfigurationResponse,
@@ -26,7 +25,6 @@ import {
   type CommerceAmazonRegion,
   type EtsyConfigurationResponse,
   type EtsyVerifyResponse,
-  type IntegrationCredential,
   type MedusaConfigurationResponse,
   type MedusaTestResponse,
 } from '@/services/http-client';
@@ -39,7 +37,7 @@ import {
   integrationDialogFooter,
 } from './integration-dialog-chrome';
 
-const credentialVisibilityMs = 30_000;
+import { useCredentialReveal } from './useCredentialReveal';
 
 const amazonRegionOptions: { value: CommerceAmazonRegion; label: string }[] = [
   { value: 'na', label: '北美 (NA)' },
@@ -66,46 +64,6 @@ const commerceErrorMessages: Record<string, string> = {
   invalid_request: '输入参数有误，请检查必填字段格式。',
 };
 
-function useCredentialReveal(credential: IntegrationCredential, revision?: string | null) {
-  const [revealed, setRevealed] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [revealError, setRevealError] = useState('');
-  const timerRef = useRef<number | undefined>(undefined);
-
-  const clear = () => {
-    if (timerRef.current) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = undefined;
-    }
-    setRevealed(null);
-    setRevealError('');
-  };
-
-  useEffect(() => () => clear(), []);
-
-  const toggle = async () => {
-    if (!revision) return;
-    if (revealed !== null) {
-      clear();
-      return;
-    }
-    setBusy(true);
-    setRevealError('');
-    try {
-      const res = await requestAccountOperation('integrationCredentialReveal', {
-        body: { credential, revision },
-      });
-      setRevealed(res.value);
-      timerRef.current = window.setTimeout(() => setRevealed(null), credentialVisibilityMs);
-    } catch {
-      setRevealError('无法回显密钥，请确认当前为 HTTPS 或本机可信地址。');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return { revealed, busy, revealError, toggle, clear };
-}
 
 function statusBadge(configured?: boolean, enabled?: boolean, health?: string, authorized?: boolean) {
   if (!configured) return '未配置';
@@ -143,8 +101,8 @@ export function AmazonSpApiSettingsDialog({
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const secretReveal = useCredentialReveal('amazon_sp_client_secret', config?.revision);
-  const tokenReveal = useCredentialReveal('amazon_sp_refresh_token', config?.revision);
+  const secretReveal = useCredentialReveal('amazon_sp_client_secret', config?.revision, open && canManage && !loading);
+  const tokenReveal = useCredentialReveal('amazon_sp_refresh_token', config?.revision, open && canManage && !loading);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -174,7 +132,7 @@ export function AmazonSpApiSettingsDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [open, canManage]);
+  }, [open, canManage, secretReveal.accountScope]);
 
   const marketplaces = testResult?.marketplaces?.length
     ? testResult.marketplaces
@@ -483,7 +441,7 @@ export function AmazonAdsSettingsDialog({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const secretReveal = useCredentialReveal('amazon_ads_client_secret', config?.revision);
+  const secretReveal = useCredentialReveal('amazon_ads_client_secret', config?.revision, open && canManage && !loading);
 
   const loadConfig = (signal?: AbortSignal) => {
     setLoading(true);
@@ -515,7 +473,7 @@ export function AmazonAdsSettingsDialog({
     secretReveal.clear();
     loadConfig(controller.signal);
     return () => controller.abort();
-  }, [open, canManage]);
+  }, [open, canManage, secretReveal.accountScope]);
 
   const profiles = verifyResult?.profiles?.length ? verifyResult.profiles : config?.profiles ?? [];
 
@@ -837,7 +795,7 @@ export function EtsySettingsDialog({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const secretReveal = useCredentialReveal('etsy_shared_secret', config?.revision);
+  const secretReveal = useCredentialReveal('etsy_shared_secret', config?.revision, open && canManage && !loading);
   const keystringChanged = keystring.trim() !== (config?.keystring ?? '');
   const needsSharedSecret = !config?.hasSharedSecret || keystringChanged;
 
@@ -870,7 +828,7 @@ export function EtsySettingsDialog({
     setSharedSecret('');
     loadConfig(controller.signal);
     return () => controller.abort();
-  }, [open, canManage]);
+  }, [open, canManage, secretReveal.accountScope]);
 
   const shops = verifyResult?.shops?.length ? verifyResult.shops : config?.shops ?? [];
 
@@ -905,6 +863,7 @@ export function EtsySettingsDialog({
       });
       setConfig(updated);
       setSharedSecret('');
+      secretReveal.clear();
       setNotice('Etsy 应用配置已保存。');
       await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
@@ -1161,10 +1120,10 @@ export function EtsySettingsDialog({
               </Alert>
             ) : null}
 
-            {error ? (
+            {error || secretReveal.revealError ? (
               <Alert variant="error">
                 <CircleAlert className="size-4" />
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription>{error || secretReveal.revealError}</AlertDescription>
               </Alert>
             ) : null}
           </div>
@@ -1199,7 +1158,7 @@ export function MedusaSettingsDialog({
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const keyReveal = useCredentialReveal('medusa_secret_api_key', config?.revision);
+  const keyReveal = useCredentialReveal('medusa_secret_api_key', config?.revision, open && canManage && !loading);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -1226,7 +1185,7 @@ export function MedusaSettingsDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [open, canManage]);
+  }, [open, canManage, keyReveal.accountScope]);
 
   const stores = testResult?.stores?.length ? testResult.stores : config?.stores ?? [];
 

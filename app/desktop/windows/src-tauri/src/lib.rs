@@ -13,7 +13,7 @@ use getrich_desktop_core::{
 };
 use getrich_desktop_updates::{UpdateChannel, UpdateCoordinator, UpdateInfo, UpdateStatusSnapshot};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
@@ -40,9 +40,12 @@ pub struct DesktopRuntime {
     updates: Mutex<UpdateCoordinator>,
     deduper: Mutex<DesktopNotificationDeduper>,
     settings: Mutex<DesktopSettings>,
-    cache_eviction_lock: Arc<tokio::sync::Mutex<()>>,
+    cache_eviction_lock: tokio::sync::RwLock<()>,
+    storage_scan_lock: tokio::sync::Mutex<()>,
+    database_backup_lock: tokio::sync::Mutex<()>,
+    clear_cache_lock: tokio::sync::Mutex<()>,
+    active_eviction_scopes: Mutex<HashSet<String>>,
     last_eviction_check_epoch: AtomicI64,
-    next_eviction_due_epoch: AtomicI64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,9 +117,12 @@ impl DesktopRuntime {
             updates: Mutex::new(updates),
             deduper: Mutex::new(DesktopNotificationDeduper::new(512)),
             settings: Mutex::new(settings),
-            cache_eviction_lock: Arc::new(tokio::sync::Mutex::new(())),
+            cache_eviction_lock: tokio::sync::RwLock::new(()),
+            storage_scan_lock: tokio::sync::Mutex::new(()),
+            database_backup_lock: tokio::sync::Mutex::new(()),
+            clear_cache_lock: tokio::sync::Mutex::new(()),
+            active_eviction_scopes: Mutex::new(HashSet::new()),
             last_eviction_check_epoch: AtomicI64::new(0),
-            next_eviction_due_epoch: AtomicI64::new(0),
         })
     }
 
@@ -151,17 +157,13 @@ impl DesktopRuntime {
         self.cancel_mail_sync_locked();
         *self.sync.lock().unwrap() = scoped_sync;
         *guard = Some((scope.to_owned(), db));
+        self.last_eviction_check_epoch.store(0, Ordering::Relaxed);
         Ok(())
     }
 
     fn ensure_account_db(&self, server_origin: &str, email: &str) -> Result<String, String> {
         let scope = account_scope_hash(server_origin, email);
-        let changed = self.active_scope().as_deref() != Some(scope.as_str());
         self.ensure_scope_db(&scope)?;
-        if changed {
-            self.last_eviction_check_epoch.store(0, Ordering::Relaxed);
-            self.next_eviction_due_epoch.store(0, Ordering::Relaxed);
-        }
         Ok(scope)
     }
 
@@ -242,21 +244,43 @@ fn pending_mail_sync_coalesces_and_never_loses_a_mailbox() {
 
 fn spawn_background_cache_eviction(runtime: Arc<DesktopRuntime>, force: bool) {
     tauri::async_runtime::spawn(async move {
-        let Ok(_guard) = runtime.cache_eviction_lock.clone().try_lock_owned() else {
-            return;
-        };
         let Some(scope) = runtime.active_scope() else {
             return;
         };
-        let now_check = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        if !force && now_check < runtime.next_eviction_due_epoch.load(Ordering::Relaxed) {
+        // A scope owns its retry loop, not the data-path lock. A new login can
+        // schedule its own eviction while an old scope is waiting to retry.
+        if !runtime
+            .active_eviction_scopes
+            .lock()
+            .unwrap()
+            .insert(scope.clone())
+        {
             return;
         }
+        struct EvictionJob {
+            runtime: Arc<DesktopRuntime>,
+            scope: String,
+        }
+        impl Drop for EvictionJob {
+            fn drop(&mut self) {
+                self.runtime
+                    .active_eviction_scopes
+                    .lock()
+                    .unwrap()
+                    .remove(&self.scope);
+            }
+        }
+        let _job = EvictionJob {
+            runtime: runtime.clone(),
+            scope: scope.clone(),
+        };
+        // The SQLite per-scope timestamp is the sole next-due authority.
         let retry_delays = [5_u64, 15, 45];
         for attempt in 0..=retry_delays.len() {
+            if runtime.active_scope().as_deref() != Some(scope.as_str()) {
+                return;
+            }
+            let cache_guard = runtime.cache_eviction_lock.write().await;
             if runtime.active_scope().as_deref() != Some(scope.as_str()) {
                 return;
             }
@@ -285,14 +309,11 @@ fn spawn_background_cache_eviction(runtime: Arc<DesktopRuntime>, force: bool) {
                 .map_err(|e| e.to_string())
             })
             .await;
+            drop(cache_guard);
 
             match res {
                 Ok(Ok(Some(report))) if !report.had_locked_failures => {
                     if report.executed {
-                        runtime.next_eviction_due_epoch.store(
-                            now_secs + getrich_desktop_core::ATTACHMENT_EVICTION_INTERVAL_SECS,
-                            Ordering::Relaxed,
-                        );
                         tracing::info!(
                             scope = %scope,
                             freed_bytes = report.freed_bytes,
@@ -1015,8 +1036,45 @@ async fn desktop_http_binary_request(
 }
 
 #[tauri::command]
+fn desktop_begin_mail_attachment_upload(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: String,
+) -> Result<String, String> {
+    let origin = normalize_server_url(&server_url).map_err(|e| e.to_string())?;
+    if state
+        .auth
+        .active_account()
+        .is_none_or(|(server, _)| server != origin)
+    {
+        return Err("上传需要当前登录会话".into());
+    }
+    state
+        .http
+        .begin_mail_attachment_upload(&origin)
+        .map(|id| id.to_string())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn desktop_cancel_mail_attachment_upload(
+    state: State<'_, Arc<DesktopRuntime>>,
+    upload_id: uuid::Uuid,
+) {
+    state.http.cancel_mail_attachment_upload(upload_id);
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentUploadProgress {
+    id: uuid::Uuid,
+    loaded: usize,
+    total: usize,
+}
+
+#[tauri::command]
 async fn desktop_http_upload_binary(
     state: State<'_, Arc<DesktopRuntime>>,
+    app: AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<DesktopHttpResponse, String> {
     let header_str = |name: &str| -> Result<String, String> {
@@ -1042,11 +1100,44 @@ async fn desktop_http_upload_binary(
         tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
         tauri::ipc::InvokeBody::Json(_) => return Err("expected raw binary payload".into()),
     };
-    state
-        .http
-        .execute_api_upload_binary(&server_url, &method, &path, &content_type, bytes)
-        .await
-        .map_err(|e| e.to_string())
+    let id = request
+        .headers()
+        .get("x-getrich-upload-id")
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| uuid::Uuid::parse_str(value).ok())
+                .ok_or_else(|| "invalid upload id".to_string())
+        })
+        .transpose()?;
+    if let Some(id) = id {
+        state
+            .http
+            .execute_registered_mail_attachment_upload(
+                id,
+                &server_url,
+                &method,
+                &path,
+                &content_type,
+                bytes,
+                move |loaded, total| {
+                    let _ = app.emit(
+                        "desktop://mail-attachment-upload-progress",
+                        AttachmentUploadProgress { id, loaded, total },
+                    );
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    } else {
+        // Old embedded clients used the raw command without a reservation.
+        state
+            .http
+            .execute_api_upload_binary(&server_url, &method, &path, &content_type, bytes)
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 fn active_vault_owner(
@@ -1224,17 +1315,29 @@ async fn desktop_mail_message_local(
 }
 
 #[tauri::command]
-fn desktop_trigger_mail_sync(
+async fn desktop_trigger_mail_sync(
     state: State<'_, Arc<DesktopRuntime>>,
     mail_account_id: Option<String>,
     force: Option<bool>,
-) -> SyncStatusSnapshot {
-    spawn_background_mail_sync(
-        Arc::clone(state.inner()),
-        mail_account_id,
-        force.unwrap_or(false),
-    );
-    state.sync.lock().unwrap().snapshot()
+) -> Result<SyncStatusSnapshot, String> {
+    // Mail notifications and optimistic updates also trigger this command.
+    // Do not wait on the cache-clear/sync commit fence on the UI thread.
+    let runtime = state.inner().clone();
+    let scope = state.active_scope();
+    let generation = state.sync_generation.load(Ordering::SeqCst);
+    tokio::task::spawn_blocking(move || {
+        if let Some(scope) = scope.as_deref() {
+            spawn_background_mail_sync_scoped(
+                runtime.clone(),
+                mail_account_id,
+                force.unwrap_or(false),
+                Some((scope, generation)),
+            );
+        }
+        runtime.sync.lock().unwrap().snapshot()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1254,9 +1357,23 @@ async fn desktop_local_search(
 }
 
 #[tauri::command]
-fn desktop_storage_stats(state: State<'_, Arc<DesktopRuntime>>) -> StorageStats {
+async fn desktop_storage_stats(
+    state: State<'_, Arc<DesktopRuntime>>,
+) -> Result<StorageStats, String> {
     let scope = state.active_scope();
-    state.paths.storage_stats(scope.as_deref())
+    let _scan_guard = state.storage_scan_lock.lock().await;
+    if state.active_scope() != scope {
+        return Err("本地账号已切换，未统计磁盘占用".to_string());
+    }
+    let paths = state.paths.clone();
+    let scan_scope = scope.clone();
+    let stats = tokio::task::spawn_blocking(move || paths.storage_stats(scan_scope.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?;
+    if state.active_scope() != scope {
+        return Err("本地账号已切换，磁盘占用统计已失效".to_string());
+    }
+    Ok(stats)
 }
 
 #[tauri::command]
@@ -1272,9 +1389,10 @@ async fn desktop_read_attachment_cache(
         return Ok(tauri::ipc::Response::new(Vec::new()));
     };
     let generation = state.sync_generation.load(Ordering::SeqCst);
-    let Ok(_cache_guard) = state.cache_eviction_lock.try_lock() else {
-        return Ok(tauri::ipc::Response::new(Vec::new()));
-    };
+    // Wait for cache maintenance rather than reporting a false cache miss.
+    // Shared read admission keeps unrelated readers from excluding each
+    // other; sync_commit still protects the SQLite authorization fence.
+    let _cache_guard = state.cache_eviction_lock.read().await;
     let runtime = state.inner().clone();
     let scope_for_result = scope.clone();
     let paths = state.paths.clone();
@@ -1327,10 +1445,7 @@ async fn desktop_write_attachment_cache(
         return Ok(false);
     };
     let generation = state.sync_generation.load(Ordering::SeqCst);
-    let Ok(_eviction_guard) = state.cache_eviction_lock.try_lock() else {
-        // Skip write-back while an active eviction or clear is in progress.
-        return Ok(false);
-    };
+    let _eviction_guard = state.cache_eviction_lock.write().await;
     if state.active_scope().as_deref() != Some(scope.as_str()) {
         return Ok(false);
     }
@@ -1407,7 +1522,7 @@ async fn desktop_clear_attachments(state: State<'_, Arc<DesktopRuntime>>) -> Res
     let Some(scope) = state.active_scope() else {
         return Ok(0);
     };
-    let _eviction_guard = state.cache_eviction_lock.lock().await;
+    let _eviction_guard = state.cache_eviction_lock.write().await;
     let paths = state.paths.clone();
     let db_path = paths.account_db_path(&scope);
     tokio::task::spawn_blocking(move || {
@@ -1426,24 +1541,48 @@ async fn desktop_clear_attachments(state: State<'_, Arc<DesktopRuntime>>) -> Res
 }
 
 #[tauri::command]
-fn desktop_clear_rebuildable_cache(state: State<'_, Arc<DesktopRuntime>>) -> Result<(), String> {
-    let _commit = state.sync_commit.lock().unwrap();
-    state.cancel_mail_sync_locked();
-    let mut guard = state.db.lock().unwrap();
-    if let Some((_, ref mut db)) = *guard {
+async fn desktop_clear_rebuildable_cache(
+    state: State<'_, Arc<DesktopRuntime>>,
+) -> Result<(), String> {
+    let Some(scope) = state.active_scope() else {
+        return Ok(());
+    };
+    let _clear_guard = state.clear_cache_lock.lock().await;
+    let runtime = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let _commit = runtime.sync_commit.lock().unwrap();
+        if runtime.active_scope().as_deref() != Some(scope.as_str()) {
+            return Err("本地账号已切换，未清理缓存".to_string());
+        }
+        runtime.cancel_mail_sync_locked();
+        // The account/sync fence prevents switching or a stale sync commit.
+        // Hold no account-selection mutex during the potentially large delete.
+        let mut db = LocalDatabase::open(&runtime.paths.account_db_path(&scope))
+            .map_err(|e| e.to_string())?;
         db.clear_rebuildable_cache().map_err(|e| e.to_string())?;
-    }
-    Ok(())
+        // SQLite cleared the persisted cursor and projections together; do
+        // not keep presenting their old progress as current.
+        let settings = runtime.settings.lock().unwrap().clone();
+        *runtime.sync.lock().unwrap() =
+            SyncController::new(settings.sync_mode, settings.sync_history_range);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn desktop_backup_database(
+async fn desktop_backup_database(
     state: State<'_, Arc<DesktopRuntime>>,
     destination: Option<String>,
 ) -> Result<String, String> {
     let scope = state
         .active_scope()
         .ok_or_else(|| "当前没有已初始化的本地账号数据库".to_string())?;
+    let _backup_guard = state.database_backup_lock.lock().await;
+    if state.active_scope().as_deref() != Some(scope.as_str()) {
+        return Err("本地账号已切换，未创建备份".to_string());
+    }
     let target = destination
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
@@ -1452,11 +1591,15 @@ fn desktop_backup_database(
                 .account_snapshots_dir(&scope)
                 .join(format!("backup-{}.db", uuid::Uuid::new_v4()))
         });
-    let guard = state.db.lock().unwrap();
-    if let Some((_, ref db)) = *guard {
-        db.backup_to(&target).map_err(|e| e.to_string())?;
-    }
-    Ok(target.display().to_string())
+    let db_path = state.paths.account_db_path(&scope);
+    tokio::task::spawn_blocking(move || {
+        // A separate SQLite read connection permits concurrent WAL writes and
+        // does not pin the runtime's account-selection mutex for a large backup.
+        LocalDatabase::backup_file(&db_path, &target).map_err(|e| e.to_string())?;
+        Ok(target.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1994,6 +2137,8 @@ pub fn run() {
             desktop_sign_out,
             desktop_http_request,
             desktop_http_binary_request,
+            desktop_begin_mail_attachment_upload,
+            desktop_cancel_mail_attachment_upload,
             desktop_http_upload_binary,
             desktop_vault_http_request,
             desktop_cache_put,

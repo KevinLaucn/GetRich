@@ -186,3 +186,68 @@ async fn agent_sessions_messages_runs_and_startup_recovery_work_in_postgres() {
     assert_eq!(recovered.status, AgentRunStatus::Interrupted);
     let _ = unfinished_run;
 }
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture via app/backend/tests/run-rust-postgres.sh"]
+async fn agent_sessions_paginate_past_original_limit_with_ties_and_account_isolation() {
+    let url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL")
+        .expect("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL must be set");
+    let pool = open_url_pool(&url, 5).await.expect("connect test pg pool");
+    let store = AgentStore::new(pool.clone());
+    let account_a = format!("agent-pagination-a-{}@example.test", uuid::Uuid::new_v4());
+    let account_b = format!("agent-pagination-b-{}@example.test", uuid::Uuid::new_v4());
+    for (account, count) in [(&account_a, 121i32), (&account_b, 7i32)] {
+        sqlx::query(
+            "INSERT INTO facai.agent_sessions
+                 (account_subject, title, provider_id, model_id, updated_at)
+             SELECT $1, 'session ' || i, 'codex', 'test', '2026-01-01T00:00:00Z'::timestamptz
+             FROM generate_series(1, $2) AS i",
+        )
+        .bind(account)
+        .bind(count)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // All update timestamps tie: the UUID tie-breaker must still yield every row once.
+    let expected: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM facai.agent_sessions WHERE account_subject = $1
+         ORDER BY updated_at DESC, id DESC",
+    )
+    .bind(&account_a)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    for index in 0..5 {
+        let page = store
+            .list_sessions(&account_a, cursor.as_deref(), 30)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), if index == 4 { 1 } else { 30 });
+        seen.extend(page.items.iter().map(|row| row.id));
+        if index == 0 {
+            let other = store
+                .list_sessions(&account_b, page.next_cursor.as_deref(), 30)
+                .await
+                .unwrap();
+            assert!(other.items.iter().all(|row| !expected.contains(&row.id)));
+        }
+        cursor = page.next_cursor;
+        assert_eq!(cursor.is_some(), index < 4);
+    }
+    assert_eq!(seen, expected);
+    assert!(matches!(
+        store.list_sessions(&account_a, Some("broken"), 30).await,
+        Err(getrich_db::pool::DbError::InvalidInput(_))
+    ));
+    sqlx::query(
+        "DELETE FROM facai.agent_sessions WHERE account_subject = $1 OR account_subject = $2",
+    )
+    .bind(&account_a)
+    .bind(&account_b)
+    .execute(&pool)
+    .await
+    .unwrap();
+}

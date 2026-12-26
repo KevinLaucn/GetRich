@@ -27,7 +27,7 @@ import { mailListCorrespondent } from './mail-list-correspondent';
 import { mailRecipients, recipientIdentity } from './mail-recipients';
 import { useLiveMailboxPictures } from './useLiveMailboxPictures';
 import type { MailSendRequest } from '@/services/http-client';
-import { previewMailDraftIndex, localMailDraftStore, type MailDraftIndexRow, type StoredMailDraft } from './local-mail-drafts';
+import { previewMailDraftIndex, localMailDraftStore, drainDraftAttachmentCleanup, type MailDraftIndexRow, type StoredMailDraft } from './local-mail-drafts';
 import { useCachedMailAccounts } from './useAccountMailPreferences';
 import type { MailComposeDraft } from './MailComposeForm';
 import { type LiveThreadItem, type LiveMessageDetail, type LiveMailbox, type OptimisticMailReply, type LocalSentAttempt, pendingSentAttempt, optimisticReplySnippet, type LiveMailWorkspaceProps, dateFields, subject, getErrorInfo, folderEmptyCopy, MailState, MailLoading, MailReadError, type OpenedThread } from './live-mail-workspace-shared';
@@ -265,6 +265,28 @@ export function LocalInbox({
     openDraftAttempt.current?.abort();
   }, [accountEmail, mailboxId]);
 
+  const drainAttachmentCleanup = useCallback((signal?: AbortSignal) => {
+    const generation = getCacheSessionGeneration();
+    const active = () => !signal?.aborted && accountEmail === currentDraftOwner.current &&
+      generation === getCacheSessionGeneration();
+    if (!active()) return Promise.resolve();
+    return drainDraftAttachmentCleanup(accountEmail, connectedDraftMailboxes.current, active, signal)
+      .catch(() => { /* The durable outbox remains pending for the next retry. */ });
+  }, [accountEmail]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const run = () => { void drainAttachmentCleanup(controller.signal); };
+    run();
+    window.addEventListener('online', run);
+    const timer = setInterval(run, 60_000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener('online', run);
+    };
+  }, [drainAttachmentCleanup, accounts.length]);
+
   const persistDraft = useCallback(async (spec: LiveMailComposerSpec, expectedIntent?: string) => {
     const mailbox = spec.localDraftMailbox;
     const id = spec.localDraftId;
@@ -314,13 +336,14 @@ export function LocalInbox({
       }
       if (generation !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) return;
       // A temporary edit is not a row in the Drafts or Inbox views.
+      if (saved.cleanupPending) void drainAttachmentCleanup();
       if (!saved.temporary || expectedIntent) updateDraftIndex(mailbox, id, saved);
       if (!saved.temporary) setDraftFeedback({ id, text: '已保存到本机' });
       return saved.updatedAt;
     } finally {
       clearPreview?.();
     }
-  }, [accountEmail, draftTombstone, stageDraftPreview, updateDraftIndex]);
+  }, [accountEmail, draftTombstone, stageDraftPreview, updateDraftIndex, drainAttachmentCleanup]);
 
   async function checkProviderDraftBeforeSend(spec: LiveMailComposerSpec): Promise<MailDraftSendSource> {
     if (!spec.localDraftId || !spec.localDraftMailbox) throw new Error('无法确定草稿，邮件未发送。');
@@ -365,6 +388,7 @@ export function LocalInbox({
         const removed = await store.removeIf(
           id,
           (current) => sameSession() && current.updatedAt === expectedUpdatedAt && !current.sendIntent,
+          true,
         );
         if (!sameSession()) return false;
         if (!removed) {
@@ -375,6 +399,7 @@ export function LocalInbox({
       }
       deletedDraftIds.current.add(draftTombstone(mailbox, id));
       updateDraftIndex(mailbox, id);
+      void drainAttachmentCleanup();
       return true;
     } catch {
       if (sameSession()) notify.error({ title: '未能移除本机草稿，请重试。' });
@@ -382,7 +407,7 @@ export function LocalInbox({
     } finally {
       clearPreview();
     }
-  }, [accountEmail, draftTombstone, stageDraftPreview, updateDraftIndex]);
+  }, [accountEmail, draftTombstone, stageDraftPreview, updateDraftIndex, drainAttachmentCleanup]);
 
   const removeSentDraft = useCallback(async (mailbox?: string, id?: string, intent?: string) => {
     if (!mailbox || !id || !intent || accountEmail !== currentDraftOwner.current) return;

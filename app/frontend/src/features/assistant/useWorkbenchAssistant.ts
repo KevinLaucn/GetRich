@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import {
   abortableDelay,
   streamAssistantReply,
@@ -78,6 +78,10 @@ export interface WorkbenchAssistantModel extends AssistantSession {
   selectedReasoning: ReasoningEffort;
   setSelectedReasoning: (effort: ReasoningEffort) => void;
   sessions: AgentSessionRecord[];
+  hasMoreSessions: boolean;
+  loadingMoreSessions: boolean;
+  sessionPageLoadFailed: boolean;
+  loadMoreSessions: () => void;
   activeSessionId: string | null;
   selectSession: (sessionId: string | null) => Promise<void>;
   hasMoreHistory: boolean;
@@ -94,6 +98,15 @@ export interface WorkbenchAssistantModel extends AssistantSession {
   stopDictation: () => void;
   removeFile: (index: number) => void;
   dismiss: (id: string) => void;
+}
+
+function uniqueAgentSessions(items: AgentSessionRecord[]): AgentSessionRecord[] {
+  const seen = new Set<string>();
+  return items.filter(({ id }) => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }
 
 const emptySession = (): AssistantSession => ({
@@ -137,7 +150,7 @@ export function useWorkbenchAssistant(
     queryKey: queryKeys.agent.providers(scope),
     queryFn: () => listAgentProviders(),
     enabled: liveMode && loadRemotePanelData,
-    staleTime: cachePolicies.mailList.staleTime,
+    staleTime: cachePolicies.agent.staleTime,
   });
 
   const aiConnected = Boolean(
@@ -148,21 +161,23 @@ export function useWorkbenchAssistant(
     queryKey: queryKeys.agent.models(scope, ''),
     queryFn: () => listAgentModels(),
     enabled: liveMode && loadRemotePanelData && aiConnected,
-    staleTime: cachePolicies.mailList.staleTime,
+    staleTime: cachePolicies.agent.staleTime,
   });
 
   const prefsQuery = useQuery({
     queryKey: queryKeys.agent.preferences(scope),
     queryFn: () => readAgentPreferences(),
     enabled: liveMode && loadRemotePanelData,
-    staleTime: cachePolicies.mailList.staleTime,
+    staleTime: cachePolicies.agent.staleTime,
   });
 
-  const agentSessionsQuery = useQuery({
+  const agentSessionsQuery = useInfiniteQuery({
     queryKey: queryKeys.agent.sessions(scope),
-    queryFn: () => listAgentSessions(30),
+    queryFn: ({ pageParam }) => listAgentSessions(30, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
     enabled: liveMode && loadRemotePanelData,
-    staleTime: cachePolicies.mailList.staleTime,
+    staleTime: cachePolicies.agent.staleTime,
   });
 
   useEffect(() => {
@@ -635,7 +650,15 @@ export function useWorkbenchAssistant(
     setSelectedModelId,
     selectedReasoning,
     setSelectedReasoning,
-    sessions: agentSessionsQuery.data?.items ?? [],
+    sessions: uniqueAgentSessions(agentSessionsQuery.data?.pages.flatMap((page) => page.items) ?? []),
+    hasMoreSessions: agentSessionsQuery.hasNextPage,
+    loadingMoreSessions: agentSessionsQuery.isFetching,
+    sessionPageLoadFailed: agentSessionsQuery.isFetchNextPageError,
+    loadMoreSessions: () => {
+      if (agentSessionsQuery.hasNextPage && !agentSessionsQuery.isFetching) {
+        void agentSessionsQuery.fetchNextPage({ cancelRefetch: false });
+      }
+    },
     activeSessionId,
     selectSession,
     hasMoreHistory: Boolean(historyMetaByRoute[route]?.hasMore),

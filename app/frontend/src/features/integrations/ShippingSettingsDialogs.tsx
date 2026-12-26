@@ -21,10 +21,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import {
-  requestAccountOperation,
   type ApiContractError,
   type FedExConfigurationResponse,
-  type IntegrationCredential,
   type ShippingCarrierQuoteOutcome,
   type ShippingDimensionUnit,
   type ShippingEnvironment,
@@ -42,7 +40,7 @@ import {
   integrationDialogFooter,
 } from './integration-dialog-chrome';
 
-const credentialVisibilityMs = 30_000;
+import { useCredentialReveal } from './useCredentialReveal';
 
 const shippingEnvOptions: { value: ShippingEnvironment; label: string }[] = [
   { value: 'sandbox', label: '沙盒测试环境 (Sandbox)' },
@@ -55,46 +53,6 @@ const rateKindLabels: Record<string, string> = {
   unknown: '未标注价格类型',
 };
 
-function useReveal(credential: IntegrationCredential, revision?: string | null) {
-  const [revealed, setRevealed] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const timerRef = useRef<number | undefined>(undefined);
-
-  const clear = () => {
-    if (timerRef.current) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = undefined;
-    }
-    setRevealed(null);
-    setError('');
-  };
-
-  useEffect(() => () => clear(), []);
-
-  const toggle = async () => {
-    if (!revision) return;
-    if (revealed !== null) {
-      clear();
-      return;
-    }
-    setBusy(true);
-    setError('');
-    try {
-      const res = await requestAccountOperation('integrationCredentialReveal', {
-        body: { credential, revision },
-      });
-      setRevealed(res.value);
-      timerRef.current = window.setTimeout(() => setRevealed(null), credentialVisibilityMs);
-    } catch {
-      setError('无法回显密钥，请确认当前为 HTTPS 或本机可信地址。');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return { revealed, busy, error, toggle, clear };
-}
 
 function statusBadge(configured?: boolean, enabled?: boolean, health?: string) {
   if (!configured) return '未配置';
@@ -621,8 +579,8 @@ export function FedExSettingsDialog({
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const apiReveal = useReveal('fedex_api_key', config?.revision);
-  const secretReveal = useReveal('fedex_secret_key', config?.revision);
+  const apiReveal = useCredentialReveal('fedex_api_key', config?.revision, open && canManage && !loading);
+  const secretReveal = useCredentialReveal('fedex_secret_key', config?.revision, open && canManage && !loading);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -651,7 +609,7 @@ export function FedExSettingsDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [open, canManage]);
+  }, [open, canManage, apiReveal.accountScope]);
 
   async function handleTest() {
     setBusy('test');
@@ -851,10 +809,10 @@ export function FedExSettingsDialog({
                       <AlertDescription>FedEx 配置已保存。</AlertDescription>
                     </Alert>
                   ) : null}
-                  {error || apiReveal.error || secretReveal.error ? (
+                  {error || apiReveal.revealError || secretReveal.revealError ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
-                      <AlertDescription>{error || apiReveal.error || secretReveal.error}</AlertDescription>
+                      <AlertDescription>{error || apiReveal.revealError || secretReveal.revealError}</AlertDescription>
                     </Alert>
                   ) : null}
                 </>
@@ -894,7 +852,7 @@ export function UpsSettingsDialog({
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const secretReveal = useReveal('ups_client_secret', config?.revision);
+  const secretReveal = useCredentialReveal('ups_client_secret', config?.revision, open && canManage && !loading);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -922,7 +880,7 @@ export function UpsSettingsDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [open, canManage]);
+  }, [open, canManage, secretReveal.accountScope]);
 
   async function handleTest() {
     setBusy('test');
@@ -1117,10 +1075,10 @@ export function UpsSettingsDialog({
                       <AlertDescription>UPS 配置已保存。</AlertDescription>
                     </Alert>
                   ) : null}
-                  {error || secretReveal.error ? (
+                  {error || secretReveal.revealError ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
-                      <AlertDescription>{error || secretReveal.error}</AlertDescription>
+                      <AlertDescription>{error || secretReveal.revealError}</AlertDescription>
                     </Alert>
                   ) : null}
                 </>
@@ -1161,7 +1119,7 @@ export function YunTuSettingsDialog({
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const secretReveal = useReveal('yuntu_app_secret', config?.revision);
+  const secretReveal = useCredentialReveal('yuntu_app_secret', config?.revision, open && canManage && !loading);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -1190,7 +1148,7 @@ export function YunTuSettingsDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [open, canManage]);
+  }, [open, canManage, secretReveal.accountScope]);
 
   async function handleTest() {
     setBusy('test');
@@ -1395,10 +1353,10 @@ export function YunTuSettingsDialog({
                       <AlertDescription>云途 (YunTu) 配置已保存。</AlertDescription>
                     </Alert>
                   ) : null}
-                  {error || secretReveal.error ? (
+                  {error || secretReveal.revealError ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
-                      <AlertDescription>{error || secretReveal.error}</AlertDescription>
+                      <AlertDescription>{error || secretReveal.revealError}</AlertDescription>
                     </Alert>
                   ) : null}
                 </>

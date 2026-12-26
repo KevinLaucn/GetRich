@@ -1,8 +1,5 @@
 import {
-  appQueryClient,
-  broadcastQueryInvalidation,
   getMemoryCacheScope,
-  queryKeys,
 } from '@/lib/query-client';
 import type {
   AddTaskNoteRequest,
@@ -25,6 +22,7 @@ import type {
   UpsertTaskReminderInput,
 } from '@/generated/api';
 import { requestAccountOperation } from './http-client';
+import { invalidateTaskQueries } from '@/lib/task-cache';
 
 export type {
   AddTaskNoteRequest,
@@ -119,35 +117,42 @@ export async function getTaskDetail(taskId: string): Promise<TaskRecord> {
   });
 }
 
+async function mutateTask<T>(request: () => Promise<T>): Promise<T> {
+  const scope = getMemoryCacheScope();
+  const result = await request();
+  invalidateTaskQueries(scope);
+  return result;
+}
+
 export async function createTask(body: CreateTaskRequest): Promise<TaskRecord> {
-  return requestAccountOperation('tasksCreate', { body });
+  return mutateTask(() => requestAccountOperation('tasksCreate', { body }));
 }
 
 export async function updateTask(taskId: string, body: UpdateTaskRequest): Promise<TaskRecord> {
-  return requestAccountOperation('tasksUpdate', {
+  return mutateTask(() => requestAccountOperation('tasksUpdate', {
     path: { taskId },
     body,
-  });
+  }));
 }
 
 export async function updateTaskStatus(
   taskId: string,
   body: UpdateTaskStatusRequest,
 ): Promise<TaskRecord> {
-  return requestAccountOperation('tasksUpdateStatus', {
+  return mutateTask(() => requestAccountOperation('tasksUpdateStatus', {
     path: { taskId },
     body,
-  });
+  }));
 }
 
 export async function addTaskNote(
   taskId: string,
   body: AddTaskNoteRequest,
 ): Promise<TaskActivityRecord> {
-  return requestAccountOperation('tasksAddNote', {
+  return mutateTask(() => requestAccountOperation('tasksAddNote', {
     path: { taskId },
     body,
-  });
+  }));
 }
 
 export async function listTaskActivities(
@@ -165,32 +170,32 @@ export async function addTaskLink(
   taskId: string,
   body: CreateTaskLinkInput,
 ): Promise<TaskRecord> {
-  return requestAccountOperation('tasksAddLink', {
+  return mutateTask(() => requestAccountOperation('tasksAddLink', {
     path: { taskId },
     body,
-  });
+  }));
 }
 
 export async function removeTaskLink(taskId: string, linkId: string): Promise<TaskRecord> {
-  return requestAccountOperation('tasksRemoveLink', {
+  return mutateTask(() => requestAccountOperation('tasksRemoveLink', {
     path: { taskId, linkId },
-  });
+  }));
 }
 
 export async function upsertTaskReminder(
   taskId: string,
   body: UpsertTaskReminderInput,
 ): Promise<TaskRecord> {
-  return requestAccountOperation('tasksUpsertReminder', {
+  return mutateTask(() => requestAccountOperation('tasksUpsertReminder', {
     path: { taskId },
     body,
-  });
+  }));
 }
 
 export async function deleteTaskReminder(taskId: string): Promise<TaskRecord> {
-  return requestAccountOperation('tasksDeleteReminder', {
+  return mutateTask(() => requestAccountOperation('tasksDeleteReminder', {
     path: { taskId },
-  });
+  }));
 }
 
 export async function createTaskAndRefresh(
@@ -199,8 +204,6 @@ export async function createTaskAndRefresh(
   const scope = getMemoryCacheScope();
   const created = await createTask(body);
   if (scope !== getMemoryCacheScope()) throw new DOMException('Account context changed', 'AbortError');
-  void appQueryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
-  broadcastQueryInvalidation(queryKeys.tasks.all);
   return created;
 }
 

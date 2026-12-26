@@ -163,24 +163,77 @@ export const desktopPlatform = {
       path: string;
       contentType: string;
       bytes: Uint8Array;
+      signal?: AbortSignal;
+      onProgress?: (loaded: number, total: number) => void;
     },
   ): Promise<{
     status: number;
     headers: Record<string, string>;
     body: string;
   }> => {
-    return invokeDesktop<{
-      status: number;
-      headers: Record<string, string>;
-      body: string;
-    }>('desktop_http_upload_binary', request.bytes, {
-      headers: {
-        'x-getrich-server-url': serverUrl,
-        'x-getrich-method': request.method,
-        'x-getrich-path': request.path,
-        'content-type': request.contentType || 'application/octet-stream',
-      },
-    });
+    const signal = request.signal;
+    signal?.throwIfAborted();
+    const headers = {
+      'x-getrich-server-url': serverUrl,
+      'x-getrich-method': request.method,
+      'x-getrich-path': request.path,
+      'content-type': request.contentType || 'application/octet-stream',
+    };
+    let uploadId: string;
+    try {
+      uploadId = await invokeDesktop<string>('desktop_begin_mail_attachment_upload', { serverUrl });
+    } catch (error) {
+      // Older host embedded assets may lack the reservation command; only
+      // that exact compatibility error permits the original raw IPC path.
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!/^(?:Command desktop_begin_mail_attachment_upload not found\.?|Unknown command: desktop_begin_mail_attachment_upload\.?)$/i.test(msg)) throw error;
+      signal?.throwIfAborted();
+      const result = await invokeDesktop<{ status: number; headers: Record<string, string>; body: string }>(
+        'desktop_http_upload_binary', request.bytes, { headers });
+      signal?.throwIfAborted();
+      return result;
+    }
+    const cancel = () => {
+      void invokeDesktop<void>('desktop_cancel_mail_attachment_upload', { uploadId }).catch(() => {});
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    let eventId: number | undefined;
+    try {
+      signal?.throwIfAborted();
+      const internals = getTauriInternals();
+      if (request.onProgress && internals?.transformCallback) {
+        const handler = internals.transformCallback<{ payload: { id: string; loaded: number; total: number } }>((event) => {
+          const value = event?.payload;
+          if (!signal?.aborted && value?.id === uploadId && value.total === request.bytes.byteLength &&
+              value.loaded >= 0 && value.loaded <= value.total) {
+            request.onProgress?.(value.loaded, value.total);
+          }
+        });
+        // A missing event bridge affects progress only, never cancellation.
+        eventId = await internals.invoke<number>('plugin:event|listen', {
+          event: 'desktop://mail-attachment-upload-progress',
+          target: { kind: 'Any' },
+          handler,
+        }).catch(() => undefined);
+      }
+      signal?.throwIfAborted();
+      const result = await invokeDesktop<{ status: number; headers: Record<string, string>; body: string }>(
+        'desktop_http_upload_binary', request.bytes, {
+          headers: { ...headers, 'x-getrich-upload-id': uploadId },
+        });
+      signal?.throwIfAborted();
+      return result;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      // Also release a registration if abort won before the raw IPC began.
+      cancel();
+      if (eventId !== undefined) {
+        void getTauriInternals()?.invoke('plugin:event|unlisten', {
+          event: 'desktop://mail-attachment-upload-progress',
+          eventId,
+        }).catch(() => {});
+      }
+    }
   },
 
   vaultHttpRequest: (

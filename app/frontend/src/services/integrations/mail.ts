@@ -703,11 +703,11 @@ export async function readMailAttachmentWithVariant(
   }
   if (!response.ok) {
     const { error } = data ?? {};
-    throw new Error(
+    throw Object.assign(new Error(
       error === 'mail_size_limit' || response.status === 413
         ? '附件超过当前下载上限，请从原邮箱下载。'
         : '暂时无法下载附件，请确认原邮件和邮箱授权仍可用。',
-    );
+    ), { status: response.status, code: error });
   }
   const originalFallback = response.headers.get('x-getrich-mail-variant') === 'original-fallback';
   if (maxBytes === undefined) return { blob: await response.blob(), originalFallback };
@@ -758,6 +758,15 @@ export async function readMailAttachment(
     preview,
   );
   return blob;
+}
+
+/** Legacy servers return the SPA API fallback's exact not_found error.
+ * A resource/provider 404, authorization failure, or malformed response is
+ * never evidence that staging is absent. Call only for staging operations. */
+export function isMailStagingUnavailable(error: unknown): boolean {
+  const failure = error as { status?: number; code?: string } | undefined;
+  return failure?.status === 405 || failure?.status === 501 ||
+    (failure?.status === 404 && failure.code === 'not_found');
 }
 
 export interface StagedDraftAttachmentMeta {
@@ -860,11 +869,13 @@ export async function revokeMailDraftAttachmentKey(
   account: string,
   draftLocalId: string,
   clientUploadKey: string,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const res = await request<{ deleted: boolean }>(
     'mailDraftAttachmentDelete',
     { account, draftLocalId, clientUploadKey },
     null,
+    signal,
   );
   return Boolean(res.deleted);
 }
@@ -1120,11 +1131,3 @@ export const saveGmailConfig = (
 export const testGmailConfig = (
   body: import('@/generated/api/types.gen').IntegrationGmailTestRequestWritable,
 ) => requestGeneratedOperation('testGmailIntegration', { body });
-
-export const revealGmailSecret = (revision: string) =>
-  requestAccountOperation('integrationCredentialReveal', {
-    body: {
-      credential: 'gmail_client_secret',
-      revision,
-    },
-  });

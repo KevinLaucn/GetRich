@@ -26,32 +26,70 @@ use getrich_integrations::zernio::{
     ZernioClient, ZernioReadError, ZernioSendError, valid_zernio_id,
 };
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 const MAX_ACCOUNTS: usize = 8;
 const INBOX_PAGE_LIMIT: usize = 50;
 const MAX_CURSOR_BYTES: usize = 65_536;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+// Cursor stores only the positions of the ordered, currently authorized streams.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CompositeInboxCursor {
-    cursors: BTreeMap<String, Option<String>>,
-    #[serde(default)]
-    overflow: Vec<SocialInboxConversation>,
+    scope: String,
+    positions: Vec<Option<StreamPosition>>,
 }
 
-fn stream_key(account_id: &str, archived: bool) -> String {
-    format!("{account_id}:{}", if archived { "1" } else { "0" })
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StreamPosition {
+    // Encode provider tokens separately to bound nested JSON escaping.
+    upstream: Option<String>,
+    offset: usize,
+    page_digest: Option<String>,
 }
 
-fn encode_cursor(cursor: &CompositeInboxCursor) -> Option<String> {
-    let raw = serde_json::to_vec(cursor).ok()?;
+impl StreamPosition {
+    fn provider_cursor(&self) -> Result<Option<String>, Response> {
+        self.upstream
+            .as_ref()
+            .map(|token| {
+                let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid())?;
+                let value = String::from_utf8(bytes).map_err(|_| invalid())?;
+                if value.is_empty() || value.len() > 2048 {
+                    return Err(invalid());
+                }
+                Ok(value)
+            })
+            .transpose()
+    }
+
+    fn after_page(next: Option<String>) -> Option<Self> {
+        next.map(|token| Self {
+            upstream: Some(URL_SAFE_NO_PAD.encode(token)),
+            ..Self::default()
+        })
+    }
+}
+
+fn cursor_scope(revision: Uuid, streams: &[(SocialInboxAccount, bool)]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(revision.as_bytes());
+    for (account, archived) in streams {
+        // Provider IDs cannot contain a colon or newline (valid_zernio_id).
+        hash.update(format!("{}:{}\n", account.id, archived));
+    }
+    hex::encode(hash.finalize())
+}
+
+fn encode_cursor(cursor: &CompositeInboxCursor) -> Result<String, Response> {
+    let raw = serde_json::to_vec(cursor).map_err(|_| unavailable())?;
     let encoded = URL_SAFE_NO_PAD.encode(raw);
-    (encoded.len() <= MAX_CURSOR_BYTES).then_some(encoded)
+    if encoded.len() > MAX_CURSOR_BYTES {
+        return Err(upstream_problem(ZernioReadError::Unavailable));
+    }
+    Ok(encoded)
 }
 
 fn decode_cursor(raw: &str) -> Result<CompositeInboxCursor, Response> {
@@ -60,10 +98,109 @@ fn decode_cursor(raw: &str) -> Result<CompositeInboxCursor, Response> {
     }
     let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| invalid())?;
     let parsed: CompositeInboxCursor = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    if parsed.overflow.len() > 500 || parsed.cursors.len() > MAX_ACCOUNTS * 2 {
+    if parsed.positions.len() > MAX_ACCOUNTS * 2 {
         return Err(invalid());
     }
+    for position in parsed.positions.iter().flatten() {
+        position.provider_cursor()?;
+        if position.offset >= INBOX_PAGE_LIMIT
+            || (position.offset == 0) != position.page_digest.is_none()
+        {
+            return Err(invalid());
+        }
+    }
     Ok(parsed)
+}
+
+fn compare_conversations(
+    a: &SocialInboxConversation,
+    b: &SocialInboxConversation,
+) -> std::cmp::Ordering {
+    b.updated_at
+        .cmp(&a.updated_at)
+        .then_with(|| a.account_id.cmp(&b.account_id))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+struct StreamPage {
+    items: Vec<SocialInboxConversation>,
+    next: Option<String>,
+    digest: String,
+}
+
+impl StreamPage {
+    fn new(mut items: Vec<SocialInboxConversation>, next: Option<String>) -> Self {
+        items.sort_by(compare_conversations);
+        let mut hash = Sha256::new();
+        for item in &items {
+            hash.update(format!("{}:{}\n", item.id, item.updated_at));
+        }
+        Self {
+            items,
+            next,
+            digest: hex::encode(hash.finalize()),
+        }
+    }
+
+    fn validate_position(&self, position: &StreamPosition) -> Result<(), Response> {
+        // Re-fetching a partially consumed provider page must never apply yesterday's offset
+        // to a changed list. Ask the caller to refresh instead of silently skipping records.
+        if position.offset > 0
+            && (position.offset >= self.items.len()
+                || position.page_digest.as_deref() != Some(self.digest.as_str()))
+        {
+            return Err(json_error(StatusCode::CONFLICT, "inbox_page_changed"));
+        }
+        Ok(())
+    }
+}
+
+// Merge only known stream heads. Once a stream with additional pages is exhausted,
+// its next head is unknown; return a shorter page rather than emitting older rows
+// from other streams before that head has been fetched.
+fn merge_inbox_pages(
+    positions: &mut [Option<StreamPosition>],
+    pages: &mut [Option<StreamPage>],
+) -> Vec<SocialInboxConversation> {
+    let mut combined = Vec::with_capacity(INBOX_PAGE_LIMIT);
+    let mut seen = HashSet::new();
+    // Empty provider pages can occur after filtering invalid rows. Advance their
+    // cursor, but do not assume that the unseen next page is older than other streams.
+    for (position, page) in positions.iter_mut().zip(pages.iter_mut()) {
+        if page.as_ref().is_some_and(|page| page.items.is_empty()) {
+            *position = StreamPosition::after_page(page.take().unwrap().next);
+            if position.is_some() {
+                return combined;
+            }
+        }
+    }
+    while combined.len() < INBOX_PAGE_LIMIT {
+        let next = pages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, page)| {
+                let page = page.as_ref()?;
+                let position = positions[index].as_ref()?;
+                page.items.get(position.offset).map(|item| (index, item))
+            })
+            .min_by(|(_, a), (_, b)| compare_conversations(a, b));
+        let Some((index, item)) = next else { break };
+        if seen.insert((item.account_id.clone(), item.id.clone())) {
+            combined.push(item.clone());
+        }
+        let page = pages[index].as_ref().expect("selected page");
+        let position = positions[index].as_mut().expect("selected position");
+        position.offset += 1;
+        if position.offset == page.items.len() {
+            positions[index] = StreamPosition::after_page(pages[index].take().unwrap().next);
+            if positions[index].is_some() {
+                break;
+            }
+        } else {
+            position.page_digest = Some(page.digest.clone());
+        }
+    }
+    combined
 }
 
 fn upstream_problem(error: ZernioReadError) -> Response {
@@ -363,10 +500,9 @@ async fn load_social_inbox_page(
         next_cursor: None,
     };
     let incoming_cursor = req.cursor.as_deref().map(decode_cursor).transpose()?;
+    let is_continuation = incoming_cursor.is_some();
     if let Some((revision, saved)) = stored(admin).await? {
         let active_accounts = saved.active_inbox_accounts();
-        let active_ids: HashSet<String> =
-            active_accounts.iter().map(|acc| acc.id.clone()).collect();
         if let Some(generation) = saved
             .webhook_generation
             .filter(|_| saved.webhook_secret.is_some())
@@ -404,102 +540,115 @@ async fn load_social_inbox_page(
                 None => vec![false, true],
             };
 
-            let mut next_cursors = BTreeMap::new();
-            let mut combined: Vec<_> = incoming_cursor
-                .as_ref()
-                .map(|c| {
-                    c.overflow
+            let mut streams: Vec<_> = target_accounts
+                .into_iter()
+                .flat_map(|account| {
+                    archived_modes
                         .iter()
-                        .filter(|item| {
-                            active_ids.contains(&item.account_id)
-                                && req
-                                    .account_id
-                                    .as_deref()
-                                    .is_none_or(|wanted| item.account_id == wanted)
-                        })
-                        .cloned()
-                        .collect()
+                        .map(move |&archived| (account.clone(), archived))
                 })
-                .unwrap_or_default();
-
-            let mut tasks = Vec::new();
-            for account in &target_accounts {
-                for &archived in &archived_modes {
-                    let key = stream_key(&account.id, archived);
-                    let upstream_cursor = match incoming_cursor {
-                        Some(ref cur) => match cur.cursors.get(&key) {
-                            Some(Some(c)) => Some(c.clone()),
-                            _ => continue,
-                        },
-                        None => None,
-                    };
-                    tasks.push((account.clone(), archived, key, upstream_cursor));
-                }
+                .collect();
+            streams.sort_by(|(a, aa), (b, ba)| a.id.cmp(&b.id).then(aa.cmp(ba)));
+            if streams.len() > MAX_ACCOUNTS * 2 {
+                return Err(invalid());
             }
-
+            let scope = cursor_scope(revision, &streams);
+            let mut cursor = match incoming_cursor {
+                Some(cursor)
+                    if cursor.scope == scope && cursor.positions.len() == streams.len() =>
+                {
+                    cursor
+                }
+                Some(_) => return Err(changed()),
+                None => CompositeInboxCursor {
+                    scope,
+                    positions: vec![Some(StreamPosition::default()); streams.len()],
+                },
+            };
+            let tasks = streams
+                .iter()
+                .zip(&cursor.positions)
+                .enumerate()
+                .filter_map(|(index, ((account, archived), position))| {
+                    position
+                        .as_ref()
+                        .map(|position| (index, account, *archived, position))
+                });
             let client_ref = &client;
-            let results = futures::future::join_all(tasks.into_iter().map(
-                |(account, archived, key, upstream_cursor)| async move {
-                    let res = client_ref
-                        .inbox_conversations(&account, archived, upstream_cursor.as_deref())
-                        .await;
-                    (account.id, key, res)
+            let results = futures::future::join_all(tasks.map(
+                |(index, account, archived, position)| async move {
+                    let result = async {
+                        let mut upstream = position.provider_cursor()?;
+                        // Skip a bounded number of empty provider pages without exposing an empty
+                        // first page to the UI. A repeated cursor is a provider failure.
+                        for _ in 0..3 {
+                            let (items, next) = client_ref
+                                .inbox_conversations(account, archived, upstream.as_deref())
+                                .await
+                                .map_err(upstream_problem)?;
+                            if next.is_some() && next == upstream {
+                                return Err(upstream_problem(ZernioReadError::Unavailable));
+                            }
+                            let page = StreamPage::new(items, next);
+                            page.validate_position(position)?;
+                            if !page.items.is_empty() || page.next.is_none() {
+                                return Ok((upstream, page));
+                            }
+                            upstream = page.next;
+                        }
+                        Err(upstream_problem(ZernioReadError::Unavailable))
+                    }
+                    .await;
+                    (index, result)
                 },
             ))
             .await;
 
+            let mut pages: Vec<Option<StreamPage>> = (0..streams.len()).map(|_| None).collect();
             let mut failed_set = HashSet::new();
-            for (account_id, key, res) in results {
-                match res {
-                    Ok((items, next_upstream)) => {
-                        combined.extend(items);
-                        if next_upstream.is_some() {
-                            next_cursors.insert(key, next_upstream);
-                        }
+            for (index, result) in results {
+                match result {
+                    Ok((upstream, page)) => {
+                        // Empty leading pages were skipped, so persist the actual page start.
+                        cursor.positions[index].as_mut().unwrap().upstream =
+                            upstream.map(|token| URL_SAFE_NO_PAD.encode(token));
+                        pages[index] = Some(page);
                     }
-                    Err(_) => {
-                        failed_set.insert(account_id);
+                    Err(error) => {
+                        // A failed continuation must be retryable with exactly the same cursor.
+                        // Never advance healthy streams past an unknown failed stream head.
+                        if is_continuation {
+                            return Err(error);
+                        }
+                        failed_set.insert(streams[index].0.id.clone());
                     }
                 }
             }
             inbox.failed_account_ids = failed_set.into_iter().collect();
+            inbox.failed_account_ids.sort();
             revision_matches(admin, revision).await?;
 
-            combined.sort_by(|a, b| {
-                b.updated_at
-                    .cmp(&a.updated_at)
-                    .then_with(|| a.account_id.cmp(&b.account_id))
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            let mut seen = HashSet::new();
-            combined.retain(|item| seen.insert((item.account_id.clone(), item.id.clone())));
-
-            let overflow = if combined.len() > INBOX_PAGE_LIMIT {
-                combined.split_off(INBOX_PAGE_LIMIT)
-            } else {
-                Vec::new()
-            };
-            inbox.conversations = combined;
-            if !next_cursors.is_empty() || !overflow.is_empty() {
-                let next = CompositeInboxCursor {
-                    cursors: next_cursors,
-                    overflow,
-                };
-                if let Some(encoded) = encode_cursor(&next) {
-                    inbox.next_cursor = Some(encoded);
-                    inbox.truncated = true;
-                } else {
-                    inbox.truncated = true;
-                }
+            inbox.conversations = merge_inbox_pages(&mut cursor.positions, &mut pages);
+            if inbox.conversations.is_empty() && !inbox.failed_account_ids.is_empty() {
+                return Err(upstream_problem(ZernioReadError::Unavailable));
             }
+            if cursor.positions.iter().any(Option::is_some) {
+                inbox.next_cursor = Some(encode_cursor(&cursor)?);
+                inbox.truncated = true;
+            }
+        } else if is_continuation {
+            return Err(changed());
         }
+    } else if is_continuation {
+        return Err(changed());
     }
     Ok(inbox)
 }
 
 #[utoipa::path(get, path = "/api/account/chat/inbox", operation_id = "socialInboxRead",
     responses((status = 200, description = "Latest conversations for bound accounts", body = SocialInboxList),
-              (status = 403, description = "Administrator required", body = ApiErrorResponse)))]
+              (status = 403, description = "Administrator required", body = ApiErrorResponse),
+              (status = 409, description = "Integration changed during the request", body = ApiErrorResponse)))]
 pub async fn get_inbox(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -526,7 +675,8 @@ pub async fn get_inbox(
     request_body = SocialInboxPageQuery,
     responses((status = 200, description = "Paginated conversations across bound accounts", body = SocialInboxList),
               (status = 400, description = "Invalid cursor or query", body = ApiErrorResponse),
-              (status = 403, description = "Administrator required", body = ApiErrorResponse)))]
+              (status = 403, description = "Administrator required", body = ApiErrorResponse),
+              (status = 409, description = "Integration or partially consumed provider page changed", body = ApiErrorResponse)))]
 pub async fn post_inbox_page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -733,4 +883,139 @@ pub async fn get_webhook_status(
         Ok(json_ok(StatusCode::OK, &state))
     })
     .await
+}
+
+#[cfg(test)]
+mod pagination_tests {
+    use super::*;
+
+    fn row(stream: usize, index: usize, stream_count: usize) -> SocialInboxConversation {
+        SocialInboxConversation {
+            id: format!("conversation-{stream}-{index}"),
+            account_id: format!("account-{}", stream / 2),
+            channel: SocialInboxChannel::Whatsapp,
+            name: "测试联系人".repeat(12),
+            participant_username: Some("participant".into()),
+            participant_picture: None,
+            account_username: Some("account".into()),
+            preview: "x".repeat(500),
+            updated_at: format!("{:08}", 1_000_000 - index * stream_count - stream),
+            archived: stream % 2 == 1,
+            unread: false,
+        }
+    }
+
+    #[test]
+    fn merged_pagination_preserves_all_rows_across_accounts_and_statuses() {
+        for account_count in [1, 2, 4, 8] {
+            let stream_count = account_count * 2;
+            let mut fixture: Vec<Vec<_>> = (0..stream_count)
+                .map(|stream| {
+                    (0..(113 + stream))
+                        .map(|index| row(stream, index, stream_count))
+                        .collect()
+                })
+                .collect();
+            let mut expected: Vec<_> = fixture.iter().flatten().cloned().collect();
+            expected.sort_by(compare_conversations);
+            let expected_ids: Vec<_> = expected.iter().map(|row| row.id.clone()).collect();
+            let mut original_first_page: Vec<_> = fixture
+                .iter()
+                .flat_map(|page| page.iter().take(50))
+                .cloned()
+                .collect();
+            original_first_page.sort_by(compare_conversations);
+            let old_overflow = original_first_page.split_off(50);
+            let old_len = URL_SAFE_NO_PAD
+                .encode(
+                    serde_json::to_vec(&serde_json::json!({
+                        "cursors": {},
+                        "overflow": old_overflow,
+                    }))
+                    .unwrap(),
+                )
+                .len();
+            if account_count >= 2 {
+                assert!(
+                    old_len > MAX_CURSOR_BYTES,
+                    "original cursor must reproduce truncation"
+                );
+            }
+            let mut cursor = CompositeInboxCursor {
+                scope: "fixture".into(),
+                positions: vec![Some(StreamPosition::default()); stream_count],
+            };
+            let mut actual = Vec::new();
+            let mut largest_cursor = 0;
+            let mut iterations = 0;
+            while cursor.positions.iter().any(Option::is_some) {
+                iterations += 1;
+                assert!(iterations < 100, "pagination must terminate");
+                let mut pages: Vec<Option<StreamPage>> = fixture
+                    .iter_mut()
+                    .zip(&cursor.positions)
+                    .map(|(stream, position)| {
+                        position.as_ref().map(|position| {
+                            let start = position
+                                .provider_cursor()
+                                .unwrap()
+                                .map(|token| token.parse::<usize>().unwrap())
+                                .unwrap_or(0);
+                            let end = (start + INBOX_PAGE_LIMIT).min(stream.len());
+                            let page = StreamPage::new(
+                                stream[start..end].to_vec(),
+                                (end < stream.len()).then(|| end.to_string()),
+                            );
+                            page.validate_position(position).unwrap();
+                            page
+                        })
+                    })
+                    .collect();
+                let page = merge_inbox_pages(&mut cursor.positions, &mut pages);
+                assert!(!page.is_empty());
+                assert!(page.len() <= INBOX_PAGE_LIMIT);
+                actual.extend(page.into_iter().map(|row| row.id));
+                let token = encode_cursor(&cursor).unwrap();
+                largest_cursor = largest_cursor.max(token.len());
+                cursor = decode_cursor(&token).unwrap();
+            }
+            assert_eq!(actual, expected_ids);
+            assert_eq!(actual.iter().collect::<HashSet<_>>().len(), actual.len());
+            assert!(largest_cursor < 4096);
+            println!(
+                "{account_count} accounts/{stream_count} streams: {} rows, {iterations} pages, old cursor {old_len} bytes, new max {largest_cursor} bytes",
+                actual.len()
+            );
+        }
+    }
+
+    #[test]
+    fn maximal_provider_tokens_still_fit_and_changed_pages_are_rejected() {
+        let raw = "\u{1}".repeat(2048);
+        let mut position = StreamPosition::after_page(Some(raw.clone())).unwrap();
+        position.offset = 1;
+        position.page_digest = Some("a".repeat(64));
+        let cursor = CompositeInboxCursor {
+            scope: "b".repeat(64),
+            positions: vec![Some(position.clone()); 16],
+        };
+        let token = encode_cursor(&cursor).unwrap();
+        assert!(token.len() < MAX_CURSOR_BYTES);
+        assert_eq!(
+            decode_cursor(&token).unwrap().positions[0]
+                .as_ref()
+                .unwrap()
+                .provider_cursor()
+                .unwrap(),
+            Some(raw)
+        );
+        let page = StreamPage::new(vec![row(0, 0, 2), row(0, 1, 2)], None);
+        assert!(page.validate_position(&position).is_err());
+        let old = URL_SAFE_NO_PAD.encode(br#"{"cursors":{},"overflow":[]}"#);
+        assert!(decode_cursor(&old).is_err());
+        println!(
+            "16 maximum provider tokens with page digests: {} bytes",
+            token.len()
+        );
+    }
 }

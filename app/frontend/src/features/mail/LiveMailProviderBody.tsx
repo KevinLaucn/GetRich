@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
   readMailInlineImage,
+  readMailMessage,
   readMailAttachmentWithVariant,
   mailPdfPreviewHref,
   readMailPdfPreview,
@@ -32,6 +33,7 @@ function detectImageMimeFromMagic(bytes: Uint8Array): string {
   }
   return 'image/png';
 }
+import { appQueryClient, getMemoryCacheScope, queryKeys } from '@/lib/query-client';
 import type { MailAttachmentMeta } from '@/services/http-client';
 import { Button } from '@/components/ui/button';
 import type { MailThreadReaderMessage } from './MailThreadReader';
@@ -240,7 +242,18 @@ export function LiveProviderBody({
     }
   }, [account, thread, message.id, inlineDemand, mediaEnabled, retryEpoch]);
 
-  const activeAttachments = loaded?.attachments ?? message.attachments;
+  const attachmentScope = JSON.stringify([scope, account, thread, message.id]);
+  const [refreshedAttachments, setRefreshedAttachments] = useState<{
+    key: string;
+    attachments: MailAttachmentMeta[];
+    previous: MailAttachmentMeta[] | undefined;
+  } | null>(null);
+  const projectedAttachments = loaded?.attachments ?? message.attachments;
+  const activeAttachments =
+    refreshedAttachments?.key === attachmentScope &&
+    refreshedAttachments.previous === projectedAttachments
+      ? refreshedAttachments.attachments
+      : projectedAttachments;
   const fullOriginalIds = useMemo(() => new Set<string>(), [account, thread, message.id]);
   const loadManagedAttachment = async (
     id: string,
@@ -282,7 +295,41 @@ export function LiveProviderBody({
       signal,
       maxBytes,
       preview,
-    );
+    ).catch(async (reason: unknown) => {
+      const error = reason as { status?: number; code?: string };
+      if (
+        error.status !== 404 ||
+        !['provider_not_found', 'not_found', 'mail_not_found'].includes(error.code ?? '') ||
+        signal.aborted ||
+        getMemoryCacheScope() !== scope
+      )
+        throw reason;
+      // A legacy Gmail retrieval ID can change. Refresh the exact message's
+      // metadata, not a guessed filename match, before offering a new handle.
+      try {
+        const { message: detail } = await readMailMessage(account, thread, message.id, signal);
+        signal.throwIfAborted();
+        if (
+          getMemoryCacheScope() !== scope ||
+          detail.id !== message.id ||
+          detail.attachments?.some((item) => item.id === id)
+        )
+          throw reason;
+        setRefreshedAttachments({
+          key: attachmentScope,
+          attachments: detail.attachments ?? [],
+          previous: projectedAttachments,
+        });
+        void appQueryClient.invalidateQueries({
+          queryKey: queryKeys.mail.thread(account, thread),
+          predicate: (query) => query.queryKey[5] === scope,
+        });
+      } catch {
+        if (signal.aborted) signal.throwIfAborted();
+        throw reason;
+      }
+      throw new Error('附件信息已刷新，请重新选择附件后下载。');
+    });
     if (signal.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }

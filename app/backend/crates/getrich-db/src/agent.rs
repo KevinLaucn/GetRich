@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use getrich_core::agent::{
     AgentMessageListResponse, AgentMessageRecord, AgentMessageRole, AgentPreferences,
     AgentPreferencesPatch, AgentRunStatus, AgentSessionListResponse, AgentSessionRecord,
@@ -116,28 +116,49 @@ impl AgentStore {
     pub async fn list_sessions(
         &self,
         account_subject: &str,
+        cursor: Option<&str>,
         limit: i64,
     ) -> Result<AgentSessionListResponse, DbError> {
         let safe_limit = limit.clamp(1, 100);
+        let (cursor_ts, cursor_id) = match cursor {
+            Some(raw) => {
+                let (ts, id) = parse_session_cursor(raw)
+                    .ok_or_else(|| DbError::InvalidInput("invalid_agent_session_cursor".into()))?;
+                (Some(ts), Some(id))
+            }
+            None => (None, None),
+        };
         let rows = sqlx::query(
             "SELECT s.id, s.title, s.purpose, s.provider_id, s.model_id, s.reasoning_effort,
                     s.route_context, s.created_at, s.updated_at,
                     (SELECT COUNT(*)::bigint FROM facai.agent_messages m WHERE m.session_id = s.id) AS message_count
              FROM facai.agent_sessions s
              WHERE s.account_subject = $1
+               AND ($2::timestamptz IS NULL OR (s.updated_at, s.id) < ($2, $3::uuid))
              ORDER BY s.updated_at DESC, s.id DESC
-             LIMIT $2",
+             LIMIT $4",
         )
         .bind(account_subject)
-        .bind(safe_limit)
+        .bind(cursor_ts)
+        .bind(cursor_id)
+        .bind(safe_limit + 1)
         .fetch_all(&self.pool)
         .await?;
 
+        let has_more = rows.len() as i64 > safe_limit;
         let items = rows
             .iter()
+            .take(safe_limit as usize)
             .map(row_to_session)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(AgentSessionListResponse { items })
+        let next_cursor = if has_more {
+            items
+                .last()
+                .map(|session| format!("{},{}", session.updated_at.timestamp_micros(), session.id))
+        } else {
+            None
+        };
+        Ok(AgentSessionListResponse { items, next_cursor })
     }
 
     pub async fn create_session(
@@ -569,4 +590,12 @@ fn row_to_message(row: &PgRow) -> Result<AgentMessageRecord, sqlx::Error> {
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
+}
+
+fn parse_session_cursor(raw: &str) -> Option<(DateTime<Utc>, Uuid)> {
+    let (ts, id) = raw.split_once(',')?;
+    Some((
+        DateTime::<Utc>::from_timestamp_micros(ts.parse().ok()?)?,
+        Uuid::parse_str(id).ok()?,
+    ))
 }

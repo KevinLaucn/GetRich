@@ -307,6 +307,8 @@ pub struct CrmTaskListResponse {
     pub tasks: Vec<CrmTaskDto>,
     pub total_count: i64,
     pub pending_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

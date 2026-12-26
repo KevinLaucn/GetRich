@@ -2,9 +2,13 @@ import UTIF from 'utif';
 
 const maxTiffPixels = 16 * 1024 * 1024;
 
-self.onmessage = async ({ data }: MessageEvent<ArrayBuffer>) => {
+self.onmessage = async ({ data: { buffer: data, singleFrame } }: MessageEvent<{ buffer: ArrayBuffer; singleFrame: boolean }>) => {
   try {
     const frames = UTIF.decode(data);
+    if (singleFrame && frames.length !== 1) {
+      self.postMessage(null);
+      return;
+    }
     const frame = frames[0];
     const width = frame?.t256?.[0];
     const height = frame?.t257?.[0];

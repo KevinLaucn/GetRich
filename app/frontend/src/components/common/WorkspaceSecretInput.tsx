@@ -87,7 +87,7 @@ export function WorkspaceSecretInput({
         required={required}
         placeholder={placeholder}
         onChange={(event: ChangeEvent<HTMLInputElement>) => {
-          if (hasSavedReveal) onClearReveal?.();
+          if (hasSavedReveal || revealBusy) onClearReveal?.();
           onChange(event.target.value);
         }}
       />

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CircleAlert, CircleCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
@@ -14,7 +14,6 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import {
-  requestAccountOperation,
   type ApiContractError,
   type GoogleTranslateConfigurationResponse,
   type GoogleTranslateTestResponse,
@@ -32,7 +31,7 @@ import {
   integrationDialogFooter,
 } from './integration-dialog-chrome';
 
-const credentialVisibilityMs = 30_000;
+import { useCredentialReveal } from './useCredentialReveal';
 
 const targetLanguageOptions = [
   { value: 'zh-CN', label: '简体中文 (zh-CN)' },
@@ -72,23 +71,11 @@ export function GoogleTranslateSettingsDialog({
   const [config, setConfig] = useState<GoogleTranslateConfigurationResponse | null>(null);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [targetLang, setTargetLang] = useState('zh-CN');
-  const [revealedKey, setRevealedKey] = useState<string | null>(null);
-  const [revealing, setRevealing] = useState(false);
+  const keyReveal = useCredentialReveal('google_translate_api_key', config?.revision, open && canManage && !loading);
   const [testResult, setTestResult] = useState<GoogleTranslateTestResponse | null>(null);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
-  const revealTimer = useRef<number | undefined>(undefined);
-
-  const clearRevealed = () => {
-    if (revealTimer.current) {
-      window.clearTimeout(revealTimer.current);
-      revealTimer.current = undefined;
-    }
-    setRevealedKey(null);
-  };
-
-  useEffect(() => () => clearRevealed(), []);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -99,7 +86,7 @@ export function GoogleTranslateSettingsDialog({
     setTestResult(null);
     setSavedNotice(false);
     setApiKeyDraft('');
-    clearRevealed();
+    keyReveal.clear();
     void getGoogleTranslateConfig(controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
@@ -115,31 +102,7 @@ export function GoogleTranslateSettingsDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [open, canManage]);
-
-  async function handleReveal() {
-    if (!config?.revision) return;
-    if (revealedKey !== null) {
-      clearRevealed();
-      return;
-    }
-    setRevealing(true);
-    setError('');
-    try {
-      const res = await requestAccountOperation('integrationCredentialReveal', {
-        body: {
-          credential: 'google_translate_api_key',
-          revision: config.revision,
-        },
-      });
-      setRevealedKey(res.value);
-      revealTimer.current = window.setTimeout(() => setRevealedKey(null), credentialVisibilityMs);
-    } catch {
-      setError('无法回显已保存的 API Key，请确认当前为 HTTPS 或本机可信地址。');
-    } finally {
-      setRevealing(false);
-    }
-  }
+  }, [open, canManage, keyReveal.accountScope]);
 
   async function handleTest() {
     setBusy('test');
@@ -179,7 +142,7 @@ export function GoogleTranslateSettingsDialog({
       });
       setConfig(updated);
       setApiKeyDraft('');
-      clearRevealed();
+      keyReveal.clear();
       setSavedNotice(true);
       await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
@@ -204,7 +167,7 @@ export function GoogleTranslateSettingsDialog({
       {canManage && open ? (
         <Modal
           close={() => {
-            clearRevealed();
+            keyReveal.clear();
             setOpen(false);
           }}
           bodyLayout="flush"
@@ -285,15 +248,15 @@ export function GoogleTranslateSettingsDialog({
                         label="API Key"
                         value={apiKeyDraft}
                         saved={Boolean(config?.configured)}
-                        revealed={revealedKey}
-                        revealBusy={revealing}
+                        revealed={keyReveal.revealed}
+                        revealBusy={keyReveal.busy}
                         placeholder={
                           config?.configured
                             ? `已保存 (${config.apiKeyMasked ?? '••••'})，留空保留当前密钥`
                             : '输入 Google Cloud API Key'
                         }
-                        onToggleReveal={() => void handleReveal()}
-                        onClearReveal={clearRevealed}
+                        onToggleReveal={() => void keyReveal.toggle()}
+                        onClearReveal={keyReveal.clear}
                         onChange={(value) => {
                           setApiKeyDraft(value);
                           setTestResult(null);
@@ -356,10 +319,10 @@ export function GoogleTranslateSettingsDialog({
                     </Alert>
                   ) : null}
 
-                  {error ? (
+                  {error || keyReveal.revealError ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
-                      <AlertDescription>{error}</AlertDescription>
+                      <AlertDescription>{error || keyReveal.revealError}</AlertDescription>
                     </Alert>
                   ) : null}
                 </>

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use getrich_core::contracts::{NotificationKind, NotificationTarget};
 use getrich_core::task_contracts::{
     AddTaskNoteRequest, BatchTaskLinksLookupRequest, BatchTaskLinksLookupResponse,
@@ -34,6 +34,10 @@ pub struct TaskListFilter {
     pub priority: Option<TaskPriority>,
     pub origin_type: Option<TaskOriginType>,
     pub customer_ref: Option<String>,
+    // CRM requires a separate company link when contact and company are both supplied.
+    pub crm_company_ref: Option<String>,
+    pub exclude_cancelled: bool,
+    pub completed: Option<bool>,
     pub mail_thread_ref: Option<String>,
     pub chat_conversation_ref: Option<String>,
     pub cursor: Option<String>,
@@ -62,6 +66,47 @@ impl From<sqlx::Error> for TaskStoreError {
 #[derive(Clone)]
 pub struct TaskStore {
     pool: PgPool,
+}
+
+fn task_day_bounds(now: DateTime<Utc>, offset_minutes: i32) -> (DateTime<Utc>, DateTime<Utc>) {
+    let offset = Duration::minutes(i64::from(offset_minutes.clamp(-840, 840)));
+    let start = (now + offset)
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight is valid")
+        .and_utc()
+        - offset;
+    (start, start + Duration::days(1))
+}
+
+fn push_crm_scope(qb: &mut QueryBuilder<'_, Postgres>, filter: &TaskListFilter) {
+    if filter.exclude_cancelled {
+        qb.push(" AND t.status <> 'cancelled'");
+    }
+    if let Some(ref customer_ref) = filter.customer_ref {
+        let trimmed = customer_ref.trim();
+        if !trimmed.is_empty() {
+            qb.push(
+                " AND EXISTS (
+                        SELECT 1 FROM facai.task_links l
+                        WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id
+                          AND l.entity_type IN ('customer', 'contact')
+                          AND l.entity_ref = ",
+            );
+            qb.push_bind(trimmed.to_owned());
+            qb.push(")");
+        }
+    }
+
+    if let Some(company_ref) = filter.crm_company_ref.as_deref() {
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM facai.task_links l
+                 WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id
+                   AND l.entity_type = 'customer' AND l.entity_ref = ",
+        );
+        qb.push_bind(company_ref.to_owned());
+        qb.push(")");
+    }
 }
 
 impl TaskStore {
@@ -95,7 +140,14 @@ impl TaskStore {
     ) -> Result<TaskListResponse, TaskStoreError> {
         let workspace_id = self.resolve_workspace_id(account_subject).await?;
         let limit = filter.limit.clamp(1, 100);
-        let parsed_cursor = filter.cursor.as_deref().and_then(parse_cursor);
+        let parsed_cursor = filter
+            .cursor
+            .as_deref()
+            .map(|cursor| {
+                parse_cursor(cursor)
+                    .ok_or_else(|| TaskStoreError::Validation("invalid_task_cursor".to_string()))
+            })
+            .transpose()?;
 
         let mut qb = QueryBuilder::<Postgres>::new(
             "SELECT t.workspace_id, t.id, t.created_by, t.assignee, t.title, t.description,
@@ -114,6 +166,15 @@ impl TaskStore {
             qb.push_bind(status.as_str());
         } else if filter.open_only {
             qb.push(" AND t.status IN ('not_started', 'in_progress', 'waiting')");
+        }
+
+        push_crm_scope(&mut qb, filter);
+        if let Some(completed) = filter.completed {
+            qb.push(if completed {
+                " AND t.completed_at IS NOT NULL"
+            } else {
+                " AND t.completed_at IS NULL"
+            });
         }
 
         if let Some(priority) = filter.priority {
@@ -138,45 +199,20 @@ impl TaskStore {
             }
         }
 
-        let tz_offset = filter.tz_offset_minutes.clamp(-840, 840);
+        let (day_start, day_end) = task_day_bounds(Utc::now(), filter.tz_offset_minutes);
         if filter.due_today {
-            qb.push(
-                " AND t.status IN ('not_started', 'in_progress', 'waiting')
-                  AND t.due_at IS NOT NULL
-                  AND ((t.due_at + make_interval(mins => ",
-            );
-            qb.push_bind(tz_offset);
-            qb.push("))::date = (now() + make_interval(mins => ");
-            qb.push_bind(tz_offset);
-            qb.push("))::date)");
+            qb.push(" AND t.status IN ('not_started', 'in_progress', 'waiting') AND t.due_at >= ");
+            qb.push_bind(day_start);
+            qb.push(" AND t.due_at < ");
+            qb.push_bind(day_end);
         }
-
         if filter.overdue {
             qb.push(
-                " AND t.status IN ('not_started', 'in_progress', 'waiting')
-                  AND t.due_at IS NOT NULL
-                  AND ((t.due_has_time AND t.due_at < now())
-                       OR (NOT t.due_has_time AND (t.due_at + make_interval(mins => ",
+                " AND t.status IN ('not_started', 'in_progress', 'waiting') AND t.due_at < now()
+                       AND (t.due_has_time OR t.due_at < ",
             );
-            qb.push_bind(tz_offset);
-            qb.push("))::date < (now() + make_interval(mins => ");
-            qb.push_bind(tz_offset);
-            qb.push("))::date))");
-        }
-
-        if let Some(ref customer_ref) = filter.customer_ref {
-            let trimmed = customer_ref.trim();
-            if !trimmed.is_empty() {
-                qb.push(
-                    " AND EXISTS (
-                        SELECT 1 FROM facai.task_links l
-                        WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id
-                          AND l.entity_type IN ('customer', 'contact')
-                          AND l.entity_ref = ",
-                );
-                qb.push_bind(trimmed);
-                qb.push(")");
-            }
+            qb.push_bind(day_start);
+            qb.push(")");
         }
 
         if let Some(ref thread_ref) = filter.mail_thread_ref {
@@ -272,13 +308,32 @@ impl TaskStore {
         })
     }
 
+    /// CRM counts cover all matching non-cancelled tasks, independent of page/status.
+    pub async fn crm_counts(
+        &self,
+        account_subject: &str,
+        filter: &TaskListFilter,
+    ) -> Result<(i64, i64), TaskStoreError> {
+        let workspace_id = self.resolve_workspace_id(account_subject).await?;
+        let mut qb = QueryBuilder::<Postgres>::new(
+            "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE t.completed_at IS NULL) AS pending
+             FROM facai.tasks t WHERE t.workspace_id = ",
+        );
+        qb.push_bind(workspace_id);
+        qb.push(" AND t.account_subject = ");
+        qb.push_bind(account_subject);
+        push_crm_scope(&mut qb, filter);
+        let row = qb.build().fetch_one(&self.pool).await?;
+        Ok((row.try_get("total")?, row.try_get("pending")?))
+    }
+
     pub async fn summary(
         &self,
         account_subject: &str,
         tz_offset_minutes: i32,
     ) -> Result<TaskSummaryResponse, TaskStoreError> {
         let workspace_id = self.resolve_workspace_id(account_subject).await?;
-        let tz_offset = tz_offset_minutes.clamp(-840, 840);
+        let (day_start, day_end) = task_day_bounds(Utc::now(), tz_offset_minutes);
 
         let counts = sqlx::query(
             "SELECT
@@ -287,13 +342,12 @@ impl TaskStore {
                 COUNT(*) FILTER (
                     WHERE status IN ('not_started', 'in_progress', 'waiting')
                       AND due_at IS NOT NULL
-                      AND ((due_at + make_interval(mins => $3))::date = (now() + make_interval(mins => $3))::date)
+                      AND due_at >= $3 AND due_at < $4
                 )::bigint AS due_today_count,
                 COUNT(*) FILTER (
                     WHERE status IN ('not_started', 'in_progress', 'waiting')
                       AND due_at IS NOT NULL
-                      AND ((due_has_time AND due_at < now())
-                           OR (NOT due_has_time AND (due_at + make_interval(mins => $3))::date < (now() + make_interval(mins => $3))::date))
+                      AND (due_at < now() AND (due_has_time OR due_at < $3))
                 )::bigint AS overdue_count,
                 COUNT(*) FILTER (WHERE status = 'not_started')::bigint AS not_started_count,
                 COUNT(*) FILTER (WHERE status = 'in_progress')::bigint AS in_progress_count,
@@ -305,7 +359,8 @@ impl TaskStore {
         )
         .bind(workspace_id)
         .bind(account_subject)
-        .bind(tz_offset)
+        .bind(day_start)
+        .bind(day_end)
         .fetch_one(&self.pool)
         .await?;
 
@@ -320,9 +375,8 @@ impl TaskStore {
                AND status IN ('not_started', 'in_progress', 'waiting')
              ORDER BY
                CASE
-                 WHEN due_at IS NOT NULL AND ((due_has_time AND due_at < now())
-                   OR (NOT due_has_time AND (due_at + make_interval(mins => $3))::date < (now() + make_interval(mins => $3))::date)) THEN 0
-                 WHEN due_at IS NOT NULL AND (due_at + make_interval(mins => $3))::date = (now() + make_interval(mins => $3))::date THEN 1
+                 WHEN due_at IS NOT NULL AND (due_at < now() AND (due_has_time OR due_at < $3)) THEN 0
+                 WHEN due_at IS NOT NULL AND due_at >= $3 AND due_at < $4 THEN 1
                  WHEN due_at IS NOT NULL THEN 2
                  ELSE 3
                END ASC,
@@ -339,7 +393,8 @@ impl TaskStore {
         )
         .bind(workspace_id)
         .bind(account_subject)
-        .bind(tz_offset)
+        .bind(day_start)
+        .bind(day_end)
         .fetch_all(&self.pool)
         .await?;
 

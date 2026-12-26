@@ -108,7 +108,7 @@ flowchart LR
 - 服务端采用 Rust + Axum + PostgreSQL（`app/backend/crates/`）：
   - `app/backend/crates/getrich-core`：纯业务规则、稳定 ID（HMAC-SHA256）、AES-256-GCM 加解密、scrypt 校验、路由规范与请求/响应 DTO（不含数据库连接、密钥或桌面 UI）。
   - `app/backend/crates/getrich-db`：PostgreSQL 存储和四个隔离的最小权限角色。迁移沿用已有 SQL 与账本，首次建表和升级都由镜像中的一次性初始化任务处理。
-  - `app/backend/crates/getrich-infra`：公共 Redis 基础设施实现（连接管理与熔断降级、`CacheStore` 版本化缓存与防击穿、ZSET 延迟唤醒、分布式锁、限流与 Pub/Sub 事件总线）；通过 `GETRICH_REDIS_MODE=disabled|cache_only|hybrid` 控制运行模式。Redis 不阻塞 App 启动，缓存不可用时回源。缓存值按 App 运行实例隔离，共享作用域 Epoch：App 冷启动不会重新采用上个实例留在 Redis 的旧值，旧实例的值由 TTL 回收。此机制面向当前单 App 部署，不承诺多 App 并发写入时的故障一致性。
+  - `app/backend/crates/getrich-infra`：公共 Redis 基础设施实现（连接管理与熔断降级、`CacheStore` 版本化缓存与防击穿、ZSET 延迟唤醒与 Pub/Sub 事件总线（独立分布式锁工具仅保留已有验证，不装配进运行时））；通过 `GETRICH_REDIS_MODE=disabled|cache_only|hybrid` 控制运行模式。Redis 不阻塞 App 启动，缓存不可用时回源。缓存值按 App 运行实例隔离，共享作用域 Epoch：App 冷启动不会重新采用上个实例留在 Redis 的旧值，旧实例的值由 TTL 回收。此机制面向当前单 App 部署，不承诺多 App 并发写入时的故障一致性。 Redis 调度器只负责唤醒，任务优先级由 PostgreSQL 权威调度层决定；无实际业务消费者的通用 Redis 限流器不进入运行时。AI 运行恢复同样以单 App 实例为前提：启动时统一结束上一个进程遗留的运行中任务。禁止新旧 App 同时执行 AI 任务；如需滚动升级或多实例，先引入有所有权的运行恢复机制。
   - `app/backend/crates/getrich-agent`：Agent 运行时、模型与 Provider 注册，独立于数据库及 HTTP 服务端。
   - `app/backend/crates/getrich-integrations`：Gmail、Frankfurter、Zernio、Codex 协议、Google Translate、Amazon、Etsy、Medusa、物流及 Web Push 等适配器；具体功能以 [集成约定](contracts/integrations.md) 和已注册路由为准。
   - `app/backend/crates/getrich-server`：Axum HTTP 服务端（`getrich-app`），独立的签名 webhook、像素路由和 Tokio 同步任务。各模块继续使用不同数据库角色；部署共用镜像和进程不等于授予共享权限。镜像内一次性数据库入口为 `getrich-bootstrap`，OpenAPI 生成入口为 `getrich-openapi`。

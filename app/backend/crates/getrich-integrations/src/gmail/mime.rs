@@ -12,13 +12,35 @@ pub struct ParsedAddress {
 
 #[derive(Debug, Clone)]
 pub struct ParsedAttachment {
+    /// Legacy retrieval identity retained for mutable draft revision fingerprints.
     pub attachment_id: String,
+    /// Archive/cache identity: Gmail partId is immutable; attachmentId is a retrieval token.
+    pub stable_part_ref: String,
     pub filename: String,
     pub mime_type: String,
     pub size: i64,
     pub is_inline: bool,
     pub content_id: Option<String>,
     pub content_disposition: Option<String>,
+}
+
+const STABLE_MIME_PART_PREFIX: &str = "gmail-part:";
+
+/// Use an explicitly namespaced immutable MIME identity, never a raw provider
+/// retrieval token or filename. Legacy IDs remain valid when partId is absent.
+pub fn stable_message_part_ref(part: &MessagePart) -> Option<String> {
+    let part_id = part.part_id.as_deref()?;
+    if part_id.is_empty()
+        || part_id.len() > 1024 - STABLE_MIME_PART_PREFIX.len()
+        || part_id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(format!("{STABLE_MIME_PART_PREFIX}{part_id}"))
+}
+
+pub fn is_stable_message_part_ref(value: &str) -> bool {
+    value.starts_with(STABLE_MIME_PART_PREFIX)
 }
 
 #[derive(Debug, Clone)]
@@ -454,8 +476,16 @@ fn walk_parts(
                     format!("embedded-{path}")
                 }
             });
+        let immutable_ref = stable_message_part_ref(part);
+        let stable_part_ref = immutable_ref.clone().unwrap_or_else(|| id.clone());
         *legacy_index += legacy_attachment_count(part);
-        if target_id == Some(id.as_str()) {
+        // An old provider token is still accepted as an exact match, but a
+        // stable reference can only match an immutable partId, never a token
+        // or a filename. Duplicate identities fail closed below.
+        if let Some(target) = target_id
+            && (immutable_ref.as_deref() == Some(target)
+                || (!is_stable_message_part_ref(target) && target == id))
+        {
             let source = if let Some(provider) = provider_id {
                 AttachmentSource::Provider(provider.clone())
             } else if let Some(data) = body.and_then(|b| b.data.as_deref()) {
@@ -465,10 +495,11 @@ fn walk_parts(
             } else {
                 AttachmentSource::Missing
             };
-            sources.push((id.clone(), source));
+            sources.push((target.to_owned(), source));
         }
         attachments.push(ParsedAttachment {
             attachment_id: id,
+            stable_part_ref,
             filename: part
                 .filename
                 .clone()

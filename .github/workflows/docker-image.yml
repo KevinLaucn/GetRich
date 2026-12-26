@@ -188,6 +188,8 @@ jobs:
           node scripts/browser/mail-reader.mjs --attachments-only
           node scripts/browser/mail-reader.mjs --compose-staged-18mb
           node scripts/browser/mail-reader.mjs --compose-staged-preparation
+          node scripts/browser/mail-reader.mjs --compose-staged-preparation --paste-generic-png
+          node scripts/browser/mail-reader.mjs --compose-staged-preparation --paste-tiff
           node scripts/browser/mail-reader.mjs --compose-staged-sender
           node scripts/browser/mail-reader.mjs --attachment-runtime-only
           node scripts/browser/mail-reader.mjs --editor-compat-only

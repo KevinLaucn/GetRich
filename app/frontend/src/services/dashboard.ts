@@ -207,9 +207,6 @@ export function dashboardUsdOrders(
   return { window, channels, ...totals };
 }
 
-export function formatDashboardMoney(value: number, currency: string): string {
-  return `${currency} ${new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}`;
-}
 export function dashboardSummary(
   range: string = '近 7 天',
   { now = new Date(), fixtures = dashboardFixtures(now) }: DashboardSummaryOptions = {},

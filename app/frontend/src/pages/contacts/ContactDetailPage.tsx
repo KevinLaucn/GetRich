@@ -110,8 +110,8 @@ export function ContactDetailPage({
   const detailQuery = useQuery({
     queryKey: queryKeys.crm.detail(scope, kind, id),
     queryFn: ({ signal }) => fetchCrmDetailApi(kind, id, profile, accountEmail, signal),
-    staleTime: cachePolicies.mailDetail.staleTime,
-    gcTime: cachePolicies.mailDetail.gcTime,
+    staleTime: cachePolicies.crmDetail.staleTime,
+    gcTime: cachePolicies.crmDetail.gcTime,
   });
 
   useEffect(() => {

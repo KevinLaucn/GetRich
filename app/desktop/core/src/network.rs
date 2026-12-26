@@ -5,9 +5,10 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::RwLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
+use uuid::Uuid;
 
 const SESSION_PATH: &str = "/api/account/session";
 const LOGIN_PATH: &str = "/api/account/login";
@@ -85,6 +86,26 @@ pub struct DesktopHttpClient {
     vault_client: Client,
     sessions: RwLock<OriginSessions>,
     auth_gate: Mutex<()>,
+    attachment_uploads: std::sync::Mutex<HashMap<Uuid, AttachmentUpload>>,
+}
+
+struct AttachmentUpload {
+    origin: String,
+    generation: u64,
+    created: Instant,
+    started: bool,
+    cancel: watch::Sender<bool>,
+}
+
+struct RegisteredUpload<'a> {
+    registry: &'a std::sync::Mutex<HashMap<Uuid, AttachmentUpload>>,
+    id: Uuid,
+}
+
+impl Drop for RegisteredUpload<'_> {
+    fn drop(&mut self) {
+        self.registry.lock().unwrap().remove(&self.id);
+    }
 }
 
 #[derive(Default)]
@@ -173,6 +194,7 @@ impl DesktopHttpClient {
             vault_client,
             sessions: RwLock::default(),
             auth_gate: Mutex::new(()),
+            attachment_uploads: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -182,12 +204,14 @@ impl DesktopHttpClient {
         sessions.cookies.clear();
         let pairs = cookie.split(';').map(str::to_owned).collect::<Vec<_>>();
         sessions.merge(origin, &pairs);
+        self.cancel_all_attachment_uploads();
     }
 
     pub fn clear_session_cookies(&self) {
         let mut sessions = self.sessions.write().unwrap();
         sessions.generation += 1;
         sessions.cookies.clear();
+        self.cancel_all_attachment_uploads();
     }
 
     pub fn current_session_cookie(&self, origin: &str) -> Option<String> {
@@ -465,6 +489,112 @@ impl DesktopHttpClient {
         content_type: &str,
         bytes: Vec<u8>,
     ) -> Result<DesktopHttpResponse, NetworkError> {
+        let generation = self.sessions.read().unwrap().generation;
+        self.upload_attachment_bytes(
+            server_url,
+            method,
+            path,
+            content_type,
+            bytes,
+            generation,
+            |_, _| {},
+        )
+        .await
+    }
+
+    /// Reserve a one-shot native upload before the webview sends its raw
+    /// bytes. Cancellation before IPC arrival removes this reservation;
+    /// changing the login cancels both reserved and active transfers.
+    pub fn begin_mail_attachment_upload(&self, server_url: &str) -> Result<Uuid, NetworkError> {
+        let origin = normalize_server_url(server_url)
+            .map_err(|e| NetworkError::InvalidServer(e.to_string()))?;
+        let sessions = self.sessions.read().unwrap();
+        let mut uploads = self.attachment_uploads.lock().unwrap();
+        uploads.retain(|_, u| u.started || u.created.elapsed() < Duration::from_secs(120));
+        if uploads.len() >= 64 {
+            return Err(NetworkError::InvalidResponse(
+                "上传任务过多，请稍后重试".into(),
+            ));
+        }
+        let (cancel, _) = watch::channel(false);
+        let id = Uuid::new_v4();
+        uploads.insert(
+            id,
+            AttachmentUpload {
+                origin,
+                generation: sessions.generation,
+                created: Instant::now(),
+                started: false,
+                cancel,
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn cancel_mail_attachment_upload(&self, id: Uuid) {
+        if let Some(upload) = self.attachment_uploads.lock().unwrap().remove(&id) {
+            let _ = upload.cancel.send(true);
+        }
+    }
+
+    fn cancel_all_attachment_uploads(&self) {
+        for (_, upload) in self.attachment_uploads.lock().unwrap().drain() {
+            let _ = upload.cancel.send(true);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_registered_mail_attachment_upload(
+        &self,
+        id: Uuid,
+        server_url: &str,
+        method: &str,
+        path: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+        progress: impl FnMut(usize, usize) + Send + 'static,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
+        let origin = normalize_server_url(server_url)
+            .map_err(|e| NetworkError::InvalidServer(e.to_string()))?;
+        let (generation, mut cancel) = {
+            let mut uploads = self.attachment_uploads.lock().unwrap();
+            let upload = uploads
+                .get_mut(&id)
+                .filter(|p| {
+                    p.origin == origin
+                        && !p.started
+                        && p.created.elapsed() < Duration::from_secs(120)
+                })
+                .ok_or_else(|| NetworkError::InvalidResponse("上传已取消或失效".into()))?;
+            upload.started = true;
+            (upload.generation, upload.cancel.subscribe())
+        };
+        let _registered = RegisteredUpload {
+            registry: &self.attachment_uploads,
+            id,
+        };
+        // Dropping the reqwest future stops the request/response body stream;
+        // late server commits remain protected by staged-key revocation.
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(|cancelled| *cancelled) => Err(NetworkError::InvalidResponse("上传已取消".into())),
+            result = self.upload_attachment_bytes(
+                &origin, method, path, content_type, bytes, generation, progress,
+            ) => result,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn upload_attachment_bytes(
+        &self,
+        server_url: &str,
+        method: &str,
+        path: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+        expected_generation: u64,
+        progress: impl FnMut(usize, usize) + Send + 'static,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
         let origin = normalize_server_url(server_url)
             .map_err(|e| NetworkError::InvalidServer(e.to_string()))?;
         validate_api_path(path)?;
@@ -478,7 +608,6 @@ impl DesktopHttpClient {
         if bytes.len() > 18_000_000 {
             return Err(NetworkError::InvalidResponse("mail_size_limit".into()));
         }
-        let expected_generation = self.sessions.read().unwrap().generation;
         let http_method = Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| NetworkError::InvalidResponse("invalid HTTP method".to_string()))?;
         let full_url = format!("{origin}{path}");
@@ -500,7 +629,26 @@ impl DesktopHttpClient {
         if let Some(cookie) = session_cookie {
             builder = builder.header(header::COOKIE, cookie);
         }
-        builder = builder.body(bytes);
+        // Bytes owns the existing Vec without a full payload clone. Progress
+        // counts bytes yielded to the HTTP transport, not server acceptance.
+        let total = bytes.len();
+        let stream = futures::stream::unfold(
+            (bytes::Bytes::from(bytes), 0_usize, progress),
+            move |(mut remaining, mut sent, mut progress)| {
+                let result = if remaining.is_empty() {
+                    None
+                } else {
+                    let chunk = remaining.split_to(remaining.len().min(64 * 1024));
+                    sent += chunk.len();
+                    if sent.is_multiple_of(256 * 1024) || sent == total {
+                        progress(sent, total);
+                    }
+                    Some((Ok::<_, std::io::Error>(chunk), (remaining, sent, progress)))
+                };
+                std::future::ready(result)
+            },
+        );
+        builder = builder.body(reqwest::Body::wrap_stream(stream));
         let mut resp = builder.send().await?;
         let status = resp.status().as_u16();
         let mut resp_headers = HashMap::new();
@@ -1655,19 +1803,133 @@ mod tests {
                 .await
                 .is_err()
         );
+        let upload = client.begin_mail_attachment_upload(&origin).unwrap();
+        let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observations = progress.clone();
         let result = client
-            .execute_api_upload_binary(
+            .execute_registered_mail_attachment_upload(
+                upload,
                 &origin,
                 "POST",
                 "/api/mail/drafts/attachments?fixture=1",
                 "application/octet-stream",
                 vec![0xAB; 10_000_000],
+                move |loaded, total| observations.lock().unwrap().push((loaded, total)),
             )
             .await
             .unwrap();
         assert_eq!(result.status, 200);
         assert_eq!(result.body, r#"{"id":"fixture"}"#);
         server.await.unwrap();
+        let progress = progress.lock().unwrap();
+        assert!(progress.len() > 2);
+        assert_eq!(progress.last(), Some(&(10_000_000, 10_000_000)));
+        assert!(
+            progress
+                .windows(2)
+                .all(|p| p[0].0 < p[1].0 && p[0].1 == p[1].1)
+        );
+    }
+
+    #[tokio::test]
+    async fn registered_upload_cancellation_stops_actual_http_body_and_fences_sessions() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let client = std::sync::Arc::new(DesktopHttpClient::new().unwrap());
+        let cancelled = client.begin_mail_attachment_upload(&origin).unwrap();
+        client.cancel_mail_attachment_upload(cancelled);
+        assert!(
+            client
+                .execute_registered_mail_attachment_upload(
+                    cancelled,
+                    &origin,
+                    "POST",
+                    "/api/mail/drafts/attachments",
+                    "application/octet-stream",
+                    vec![1],
+                    |_, _| {}
+                )
+                .await
+                .is_err()
+        );
+        let old_session = client.begin_mail_attachment_upload(&origin).unwrap();
+        client.clear_session_cookies();
+        assert!(
+            client
+                .execute_registered_mail_attachment_upload(
+                    old_session,
+                    &origin,
+                    "POST",
+                    "/api/mail/drafts/attachments",
+                    "application/octet-stream",
+                    vec![1],
+                    |_, _| {}
+                )
+                .await
+                .is_err()
+        );
+
+        let (first_bytes, observed) = tokio::sync::oneshot::channel();
+        let (read_rest, resume) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(stream);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /api/mail/drafts/attachments "));
+            loop {
+                line.clear();
+                socket.read_line(&mut line).await.unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut first = [0; 64];
+            socket.read_exact(&mut first).await.unwrap();
+            first_bytes.send(()).unwrap();
+            resume.await.unwrap();
+            let mut rest = Vec::new();
+            // Dropping the reqwest future may yield EOF or connection reset.
+            let _ = socket.read_to_end(&mut rest).await;
+            first.len() + rest.len()
+        });
+        let id = client.begin_mail_attachment_upload(&origin).unwrap();
+        let worker = client.clone();
+        let run = tokio::spawn(async move {
+            worker
+                .execute_registered_mail_attachment_upload(
+                    id,
+                    &origin,
+                    "POST",
+                    "/api/mail/drafts/attachments",
+                    "application/octet-stream",
+                    vec![5; 18_000_000],
+                    |_, _| {},
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), observed)
+            .await
+            .unwrap()
+            .unwrap();
+        client.cancel_mail_attachment_upload(id);
+        let result = tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.unwrap_err().to_string().contains("上传已取消"));
+        read_rest.send(()).unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            received < 18_000_000,
+            "cancelled transport must not finish sending all bytes"
+        );
+        assert!(client.attachment_uploads.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
