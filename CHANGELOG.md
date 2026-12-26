@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.67] - 2026-12-26
+
+### 修复
+
+- 修复前端开发服务器在首次按需解码 TIFF 附件时触发依赖重优化并重载页面，导致浏览器集成回归中断的问题。
+
 ## [0.1.66] - 2026-12-26
 
 ### 修复

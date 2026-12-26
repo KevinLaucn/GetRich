@@ -35,6 +35,11 @@ export default defineConfig(({ mode }) => {
       ),
     },
     plugins: [react(), tailwindcss()],
+    optimizeDeps: {
+      // Pre-bundle dynamically imported attachment decoders so dev/CI sessions
+      // do not trigger a mid-request Vite full-reload on first TIFF decode.
+      include: ['utif'],
+    },
     resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)), '@getrich/vault-sdk-worker?worker': (vaultProof ? vaultWorker : bundledVaultWorker) + '?worker' } },
     build: {
       outDir: fileURLToPath(new URL('../../dist', import.meta.url)),
