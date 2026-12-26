@@ -1069,10 +1069,12 @@ pub fn sanitize_archive_message_row(
                 let cid = cid
                     .as_deref()
                     .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'));
-                let is_inline = getrich_core::validation::is_inline_only_mail_part(
+                let ct = clean_text(entry.get("content_type"));
+                let is_inline = getrich_core::validation::is_inline_only_mail_part_with_mime(
                     disp.as_deref(),
                     entry.get("is_inline").and_then(Value::as_bool),
                     cid,
+                    ct.as_deref(),
                 );
                 m.insert("is_inline".to_string(), Value::Bool(is_inline));
                 if let Some(cid) = cid {

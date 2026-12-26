@@ -1,4 +1,6 @@
 import type { LiveMailComposerSpec } from './LiveMailComposer';
+import { clearEmergencyDrafts, type EmergencyDraftIdentity } from '@/lib/mail-draft-emergency';
+import { getActiveCacheScopeKey } from '@/lib/query-client';
 import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
 
 const storeName = 'drafts';
@@ -219,6 +221,11 @@ function deleteMailboxDrafts(
  * Desktop's old draft keys lack a server ID, so only web can sweep absent
  * identities; desktop records the verified server directory but never sweeps
  * another server's legacy rows. No provider requests or body reads. */
+function clearEmergencyMailDrafts(predicate: (identity: EmergencyDraftIdentity) => boolean): void {
+  if (typeof sessionStorage === 'undefined') return;
+  try { clearEmergencyDrafts(sessionStorage, predicate); } catch { /* Storage unavailable. */ }
+}
+
 export async function removeUnboundMailDrafts(
   owner: string,
   connectedMailboxes: readonly string[],
@@ -242,6 +249,8 @@ export async function removeUnboundMailDrafts(
         const normalizedOwner = owner.trim().toLowerCase();
         const range = IDBKeyRange.bound([normalizedOwner], [normalizedOwner, []]);
         deleteMailboxDrafts(tx, range, (mailbox) => !connected.has(mailbox), directoryStartedAt, isCurrent);
+        clearEmergencyMailDrafts(({ scope, mailbox }) =>
+          scope === getActiveCacheScopeKey() && !connected.has(mailbox));
       }
     };
     return () => undefined;
@@ -275,6 +284,7 @@ export async function removeDisconnectedMailboxDrafts(
       }, key);
       const range = IDBKeyRange.bound(scope, [...scope, []]);
       deleteMailboxDrafts(tx, range, (id) => id === mailbox, confirmedAt, isCurrent);
+      clearEmergencyMailDrafts((i) => i.scope === getActiveCacheScopeKey() && i.mailbox === mailbox);
     };
     return () => undefined;
   });

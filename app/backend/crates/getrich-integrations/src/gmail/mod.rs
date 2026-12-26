@@ -156,11 +156,11 @@ impl GmailClient {
         mailbox_key: &str,
         method: GmailQuotaMethod,
         priority: GmailRequestPriority,
-    ) -> Result<u64, GmailError> {
+    ) -> Result<quota::GmailInflightPermit, GmailError> {
         let start = std::time::Instant::now();
         loop {
-            match self.quota.try_acquire(mailbox_key, method, priority).await {
-                Ok(generation) => return Ok(generation),
+            match self.quota.try_acquire_permit(mailbox_key, method, priority) {
+                Ok(permit) => return Ok(permit),
                 Err(wait) if start.elapsed().saturating_add(wait) <= Duration::from_secs(2) => {
                     tokio::time::sleep(wait).await
                 }
@@ -203,7 +203,8 @@ impl GmailClient {
         access_token: &str,
         priority: GmailRequestPriority,
     ) -> Result<GmailUserProfile, GmailError> {
-        self.acquire_request(mailbox_key, GmailQuotaMethod::UsersGetProfile, priority)
+        let _permit = self
+            .acquire_request(mailbox_key, GmailQuotaMethod::UsersGetProfile, priority)
             .await?;
         let url = format!("{}/users/me/profile", settings.endpoints().gmail_api_base);
         let res = self
@@ -223,7 +224,8 @@ impl GmailClient {
         access_token: &str,
         priority: GmailRequestPriority,
     ) -> Result<ListSendAsResponse, GmailError> {
-        self.acquire_request(mailbox_key, GmailQuotaMethod::SendAsList, priority)
+        let _permit = self
+            .acquire_request(mailbox_key, GmailQuotaMethod::SendAsList, priority)
             .await?;
         let url = format!(
             "{}/users/me/settings/sendAs",
@@ -246,7 +248,8 @@ impl GmailClient {
         access_token: &str,
         priority: GmailRequestPriority,
     ) -> Result<Vec<GmailLabel>, GmailError> {
-        self.acquire_request(mailbox_key, GmailQuotaMethod::LabelsList, priority)
+        let _permit = self
+            .acquire_request(mailbox_key, GmailQuotaMethod::LabelsList, priority)
             .await?;
         let url = format!("{}/users/me/labels", settings.endpoints().gmail_api_base);
         let res = self
@@ -268,7 +271,8 @@ impl GmailClient {
         params_in: ListMessagesParams<'_>,
         priority: GmailRequestPriority,
     ) -> Result<ListMessagesResponse, GmailError> {
-        self.acquire_request(mailbox_key, GmailQuotaMethod::MessagesList, priority)
+        let _permit = self
+            .acquire_request(mailbox_key, GmailQuotaMethod::MessagesList, priority)
             .await?;
         let url = format!("{}/users/me/messages", settings.endpoints().gmail_api_base);
         let mut params: Vec<(&str, String)> = vec![
@@ -311,7 +315,7 @@ impl GmailClient {
             "minimal" | "metadata" => GmailQuotaMethod::MessagesGetMinimal,
             _ => GmailQuotaMethod::MessagesGetFull,
         };
-        self.acquire_request(mailbox_key, method, priority).await?;
+        let _permit = self.acquire_request(mailbox_key, method, priority).await?;
         let url = format!(
             "{}/users/me/messages/{message_id}",
             settings.endpoints().gmail_api_base
@@ -343,7 +347,8 @@ impl GmailClient {
             settings.endpoints().gmail_api_base
         );
         for format in ["minimal", "metadata"] {
-            self.acquire_request(mailbox_key, GmailQuotaMethod::MessagesGetMinimal, priority)
+            let _permit = self
+                .acquire_request(mailbox_key, GmailQuotaMethod::MessagesGetMinimal, priority)
                 .await?;
             let res = self
                 .inner
@@ -376,12 +381,13 @@ impl GmailClient {
         attachment_id: &str,
         priority: GmailRequestPriority,
     ) -> Result<AttachmentResource, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::MessagesAttachmentsGet,
-            priority,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::MessagesAttachmentsGet,
+                priority,
+            )
+            .await?;
         let url = format!(
             "{}/users/me/messages/{message_id}/attachments/{attachment_id}",
             settings.endpoints().gmail_api_base
@@ -409,7 +415,7 @@ impl GmailClient {
             "minimal" | "metadata" => GmailQuotaMethod::ThreadsGetMinimal,
             _ => GmailQuotaMethod::ThreadsGetFull,
         };
-        self.acquire_request(mailbox_key, method, priority).await?;
+        let _permit = self.acquire_request(mailbox_key, method, priority).await?;
         let url = format!(
             "{}/users/me/threads/{thread_id}",
             settings.endpoints().gmail_api_base
@@ -460,7 +466,7 @@ impl GmailClient {
             res,
             false,
             GmailEndpointKind::HistoryList,
-            cooldown_gen,
+            cooldown_gen.generation(),
         )
         .await
     }
@@ -472,12 +478,13 @@ impl GmailClient {
         access_token: &str,
         topic_name: &str,
     ) -> Result<WatchResponse, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::UsersWatch,
-            GmailRequestPriority::BackgroundSync,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::UsersWatch,
+                GmailRequestPriority::BackgroundSync,
+            )
+            .await?;
         let url = format!("{}/users/me/watch", settings.endpoints().gmail_api_base);
         let body = WatchRequest {
             topic_name: topic_name.to_string(),
@@ -501,12 +508,13 @@ impl GmailClient {
         mailbox_key: &str,
         access_token: &str,
     ) -> Result<(), GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::UsersStop,
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::UsersStop,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = format!("{}/users/me/stop", settings.endpoints().gmail_api_base);
         let res = self
             .empty_post(&url, access_token)
@@ -532,12 +540,13 @@ impl GmailClient {
         add_labels: &[&str],
         remove_labels: &[&str],
     ) -> Result<MessageResource, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::MessagesModify,
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::MessagesModify,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = format!(
             "{}/users/me/messages/{message_id}/modify",
             settings.endpoints().gmail_api_base
@@ -597,7 +606,7 @@ impl GmailClient {
             let status = res.status().as_u16();
             if (200..300).contains(&status) {
                 self.quota
-                    .clear_cooldown_if_unmodified(mailbox_key, cooldown_gen)
+                    .clear_cooldown_if_unmodified(mailbox_key, cooldown_gen.generation())
                     .await;
             } else {
                 return Err(self
@@ -636,7 +645,7 @@ impl GmailClient {
             res,
             false,
             GmailEndpointKind::Standard,
-            cooldown_gen,
+            cooldown_gen.generation(),
         )
         .await
     }
@@ -669,7 +678,7 @@ impl GmailClient {
             res,
             false,
             GmailEndpointKind::Standard,
-            cooldown_gen,
+            cooldown_gen.generation(),
         )
         .await
     }
@@ -683,12 +692,13 @@ impl GmailClient {
         add_labels: &[&str],
         remove_labels: &[&str],
     ) -> Result<ThreadResource, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::ThreadsModify,
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::ThreadsModify,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = format!(
             "{}/users/me/threads/{thread_id}/modify",
             settings.endpoints().gmail_api_base
@@ -715,12 +725,13 @@ impl GmailClient {
         access_token: &str,
         thread_id: &str,
     ) -> Result<ThreadResource, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::ThreadsTrash,
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::ThreadsTrash,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = format!(
             "{}/users/me/threads/{thread_id}/trash",
             settings.endpoints().gmail_api_base
@@ -740,12 +751,13 @@ impl GmailClient {
         access_token: &str,
         thread_id: &str,
     ) -> Result<ThreadResource, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::ThreadsUntrash,
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::ThreadsUntrash,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = format!(
             "{}/users/me/threads/{thread_id}/untrash",
             settings.endpoints().gmail_api_base
@@ -826,12 +838,13 @@ impl GmailClient {
         raw_base64url: &str,
         thread_id: Option<&str>,
     ) -> Result<DraftResource, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::DraftsCreate,
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::DraftsCreate,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = format!("{}/users/me/drafts", settings.endpoints().gmail_api_base);
         let payload = serde_json::json!({
             "message": DraftMessagePayload {
@@ -859,12 +872,13 @@ impl GmailClient {
         raw_base64url: &str,
         thread_id: Option<&str>,
     ) -> Result<DraftResource, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::DraftsUpdate,
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::DraftsUpdate,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = gmail_draft_resource_url(settings, draft_id)?;
         let payload = serde_json::json!({
             "message": DraftMessagePayload {
@@ -926,16 +940,17 @@ impl GmailClient {
         draft_id: &str,
         format: &str,
     ) -> Result<DraftResource, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            if format == "metadata" {
-                GmailQuotaMethod::DraftsGetMetadata
-            } else {
-                GmailQuotaMethod::DraftsGet
-            },
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                if format == "metadata" {
+                    GmailQuotaMethod::DraftsGetMetadata
+                } else {
+                    GmailQuotaMethod::DraftsGet
+                },
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = gmail_draft_resource_url(settings, draft_id)?;
         let res = self
             .inner
@@ -990,24 +1005,35 @@ impl GmailClient {
         if parsed.body_parse_error {
             return Err(invalid());
         }
+        const HYDRATE_BODY_BUDGET: Duration = Duration::from_secs(20);
+        let deadline = tokio::time::Instant::now() + HYDRATE_BODY_BUDGET;
         for (mime, id) in parsed.external_body_parts {
-            let attachment = self
-                .get_attachment(
+            let attachment = tokio::time::timeout_at(
+                deadline,
+                self.get_attachment(
                     settings,
                     mailbox_key,
                     access_token,
                     &message.id,
                     &id,
                     priority,
+                ),
+            )
+            .await
+            .map_err(|_| {
+                GmailError::new(
+                    GmailErrorKind::TransportTimeout,
+                    "provider_unavailable",
+                    "External message body hydration exceeded hard deadline",
                 )
-                .await
-                .map_err(|err| {
-                    if err.kind == GmailErrorKind::NotFound {
-                        invalid()
-                    } else {
-                        err
-                    }
-                })?;
+            })?
+            .map_err(|err| {
+                if err.kind == GmailErrorKind::NotFound {
+                    invalid()
+                } else {
+                    err
+                }
+            })?;
             let data = attachment.data.as_deref().ok_or_else(invalid)?;
             let bytes = decode_base64url(data).ok_or_else(invalid)?;
             if attachment
@@ -1040,12 +1066,13 @@ impl GmailClient {
         query: Option<&str>,
         max_results: Option<u32>,
     ) -> Result<DraftListResponse, GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::DraftsList,
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::DraftsList,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = format!("{}/users/me/drafts", settings.endpoints().gmail_api_base);
         let mut params: Vec<(&str, String)> = Vec::new();
         if let Some(token) = page_token {
@@ -1075,12 +1102,13 @@ impl GmailClient {
         access_token: &str,
         draft_id: &str,
     ) -> Result<(), GmailError> {
-        self.acquire_request(
-            mailbox_key,
-            GmailQuotaMethod::DraftsDelete,
-            GmailRequestPriority::Interactive,
-        )
-        .await?;
+        let _permit = self
+            .acquire_request(
+                mailbox_key,
+                GmailQuotaMethod::DraftsDelete,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
         let url = gmail_draft_resource_url(settings, draft_id)?;
         let res = self
             .inner
@@ -1282,15 +1310,34 @@ impl GmailClient {
             kind,
             GmailErrorKind::RateLimited | GmailErrorKind::QuotaExceeded
         ) {
-            let cooldown = retry_after.unwrap_or_else(|| Duration::from_secs(15));
+            let is_daily = reason.as_deref() == Some("dailyLimitExceeded");
+            let is_app_quota = matches!(
+                reason.as_deref(),
+                Some("dailyLimitExceeded" | "quotaExceeded")
+            );
+            let default_secs = if is_daily { 900 } else { 15 };
+            let cooldown = retry_after.unwrap_or_else(|| Duration::from_secs(default_secs));
             self.quota.note_rate_limit(mailbox_key, cooldown).await;
+            if is_app_quota {
+                self.quota.note_app_rate_limit(cooldown).await;
+            }
         }
+
+        let effective_retry_after = if matches!(
+            kind,
+            GmailErrorKind::RateLimited | GmailErrorKind::QuotaExceeded
+        ) {
+            let is_daily = reason.as_deref() == Some("dailyLimitExceeded");
+            retry_after.or_else(|| is_daily.then(|| Duration::from_secs(900)))
+        } else {
+            retry_after
+        };
 
         GmailError {
             kind,
             code,
             status: Some(status),
-            retry_after,
+            retry_after: effective_retry_after,
             message: format!("Gmail HTTP {status}: {safe_detail}"),
             uncertain_submission: uncertain,
         }
@@ -1335,6 +1382,7 @@ enum GmailEndpointKind {
     Standard,
 }
 
+#[cfg(test)]
 fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
@@ -1346,21 +1394,50 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+fn is_whitelisted_google_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "rateLimitExceeded"
+            | "userRateLimitExceeded"
+            | "quotaExceeded"
+            | "dailyLimitExceeded"
+            | "sharingRateLimitExceeded"
+            | "insufficientPermissions"
+            | "insufficientScope"
+            | "forbidden"
+            | "domainPolicy"
+            | "orgPolicy"
+            | "accessNotConfigured"
+            | "notFound"
+            | "invalidArgument"
+            | "failedPrecondition"
+            | "backendError"
+            | "internalError"
+            | "authError"
+            | "badRequest"
+            | "deleted_client"
+            | "invalid_client"
+            | "unauthorized_client"
+            | "invalid_grant"
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn mod_for_test_extract_safe_error(body: &str, reason: Option<&str>) -> String {
+    extract_safe_google_error_detail(body, reason)
+}
+
 fn extract_safe_google_error_detail(body: &str, reason: Option<&str>) -> String {
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
-        let msg = val
-            .pointer("/error/message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let safe_msg = truncate_utf8(msg.trim(), 200);
-        return match (reason, safe_msg.is_empty()) {
-            (Some(r), false) => format!("{r}: {safe_msg}"),
-            (Some(r), true) => r.to_string(),
-            (None, false) => safe_msg.to_string(),
-            (None, true) => "google_api_error".to_string(),
+    if serde_json::from_str::<serde_json::Value>(body).is_ok() {
+        return match reason {
+            Some(r) if is_whitelisted_google_reason(r) => r.to_string(),
+            _ => "google_api_error".to_string(),
         };
     }
-    truncate_utf8(body.trim(), 200).to_string()
+    if body.trim_start().starts_with('<') {
+        return "google_http_html_error".to_string();
+    }
+    "google_api_non_json_error".to_string()
 }
 
 fn extract_google_error_reason(body: &str) -> Option<String> {

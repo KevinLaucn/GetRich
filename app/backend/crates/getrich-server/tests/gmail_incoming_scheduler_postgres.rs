@@ -839,7 +839,7 @@ async fn gmail_repair_retains_required_version_and_normalizes_nul_before_archive
       .route("/gmail/v1/users/me/messages/{id}",get(|State(ready):State<Arc<AtomicBool>>,Path(id):Path<String>|async move{
           let ready=ready.load(Ordering::SeqCst);
           let history=if id=="repair-stale" && !ready {"104"} else {"105"};
-          let labels=if id=="repair-invalid-label" && !ready {vec!["INBOX","invalid\0label"]} else {vec!["INBOX"]};
+          let labels=if id=="repair-invalid-label" && !ready {vec!["INBOX","UNREAD","invalid\0label"]} else {vec!["INBOX","UNREAD"]};
           let title=if id=="repair-nul-text" {"NUL\0title".to_string()} else {id.clone()};
           Json(json!({"id":id,"threadId":format!("th-{id}"),"historyId":history,"labelIds":labels,
             "internalDate":(chrono::Utc::now().timestamp_millis()-1000).to_string(),

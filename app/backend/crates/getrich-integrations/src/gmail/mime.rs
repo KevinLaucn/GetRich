@@ -67,28 +67,95 @@ pub fn normalize_rfc_message_id(raw: &str) -> Option<String> {
 }
 
 pub fn parse_address_list(raw: &str) -> Vec<ParsedAddress> {
+    let unfolded = raw
+        .replace("\r\n\t", " ")
+        .replace("\r\n ", " ")
+        .replace("\n\t", " ")
+        .replace("\n ", " ");
     let mut result = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
-    for ch in raw.chars() {
-        match ch {
-            '"' => {
-                in_quotes = !in_quotes;
+    let mut escaped = false;
+    let mut comment_depth: usize = 0;
+
+    for ch in unfolded.chars() {
+        if escaped {
+            if comment_depth == 0 {
                 current.push(ch);
             }
-            ',' if !in_quotes => {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && (in_quotes || comment_depth > 0) {
+            escaped = true;
+            if comment_depth == 0 {
+                current.push(ch);
+            }
+            continue;
+        }
+        if in_quotes {
+            if ch == '"' {
+                in_quotes = false;
+            }
+            if comment_depth == 0 {
+                current.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' if comment_depth == 0 => {
+                in_quotes = true;
+                current.push(ch);
+            }
+            '(' => {
+                comment_depth += 1;
+            }
+            ')' => {
+                comment_depth = comment_depth.saturating_sub(1);
+            }
+            ':' if comment_depth == 0 => {
+                // RFC 5322 group syntax: `Group Name: member1, member2;`
+                // Discard the group label prefix and continue collecting group members.
+                current.clear();
+            }
+            ',' | ';' if comment_depth == 0 => {
                 if let Some(addr) = parse_single_address(&current) {
                     result.push(addr);
                 }
                 current.clear();
             }
-            _ => current.push(ch),
+            _ => {
+                if comment_depth == 0 {
+                    current.push(ch);
+                }
+            }
         }
     }
     if let Some(addr) = parse_single_address(&current) {
         result.push(addr);
     }
     result
+}
+
+fn unquote_display_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut escaped = false;
+        for ch in inner.chars() {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else {
+                out.push(ch);
+            }
+        }
+        return out.trim().to_string();
+    }
+    trimmed.to_string()
 }
 
 fn parse_single_address(raw: &str) -> Option<ParsedAddress> {
@@ -100,13 +167,13 @@ fn parse_single_address(raw: &str) -> Option<ParsedAddress> {
         && lt < gt
     {
         let email = trimmed[lt + 1..gt].trim().to_ascii_lowercase();
-        if email.contains('@') {
-            let name = trimmed[..lt].trim().trim_matches('"').trim().to_string();
+        if email.contains('@') && !email.chars().any(char::is_whitespace) {
+            let name = unquote_display_name(&trimmed[..lt]);
             return Some(ParsedAddress { name, email });
         }
     }
     let email = trimmed.trim_matches('"').trim().to_ascii_lowercase();
-    if email.contains('@') && !email.contains(' ') {
+    if email.contains('@') && !email.chars().any(char::is_whitespace) {
         Some(ParsedAddress {
             name: String::new(),
             email,
@@ -180,6 +247,11 @@ pub fn parse_gmail_message(msg: &MessageResource) -> ParsedGmailMessage {
             &mut body_text,
             &mut body_parse_error,
             &mut external_body_parts,
+            &mut attachments,
+        );
+        recompute_inline_cid_flags(
+            body_html.as_deref(),
+            !external_body_parts.is_empty(),
             &mut attachments,
         );
     }
@@ -316,6 +388,15 @@ fn related_root_index(part: &MessagePart) -> Option<usize> {
     }
 }
 
+fn append_body(body: &mut Option<String>, value: String, separator: &str) {
+    if let Some(existing) = body {
+        existing.push_str(separator);
+        existing.push_str(&value);
+    } else {
+        *body = Some(value);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_parts(
     part: &MessagePart,
@@ -400,9 +481,12 @@ fn walk_parts(
                         "attachment".into()
                     }
                 }),
-            mime_type: mime,
+            mime_type: mime.clone(),
             size: body.and_then(|b| b.size).unwrap_or(0).max(0),
-            is_inline: !embedded && !is_attachment_disp && (is_inline_disp || content_id.is_some()),
+            is_inline: !embedded
+                && mime.to_ascii_lowercase().starts_with("image/")
+                && !is_attachment_disp
+                && (is_inline_disp || content_id.is_some()),
             content_id: if embedded { None } else { content_id },
             content_disposition: disposition,
         });
@@ -413,10 +497,24 @@ fn walk_parts(
             Some(encoded) => match decode_base64url(encoded) {
                 Some(bytes) => {
                     let content_type = header_value(part, "Content-Type");
-                    if mime == "text/html" && body_html.is_none() {
-                        *body_html = Some(decode_mime_text(&bytes, content_type));
-                    } else if mime == "text/plain" && body_text.is_none() {
-                        *body_text = Some(decode_mime_text(&bytes, content_type));
+                    if mime == "text/html" {
+                        let decoded = decode_mime_text(&bytes, content_type);
+                        match body_html {
+                            Some(existing) => {
+                                existing.push('\n');
+                                existing.push_str(&decoded);
+                            }
+                            None => *body_html = Some(decoded),
+                        }
+                    } else if mime == "text/plain" {
+                        let decoded = decode_mime_text(&bytes, content_type);
+                        match body_text {
+                            Some(existing) => {
+                                existing.push_str("\n\n");
+                                existing.push_str(&decoded);
+                            }
+                            None => *body_text = Some(decoded),
+                        }
                     }
                 }
                 None => *body_parse_error = true,
@@ -429,6 +527,7 @@ fn walk_parts(
     }
     let child_body_allowed = body_allowed && !is_attachment_disp && !has_filename;
     let related = mime == "multipart/related";
+    let mixed = mime == "multipart/mixed";
     let root_index = if related {
         related_root_index(part)
     } else {
@@ -436,6 +535,114 @@ fn walk_parts(
     };
     if related && child_body_allowed && root_index.is_none() && target_id.is_none() {
         *body_parse_error = true;
+    }
+    // Alternatives are interchangeable representations, not consecutive body sections.
+    // Retain the last usable representation of each supported type (RFC 2046 order).
+    // Keep walking all children for stable attachment ordinals and metadata.
+    if mime == "multipart/alternative" && target_id.is_none() {
+        let mut selected_html = None;
+        let mut selected_text = None;
+        let mut selected_external = Vec::new();
+        for (index, child) in part.parts.iter().enumerate() {
+            let (mut html, mut text, mut external) = (None, None, Vec::new());
+            walk_parts(
+                child,
+                &format!("{path}-{index}"),
+                legacy_index,
+                &mut html,
+                &mut text,
+                body_parse_error,
+                &mut external,
+                attachments,
+                sources,
+                target_id,
+                child_body_allowed,
+                related_root && child_body_allowed,
+            );
+            for (kind, body, selected) in [
+                ("text/html", html, &mut selected_html),
+                ("text/plain", text, &mut selected_text),
+            ] {
+                if body.as_ref().is_some_and(|v| !v.trim().is_empty())
+                    || external.iter().any(|(mime, _)| mime == kind)
+                {
+                    *selected = body;
+                    selected_external.retain(|(mime, _): &(String, String)| mime != kind);
+                    selected_external
+                        .extend(external.iter().filter(|(mime, _)| mime == kind).cloned());
+                }
+            }
+        }
+        if let Some(html) = selected_html {
+            append_body(body_html, html, "\n");
+        }
+        if let Some(text) = selected_text {
+            append_body(body_text, text, "\n\n");
+        }
+        external_body_parts.extend(selected_external);
+        return;
+    }
+    if mixed && target_id.is_none() {
+        let mut mixed_segments: Vec<(Option<String>, Option<String>)> = Vec::new();
+        let mut any_html = body_html.is_some();
+        for (index, child) in part.parts.iter().enumerate() {
+            let mut seg_html = None;
+            let mut seg_text = None;
+            walk_parts(
+                child,
+                &format!("{path}-{index}"),
+                legacy_index,
+                &mut seg_html,
+                &mut seg_text,
+                body_parse_error,
+                external_body_parts,
+                attachments,
+                sources,
+                target_id,
+                child_body_allowed,
+                false,
+            );
+            if seg_html.is_some() {
+                any_html = true;
+            }
+            if seg_html.is_some() || seg_text.is_some() {
+                mixed_segments.push((seg_html, seg_text));
+            }
+        }
+        for (seg_html, seg_text) in mixed_segments {
+            if let Some(t) = seg_text {
+                match body_text {
+                    Some(existing) => {
+                        existing.push_str("\n\n");
+                        existing.push_str(&t);
+                    }
+                    None => *body_text = Some(t.clone()),
+                }
+                if seg_html.is_none() && any_html {
+                    let escaped = escape_html_text(&t);
+                    let html_frag = format!(
+                        "<div style=\"white-space:pre-wrap;font-family:inherit\">{escaped}</div>"
+                    );
+                    match body_html {
+                        Some(existing) => {
+                            existing.push('\n');
+                            existing.push_str(&html_frag);
+                        }
+                        None => *body_html = Some(html_frag),
+                    }
+                }
+            }
+            if let Some(h) = seg_html {
+                match body_html {
+                    Some(existing) => {
+                        existing.push('\n');
+                        existing.push_str(&h);
+                    }
+                    None => *body_html = Some(h),
+                }
+            }
+        }
+        return;
     }
     for (index, child) in part.parts.iter().enumerate() {
         let selected = if related {
@@ -875,6 +1082,141 @@ pub fn build_outbound_mime_with_headers(
     Ok((raw_bytes, b64))
 }
 
+fn escape_html_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn strip_html_comments(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn percent_decode_cid(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extract_referenced_cids(html: &str) -> std::collections::HashSet<String> {
+    // Mirror the reader's actual image source surface, not raw text, titles,
+    // hyperlinks, scripts, comments or CSS URLs (the reader strips URLs in CSS).
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?is)<([a-z][a-z0-9:-]*)\b((?:[^<>'"]|"[^"]*"|'[^']*')*)>"#).unwrap()
+    });
+    static ATTR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?is)\s+([^\s=/'"<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?"#,
+        )
+        .unwrap()
+    });
+    static RAW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?is)<(?:script|style|textarea|title)\b[^>]*>.*?</(?:script|style|textarea|title)\s*>"#).unwrap()
+    });
+    let uncommented = strip_html_comments(html);
+    let visible = RAW.replace_all(&uncommented, "");
+    let mut refs = std::collections::HashSet::new();
+    for tag in TAG.captures_iter(&visible) {
+        if !tag[1].eq_ignore_ascii_case("img") {
+            continue;
+        }
+        for attr in ATTR.captures_iter(&tag[2]) {
+            if !attr[1].eq_ignore_ascii_case("src") {
+                continue;
+            }
+            let Some(raw) = (2..=4).find_map(|i| attr.get(i).map(|m| m.as_str())) else {
+                break;
+            };
+            let raw = raw.trim();
+            if raw
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("cid:"))
+            {
+                let decoded = percent_decode_cid(&raw[4..]);
+                let cid = decoded.trim().trim_matches(|c| c == '<' || c == '>');
+                if !cid.is_empty() {
+                    refs.insert(cid.to_ascii_lowercase());
+                }
+            }
+            break;
+        }
+    }
+    refs
+}
+
+pub fn recompute_inline_cid_flags(
+    body_html: Option<&str>,
+    has_external_body: bool,
+    attachments: &mut [ParsedAttachment],
+) {
+    let referenced = body_html.map(extract_referenced_cids);
+    for att in attachments.iter_mut() {
+        let is_image = att.mime_type.to_ascii_lowercase().starts_with("image/");
+        let is_attachment_disp = att
+            .content_disposition
+            .as_deref()
+            .and_then(|d| d.split(';').next())
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case("attachment"));
+        if !is_image || is_attachment_disp || att.content_id.is_none() {
+            att.is_inline = false;
+            continue;
+        }
+        if !has_external_body {
+            att.is_inline = match (&referenced, &att.content_id) {
+                (Some(refs), Some(cid)) => refs.contains(&cid.to_ascii_lowercase()),
+                _ => false,
+            };
+        }
+    }
+}
+
+fn strip_c1_controls(text: String) -> String {
+    if !text.chars().any(|c| ('\u{0080}'..='\u{009F}').contains(&c)) {
+        return text;
+    }
+    text.chars()
+        .filter(|&c| !('\u{0080}'..='\u{009F}').contains(&c))
+        .collect()
+}
+
 fn decode_mime_text(bytes: &[u8], content_type: Option<&str>) -> String {
     let charset = content_type
         .and_then(|ct| {
@@ -890,31 +1232,54 @@ fn decode_mime_text(bytes: &[u8], content_type: Option<&str>) -> String {
         })
         .unwrap_or_default();
 
-    if charset.is_empty() || charset == "utf-8" || charset == "utf8" {
-        return String::from_utf8(bytes.to_vec())
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-    }
-    if charset == "iso-8859-1" || charset == "latin1" || charset == "iso8859-1" {
-        return bytes.iter().map(|&b| char::from(b)).collect();
-    }
-    let encoding = match charset.as_str() {
-        "gbk" | "gb2312" | "x-gbk" | "cp936" | "ms936" => Some(encoding_rs::GBK),
-        "gb18030" => Some(encoding_rs::GB18030),
-        "big5" | "big5-hkscs" | "x-big5" => Some(encoding_rs::BIG5),
-        "windows-1252" | "cp1252" => Some(encoding_rs::WINDOWS_1252),
-        "shift_jis" | "shift-jis" | "sjis" | "ms932" | "cp932" | "x-sjis" => {
-            Some(encoding_rs::SHIFT_JIS)
+    let utf8_if_multibyte = || -> Option<String> {
+        if !bytes.is_ascii()
+            && let Ok(s) = std::str::from_utf8(bytes)
+        {
+            return Some(strip_c1_controls(s.to_owned()));
         }
-        other => encoding_rs::Encoding::for_label(other.as_bytes()),
+        None
     };
-    if let Some(enc) = encoding {
-        let (decoded, _, had_errors) = enc.decode(bytes);
-        if !had_errors || std::str::from_utf8(bytes).is_err() {
-            return decoded.into_owned();
+
+    if charset == "iso-8859-1"
+        || charset == "latin1"
+        || charset == "iso8859-1"
+        || charset == "windows-1252"
+        || charset == "cp1252"
+    {
+        if let Some(s) = utf8_if_multibyte()
+            && s.chars()
+                .any(|c| matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}'))
+        {
+            return s;
+        }
+        let (decoded, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+        return strip_c1_controls(decoded.into_owned());
+    }
+
+    if !charset.is_empty() && charset != "utf-8" && charset != "utf8" {
+        let encoding = match charset.as_str() {
+            "gbk" | "gb2312" | "x-gbk" | "cp936" | "ms936" => Some(encoding_rs::GBK),
+            "gb18030" => Some(encoding_rs::GB18030),
+            "big5" | "big5-hkscs" | "x-big5" => Some(encoding_rs::BIG5),
+            "shift_jis" | "shift-jis" | "sjis" | "ms932" | "cp932" | "x-sjis" => {
+                Some(encoding_rs::SHIFT_JIS)
+            }
+            other => encoding_rs::Encoding::for_label(other.as_bytes()),
+        };
+        if let Some(enc) = encoding {
+            let (decoded, _, had_errors) = enc.decode(bytes);
+            if !had_errors || std::str::from_utf8(bytes).is_err() {
+                return strip_c1_controls(decoded.into_owned());
+            }
         }
     }
-    String::from_utf8(bytes.to_vec())
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return strip_c1_controls(s.to_owned());
+    }
+    let (decoded, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+    strip_c1_controls(decoded.into_owned())
 }
 
 fn strip_html_fallback(html: &str) -> String {

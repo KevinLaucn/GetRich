@@ -42,7 +42,14 @@ export function providerDraftWrite(row: StoredMailDraft): MailDraftWrite | null 
     localId: row.id,
     ...(remote ? { id: remote.id, revision: remote.revision } : {}),
     ...reply,
-    content: { subject: draft.name, text: draft.body, to, cc, bcc },
+    content: {
+      subject: draft.name,
+      text: draft.body,
+      to,
+      cc,
+      bcc,
+      ...(draft.fromEmail ? { fromEmail: draft.fromEmail } : {}),
+    },
   };
 }
 
@@ -51,6 +58,7 @@ export function sameProviderDraft(remote: MailDraft, input: MailDraftWrite): boo
   const normalizeText = (value: string) => value.replace(/\r\n/g, '\n').trim();
   return !remote.readOnly && remote.content.subject === input.content.subject &&
     normalizeText(remote.content.text) === normalizeText(input.content.text) &&
+    (remote.content.fromEmail ?? '').trim().toLowerCase() === (input.content.fromEmail ?? '').trim().toLowerCase() &&
     (['to', 'cc', 'bcc'] as const).every((field) => addresses(remote.content[field]) === addresses(input.content[field]));
 }
 
@@ -69,6 +77,7 @@ export function resumeProviderDraft(
     remoteDraftVersion: { id: row.id, revision: row.revision },
     draft: {
       kind, name: content.subject, body: content.text, files: [],
+      ...(content.fromEmail ? { fromEmail: content.fromEmail } : {}),
       to: content.to.map(({ email }) => email).join(', '),
       cc: content.cc.map(({ email }) => email).join(', '),
       bcc: content.bcc.map(({ email }) => email).join(', '),

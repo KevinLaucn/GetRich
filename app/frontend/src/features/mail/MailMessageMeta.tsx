@@ -51,7 +51,7 @@ export interface MailFilesProps {
   loadAttachment?: MailAttachmentLoader;
   loadPdfPreview?: (id: string, signal: AbortSignal) => Promise<Blob>;
   pdfPreviewHref?: (id: string) => string;
-  onRemove?: (filename: string) => void;
+  onRemove?: (filename: string, id?: string) => void;
   readOnly?: boolean;
   automaticPreviews?: boolean;
 }
@@ -185,14 +185,16 @@ export function MailFiles({
             ) : (
               filename
             )}
-            {!readOnly && <small>{local ? '本地' : '演示记录'}</small>}
+            {!readOnly && (
+              <small>{local ? '本地' : providerAttachments?.length ? '原邮件' : '待上传'}</small>
+            )}
             {onRemove && (
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
                 aria-label={`移除附件：${filename}`}
-                onClick={() => onRemove(filename)}
+                onClick={() => onRemove(filename, id)}
               >
                 <X className="size-3" aria-hidden="true" />
               </Button>

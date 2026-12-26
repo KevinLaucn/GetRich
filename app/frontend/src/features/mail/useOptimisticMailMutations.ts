@@ -13,6 +13,7 @@ import {
   spamMailThread, trashMailThread, updateMailStar, updateMailUnread,
 } from '@/services/integrations/mail';
 import type { BaseThread, MailInboxResponse, MailThread, MailView } from '@/services/http-client';
+import { settleMailMutationViews } from './mail-mutation-reconcile-budget';
 import {
   mutationCountDeltas, mutationUnread, projectMailMutationRows, type MailMutationAction,
   type MailMutationChange, type MailMutationCountKey, type MailMutationCounts, type MailMutationDeltas,
@@ -112,9 +113,13 @@ function finish(entry: Pending, succeeded: boolean) {
 
 async function refreshAuthoritative(entry: Pending, succeeded: boolean, partial: boolean) {
   const { scope, account, thread } = entry;
-  const current = () => getMemoryCacheScope() === scope;
   const controller = new AbortController();
-  const unsubscribe = subscribeCacheScope(() => { if (!current()) controller.abort(); });
+  const sameScope = () => getMemoryCacheScope() === scope;
+  const current = () => sameScope() && !controller.signal.aborted;
+  const unsubscribe = subscribeCacheScope(() => { if (!sameScope()) controller.abort(); });
+  // Bound the serialized authoritative reads even when a desktop bridge or
+  // validator chunk fails to respond to cancellation. Late results are fenced
+  // by current() before they are allowed to modify a cache.
   const lists = queryKeys.mail.lists(account);
   const listQueries = () => appQueryClient.getQueryCache().findAll({ queryKey: lists });
   const countsKey = [...queryKeys.mail.totalCount(account), 'sidebar-v2'];
@@ -174,7 +179,8 @@ async function refreshAuthoritative(entry: Pending, succeeded: boolean, partial:
     // Ordinary committed writes need only a first page; an uncertain/partial
     // operation touching a loaded tail uses its new cursor to repair that tail.
     const active = listQueries().filter(query => query.isActive());
-    await Promise.all(active.map(async (query) => {
+    const settled = new Set<unknown>();
+    const results = await settleMailMutationViews(active, controller, async (query) => {
       const view = query.queryKey[3] as MailView;
       const data = appQueryClient.getQueryData<Pages>(query.queryKey);
       const fresh = await readAuthoritativeMailInbox(account, view, null, controller.signal);
@@ -186,29 +192,42 @@ async function refreshAuthoritative(entry: Pending, succeeded: boolean, partial:
         const cursors = new Set<string>();
         for (let i = 1; i < (data?.pages.length ?? 1); i++) {
           const cursor = pages.at(-1)?.nextCursor;
-          if (!cursor || cursors.has(cursor)) break;
+          if (!current()) return;
+          if (!cursor) break;
+          if (cursors.has(cursor)) throw new Error('Repeated mail page cursor');
           cursors.add(cursor);
           const next = await readAuthoritativeMailInbox(account, view, cursor, controller.signal);
           pages.push(next);
           pageParams.push(cursor);
         }
-        if (current()) appQueryClient.setQueryData<Pages>(query.queryKey, { pages, pageParams });
+        if (current() && appQueryClient.getQueryCache().find({ queryKey: query.queryKey, exact: true }) === query) {
+          appQueryClient.setQueryData<Pages>(query.queryKey, { pages, pageParams });
+          settled.add(query);
+        }
         return;
       }
       appQueryClient.setQueryData<Pages>(query.queryKey, previous =>
         mergeHeadPageIntoInfiniteData(previous, fresh, page => page.threads,
           (page, threads) => ({ ...page, threads }), row => row.id, page => page.nextCursor));
-    }));
-    if (!current()) return;
-    if (partial) {
-      // Inactive pages may contain a partially changed row. Invalidate their
-      // whole cached projection rather than pretending it is all-or-nothing.
-      appQueryClient.removeQueries({ queryKey: lists, type: 'inactive' });
-      await appQueryClient.refetchQueries({ ...threadPages, type: 'active' });
-    } else if (mutationUnread(entry.action) !== undefined) {
-      await appQueryClient.refetchQueries({ ...threadPages, type: 'active' });
+      settled.add(query);
+    });
+    if (!sameScope()) return false;
+    const complete = active.length > 0 && results.every((result, index) => result.status === 'fulfilled' && settled.has(active[index]));
+    // Successful views already converged. A failed view is independently
+    // invalidated; ordinary query retry/focus can heal it without holding the
+    // same-mailbox reconciliation queue or repeating successful reads.
+    for (const query of active) {
+      if (!settled.has(query)) void appQueryClient.invalidateQueries({
+        queryKey: query.queryKey, exact: true, refetchType: 'active',
+      });
     }
-    if (current()) {
+    if (partial) {
+      appQueryClient.removeQueries({ queryKey: lists, type: 'inactive' });
+      void appQueryClient.refetchQueries({ ...threadPages, type: 'active' });
+    } else if (mutationUnread(entry.action) !== undefined) {
+      void appQueryClient.refetchQueries({ ...threadPages, type: 'active' });
+    }
+    if (sameScope()) {
       // Counts are ancillary: a failed or slow count endpoint must never keep
       // a finished mutation pending. Retain the last known server counts and
       // let active subscribers refresh them independently.
@@ -218,6 +237,7 @@ async function refreshAuthoritative(entry: Pending, succeeded: boolean, partial:
       broadcastQueryInvalidation(unreadKey);
       broadcastQueryInvalidation(queryKeys.mail.totalCount(account));
     }
+    return complete;
   } finally {
     unsubscribe();
   }
@@ -228,21 +248,17 @@ async function reconcile(entry: Pending, succeeded: boolean, partial: boolean) {
   // convergence so a slow earlier GET cannot overwrite a later completion.
   const key = mailboxKey(entry.scope, entry.account);
   const task = (reconciles.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
-    let wait = 500;
-    while (getMemoryCacheScope() === entry.scope) {
-      try {
-        await refreshAuthoritative(entry, succeeded, partial);
-        return getMemoryCacheScope() === entry.scope;
-      } catch (error) {
-        if (getMemoryCacheScope() !== entry.scope) return false;
-        const status = (error as { status?: number } | null)?.status;
-        // Revoked/removed mailbox has no readable authoritative projection.
-        if (status === 401 || status === 403 || status === 404) return false;
-        await new Promise(resolve => setTimeout(resolve, wait));
-        wait = Math.min(wait * 2, 10_000);
+    if (getMemoryCacheScope() !== entry.scope) return false;
+    try {
+      return (await refreshAuthoritative(entry, succeeded, partial)) === true;
+    } catch {
+      if (getMemoryCacheScope() === entry.scope) {
+        void appQueryClient.invalidateQueries({
+          queryKey: queryKeys.mail.lists(entry.account), refetchType: 'active',
+        });
       }
+      return false;
     }
-    return false;
   });
   reconciles.set(key, task);
   try { return await task; }

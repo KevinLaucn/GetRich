@@ -23,7 +23,7 @@ use getrich_core::contracts::{
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
-use getrich_core::validation::{is_inline_only_mail_part, is_valid_content_id};
+use getrich_core::validation::{is_inline_only_mail_part_with_mime, is_valid_content_id};
 use getrich_db::gmail::{PostgresGmailStore, StoredGmailAccount};
 use regex::Regex;
 use serde_json::Value;
@@ -588,13 +588,18 @@ impl<'a> ReaderAttachment<'a> {
         let disposition =
             field("content_disposition", "contentDisposition").and_then(Value::as_str);
         let inline_flag = field("is_inline", "isInline").and_then(Value::as_bool);
-        let inline_only = is_inline_only_mail_part(disposition, inline_flag, cid);
         let content_type = field("content_type", "contentType")
             .and_then(Value::as_str)
             .map(attachment_header)
             .filter(|mime| mime.len() <= 128 && MIME_TYPE_RE.is_match(mime))
             .unwrap_or_default()
             .to_ascii_lowercase();
+        let inline_only = is_inline_only_mail_part_with_mime(
+            disposition,
+            inline_flag,
+            cid,
+            (!content_type.is_empty()).then_some(content_type.as_str()),
+        );
         Some(Self {
             entry,
             id,
@@ -801,18 +806,36 @@ async fn projects_message_with_inline_content_ids_and_regular_attachment() {
         "id": "fixture-message",
         "body": "<p>Fixture message</p><img src=\"cid:image.1@example.test\">",
         "attachments": [
-            {"id": "inline-1", "content_id": "<image.1@example.test>"},
+            {"id": "inline-1", "content_id": "<image.1@example.test>", "content_type": "image/png", "is_inline": true},
             {"id": "invalid", "content_id": "<image with spaces>"},
             {"id": "over-limit", "content_id": "a".repeat(257)},
             {"id": "regular", "filename": "fixture.pdf", "content_type": "application/pdf"},
+            {"id": "unverified", "filename": "unknown.bin", "content_id": "<unknown@example.test>", "is_inline": true},
+            {"id": "cdr", "filename": "fixture.cdr", "content_id": "<cdr@example.test>", "content_type": "application/x-coreldraw", "is_inline": true},
         ],
     });
     let projected = project_message(&mail, "scope", &row, "fixture-thread", None, true).await;
     assert!(!projected.body_missing);
     assert_eq!(projected.body, row["body"].as_str().unwrap());
-    assert_eq!(projected.inline_ids, ["image.1@example.test"]);
+    assert_eq!(
+        projected.inline_ids,
+        [
+            "image.1@example.test",
+            "unknown@example.test",
+            "cdr@example.test"
+        ]
+    );
     // Invalid CIDs cannot be loaded in the body, but must not hide the file.
-    assert_eq!(projected.files, ["attachment", "attachment", "fixture.pdf"]);
+    assert_eq!(
+        projected.files,
+        [
+            "attachment",
+            "attachment",
+            "fixture.pdf",
+            "unknown.bin",
+            "fixture.cdr"
+        ]
+    );
     assert_eq!(projected.sent, Some(false));
     let mut sent = row;
     sent["folders"] = serde_json::json!(["SENT", "INBOX"]);

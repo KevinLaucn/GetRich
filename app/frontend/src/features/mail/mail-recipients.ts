@@ -14,20 +14,98 @@ export interface ReplyRecipientMessage {
   folder?: string;
 }
 
+export function splitRfc5322Addresses(value?: string | null): string[] {
+  const input = (value || '').replace(/\r?\n[ \t]+/g, ' ');
+  if (!input.trim()) return [];
+  const entries: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let escaped = false;
+  let commentDepth = 0;
+  let inAngle = false;
+
+  const pushCurrent = () => {
+    const trimmed = current.trim();
+    if (trimmed) entries.push(trimmed);
+    current = '';
+  };
+
+  for (const ch of input) {
+    if (escaped) {
+      if (commentDepth === 0) current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && (inQuotes || commentDepth > 0)) {
+      escaped = true;
+      if (commentDepth === 0) current += ch;
+      continue;
+    }
+    if (inQuotes) {
+      if (ch === '"') inQuotes = false;
+      if (commentDepth === 0) current += ch;
+      continue;
+    }
+    if (ch === '"' && commentDepth === 0) {
+      inQuotes = true;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') {
+      commentDepth += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (commentDepth > 0) commentDepth -= 1;
+      continue;
+    }
+    if (commentDepth > 0) {
+      continue;
+    }
+    if (ch === '<') {
+      inAngle = true;
+      current += ch;
+      continue;
+    }
+    if (ch === '>') {
+      inAngle = false;
+      current += ch;
+      continue;
+    }
+    if (!inAngle && ch === ':') {
+      // RFC 5322 group prefix (`Team: a@x.com, b@y.com;`)
+      current = '';
+      continue;
+    }
+    if (!inAngle && (ch === ',' || ch === ';')) {
+      pushCurrent();
+      continue;
+    }
+    current += ch;
+  }
+  pushCurrent();
+  return entries;
+}
+
 export function addressKey(value: string): string {
-  return (value.match(/<([^>]+)>/)?.[1] || value).trim().toLowerCase();
+  const trimmed = value.trim();
+  const lt = trimmed.lastIndexOf('<');
+  const gt = trimmed.lastIndexOf('>');
+  if (lt !== -1 && gt > lt) {
+    return trimmed.slice(lt + 1, gt).trim().toLowerCase();
+  }
+  return trimmed.toLowerCase();
 }
 
 export function mailRecipients(value?: string | null): string[] {
-  return (value || '')
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  return splitRfc5322Addresses(value);
 }
 
 export function addMailRecipients(existing: string, newValue: string): string | null {
   const next = mailRecipients(existing);
-  const additions = mailRecipients(newValue.replace(/[;\r\n]+/g, ','));
+  const additions = newValue
+    .split(/[\r\n]+/)
+    .flatMap((line) => splitRfc5322Addresses(line));
   if (
     !additions.every((entry) =>
       /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>.]+$/.test(recipientIdentity(entry).email),
@@ -49,14 +127,26 @@ export function hasMailAddress(value?: string | null): boolean {
   return mailRecipients(value).some((entry) => Boolean(recipientIdentity(entry).email));
 }
 
+function unquoteDisplayName(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, '$1').trim();
+  }
+  return trimmed;
+}
+
 export function recipientIdentity(
   value: string,
   names: Record<string, string> = {},
 ): MailRecipientIdentity {
-  const match = value.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
-  const email = (match?.[2] || value).trim();
+  const trimmed = value.trim();
+  const lt = trimmed.lastIndexOf('<');
+  const gt = trimmed.lastIndexOf('>');
+  const hasAngle = lt !== -1 && gt > lt;
+  const email = (hasAngle ? trimmed.slice(lt + 1, gt) : trimmed).trim();
   const key = addressKey(email);
-  const name = match?.[1] || (Object.hasOwn(names, key) ? names[key] : '');
+  const rawName = hasAngle ? unquoteDisplayName(trimmed.slice(0, lt)) : '';
+  const name = rawName || (Object.hasOwn(names, key) ? names[key] : '');
   return email.includes('@') ? { name, email } : { name: name || value, email: '' };
 }
 
@@ -99,9 +189,10 @@ export function replyRecipients(
   }: { replyAll?: boolean; ownAliases?: readonly string[] } = {},
 ): { to: string; cc: string } {
   const outgoing = message.direction === 'outgoing' || message.folder === '已发送';
-  const seen = new Set(
+  const ownKeys = new Set(
     [ownAddress, ...ownAliases].map(addressKey).filter(Boolean),
   );
+  const seen = new Set(ownKeys);
   const unique = (entries: string[]): string[] =>
     entries.filter((entry) => {
       const key = addressKey(entry);
@@ -109,21 +200,48 @@ export function replyRecipients(
       seen.add(key);
       return true;
     });
+  const firstFallbackSelf = (entries: string[]): string => {
+    for (const entry of entries) {
+      const key = addressKey(entry);
+      if (key && ownKeys.has(key)) return entry;
+    }
+    return '';
+  };
+
   if (!replyAll) {
-    const primary = outgoing
-      ? mailRecipients(message.to).slice(0, 1)
-      : mailRecipients(message.replyTo || message.fromEmail || message.from).slice(0, 1);
+    const candidates = outgoing
+      ? mailRecipients(message.to)
+      : mailRecipients(message.replyTo || message.fromEmail || message.from);
+    const external = unique(candidates);
+    const primary = external.length > 0 ? external[0] : firstFallbackSelf(candidates);
     return {
-      to: unique(primary).join(', '),
+      to: primary,
       cc: '',
     };
   }
+
+  const toCandidates = [
+    ...(outgoing ? [] : mailRecipients(message.replyTo || message.fromEmail || message.from)),
+    ...mailRecipients(message.to),
+  ];
+  const ccCandidates = mailRecipients(message.cc);
+  const toList = unique(toCandidates);
+  const ccList = unique(ccCandidates);
+  if (toList.length === 0 && ccList.length > 0) {
+    // When Reply-All only has external Cc recipients (e.g. self-addressed To),
+    // promote the first external Cc to To so the reply remains sendable without leaking Bcc.
+    return {
+      to: ccList[0],
+      cc: ccList.slice(1).join(', '),
+    };
+  }
+  if (toList.length === 0 && ccList.length === 0) {
+    const fallback = firstFallbackSelf(toCandidates) || firstFallbackSelf(ccCandidates);
+    return { to: fallback, cc: '' };
+  }
   return {
-    to: unique([
-      ...(outgoing ? [] : mailRecipients(message.replyTo || message.fromEmail || message.from)),
-      ...mailRecipients(message.to),
-    ]).join(', '),
-    cc: unique(mailRecipients(message.cc)).join(', '),
+    to: toList.join(', '),
+    cc: ccList.join(', '),
   };
 }
 

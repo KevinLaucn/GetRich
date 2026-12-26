@@ -60,6 +60,8 @@ pub struct DraftContent {
     to: Vec<MailContact>,
     cc: Vec<MailContact>,
     bcc: Vec<MailContact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from_email: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -184,6 +186,7 @@ fn gmail_draft_to_value(draft: &DraftResource) -> Option<Value> {
         "thread_id": parsed.thread_id,
         "subject": parsed.subject,
         "body": body,
+        "from": parsed.from,
         "to": parsed.to,
         "cc": parsed.cc,
         "bcc": parsed.bcc,
@@ -405,6 +408,7 @@ fn view(v: &Value, threads: &HashMap<String, String>) -> Option<MailDraft> {
             to: contacts(v, "to"),
             cc: contacts(v, "cc"),
             bcc: contacts(v, "bcc"),
+            from_email: contacts(v, "from").into_iter().next().map(|c| c.email),
         },
     })
 }
@@ -871,13 +875,57 @@ pub async fn save_draft(
             })
             .collect()
     };
+    let draft_from_email = input
+        .content
+        .from_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&m.account.email)
+        .to_string();
+    let (mut draft_from_name, mut draft_reply_to) = crate::gmail_mail_ops::sender_identity_headers(
+        None,
+        &m.account.sender_name,
+        &m.account.reply_to,
+    );
+    if !draft_from_email.eq_ignore_ascii_case(&m.account.email) {
+        let Some(gmail_store) = state.gmail_store.as_ref() else {
+            return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_not_connected");
+        };
+        let Some((ws, account_uuid, _, _, _, _)) = gmail_store
+            .resolve_account_identity(&m.account.grant_id)
+            .await
+            .ok()
+            .flatten()
+        else {
+            return json_error(StatusCode::BAD_REQUEST, "mail_not_connected");
+        };
+        let aliases =
+            match crate::gmail_mail_ops::fetch_gmail_aliases(&state, &m.account, ws, account_uuid)
+                .await
+            {
+                Ok(res) => res,
+                Err(err) => return json_error(mail_error_status(err.code), err.code),
+            };
+        let Some(profile) = aliases
+            .send_as_profiles
+            .into_iter()
+            .find(|p| !p.is_primary && p.email.eq_ignore_ascii_case(&draft_from_email))
+        else {
+            return json_error(StatusCode::BAD_REQUEST, "invalid_mail_draft");
+        };
+        (draft_from_name, draft_reply_to) = crate::gmail_mail_ops::sender_identity_headers(
+            Some(&profile),
+            &m.account.sender_name,
+            &m.account.reply_to,
+        );
+    }
     let draft_rfc_msgid = format!("draft-{}@getrich.local", uuid.simple());
     let (_raw_bytes, raw_base64url) = match build_outbound_mime_with_headers(
         &OutboundMimeSpec {
-            from_name: (!m.account.sender_name.trim().is_empty())
-                .then(|| m.account.sender_name.clone()),
-            from_email: m.account.email.clone(),
-            reply_to: (!m.account.reply_to.trim().is_empty()).then(|| m.account.reply_to.clone()),
+            from_name: draft_from_name,
+            from_email: draft_from_email.clone(),
+            reply_to: draft_reply_to,
             to: to_contacts(&input.content.to),
             cc: to_contacts(&input.content.cc),
             bcc: to_contacts(&input.content.bcc),
@@ -896,6 +944,7 @@ pub async fn save_draft(
     };
     let content_digest = {
         let canonical = serde_json::json!({
+            "fromEmail": &draft_from_email,
             "to": &input.content.to,
             "cc": &input.content.cc,
             "bcc": &input.content.bcc,

@@ -74,7 +74,7 @@ struct GoogleTokenErrorBody {
     error: Option<String>,
 }
 
-fn map_oauth_token_error(status: u16, body: &str) -> GmailError {
+pub(crate) fn map_oauth_token_error(status: u16, body: &str) -> GmailError {
     let parsed = serde_json::from_str::<GoogleTokenErrorBody>(body).ok();
     let err_code = parsed
         .as_ref()
@@ -89,10 +89,10 @@ fn map_oauth_token_error(status: u16, body: &str) -> GmailError {
             "provider_auth",
             "Google OAuth grant is no longer valid",
         ),
-        "invalid_client" | "unauthorized_client" => (
+        "invalid_client" | "unauthorized_client" | "deleted_client" => (
             GmailErrorKind::Unavailable,
             "provider_configuration_invalid",
-            "Google OAuth client configuration is invalid",
+            "Google OAuth client configuration is invalid or deleted",
         ),
         "invalid_scope" => (
             GmailErrorKind::InsufficientScope,

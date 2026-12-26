@@ -32,7 +32,29 @@ pub fn is_inline_only_mail_part(
         .trim();
     content_id.is_some_and(is_valid_content_id)
         && !disposition.eq_ignore_ascii_case("attachment")
-        && (disposition.eq_ignore_ascii_case("inline") || provider_inline.unwrap_or(true))
+        && provider_inline.unwrap_or_else(|| disposition.eq_ignore_ascii_case("inline"))
+}
+
+/// Same as `is_inline_only_mail_part`, additionally enforcing that non-image
+/// MIME parts (e.g. PDF, Office, CSV) are never hidden as inline-only even
+/// when they carry a Content-ID or inline Content-Disposition.
+pub fn is_inline_only_mail_part_with_mime(
+    disposition: Option<&str>,
+    provider_inline: Option<bool>,
+    content_id: Option<&str>,
+    mime_type: Option<&str>,
+) -> bool {
+    // Missing or generic MIME metadata cannot establish that a part is an
+    // image. Preserve access to the file and let verified preview bytes
+    // determine whether it can also be displayed as a picture.
+    mime_type.is_some_and(|mime| {
+        mime.split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("image/")
+    }) && is_inline_only_mail_part(disposition, provider_inline, content_id)
 }
 
 pub fn is_opaque_id(value: &str) -> bool {
@@ -80,5 +102,64 @@ mod tests {
         for invalid in ["", "a/b", "a b", "a\n", "<a>", "a%b"] {
             assert!(!is_valid_content_id(invalid), "accepted {invalid:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod inline_part_tests {
+    use super::is_inline_only_mail_part_with_mime;
+
+    #[test]
+    fn explicit_not_referenced_wins_and_non_image_is_downloadable() {
+        let cid = Some("inline@example.test");
+        let disposition = Some("inline");
+        assert!(!is_inline_only_mail_part_with_mime(
+            disposition,
+            Some(false),
+            cid,
+            Some("image/png")
+        ));
+        assert!(is_inline_only_mail_part_with_mime(
+            disposition,
+            Some(true),
+            cid,
+            Some("image/png")
+        ));
+        assert!(is_inline_only_mail_part_with_mime(
+            disposition,
+            None,
+            cid,
+            Some("image/png")
+        ));
+        assert!(!is_inline_only_mail_part_with_mime(
+            None,
+            None,
+            cid,
+            Some("image/png")
+        ));
+        assert!(!is_inline_only_mail_part_with_mime(
+            disposition,
+            Some(true),
+            cid,
+            Some("application/pdf")
+        ));
+        assert!(!is_inline_only_mail_part_with_mime(
+            disposition,
+            Some(true),
+            cid,
+            None
+        ));
+        assert!(!is_inline_only_mail_part_with_mime(
+            disposition,
+            Some(true),
+            cid,
+            Some("application/x-coreldraw")
+        ));
+        assert!(!is_inline_only_mail_part_with_mime(
+            Some("attachment"),
+            Some(true),
+            cid,
+            Some("image/png")
+        ));
     }
 }

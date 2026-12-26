@@ -682,7 +682,7 @@ export function LocalInbox({
       const accepted = reason === 'archive_pending';
       const acceptedReconciling = reason === 'accepted_reconciling';
       const waiting = reason.startsWith('waiting_');
-      const optimisticState = accepted ? 'sent_syncing' : waiting ? 'sending' : 'unconfirmed';
+      const optimisticState = (accepted || acceptedReconciling) ? 'sent_syncing' : waiting ? 'sending' : 'unconfirmed';
       updateOptimisticReplyStatus(payload.requestKey, optimisticState, { jobId });
       updateSentAttempt(payload.requestKey, { status: optimisticState, jobId });
       notify.warning({

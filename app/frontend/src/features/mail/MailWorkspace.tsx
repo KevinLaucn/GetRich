@@ -395,7 +395,7 @@ export function MailWorkspace({
       case 'reply': {
         const sender = mailAccount(x.accountId) ?? defaultMailAccount;
         setDraft({
-          ...replyRecipients(x, sender.email),
+          ...replyRecipients(x, sender.email, { replyAll: false }),
           replyToId: x.id,
           cc: '',
           bcc: '',

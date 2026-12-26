@@ -39,14 +39,12 @@ interface ParsedMailTranslation {
   plainText: string;
 }
 
-const SIGNATURE_CONTAINER_SELECTOR =
-  '.gmail_signature, [data-smartmail="gmail_signature"], .signature, #Signature, [id^="Signature"]';
 const NON_TRANSLATABLE_SELECTOR =
-  `${SIGNATURE_CONTAINER_SELECTOR}, [hidden], [aria-hidden="true"], svg, noscript, template, style, script`;
+  '[hidden], [aria-hidden="true"], svg, noscript, template, style, script';
 
 function isSignatureDelimiter(text: string): boolean {
   const trimmed = text.trim();
-  return trimmed === '--' || trimmed === '——' || trimmed === '---';
+  return trimmed === '--' || trimmed === '——';
 }
 
 function parseMailTranslation(raw?: string | null): ParsedMailTranslation | null {
@@ -84,11 +82,9 @@ function parseMailTranslation(raw?: string | null): ParsedMailTranslation | null
   return { nodes: null, segments: null, plainText: raw };
 }
 
-function collectBodyTextNodes(shadow: ShadowRoot): Text[] {
+function collectBodyTextNodes(shadow: ShadowRoot, originals: WeakMap<Text, string>): Text[] {
   const nodes: Text[] = [];
-  let hitSignature = false;
   for (const child of Array.from(shadow.childNodes)) {
-    if (hitSignature) break;
     if (child instanceof HTMLStyleElement) continue;
     const walker = document.createTreeWalker(child, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => {
@@ -101,12 +97,9 @@ function collectBodyTextNodes(shadow: ShadowRoot): Text[] {
     });
     let current = walker.nextNode();
     while (current) {
-      if (current instanceof Text && current.nodeValue && current.nodeValue.trim().length > 0) {
-        if (isSignatureDelimiter(current.nodeValue)) {
-          hitSignature = true;
-          break;
-        }
-        nodes.push(current);
+      if (current instanceof Text) {
+        const original = originals.get(current) ?? current.nodeValue ?? '';
+        if (original.trim().length > 0 && !isSignatureDelimiter(original)) nodes.push(current);
       }
       current = walker.nextNode();
     }
@@ -118,7 +111,7 @@ function applyTranslationToShadow(shadow: ShadowRoot | null | undefined, transla
   if (!shadow) return;
   const state = mountedReaderState.get(shadow);
   if (!state) return;
-  const nodes = collectBodyTextNodes(shadow);
+  const nodes = collectBodyTextNodes(shadow, state.originals);
   const parsed = parseMailTranslation(translatedText);
   if (!parsed) {
     for (const node of nodes) {
@@ -316,6 +309,8 @@ export interface MailReaderDocumentProps {
   truncated?: boolean;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   inlineImages?: Record<string, string | null | undefined>;
+  /** Provider resolution is independent of an optimistic local display fallback. */
+  resolvedInlineImages?: Record<string, string | null | undefined>;
   blockTrackers?: boolean;
   sent?: boolean;
   inlineIds?: readonly string[];
@@ -330,6 +325,7 @@ export function MailReaderDocument({
   truncated,
   remoteImages,
   inlineImages,
+  resolvedInlineImages = inlineImages,
   blockTrackers = true,
   sent = false,
   inlineIds = emptyIds,
@@ -410,9 +406,10 @@ export function MailReaderDocument({
     const ids = mediaReady && mediaEnabled ? mailReaderPartInlineRefs(
       [...(visible?.inlineIds ?? emptyIds), ...(history?.inlineIds ?? emptyIds)],
       inlineIds,
+      resolvedInlineImages,
     ) : emptyIds;
     onInlineDemand(ids);
-  }, [history, inlineIds, mediaEnabled, mediaReady, onInlineDemand, visible]);
+  }, [history, inlineIds, resolvedInlineImages, mediaEnabled, mediaReady, onInlineDemand, visible]);
 
   const hasLayout = Boolean(visible?.content.childElementCount || visible?.css);
   const bodyHost = useRef<HTMLDivElement | null>(null);

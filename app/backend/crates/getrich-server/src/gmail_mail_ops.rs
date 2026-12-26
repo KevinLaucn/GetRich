@@ -296,31 +296,79 @@ pub async fn fetch_gmail_aliases(
         },
     )
     .await?;
-    let provider_sender_name = res
-        .send_as
-        .iter()
-        .find(|sa| {
-            sa.is_primary == Some(true) || sa.send_as_email.eq_ignore_ascii_case(&account.email)
-        })
-        .and_then(|sa| sa.display_name.clone())
-        .filter(|name| !name.trim().is_empty());
-    let aliases = res
-        .send_as
-        .into_iter()
-        .filter(|sa| {
-            sa.is_primary != Some(true) && !sa.send_as_email.eq_ignore_ascii_case(&account.email)
-        })
-        .filter(|sa| {
-            sa.verification_status
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("accepted"))
-        })
-        .map(|sa| sa.send_as_email)
-        .collect();
+    let mut send_as_profiles = Vec::new();
+    let mut provider_sender_name = None;
+    let mut aliases = Vec::new();
+    for sa in res.send_as {
+        let is_primary =
+            sa.is_primary == Some(true) || sa.send_as_email.eq_ignore_ascii_case(&account.email);
+        let is_accepted = sa
+            .verification_status
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("accepted"));
+        if !is_primary && !is_accepted {
+            continue;
+        }
+        let display_name = sa.display_name.filter(|name| !name.trim().is_empty());
+        let reply_to = sa.reply_to_address.filter(|addr| !addr.trim().is_empty());
+        let signature = sa.signature.filter(|sig| !sig.trim().is_empty());
+        if is_primary && provider_sender_name.is_none() {
+            provider_sender_name = display_name.clone();
+        }
+        if !is_primary {
+            aliases.push(sa.send_as_email.clone());
+        }
+        send_as_profiles.push(getrich_core::contracts::MailSendAsProfile {
+            email: sa.send_as_email,
+            display_name,
+            reply_to,
+            signature,
+            is_primary,
+            is_default: sa.is_default == Some(true),
+        });
+    }
     Ok(MailAliasesResponse {
         aliases,
         provider_sender_name,
+        send_as_profiles,
     })
+}
+
+/// An explicitly selected alias owns its own identity headers. An omitted
+/// Reply-To means the alias itself, never the primary mailbox's override.
+pub(crate) fn sender_identity_headers(
+    alias: Option<&getrich_core::contracts::MailSendAsProfile>,
+    primary_name: &str,
+    primary_reply_to: &str,
+) -> (Option<String>, Option<String>) {
+    let clean = |value: &str| (!value.trim().is_empty()).then(|| value.to_owned());
+    match alias {
+        Some(profile) => (
+            profile.display_name.as_deref().and_then(clean),
+            profile.reply_to.as_deref().and_then(clean),
+        ),
+        None => (clean(primary_name), clean(primary_reply_to)),
+    }
+}
+
+#[test]
+fn alias_without_reply_to_does_not_inherit_primary_headers() {
+    let alias = getrich_core::contracts::MailSendAsProfile {
+        email: "alias@example.test".into(),
+        display_name: None,
+        reply_to: None,
+        signature: None,
+        is_primary: false,
+        is_default: false,
+    };
+    assert_eq!(
+        sender_identity_headers(Some(&alias), "Primary", "primary@example.test"),
+        (None, None)
+    );
+    assert_eq!(
+        sender_identity_headers(None, "Primary", "primary@example.test"),
+        (Some("Primary".into()), Some("primary@example.test".into()))
+    );
 }
 
 pub async fn fetch_raw_eml(
@@ -398,6 +446,41 @@ pub async fn fetch_attachment_bytes(
         account_uuid,
         &account.grant_id,
         |token| async move {
+            let is_synthetic_id =
+                attachment_id.starts_with("part-") || attachment_id.starts_with("embedded-");
+            if !is_synthetic_id {
+                match state
+                    .gmail_client
+                    .get_attachment(
+                        settings,
+                        &account.grant_id,
+                        &token,
+                        external_message_id,
+                        attachment_id,
+                        RequestPriority::Interactive,
+                    )
+                    .await
+                {
+                    Ok(att) => {
+                        return att
+                            .data
+                            .as_deref()
+                            .and_then(decode_base64url)
+                            .ok_or_else(|| {
+                                GmailError::new(
+                                getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
+                                "invalid_response",
+                                "Gmail attachment response did not contain valid data",
+                            )
+                            });
+                    }
+                    Err(err)
+                        if err.kind
+                            == getrich_integrations::gmail::types::GmailErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+
             let msg = state
                 .gmail_client
                 .get_message(
@@ -420,7 +503,17 @@ pub async fn fetch_attachment_bytes(
                 Some(getrich_integrations::gmail::AttachmentSource::Inline(bytes)) => {
                     return Ok(bytes);
                 }
-                Some(getrich_integrations::gmail::AttachmentSource::Provider(id)) => id,
+                Some(getrich_integrations::gmail::AttachmentSource::Provider(id)) => {
+                    if !is_synthetic_id && id == attachment_id {
+                        // Already attempted direct get_attachment for this exact ID and received 404.
+                        return Err(GmailError::new(
+                            getrich_integrations::gmail::types::GmailErrorKind::NotFound,
+                            "provider_not_found",
+                            "Attachment not present as downloadable data in this message",
+                        ));
+                    }
+                    id
+                }
                 _ => {
                     return Err(GmailError::new(
                         getrich_integrations::gmail::types::GmailErrorKind::NotFound,
@@ -1997,17 +2090,19 @@ pub async fn enqueue_gmail_send(
         .filter(|s| !s.is_empty())
         .unwrap_or(&account.email)
         .to_string();
+    let mut selected_alias_profile: Option<getrich_core::contracts::MailSendAsProfile> = None;
     if !from_email.eq_ignore_ascii_case(&account.email) {
         let aliases = fetch_gmail_aliases(state, account, ws, account_uuid)
             .await
             .map_err(|e| e.code)?;
-        let allowed = aliases
-            .aliases
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(&from_email));
-        if !allowed {
+        let matched = aliases
+            .send_as_profiles
+            .into_iter()
+            .find(|p| !p.is_primary && p.email.eq_ignore_ascii_case(&from_email));
+        let Some(profile) = matched else {
             return Err("invalid_mail_input");
-        }
+        };
+        selected_alias_profile = Some(profile);
     }
 
     let mut credentials = state
@@ -2154,16 +2249,11 @@ pub async fn enqueue_gmail_send(
         }
     }
 
-    let from_name = if account.sender_name.trim().is_empty() {
-        None
-    } else {
-        Some(account.sender_name.clone())
-    };
-    let reply_to = if account.reply_to.trim().is_empty() {
-        None
-    } else {
-        Some(account.reply_to.clone())
-    };
+    let (from_name, reply_to) = sender_identity_headers(
+        selected_alias_profile.as_ref(),
+        &account.sender_name,
+        &account.reply_to,
+    );
 
     let mut body_html = req.body.clone();
     let mut tracking_token_digest: Option<String> = None;
@@ -2272,6 +2362,8 @@ pub async fn enqueue_gmail_send(
         content_digest: content_digest.clone(),
         intent_digest: intent_digest.to_owned(),
         rfc_message_id,
+        gmail_rfc_message_id: None,
+        from_email: Some(from_email.clone()),
         recipient_emails: spec
             .to
             .iter()

@@ -729,6 +729,7 @@ export type DesktopMailSyncResponse = {
 export type DraftContent = {
     bcc: Array<MailContact>;
     cc: Array<MailContact>;
+    fromEmail?: string | null;
     subject: string;
     text: string;
     to: Array<MailContact>;
@@ -1076,6 +1077,7 @@ export type MailAccountsResponse = {
 export type MailAliasesResponse = {
     aliases: Array<string>;
     providerSenderName?: string | null;
+    sendAsProfiles?: Array<MailSendAsProfile>;
 };
 
 export type MailArchivedResponse = {
@@ -1433,6 +1435,15 @@ export type MailPreviewItem = {
     subject: string;
     threadId?: string | null;
     timestamp: number;
+};
+
+export type MailSendAsProfile = {
+    displayName?: string | null;
+    email: string;
+    isDefault?: boolean;
+    isPrimary?: boolean;
+    replyTo?: string | null;
+    signature?: string | null;
 };
 
 export type MailSendCancelResponse = {

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getCacheSessionGeneration, getMemoryCacheScope } from '@/lib/query-client';
+import { useQuery } from '@tanstack/react-query';
+import { getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope } from '@/lib/query-client';
+import { emergencyDraftKey, readEmergencyDraft, type EmergencyDraftRecord } from '@/lib/mail-draft-emergency';
+import { readMailboxAliases } from '@/services/integrations/mail';
+import type { MailSendAsProfile } from '@/generated/api/types.gen';
 import { mailComposeOriginalQuery, readFreshComposeOriginal, waitForMailBody } from './mail-read-queries';
 import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
@@ -23,7 +27,7 @@ import { MailQuote, ProviderMailBody } from './MailMessageBody';
 import { MailFiles } from './MailMessageMeta';
 import { buildMailOriginalQuote, type LiveMailOriginalMessage } from './mail-original-quote';
 import { fileBase64, mailSendRawFileLimit, prepareMailForwardFiles } from './mail-forward-files';
-import { addressKey, mailRecipients, normalizeSendRecipients, recipientIdentity, replyRecipients } from './mail-recipients';
+import { addMailRecipients, addressKey, mailRecipients, normalizeSendRecipients, recipientIdentity, replyRecipients } from './mail-recipients';
 import { defaultMailSignature } from './mail-send-identity';
 import type { MailContact, MailSendFile, MailSendRequest } from '@/services/http-client';
 
@@ -180,20 +184,116 @@ export function LiveMailComposer({
   const sourceEdited = useRef(new Set<keyof MailComposeDraft>());
   const composeDefaults = useRef({ account, replyMode });
   composeDefaults.current = { account, replyMode };
-  const [sendAccountId, setSendAccountId] = useState(() => composer.accountId ?? account.id);
+  const [emergencyIdentity] = useState(() => ({
+    scope: getActiveCacheScopeKey(), mailbox: composer.localDraftMailbox ?? composer.accountId ?? draftMailbox,
+    id: composer.localDraftId ?? crypto.randomUUID(), kind: kind === 'reply' && (composer.replyMode ?? replyMode) === 'replyAll' ? 'replyAll' : kind,
+    thread: kind === 'new' ? '' : thread ?? '',
+    source: kind === 'new' ? '' : sourceMessageId ?? composer.original?.id ?? '',
+  }));
+  const [recovered] = useState(() => {
+    if (!emergencyIdentity.scope || composer.retryPayload ||
+        (kind !== 'new' && (!emergencyIdentity.thread || !emergencyIdentity.source))) return;
+    try {
+      const recovery = readEmergencyDraft<MailComposeDraft>(sessionStorage, emergencyIdentity,
+        composer.localDraftId, composer.localDraftUpdatedAt);
+      if (!recovery || !accounts.some((a) => a.id === recovery.record.sender)) return;
+      const d = recovery.record.draft;
+      if (!['name', 'to', 'cc', 'bcc', 'body'].every((key) => typeof d[key as keyof MailComposeDraft] === 'string') ||
+          !Array.isArray(d.files) || !d.files.every((f) => typeof f === 'string') ||
+          (d.localAttachments && (!Array.isArray(d.localAttachments) || !d.localAttachments.every((f) =>
+            f && typeof f.id === 'string' && typeof f.name === 'string' && Number.isFinite(f.size))))) return;
+      return recovery;
+    } catch { return; }
+  });
+  const recoveryKey = emergencyDraftKey(recovered?.identity ?? emergencyIdentity);
+  const [sendAccountId, setSendAccountId] = useState(() => recovered?.record.sender ?? composer.accountId ?? account.id);
   const writableAccounts = kind === 'new' ? accounts.filter(({ canWrite }) => canWrite) : [account];
   const sender = writableAccounts.find(({ id, canWrite }) => id === sendAccountId && canWrite);
-  const [draft, setDraft] = useState<MailComposeDraft>(
-    () => composer.draft ?? composeDraft(kind, original ?? sourcePreview, account, replyMode),
+  const aliasesQuery = useQuery({
+    queryKey: ['mail', 'aliases', sourceScope, sender?.id ?? ''],
+    queryFn: ({ signal }) => readMailboxAliases(sender!.id, signal),
+    enabled: Boolean(sender?.id && sender?.canWrite),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+  const sendAsProfiles = useMemo<MailSendAsProfile[]>(() => {
+    if (!sender) return [];
+    const profiles = aliasesQuery.data?.sendAsProfiles ?? [];
+    if (profiles.length > 0) return profiles;
+    const primary: MailSendAsProfile = {
+      email: sender.email,
+      displayName: sender.name,
+      isPrimary: true,
+      isDefault: true,
+    };
+    const extra = (aliasesQuery.data?.aliases ?? sender.aliases ?? [])
+      .filter((a) => a.toLowerCase() !== sender.email.toLowerCase())
+      .map((email) => ({ email, isPrimary: false, isDefault: false }));
+    return [primary, ...extra];
+  }, [sender, aliasesQuery.data]);
+  const [draftEditorId] = useState(() => crypto.randomUUID());
+  const stableDraftId = useRef(recovered?.identity.id ?? emergencyIdentity.id);
+  const editSeqRef = useRef(recovered ? 1 : 0);
+  const savedSeqRef = useRef(0);
+  const [draft, setDraft] = useState<MailComposeDraft>(() => {
+    const base = composer.draft ?? composeDraft(kind, original ?? sourcePreview, account, replyMode);
+    if (!recovered) return base;
+    const d = recovered.record.draft;
+    // File bytes are not synchronously serializable. Preserve missing file
+    // identities as placeholders: sending must fail until removed/re-added.
+    const persistedFiles = new Map(base.localAttachments?.map((f) => [f.id, f]));
+    const localAttachments = (d.localAttachments ?? []).map(({ id, name, size }) =>
+      persistedFiles.get(id) ?? { id, name, size });
+    for (const field of ['name', 'to', 'cc', 'bcc', 'body'] as const) sourceEdited.current.add(field);
+    return { ...base, ...d, kind, localAttachments };
+  });
+  const effectiveFromEmail = useMemo(() => {
+    if (!sender) return '';
+    const requested = draft.fromEmail?.trim();
+    if (requested) {
+      const matched = sendAsProfiles.find((p) => p.email.toLowerCase() === requested.toLowerCase());
+      if (matched) return matched.email;
+      // Never silently fall back to the primary mailbox when an alias was explicitly chosen or restored.
+      return requested;
+    }
+    if (kind !== 'new' && original) {
+      const targets = new Set(
+        [
+          ...(original.to ?? []).map((c) => c.email.toLowerCase()),
+          ...(original.cc ?? []).map((c) => c.email.toLowerCase()),
+        ].filter(Boolean),
+      );
+      const matchedAlias = sendAsProfiles.find(
+        (p) => !p.isPrimary && targets.has(p.email.toLowerCase()),
+      );
+      if (matchedAlias) return matchedAlias.email;
+      const previouslyKnown = sender.aliases?.find((email) =>
+        email.toLowerCase() !== sender.email.toLowerCase() && targets.has(email.toLowerCase()));
+      if (previouslyKnown) return previouslyKnown;
+    }
+    return sendAsProfiles.find((p) => p.isDefault)?.email ?? sender.email;
+  }, [sender, draft.fromEmail, sendAsProfiles, kind, original]);
+  const activeSendAsProfile = useMemo(
+    () => sendAsProfiles.find((p) => p.email.toLowerCase() === effectiveFromEmail.toLowerCase()),
+    [sendAsProfiles, effectiveFromEmail],
   );
-  const initialDraft = useRef(draft);
+  const explicitAliasRequested = Boolean(effectiveFromEmail && sender &&
+    effectiveFromEmail.toLowerCase() !== sender.email.toLowerCase());
+  const aliasVerified = !explicitAliasRequested || (
+    aliasesQuery.isSuccess &&
+    !aliasesQuery.isError &&
+    (aliasesQuery.data?.sendAsProfiles ?? []).some((p) => p.email.toLowerCase() === effectiveFromEmail.toLowerCase())
+  );
+  const aliasBlockingError = explicitAliasRequested && !aliasVerified
+    ? (aliasesQuery.isPending ? '正在核验发件别名身份，请稍候…'
+      : '当前发件别名暂未验证、已失效或查询失败，请重新选择发件身份。') : '';
+  const initialDraft = useRef(composer.draft ?? composeDraft(kind, original ?? sourcePreview, account, replyMode));
   const currentDraft = useRef(draft);
   const editorSnapshot = useRef<RichTextEditorSnapshot | undefined>(undefined);
   const currentSender = useRef(sendAccountId);
   const [localDraftMailbox] = useState(() => composer.localDraftMailbox ?? composer.accountId ?? draftMailbox);
-  const localDraftId = useRef(composer.localDraftId);
+  const localDraftId = useRef(composer.localDraftId ?? recovered?.identity.id);
   const localDraftUpdatedAt = useRef(composer.localDraftUpdatedAt);
-  const [draftEditorId] = useState(() => crypto.randomUUID());
   const queuedDraft = useRef<{ spec: LiveMailComposerSpec; editor?: RichTextEditorSnapshot } | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const writeTail = useRef(Promise.resolve());
@@ -203,7 +303,7 @@ export function LiveMailComposer({
   const [closePending, setClosePending] = useState(false);
   const [pending, setPending] = useState(false);
   const [uncertain, setUncertain] = useState(Boolean(composer.retryPayload));
-  const [error, setError] = useState(composer.sendError ?? '');
+  const [error, setError] = useState(composer.sendError ?? (recovered && draft.localAttachments?.some((f) => !f.file) ? '已恢复草稿文字；缺失的本地附件请删除后重新添加。' : ''));
   const [closeConfirmation, setCloseConfirmation] = useState<'source-pending' | 'new-draft' | null>(null);
   const isFormalDraftRef = useRef(
     kind !== 'new' || Boolean(composer.localDraftId && !composer.temporary),
@@ -257,7 +357,7 @@ export function LiveMailComposer({
 
   const signature = Object.hasOwn(draft, 'signature')
     ? (draft.signature ?? null)
-    : defaultMailSignature(sender, kind);
+    : (activeSendAsProfile?.signature?.trim() || defaultMailSignature(sender, kind));
   const includeOriginal = kind === 'forward' || (kind === 'reply' && draft.includeOriginalQuote !== false);
   const originalComplete = Boolean(original && !original.truncated && !original.bodyMissing);
   const originalQuote = useMemo(
@@ -272,6 +372,7 @@ export function LiveMailComposer({
   );
 
   const writeDraft = useCallback((spec: LiveMailComposerSpec, snapshot?: RichTextEditorSnapshot) => {
+    const targetSeq = editSeqRef.current;
     const write = writeTail.current.then(async () => {
       try {
         const savedVersion = await onPersistDraft({
@@ -283,6 +384,18 @@ export function LiveMailComposer({
         if (savedVersion === undefined) throw new Error('本机草稿已在别处更改，请重新打开草稿。');
         localDraftUpdatedAt.current = savedVersion;
         lastSaveFailed.current = false;
+        savedSeqRef.current = Math.max(savedSeqRef.current, targetSeq);
+        try {
+          const raw = sourceScope === getMemoryCacheScope() ? sessionStorage.getItem(recoveryKey) : null;
+          if (raw) {
+            const r = JSON.parse(raw) as EmergencyDraftRecord<MailComposeDraft>;
+            if (r.writerId === draftEditorId || r.writerId === recovered?.record.writerId) {
+              if (r.writerId !== draftEditorId || r.seq <= targetSeq) sessionStorage.removeItem(recoveryKey);
+              else sessionStorage.setItem(recoveryKey, JSON.stringify({ ...r, baseVersion: savedVersion }));
+            }
+          }
+        } catch { /* Storage unavailable. */ }
+
       } catch (error) {
         lastSaveFailed.current = true;
         throw error;
@@ -291,7 +404,7 @@ export function LiveMailComposer({
     // A failed write must not prevent the next edit or an explicit send checkpoint.
     writeTail.current = write.catch(() => {});
     return write;
-  }, [draftEditorId, onPersistDraft]);
+  }, [draftEditorId, onPersistDraft, recoveryKey, recovered, sourceScope]);
 
   const flushDraft = useCallback(() => {
     if (closing.current) return Promise.resolve(false);
@@ -307,21 +420,54 @@ export function LiveMailComposer({
   }, [writeDraft]);
 
   useEffect(() => {
-    const onHidden = () => {
-      if (document.visibilityState === 'hidden') flushDraft();
+    const saveEmergencySnapshot = () => {
+      if (closing.current || inFlight.current || uncertain || sourceScope !== getMemoryCacheScope() ||
+          !emergencyIdentity.scope || savedSeqRef.current >= editSeqRef.current ||
+          (kind !== 'new' && (!emergencyIdentity.thread || !emergencyIdentity.source))) return;
+      try {
+        const d = materializeDraft(currentDraft.current, editorSnapshot.current);
+        const record: EmergencyDraftRecord<Partial<MailComposeDraft>> = {
+          seq: editSeqRef.current, writerId: draftEditorId, updatedAt: Date.now(),
+          baseVersion: localDraftUpdatedAt.current, sender: currentSender.current,
+          draft: {
+            name: d.name, body: d.body, editorState: d.editorState,
+            to: d.to, cc: d.cc, bcc: d.bcc, fromEmail: d.fromEmail,
+            recipientNames: d.recipientNames, pendingRecipients: d.pendingRecipients,
+            signature: d.signature, includeOriginalQuote: d.includeOriginalQuote,
+            removedForwardAttachments: d.removedForwardAttachments, files: d.files,
+            localAttachments: d.localAttachments?.map(({ id, name, size }) => ({ id, name, size })),
+          },
+        };
+        sessionStorage.setItem(recoveryKey, JSON.stringify(record));
+      } catch {}
     };
-    document.addEventListener('visibilitychange', onHidden);
-    return () => {
-      document.removeEventListener('visibilitychange', onHidden);
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') {
+        saveEmergencySnapshot();
+        flushDraft();
+      }
+    };
+    const onPageExit = () => {
+      saveEmergencySnapshot();
       flushDraft();
     };
-  }, [flushDraft]);
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onPageExit);
+    window.addEventListener('beforeunload', onPageExit);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onPageExit);
+      window.removeEventListener('beforeunload', onPageExit);
+      flushDraft();
+    };
+  }, [flushDraft, sourceScope, recoveryKey, emergencyIdentity, kind, uncertain]);
 
   function hasEffectiveChanges(next: MailComposeDraft): boolean {
     const initial = initialDraft.current;
     return (
       Boolean(
         next.body.trim() ||
+        Object.values(next.pendingRecipients ?? {}).some((v) => v?.trim()) ||
         next.files.length ||
         next.localAttachments?.length ||
         (editorSnapshot.current
@@ -329,6 +475,10 @@ export function LiveMailComposer({
           : next.editorState?.includes('"type":"mail-image"')),
       ) ||
       (['name', 'to', 'cc', 'bcc'] as const).some((field) => next[field].trim() !== initial[field].trim()) ||
+      next.fromEmail !== initial.fromEmail ||
+      JSON.stringify(next.pendingRecipients ?? {}) !== JSON.stringify(initial.pendingRecipients ?? {}) ||
+      JSON.stringify(next.removedForwardAttachments ?? []) !== JSON.stringify(initial.removedForwardAttachments ?? []) ||
+      currentSender.current !== (composer.accountId ?? account.id) ||
       next.signature !== initial.signature ||
       next.includeOriginalQuote !== initial.includeOriginalQuote
     );
@@ -367,7 +517,7 @@ export function LiveMailComposer({
     if (sourceNeeded || closing.current) return;
     const hasChanges = hasEffectiveChanges(next);
     if (!localDraftId.current && !hasChanges) return;
-    localDraftId.current ??= crypto.randomUUID();
+    localDraftId.current ??= stableDraftId.current;
     queuedDraft.current = { spec: draftSpec(next, accountId), editor: editorSnapshot.current };
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(flushDraft, 500);
@@ -381,6 +531,10 @@ export function LiveMailComposer({
       sourceEdited.current.clear();
     }
   }, [closePending, loadedOriginal]);
+
+  useEffect(() => {
+    if (recovered && !sourceNeeded && !closing.current) queueDraft(currentDraft.current, currentSender.current);
+  }, [recovered, sourceNeeded]);
 
   function selectSender(id: string): void {
     if (
@@ -396,12 +550,17 @@ export function LiveMailComposer({
     previous.current = null;
     setError('');
     currentSender.current = id;
+    editSeqRef.current += 1;
     setSendAccountId(id);
-    queueDraft(currentDraft.current, id);
+    const next = { ...currentDraft.current, fromEmail: undefined };
+    currentDraft.current = next;
+    setDraft(next);
+    queueDraft(next, id);
   }
 
   const change = (patch: Partial<MailComposeDraft>, snapshot?: RichTextEditorSnapshot): void => {
     if (inFlight.current || closing.current || uncertain) return;
+    editSeqRef.current += 1;
     warnedBeforeDiscard.current = false;
     previous.current = null;
     if (snapshot) editorSnapshot.current = snapshot;
@@ -416,7 +575,15 @@ export function LiveMailComposer({
   };
 
   async function deliver(mode: 'send' | 'draft' | 'schedule', archiveAfterSend = false): Promise<void> {
-    if (sourceNeeded || mode !== 'send' || inFlight.current || closing.current || (!uncertain && sender?.canWrite !== true)) return;
+    if (
+      sourceNeeded ||
+      mode !== 'send' ||
+      inFlight.current ||
+      closing.current ||
+      (!uncertain && (sender?.canWrite !== true || !aliasVerified))
+    ) {
+      return;
+    }
     const accountId = sender?.id ?? composer.accountId;
     if (!accountId) return;
     inFlight.current = true;
@@ -424,8 +591,23 @@ export function LiveMailComposer({
     setError('');
     let checkpointed = uncertain;
     try {
-      const draft = materializeDraft(currentDraft.current, editorSnapshot.current);
+      let draft = materializeDraft(currentDraft.current, editorSnapshot.current);
       if (!previous.current) {
+        // Blur/submit ordering can leave a typed recipient uncommitted. Never
+        // silently omit it when already-valid chips make Send available.
+        for (const field of ['to', 'cc', 'bcc'] as const) {
+          const pendingRecipient = draft.pendingRecipients?.[field]?.trim();
+          if (!pendingRecipient) continue;
+          const next = addMailRecipients(draft[field], pendingRecipient);
+          if (next === null) throw new Error('存在无效或未确认的收件人，请检查后重新发送。');
+          draft = { ...draft, [field]: next };
+        }
+        if (draft.pendingRecipients) {
+          draft = { ...draft, pendingRecipients: undefined };
+          currentDraft.current = draft;
+          setDraft(draft);
+          queueDraft(draft, accountId);
+        }
         const recipientList = (value: string) =>
           mailRecipients(value).map((entry) => recipientIdentity(entry, draft.recipientNames));
         const recipients = normalizeSendRecipients({
@@ -434,7 +616,7 @@ export function LiveMailComposer({
           bcc: recipientList(draft.bcc),
         });
         if (!await flushDraft()) throw new Error('当前草稿尚未保存。请复制本次修改，再重新打开草稿。');
-        localDraftId.current ??= crypto.randomUUID();
+        localDraftId.current ??= stableDraftId.current;
         const sourceDraft = await onCheckDraftRevision(draftSpec(draft, accountId));
         if (kind !== 'new' && (!original || !thread)) {
           throw new Error('找不到原邮件。请重新打开原邮件后再操作。');
@@ -488,8 +670,18 @@ export function LiveMailComposer({
           const controller = new AbortController();
           preparingSend.current = controller;
           try {
+            const removedSet = new Set(draft.removedForwardAttachments ?? []);
+            const filteredOriginal: LiveMailOriginalMessage = removedSet.size > 0
+              ? {
+                  ...original,
+                  files: (original.attachments ?? [])
+                    .filter((att) => !removedSet.has(att.id))
+                    .map((att) => att.filename),
+                  attachments: (original.attachments ?? []).filter((att) => !removedSet.has(att.id)),
+                }
+              : original;
             files = await prepareMailForwardFiles(
-              accountId, thread, original, originalQuote.inlineCids, files, controller.signal,
+              accountId, thread, filteredOriginal, originalQuote.inlineCids, files, controller.signal,
               (done, total) => { if (!controller.signal.aborted) setForwardProgress({ done, total }); },
             );
             if (controller.signal.aborted) throw new Error('已取消准备附件，邮件未发送。');
@@ -506,6 +698,7 @@ export function LiveMailComposer({
           kind,
           requestKey,
           draft: sourceDraft,
+          ...(effectiveFromEmail ? { fromEmail: effectiveFromEmail } : {}),
           subject: draft.name,
           body: rich.html,
           files,
@@ -519,7 +712,7 @@ export function LiveMailComposer({
         }
         previous.current = payload;
       }
-      localDraftId.current ??= crypto.randomUUID();
+      localDraftId.current ??= stableDraftId.current;
       const spec = draftSpec({ ...draft, signature }, accountId);
       if (!uncertain) {
         // Keep the request key before network I/O so opening this draft again
@@ -590,6 +783,7 @@ export function LiveMailComposer({
         }
       }
       queuedDraft.current = null;
+      try { sessionStorage.removeItem(recoveryKey); } catch { /* Storage unavailable. */ }
       onClose();
     } finally {
       closing.current = false;
@@ -602,7 +796,7 @@ export function LiveMailComposer({
     closing.current = true;
     setClosePending(true);
     clearTimeout(saveTimer.current);
-    localDraftId.current ??= crypto.randomUUID();
+    localDraftId.current ??= stableDraftId.current;
     try {
       await writeDraft(draftSpec(currentDraft.current, currentSender.current, false), editorSnapshot.current);
       queuedDraft.current = null;
@@ -657,15 +851,26 @@ export function LiveMailComposer({
           ...draft,
           signature,
           saving: pending || closePending,
-          saveError: error || (sender?.canWrite ? '' : '此邮箱不可发信，草稿会自动保存在此浏览器。'),
+          saveError: error || aliasBlockingError || (sender?.canWrite ? '' : '此邮箱不可发信，草稿会自动保存在此浏览器。'),
         }}
-        sendDisabled={sourceNeeded || sender?.canWrite !== true || (!uncertain && includeOriginal && !originalQuote)}
+        sendDisabled={sourceNeeded || sender?.canWrite !== true || !aliasVerified || (!uncertain && includeOriginal && !originalQuote)}
         checkSendStatus={uncertain}
         draftStatus={draftFeedback?.id === localDraftId.current ? draftFeedback?.text : undefined}
         onDiscardDraft={onDiscardDraft ? () => void discardDraft() : undefined}
         discardDisabled={pending || uncertain || closePending}
         accounts={writableAccounts}
-        sender={sender ?? account}
+        sender={
+          activeSendAsProfile?.signature?.trim()
+            ? { ...(sender ?? account), signatureHtml: activeSendAsProfile.signature }
+            : (sender ?? account)
+        }
+        sendAsProfiles={sendAsProfiles}
+        fromEmail={effectiveFromEmail}
+        onFromEmailChange={(nextEmail) => {
+          const matched = sendAsProfiles.find((p) => p.email.toLowerCase() === nextEmail.toLowerCase());
+          if (!matched || inFlight.current || closing.current || uncertain) return;
+          change({ fromEmail: matched.email });
+        }}
         directory={draft.recipientNames ?? {}}
         onSenderChange={selectSender}
         onChange={change}
@@ -679,6 +884,12 @@ export function LiveMailComposer({
             <Button type="button" variant="outline" size="sm" onClick={() => preparingSend.current?.abort()}>取消准备</Button>
           </div>
         ) : undefined}
+        reservedForwardBytes={kind === 'forward' && displayOriginal ? (() => {
+          const removedSet = new Set(draft.removedForwardAttachments ?? []);
+          return (displayOriginal.attachments ?? [])
+            .filter((att) => !removedSet.has(att.id))
+            .reduce((sum, att) => sum + (att.byteSize ?? 0), 0);
+        })() : 0}
         quotedPreview={<>
           {sourceNeeded && (
           <div className="flex items-center gap-2" role={sourceError ? 'alert' : 'status'}>
@@ -692,7 +903,27 @@ export function LiveMailComposer({
             {originalQuote?.unsupportedEmbeddedImage && (
               <p role="status">这封原邮件含无法完整保留的内嵌图片。请用原邮箱转发，或下载原文后作为附件发送。</p>
             )}
-            <MailFiles files={displayOriginal.files} providerAttachments={displayOriginal.attachments} readOnly />
+            {(() => {
+              const removedSet = new Set(draft.removedForwardAttachments ?? []);
+              const hasProviderAtts = (displayOriginal.attachments?.length ?? 0) > 0;
+              const retainedAtts = (displayOriginal.attachments ?? []).filter((att) => !removedSet.has(att.id));
+              const retainedFiles = hasProviderAtts
+                ? retainedAtts.map((att) => att.filename)
+                : (displayOriginal.files ?? []);
+              return (
+                <MailFiles
+                  files={retainedFiles}
+                  providerAttachments={retainedAtts}
+                  readOnly={uncertain || pending}
+                  onRemove={(!uncertain && !pending) ? (name, id) => {
+                    const key = id || name;
+                    change({
+                      removedForwardAttachments: [...(draft.removedForwardAttachments ?? []), key],
+                    });
+                  } : undefined}
+                />
+              );
+            })()}
             {!sourceNeeded && !originalQuote && <p role="status">无法读取完整原文，暂不能转发。</p>}
           </>
         ) : kind === 'reply' && displayOriginal ? (

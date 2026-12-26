@@ -2185,11 +2185,29 @@ pub struct MailNotificationHealthSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MailSendAsProfile {
+    pub email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    #[serde(default)]
+    pub is_primary: bool,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailAliasesResponse {
     pub aliases: Vec<String>,
     #[serde(rename = "providerSenderName")]
     pub provider_sender_name: Option<String>,
+    #[serde(default, rename = "sendAsProfiles")]
+    pub send_as_profiles: Vec<MailSendAsProfile>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]

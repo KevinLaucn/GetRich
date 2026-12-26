@@ -810,11 +810,6 @@ export const zMailAccountHealthSummary = z.object({
     syncState: z.string()
 });
 
-export const zMailAliasesResponse = z.object({
-    aliases: z.array(z.string()),
-    providerSenderName: z.string().nullish()
-});
-
 export const zMailArchivedResponse = z.object({
     archived: z.boolean()
 });
@@ -880,6 +875,7 @@ export const zDesktopMailSyncResponse = z.object({
 export const zDraftContent = z.object({
     bcc: z.array(zMailContact),
     cc: z.array(zMailContact),
+    fromEmail: z.string().nullish(),
     subject: z.string(),
     text: z.string(),
     to: z.array(zMailContact)
@@ -1078,6 +1074,21 @@ export const zMailPreviewItem = z.object({
 
 export const zMailNotificationPreviewResponse = z.object({
     messages: z.array(zMailPreviewItem)
+});
+
+export const zMailSendAsProfile = z.object({
+    displayName: z.string().nullish(),
+    email: z.string(),
+    isDefault: z.boolean().optional(),
+    isPrimary: z.boolean().optional(),
+    replyTo: z.string().nullish(),
+    signature: z.string().nullish()
+});
+
+export const zMailAliasesResponse = z.object({
+    aliases: z.array(z.string()),
+    providerSenderName: z.string().nullish(),
+    sendAsProfiles: z.array(zMailSendAsProfile).optional()
 });
 
 export const zMailSendDeliveryFailure = z.object({

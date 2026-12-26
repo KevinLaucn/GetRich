@@ -401,6 +401,15 @@ async fn gmail_migration_sync_reconciliation_and_legacy_send_block() {
         gmail_message_id: None,
         gmail_thread_id: None,
         reconcile_attempt: 0,
+        account_uuid: Some(acct),
+        auth_generation: Some(
+            store
+                .read_credentials(ws, acct)
+                .await
+                .unwrap()
+                .unwrap()
+                .auth_generation,
+        ),
         ..Default::default()
     };
     let enqueued = JobQueueStore::enqueue(
@@ -1123,6 +1132,15 @@ async fn gmail_send_reconciliation_and_edge_cases_e2e() {
         gmail_message_id: None,
         gmail_thread_id: None,
         reconcile_attempt: 0,
+        account_uuid: Some(acct),
+        auth_generation: Some(
+            store
+                .read_credentials(ws, acct)
+                .await
+                .unwrap()
+                .unwrap()
+                .auth_generation,
+        ),
         ..Default::default()
     };
     let job_a = JobQueueStore::enqueue(
@@ -1457,7 +1475,9 @@ async fn gmail_send_reconciliation_and_edge_cases_e2e() {
         payload.request_key = format!("edge-test-{name}");
         payload.rfc_message_id = format!("{name}@getrich.mail");
         payload.draft_id = draft.map(str::to_string);
-        payload.auth_generation = stale.then_some(i32::MAX);
+        if stale {
+            payload.auth_generation = Some(i32::MAX);
+        }
         payload.submission_phase = if started {
             "submitted_uncertain"
         } else {
@@ -3859,6 +3879,17 @@ async fn gmail_definite_401_refreshes_once_and_never_blindly_resends() {
             assert_eq!(phase, "succeeded");
             assert!(fence);
             assert!(next.get("sent_copy_confirmed_at").is_some());
+            // This fixture intentionally starts with no contentDigest, as an older
+            // queued job might. The accepted receipt must be frozen before POST.
+            let digest = next["contentDigest"].as_str().unwrap();
+            assert_eq!(digest.len(), 64);
+            assert!(
+                queue
+                    .read_gmail_send_receipt(job_id)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
             assert_eq!(mock.refresh_calls.load(Ordering::SeqCst), 1);
             assert_eq!(mock.send_calls.load(Ordering::SeqCst), 1);
             assert_eq!(mock.sent_messages.lock().await.len(), 1);

@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -44,22 +45,29 @@ function RecipientIdentity({
 export interface MailRecipientComboboxProps {
   label: string;
   value?: string;
+  pendingValue?: string;
   directory: Record<string, string>;
   names?: Record<string, string>;
   onChange: (value: string) => void;
+  onPendingChange?: (value: string) => void;
 }
 
 export function MailRecipientCombobox({
   label,
   value = '',
+  pendingValue = '',
   directory,
   names,
   onChange,
+  onPendingChange,
 }: MailRecipientComboboxProps) {
   const id = useId();
   const input = useRef<HTMLInputElement | null>(null);
   const anchor = useComboboxAnchor();
-  const [pending, setPending] = useState('');
+  const [pending, setPending] = useState(pendingValue);
+  useEffect(() => {
+    setPending((current) => (current === pendingValue ? current : pendingValue));
+  }, [pendingValue]);
   const [invalid, setInvalid] = useState(false);
   const [open, setOpen] = useState(false);
   const highlighted = useRef<string | undefined>(undefined);
@@ -90,6 +98,7 @@ export function MailRecipientCombobox({
 
   function reset(): void {
     setPending('');
+    onPendingChange?.('');
     setInvalid(false);
     input.current?.setCustomValidity('');
   }
@@ -126,6 +135,7 @@ export function MailRecipientCombobox({
         onInputValueChange={(next: string, details: { reason?: string }) => {
           if (details.reason === 'input-change') {
             setPending(next);
+            onPendingChange?.(next);
             setInvalid(false);
             input.current?.setCustomValidity('');
           }

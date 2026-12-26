@@ -3,7 +3,8 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarTrigger }
 import { Logo } from "./logo"
 import { NavMain } from "./nav-main"
 import { NavWorkspace } from "./nav-workspace"
-import { NotificationsPopover } from "./notifications-popover"
+// 通知中心暂未接入真实数据，保留组件，暂时不显示。
+// import { NotificationsPopover } from "./notifications-popover"
 import { SearchForm } from "./search-form"
 
 export function AppSidebar({
@@ -30,7 +31,7 @@ export function AppSidebar({
         </div>
 
         <div className="inline-flex items-center gap-0.5 in-data-[state=collapsed]:flex-col">
-          <NotificationsPopover />
+          {/* 通知中心暂时隐藏，接入真实通知后恢复。<NotificationsPopover /> */}
           <SidebarTrigger className="workspace-rail-item opacity-60 hover:opacity-100 [&_svg]:size-4.5! [&_svg]:transition-transform [&_svg]:duration-200 in-data-[state=collapsed]:[&_svg]:rotate-180" />
         </div>
       </SidebarHeader>

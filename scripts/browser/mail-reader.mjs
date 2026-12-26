@@ -96,7 +96,10 @@ regression: try {
     ? Array.from({ length: 31 }, (_, index) => `<p>第 ${index + 1} 段：样品审核，纸张规格、色差和工期确认。Please compare paper finish and ink before confirming this proof.</p>`).join('')
     : '';
   const stableLogoHeight = process.argv.includes('--thread-motion-only') ? ' height="144"' : '';
-  const markup = `<html><head><title>Fixture document title only</title><style>
+  const plainTranslation = process.argv.includes('--plain-translation-layout-only');
+  const plainFixture = 'First line\n\nSee https://example.test/proof then reply\n--\nSignature &amp; company';
+  const plainTranslated = JSON.stringify({v:2,nodes:['第一行','查看','https://example.test/proof','然后回复','签名及公司'].map((text,i)=>({id:'n'+i,text}))});
+  const markup = plainTranslation ? plainFixture : `<html><head><title>Fixture document title only</title><style>
  .hero > td {background-color: #f1ede5; font-size:24px; padding: 17px}
  .hero td {background-image:url(https://cdn.getrich-check.com/css-probe.png)}
  :host {display:none}
@@ -115,6 +118,11 @@ regression: try {
  const svgFixture='<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="blue"/></svg>';
  window.attachmentLimits=[];
  sessionStorage.setItem('fcj-demo-session-v1',JSON.stringify({email}));
+ if (${plainTranslation}) {
+   sessionStorage.setItem('reader-translation-preferences', JSON.stringify({enabled:true,mode:'manual',provider:'google',targetLanguage:'zh-CN'}));
+   sessionStorage.setItem('reader-translation-state', JSON.stringify({status:'ready',translatedText:${JSON.stringify(plainTranslated)}}));
+ }
+
  const key='fcj-account-profile:'+email;
  if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
  window.attachmentRequests=0;
@@ -454,6 +462,24 @@ regression: try {
     await check("document.querySelector('.mx-thread-trigger')?.getAttribute('aria-expanded')==='true'");
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
+
+  if (plainTranslation) {
+    await openPath('/app/mail');
+    await click('.mx-row');
+    const original = 'First line\n\nSee https://example.test/proof then reply\n--\nSignature & company';
+    const translated = '第一行\n\n查看 https://example.test/proof 然后回复\n--\n签名及公司';
+    const body = `${reader}?.querySelector('[data-mail-plain]')`;
+    await check(`${body}?.textContent===${JSON.stringify(original)}`);
+    await check('window.translationReads===1');
+    await click('button[aria-label="显示译文"]');
+    await check(`${body}?.textContent===${JSON.stringify(translated)}`);
+    assert.equal(await evaluate(`${body}?.querySelector('a')?.href`), 'https://example.test/proof');
+    await click('button[aria-label="显示原文"]');
+    await check(`${body}?.textContent===${JSON.stringify(original)}`);
+    assert.equal(await evaluate('window.translationRequests.length'), 0, 'prepared segments need no provider POST');
+    console.log('Plain translation: multiline/entity/link segmentation, visible signature separator and original restoration.');
+    break regression;
+  }
 
   if (starOnly) {
     await openLetter();
@@ -1571,7 +1597,11 @@ regression: try {
     await click('button[aria-label="显示引用文本"]');
     await check("document.querySelector('.mx-mail-quote .mx-provider-message')?.shadowRoot?.querySelector('img[alt=history-fixture]')?.referrerPolicy === 'no-referrer'");
     assert.equal(await evaluate(`${notice}.includes('已阻止加载外链图片') || ${notice}.includes('已拦截')`), false);
-    console.log('Reader image policy: manual consent, actual failure, CID failure, sent copy, no own pixel, spoofed From and always/never.');
+    // Once the same message has exhausted transient retries, reconnecting
+    // should recover its CID without closing/reopening or reloading the page.
+    await evaluate("sessionStorage.removeItem('reader-cid-fail'); window.dispatchEvent(new Event('online'));");
+    await check(select('img[alt=Logo]') + '?.naturalWidth===1');
+    console.log('Reader image policy: manual consent, actual failure, CID recovery in-place, sent copy, no own pixel, spoofed From and always/never.');
     break regression;
   }
 

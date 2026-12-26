@@ -1,8 +1,15 @@
 import { Skeleton } from '@/components/ui/skeleton';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ChevronRight, Info, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Info, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuRadioGroup,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
+import type { MailSendAsProfile } from '@/generated/api/types.gen';
 import { WorkspaceInput, WorkspaceTextarea } from '@/components/common/WorkspaceField';
 import {
   AnimatedCollapsibleContent,
@@ -18,6 +25,7 @@ import { MailRecipientCombobox } from './MailRecipientCombobox';
 import { MailAccountMenu, type MailAccountMenuOption } from './MailAccountMenu';
 import { MailComposeFooter } from './MailComposeFooter';
 import { maxLocalAttachmentBytes, type LocalMailAttachmentEntry } from './mail-local-attachments';
+import { mailSendRawFileLimit } from './mail-forward-files';
 import { MailSignaturePreview } from './MailSignaturePreview';
 import type { RichTextEditorSnapshot } from '@/components/editor/RichTextEditor';
 
@@ -33,7 +41,10 @@ export interface MailComposeDraft {
   editorState?: string | null;
   files: string[];
   localAttachments?: LocalMailAttachmentEntry[];
+  removedForwardAttachments?: string[];
   recipientNames?: Record<string, string>;
+  pendingRecipients?: { to?: string; cc?: string; bcc?: string };
+  fromEmail?: string;
   signature?: string | null;
   quotedText?: string | null;
   includeOriginalQuote?: boolean;
@@ -170,6 +181,9 @@ export interface MailComposeFormProps {
   draft: MailComposeDraft;
   accounts: MailComposeSenderOption[];
   sender: MailComposeSenderOption;
+  sendAsProfiles?: MailSendAsProfile[];
+  fromEmail?: string;
+  onFromEmailChange?: (email: string) => void;
   directory: Record<string, string>;
   onSenderChange: (id: string) => void;
   onChange: (patch: Partial<MailComposeDraft>, snapshot?: RichTextEditorSnapshot) => void;
@@ -180,6 +194,7 @@ export interface MailComposeFormProps {
   live?: boolean;
   quotedPreview?: ReactNode;
   preparationStatus?: ReactNode;
+  reservedForwardBytes?: number;
   readOnlyFields?: boolean;
   sendDisabled?: boolean;
   checkSendStatus?: boolean;
@@ -192,6 +207,9 @@ export function MailComposeForm({
   draft,
   accounts,
   sender,
+  sendAsProfiles,
+  fromEmail,
+  onFromEmailChange,
   directory,
   onSenderChange,
   onChange,
@@ -202,6 +220,7 @@ export function MailComposeForm({
   live = false,
   quotedPreview,
   preparationStatus,
+  reservedForwardBytes = 0,
   readOnlyFields = false,
   sendDisabled = false,
   checkSendStatus = false,
@@ -243,9 +262,14 @@ export function MailComposeForm({
       names.add(file.name);
       return true;
     });
-    const total = [...local, ...next].reduce((sum, file) => sum + (file.size ?? 0), 0);
-    if (total > maxLocalAttachmentBytes) {
-      setAttachmentError('本地附件合计最多 10 MB，请减少附件后重试。');
+    const localBytes = [...local, ...next].reduce((sum, file) => sum + (file.size ?? 0), 0);
+    const limit = live ? mailSendRawFileLimit : maxLocalAttachmentBytes;
+    if (localBytes + (live ? reservedForwardBytes : 0) > limit) {
+      setAttachmentError(
+        live
+          ? '附件合计超过当前发送上限（约 2.0 MB），请减少附件后重试。'
+          : '本地附件合计最多 10 MB，请减少附件后重试。',
+      );
       return;
     }
     setAttachmentError(next.length < files.length ? '已跳过同名附件。' : '');
@@ -286,6 +310,49 @@ export function MailComposeForm({
               onChange={onSenderChange}
               disabled={draft.saving}
             />
+            {sendAsProfiles && sendAsProfiles.length > 1 && onFromEmailChange && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  type="button"
+                  className="mx-compose-pill text-xs focus-visible:outline-2 focus-visible:outline-ring"
+                  aria-label={`发件身份：${fromEmail || sender.email}`}
+                  disabled={draft.saving || readOnlyFields}
+                >
+                  <span className="truncate max-w-[220px]">
+                    {(() => {
+                      const active = sendAsProfiles.find(
+                        (p) => p.email.toLowerCase() === (fromEmail || sender.email).toLowerCase(),
+                      );
+                      return active?.displayName ? `${active.displayName} <${active.email}>` : (fromEmail || sender.email);
+                    })()}
+                  </span>
+                  <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                </DropdownMenuTrigger>
+                <WorkspaceMenuContent align="start">
+                  <DropdownMenuRadioGroup
+                    value={fromEmail || sender.email}
+                    onValueChange={onFromEmailChange}
+                  >
+                    {sendAsProfiles.map((profile) => (
+                      <WorkspaceMenuItem
+                        key={profile.email}
+                        kind="radio"
+                        value={profile.email}
+                      >
+                        <div className="flex flex-col text-left">
+                          <span className="text-xs font-medium">
+                            {profile.displayName ? `${profile.displayName} <${profile.email}>` : profile.email}
+                          </span>
+                          {profile.isPrimary && (
+                            <span className="text-[11px] text-muted-foreground">主邮箱</span>
+                          )}
+                        </div>
+                      </WorkspaceMenuItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </WorkspaceMenuContent>
+              </DropdownMenu>
+            )}
             <div className="mx-compose-copy-actions">
               <WorkspaceAction
                 type="button"
@@ -317,15 +384,19 @@ export function MailComposeForm({
           directory={directory}
           label="收件人"
           value={draft.to}
+          pendingValue={draft.pendingRecipients?.to}
           names={draft.recipientNames}
           onChange={(to) => onChange({ to })}
+          onPendingChange={(to) => onChange({ pendingRecipients: { ...draft.pendingRecipients, to: to || undefined } })}
         />
         {ccOpen && (
           <MailRecipientCombobox
             directory={directory}
             label="抄送"
             value={draft.cc}
+            pendingValue={draft.pendingRecipients?.cc}
             onChange={(cc) => onChange({ cc })}
+            onPendingChange={(cc) => onChange({ pendingRecipients: { ...draft.pendingRecipients, cc: cc || undefined } })}
           />
         )}
         {bccOpen && (
@@ -333,7 +404,9 @@ export function MailComposeForm({
             directory={directory}
             label="密送"
             value={draft.bcc}
+            pendingValue={draft.pendingRecipients?.bcc}
             onChange={(bcc) => onChange({ bcc })}
+            onPendingChange={(bcc) => onChange({ pendingRecipients: { ...draft.pendingRecipients, bcc: bcc || undefined } })}
           />
         )}
         {subjectOpen && (
@@ -389,6 +462,15 @@ export function MailComposeForm({
               });
             }}
           />
+          {live && ((draft.localAttachments?.length ?? 0) > 0 || reservedForwardBytes > 0) && (
+            <p className="text-[11px] text-muted-foreground mt-1">
+              {(() => {
+                const used = (draft.localAttachments ?? []).reduce((s, f) => s + (f.size ?? 0), 0) + reservedForwardBytes;
+                const remaining = Math.max(0, mailSendRawFileLimit - used);
+                return `附件已用 ${(used / (1024 * 1024)).toFixed(2)} MB，剩余可用约 ${(remaining / 1024).toFixed(0)} KB（上限 ${(mailSendRawFileLimit / (1024 * 1024)).toFixed(1)} MB）`;
+              })()}
+            </p>
+          )}
           <ComposeSignature
             signature={draft.signature ?? null}
             savedSignature={sender.signatureHtml}

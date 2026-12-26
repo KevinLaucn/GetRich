@@ -8,6 +8,7 @@ const withChunkFailure = process.argv.includes('--optional-chunk-failure');
 const withIndex = process.argv.includes('--draft-index');
 const withRecovery = process.argv.includes('--legacy-recovery');
 const withCloseRace = process.argv.includes('--draft-close-race');
+const withEmergencyReload = process.argv.includes('--emergency-reload');
 const pendingFixtureKey = '90000000-0000-4000-8000-000000000004';
 const pendingDraftTitle = '这封草稿正在发送';
 let browser;
@@ -170,7 +171,7 @@ test: try {
          callbackUrl:'https://fixture.example.test/api/integrations/gmail/callback',
          pubsubWebhookUrl:'https://fixture.example.test/webhooks/gmail/pubsub',requiredScopes:[]},
 
-       '/api/mail/accounts':{accounts:[{id:(sessionStorage.getItem('fixture-desktop-server') === 'https://server-a.example.test' ? 'b' : 'a').repeat(64),email:'mailbox@example.test',provider:'google',canWrite:hasProvider || hasCheckpoint,...(${withRecovery} ? {authStatus:'reauth_required',canDisconnect:true} : {})},
+       '/api/mail/accounts':{accounts:[{id:(sessionStorage.getItem('fixture-desktop-server') === 'https://server-a.example.test' ? 'b' : 'a').repeat(64),email:'mailbox@example.test',provider:'google',canWrite:hasProvider || hasCheckpoint || ${withEmergencyReload},...(${withRecovery} ? {authStatus:'reauth_required',canDisconnect:true} : {})},
          ...(${withCloseRace} ? [{id:'b'.repeat(64),email:'sender@example.test',provider:'google',canWrite:true},
            {id:'c'.repeat(64),email:'alternate@example.test',provider:'google',canWrite:true}] : [])]},
        [drafts]: { drafts: [JSON.parse(sessionStorage.getItem(providerKey) || 'null')].filter(Boolean), nextCursor: null },
@@ -512,6 +513,60 @@ test: try {
   }
   await call('Page.navigate', { url: new URL('/app/mail', origin).href });
   await check('!!(' + nav('所有邮件') + ')');
+  if (withEmergencyReload) {
+    const recipient = "document.querySelector('[data-slot=dialog-content] input[aria-label=收件人]')";
+    const email = 'pending-reload@example.test';
+    await click(byText('写邮件'));
+    await check(`!!${recipient} && !${recipient}.disabled`);
+    // Model a real abrupt reload before the debounced IndexedDB commit. Even
+    // pagehide-triggered asynchronous writes cannot complete in this window.
+    await evaluate(`{
+      const tx = IDBDatabase.prototype.transaction;
+      window.fixtureEmergencyWritesBlocked = 0;
+      IDBDatabase.prototype.transaction = function(stores, mode, ...rest) {
+        if (this.name === 'getrich-mail-drafts' && mode === 'readwrite' &&
+          (typeof stores === 'string' ? stores === 'drafts' : Array.from(stores).includes('drafts'))) {
+          window.fixtureEmergencyWritesBlocked++;
+          throw new DOMException('simulated document teardown before IndexedDB commit', 'AbortError');
+        }
+        return tx.call(this, stores, mode, ...rest);
+      };
+      ${recipient}.focus();
+    }`);
+    const oldOrigin = await evaluate('performance.timeOrigin');
+    await call('Input.insertText', { text: email });
+    assert.equal(await evaluate(`${recipient}.value`), email);
+    assert.equal(await evaluate("Object.keys(sessionStorage).filter(k=>k.startsWith('getrich-mail-draft-emergency:')).length"), 0,
+      'snapshot must be written by pagehide, never seeded by the test');
+    await call('Page.reload');
+    await check(`performance.timeOrigin !== ${oldOrigin} && !!(${nav('所有邮件')})`);
+    const snapshot = await evaluate(`(() => {
+      const key = Object.keys(sessionStorage).find(k=>k.startsWith('getrich-mail-draft-emergency:'));
+      return key ? { identity: JSON.parse(key.slice('getrich-mail-draft-emergency:'.length)), record: JSON.parse(sessionStorage.getItem(key)) } : null;
+    })()`);
+    assert.ok(snapshot, 'authenticated bootstrap must preserve the real pagehide snapshot');
+    assert.equal(snapshot.identity[0], origin.origin + '::draft-owner@example.test::live');
+    assert.equal(snapshot.identity[3], 'new');
+    assert.equal(snapshot.record.draft.pendingRecipients?.to, email);
+    assert.equal(snapshot.record.draft.to, '');
+    await click(byText('写邮件'));
+    await check(`${recipient}?.value === ${JSON.stringify(email)}`);
+    await check(`new Promise((resolve,reject)=>{
+      const req=indexedDB.open('getrich-mail-drafts');
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>{
+        const db=req.result;
+        const rows=db.transaction('drafts').objectStore('drafts').getAll();
+        rows.onsuccess=()=>{db.close();resolve(rows.result.length===1 &&
+          rows.result[0].id===${JSON.stringify(snapshot.identity[2])} &&
+          rows.result[0].composer.draft.pendingRecipients?.to===${JSON.stringify(email)});};
+      };
+    })`);
+    await check("!Object.keys(sessionStorage).some(k=>k.startsWith('getrich-mail-draft-emergency:'))");
+    assert.deepEqual(await evaluate('window.mailFixtureWrites'), []);
+    console.log('Passed: genuine pagehide/reload preserves pending recipient-only compose, same authenticated draft identity, no committed recipient or provider mutation; IndexedDB adopts exact recovered draft.');
+    break test;
+  }
   if (withChunkFailure) {
     let blockedSearch;
     ws.addEventListener('message', ({ data }) => {

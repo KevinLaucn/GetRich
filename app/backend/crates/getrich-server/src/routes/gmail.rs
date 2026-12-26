@@ -867,11 +867,6 @@ pub async fn gmail_oauth_callback(
     if verified_email.is_empty() || !verified_email.contains('@') {
         return redirect_with_outcome("profile_invalid", pending.return_to.as_deref());
     }
-    if let Some(ref expected) = pending.expected_email
-        && &verified_email != expected
-    {
-        return redirect_with_outcome("email_mismatch", pending.return_to.as_deref());
-    }
 
     let Ok(userinfo) = fetch_userinfo(client.http(), &settings, &token_res.access_token).await
     else {
@@ -881,6 +876,34 @@ pub async fn gmail_oauth_callback(
         Ok(sub) => sub,
         Err(code) => return redirect_with_outcome(code, pending.return_to.as_deref()),
     };
+    if let Some(ref expected) = pending.expected_email
+        && &verified_email != expected
+    {
+        let same_subject = match state.gmail_store.as_ref() {
+            Some(gmail_store) => {
+                let matched = gmail_store.list_accounts().await.ok().and_then(|accounts| {
+                    accounts
+                        .into_iter()
+                        .find(|a| a.email.eq_ignore_ascii_case(expected))
+                });
+                if let Some(acct) = matched {
+                    gmail_store
+                        .resolve_account_identity(&acct.grant_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|(_, _, _, _, existing_sub, _)| existing_sub)
+                        .is_some_and(|existing_sub| existing_sub == google_sub)
+                } else {
+                    false
+                }
+            }
+            None => false,
+        };
+        if !same_subject {
+            return redirect_with_outcome("email_mismatch", pending.return_to.as_deref());
+        }
+    }
     let display_name = userinfo.name.clone();
 
     // Serialize only the local commit with settings writes and lifecycle

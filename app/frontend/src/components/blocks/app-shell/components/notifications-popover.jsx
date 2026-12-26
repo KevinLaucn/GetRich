@@ -284,7 +284,7 @@ function NotificationItem({
                 {attachment.name}
                 <span className="opacity-60">({attachment.size})</span>
               </Button>
-              <Button variant="outline" size="icon-xs" aria-label="Download">
+              <Button variant="outline" size="icon-xs" aria-label="下载">
                 <DownloadIcon aria-hidden="true" />
               </Button>
             </ButtonGroup>
@@ -356,7 +356,7 @@ function NotificationsPanel() {
       {/* Header */}
       <div className="border-border/40 flex items-center justify-between border-b px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-semibold">Notifications</span>
+          <span className="truncate text-sm font-semibold">通知</span>
           {unreadCount > 0 && (
             <Badge size="xs" className="rounded-full!">
               {unreadCount}
@@ -371,13 +371,13 @@ function NotificationsPanel() {
                   variant="ghost"
                   size="icon-xs"
                   className="opacity-60 hover:opacity-100"
-                  aria-label="Mark all as read"
+                  aria-label="全部标为已读"
                 />
               }
             >
               <CheckCheckIcon className="size-3.5" aria-hidden="true" />
             </TooltipTrigger>
-            <TooltipContent>Mark all as read</TooltipContent>
+            <TooltipContent>全部标为已读</TooltipContent>
           </Tooltip>
         </TooltipProvider>
       </div>
@@ -399,7 +399,7 @@ function NotificationsPanel() {
       {/* Footer */}
       <div className="border-border/60 border-t px-2 py-1">
         <Button variant="ghost" size="sm" className="w-full text-xs">
-          View all notifications
+          查看全部通知
         </Button>
       </div>
     </>
@@ -414,12 +414,12 @@ export function NotificationsPopover() {
   return (
     <Popover>
       <PopoverTrigger
-        aria-label="Open notifications"
+        aria-label="打开通知"
         render={
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label="Notifications"
+            aria-label="通知"
             className="workspace-rail-item relative [&_svg]:size-4.5! [&_svg]:opacity-60 [&_svg]:hover:opacity-100"
           />
         }

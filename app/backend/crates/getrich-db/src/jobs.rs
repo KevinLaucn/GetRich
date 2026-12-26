@@ -475,11 +475,13 @@ impl BackgroundJobQueue {
             "WITH expired AS (
                 UPDATE facai.background_jobs SET
                   status = CASE
+                    WHEN mail_submission_started IS TRUE AND payload->>'receiptReconcilePending'='true' THEN 'pending'
                     WHEN mail_submission_started IS TRUE AND mail_evidence_next_at IS NOT NULL AND mail_evidence_attempt < 4 THEN 'pending'
                     WHEN mail_submission_started IS NOT FALSE THEN 'blocked'
                     WHEN attempts < max_attempts THEN 'pending'
                     ELSE 'failed' END,
                   next_run_at = CASE
+                    WHEN mail_submission_started IS TRUE AND payload->>'receiptReconcilePending'='true' THEN statement_timestamp()
                     WHEN mail_submission_started IS TRUE AND mail_evidence_next_at IS NOT NULL AND mail_evidence_attempt < 4
                       THEN mail_evidence_next_at
                     WHEN mail_submission_started IS FALSE AND attempts < max_attempts
@@ -490,6 +492,8 @@ impl BackgroundJobQueue {
                       THEN mail_evidence_attempt + 1
                     ELSE mail_evidence_attempt END,
                   payload = CASE
+                    WHEN mail_submission_started IS TRUE AND payload->>'receiptReconcilePending'='true'
+                      THEN (payload - 'rawMimeB64') || jsonb_build_object('receiptReconcilePending', true, 'reconcileAttempt', 0, 'queryErrorCount', 0)
                     WHEN (mail_submission_started IS TRUE AND mail_evidence_next_at IS NOT NULL AND mail_evidence_attempt < 4)
                       OR (mail_submission_started IS FALSE AND attempts < max_attempts)
                       THEN payload
@@ -699,7 +703,9 @@ impl BackgroundJobQueue {
         let row = sqlx::query(
             "WITH next AS (
                SELECT j.id, j.status, j.attempts,
-                 CASE WHEN j.job_type = 'mail.send' AND j.payload->>'provider' = 'gmail'
+                 CASE WHEN j.job_type = 'mail.send' AND j.payload->>'provider'='gmail' AND j.mail_submission_started IS TRUE
+                   AND j.payload->>'receiptReconcilePending'='true' THEN GREATEST(64,j.attempts+1)
+                   WHEN j.job_type = 'mail.send' AND j.payload->>'provider' = 'gmail'
                    AND j.payload ? 'queryErrorCount' AND j.mail_submission_started IS TRUE
                    THEN 64 ELSE j.max_attempts END AS max_attempts
                  FROM facai.background_jobs j
@@ -771,7 +777,10 @@ impl BackgroundJobQueue {
                      OR COALESCE(NULLIF(j.payload->>'submissionPhase', ''), j.payload->>'submission_phase', 'pending')
                        IN ('submitting', 'submitted_uncertain', 'accepted')) THEN 'blocked'
                    ELSE 'failed' END,
-                 payload = CASE WHEN j.job_type = 'mail.send' AND next.attempts >= next.max_attempts
+                 payload = CASE WHEN j.job_type='mail.send' AND j.payload->>'provider'='gmail' AND j.mail_submission_started IS TRUE
+                   AND j.payload->>'receiptReconcilePending'='true' AND next.attempts < next.max_attempts
+                   THEN jsonb_set(j.payload, '{receiptReconcilePending}', 'false'::jsonb)
+                   WHEN j.job_type = 'mail.send' AND next.attempts >= next.max_attempts
                    THEN j.payload - 'rawMimeB64' - 'payload' - 'archive_snapshot'
                    ELSE j.payload END,
                  mail_evidence_next_at = CASE WHEN j.job_type = 'mail.send' AND next.attempts >= next.max_attempts
@@ -1010,6 +1019,7 @@ impl BackgroundJobQueue {
             "WITH changed AS (
                UPDATE facai.background_jobs SET
                  status = CASE
+                   WHEN job_type='mail.send' AND payload->>'provider'='gmail' AND mail_submission_started IS TRUE AND payload->>'receiptReconcilePending'='true' AND $5 IN ('blocked','failed') THEN 'pending'
                    WHEN $5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts <
                      CASE WHEN job_type='mail.send' AND payload->>'provider'='gmail'
                        AND payload ? 'queryErrorCount' AND mail_submission_started IS TRUE
@@ -1019,12 +1029,14 @@ impl BackgroundJobQueue {
                      OR COALESCE(NULLIF(payload->>'submissionPhase', ''), payload->>'submission_phase', 'pending') IN ('submitting', 'submitted_uncertain', 'accepted')
                    ) AND $5 = 'failed' THEN 'blocked'
                    ELSE $5 END,
-                 next_run_at = COALESCE($7::timestamptz, next_run_at),
-                 payload = CASE WHEN job_type = 'mail.send' AND NOT
+                 next_run_at = CASE WHEN job_type='mail.send' AND payload->>'provider'='gmail' AND mail_submission_started IS TRUE AND payload->>'receiptReconcilePending'='true' AND $5 IN ('blocked','failed') THEN clock_timestamp() ELSE COALESCE($7::timestamptz, next_run_at) END,
+                 payload = CASE WHEN job_type='mail.send' AND payload->>'provider'='gmail' AND mail_submission_started IS TRUE AND payload->>'receiptReconcilePending'='true' AND $5 IN ('blocked','failed')
+                   THEN (payload - 'rawMimeB64') || jsonb_build_object('receiptReconcilePending', true, 'reconcileAttempt', 0, 'queryErrorCount', 0)
+                   ELSE CASE WHEN job_type = 'mail.send' AND NOT
                    ($5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts <
                      CASE WHEN payload->>'provider'='gmail' AND payload ? 'queryErrorCount'
                        AND mail_submission_started IS TRUE THEN 64 ELSE max_attempts END)
-                   THEN payload - 'rawMimeB64' - 'payload' - 'archive_snapshot' ELSE payload END,
+                   THEN payload - 'rawMimeB64' - 'payload' - 'archive_snapshot' ELSE payload END END,
                  mail_submission_started = CASE WHEN job_type = 'mail.send'
                    AND (payload->>'provider' IS DISTINCT FROM 'gmail' OR mail_submission_started IS NOT TRUE)
                    AND COALESCE(NULLIF(payload->>'submissionPhase', ''), payload->>'submission_phase', 'pending') NOT IN ('submitting', 'submitted_uncertain', 'accepted')
@@ -1046,7 +1058,7 @@ impl BackgroundJobQueue {
                RETURNING *
              ), finished AS (
                UPDATE facai.background_job_runs r SET
-                 status = CASE WHEN changed.status = 'blocked' THEN 'blocked' ELSE $5 END,
+                 status = CASE WHEN changed.status = 'blocked' THEN 'blocked' WHEN changed.status='pending' THEN 'failed' ELSE $5 END,
                  finished_at = clock_timestamp(),
                  error_code = CASE WHEN changed.status = 'blocked' AND $5 = 'failed'
                                    THEN 'send_unconfirmed' ELSE $6 END
@@ -1145,6 +1157,8 @@ impl BackgroundJobQueue {
                   ), updated_at = clock_timestamp()
                 WHERE workspace_id = $1 AND queue = $2 AND id = $3 AND lease_token = $4
                   AND job_type = 'mail.send' AND status = 'running' AND lease_until > clock_timestamp()
+                  AND (payload->>'provider' IS DISTINCT FROM 'gmail'
+                    OR coalesce(nullif(payload->>'gmailMessageId',''), $5::text) = $5::text)
                 RETURNING id, attempts, subject_ref
               ), finished AS (
                 UPDATE facai.background_job_runs r
@@ -1181,6 +1195,97 @@ impl BackgroundJobQueue {
         .fetch_optional(&self.pool)
         .await?;
         Ok(recorded.is_some())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_gmail_send_receipt_fenced(
+        &self,
+        job_id: Uuid,
+        mailbox_ws: Uuid,
+        mailbox_id: Uuid,
+        expected_generation: i32,
+        grant_ref: &str,
+        expected_content_digest: &str,
+        gmail_message_id: &str,
+        gmail_thread_id: Option<&str>,
+        gmail_rfc_message_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let recorded = sqlx::query_scalar::<_, bool>(
+            "SELECT facai.record_gmail_send_receipt_fenced($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        )
+        .bind(self.workspace_id)
+        .bind(job_id)
+        .bind(mailbox_ws)
+        .bind(mailbox_id)
+        .bind(expected_generation)
+        .bind(grant_ref)
+        .bind(expected_content_digest)
+        .bind(gmail_message_id)
+        .bind(gmail_thread_id)
+        .bind(gmail_rfc_message_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(recorded)
+    }
+
+    pub async fn read_gmail_send_receipt(
+        &self,
+        job_id: Uuid,
+    ) -> Result<Option<(String, Option<String>, Option<String>)>, DbError> {
+        let row = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+            "SELECT gmail_message_id, gmail_thread_id, gmail_rfc_message_id
+             FROM facai.read_gmail_send_receipt($1, $2)",
+        )
+        .bind(self.workspace_id)
+        .bind(job_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    pub async fn persist_gmail_send_job_payload(
+        &self,
+        job_id: Uuid,
+        lease_token: Uuid,
+        new_payload: &serde_json::Value,
+    ) -> Result<bool, DbError> {
+        let saved = sqlx::query_scalar::<_, bool>(
+            "SELECT facai.persist_gmail_send_job_payload($1, $2, $3, $4)",
+        )
+        .bind(self.workspace_id)
+        .bind(job_id)
+        .bind(lease_token)
+        .bind(new_payload)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(saved)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_gmail_send_rfc_id(
+        &self,
+        job_id: Uuid,
+        gmail_message_id: &str,
+        gmail_rfc_message_id: &str,
+        mailbox_ws: Uuid,
+        mailbox_id: Uuid,
+        auth_generation: i32,
+        grant_ref: &str,
+    ) -> Result<bool, DbError> {
+        let recorded = sqlx::query_scalar::<_, bool>(
+            "SELECT facai.record_gmail_send_rfc_id($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(self.workspace_id)
+        .bind(job_id)
+        .bind(gmail_message_id)
+        .bind(gmail_rfc_message_id)
+        .bind(mailbox_ws)
+        .bind(mailbox_id)
+        .bind(auth_generation)
+        .bind(grant_ref)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(recorded)
     }
 
     pub async fn find_mail_send(

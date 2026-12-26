@@ -133,6 +133,11 @@ pub struct GmailMailboxSyncState {
     pub history_target_id: Option<u64>,
     pub bootstrap_live_history_id: Option<u64>,
     pub bootstrap_live_page_token: Option<String>,
+    pub bootstrap_work_digest: Option<String>,
+    pub bootstrap_work_after_id: Option<String>,
+    pub bootstrap_page_trail: Vec<String>,
+    pub history_page_trail: Vec<String>,
+    pub bootstrap_live_page_trail: Vec<String>,
     pub history_work_digest: Option<String>,
     pub history_work_after_id: Option<String>,
     pub bootstrap_absence_after_id: Option<String>,
@@ -913,6 +918,7 @@ impl PostgresGmailStore {
                     s.bootstrap_live_history_id::text AS bootstrap_live_text,
                     s.bootstrap_live_page_token, s.manual_resync_requested, s.sync_requested_at,
                     s.history_work_digest,s.history_work_after_id,
+                    s.bootstrap_work_digest,s.bootstrap_work_after_id,s.bootstrap_page_trail,s.history_page_trail,s.bootstrap_live_page_trail,
                     s.bootstrap_absence_after_id,s.bootstrap_absence_complete,
                     s.sync_lease_token, s.sync_lease_until,
                     (SELECT count(*) FROM facai.gmail_bad_messages b
@@ -966,6 +972,11 @@ impl PostgresGmailStore {
             history_target_id: target_str.and_then(|s| s.parse::<u64>().ok()),
             bootstrap_live_history_id: live_str.and_then(|s| s.parse::<u64>().ok()),
             bootstrap_live_page_token: r.try_get("bootstrap_live_page_token")?,
+            bootstrap_work_digest: r.try_get("bootstrap_work_digest")?,
+            bootstrap_work_after_id: r.try_get("bootstrap_work_after_id")?,
+            bootstrap_page_trail: r.try_get("bootstrap_page_trail")?,
+            history_page_trail: r.try_get("history_page_trail")?,
+            bootstrap_live_page_trail: r.try_get("bootstrap_live_page_trail")?,
             history_work_digest: r.try_get("history_work_digest")?,
             history_work_after_id: r.try_get("history_work_after_id")?,
             bootstrap_absence_after_id: r.try_get("bootstrap_absence_after_id")?,
@@ -1672,6 +1683,147 @@ impl PostgresGmailStore {
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
+    }
+
+    /// Persist a completed intra-page prefix without claiming complete listing coverage.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_bootstrap_work_cas(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+        scan_generation: i64,
+        page_token: Option<&str>,
+        digest: &str,
+        after_id: &str,
+    ) -> Result<bool, DbError> {
+        Ok(sqlx::query(
+            "UPDATE facai.gmail_mailbox_sync s
+             SET bootstrap_work_digest=$6, bootstrap_work_after_id=$7,updated_at=clock_timestamp()
+             WHERE s.workspace_id=$1 AND s.account_id=$2 AND s.sync_lease_token=$3
+               AND s.sync_lease_until>clock_timestamp() AND s.scan_generation=$4
+               AND s.scan_started_at IS NOT NULL AND NOT s.bootstrap_list_complete
+               AND s.bootstrap_page_token IS NOT DISTINCT FROM $5::text",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(lease)
+        .bind(scan_generation)
+        .bind(page_token)
+        .bind(digest)
+        .bind(after_id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected()
+            == 1)
+    }
+
+    /// Multiple different transiently failing messages imply a mailbox/provider outage,
+    /// not merely one malformed or slow message. Repair evidence remains durable.
+    pub async fn recent_transient_message_failures(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        since: DateTime<Utc>,
+    ) -> Result<i64, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM facai.gmail_bad_messages
+             WHERE workspace_id=$1 AND account_id=$2 AND resolved_at IS NULL
+             AND first_failed_at >= $3
+             AND error_code IN ('provider_unavailable','provider_timeout','gmail_message_fetch_timeout')"
+        ).bind(ws).bind(acct).bind(since).fetch_one(&self.pool).await?)
+    }
+
+    /// A separate ID-only absence proof. It is never a bootstrap cursor or
+    /// a processed History checkpoint.
+    pub async fn absence_repair_progress(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+    ) -> Result<Option<(Option<serde_json::Value>, bool)>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT s.repair_absence_scan,
+                    coalesce(s.repair_absence_next_at<=clock_timestamp(),true)
+                    AND EXISTS (SELECT 1 FROM facai.gmail_bad_messages b
+                      WHERE (b.workspace_id,b.account_id)=(s.workspace_id,s.account_id)
+                        AND b.resolved_at IS NULL AND b.error_code='provider_not_found'
+                        AND b.required_history_id IS NOT NULL AND b.attempts>=8
+                        AND b.first_failed_at<=clock_timestamp()-interval '10 minutes'
+                        AND (b.last_absence_checked_at IS NULL OR b.last_absence_checked_at<=clock_timestamp()-interval '6 hours'))
+             FROM facai.gmail_mailbox_sync s
+             WHERE s.workspace_id=$1 AND s.account_id=$2 AND s.sync_lease_token=$3
+               AND s.sync_lease_until>clock_timestamp()",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(lease)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn save_absence_repair_progress(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+        scan: Option<&serde_json::Value>,
+    ) -> Result<bool, DbError> {
+        let updated = sqlx::query(
+            "UPDATE facai.gmail_mailbox_sync SET repair_absence_scan=$4,
+             repair_absence_next_at=CASE WHEN $4::jsonb IS NULL
+               THEN clock_timestamp()+interval '30 minutes' ELSE repair_absence_next_at END
+             WHERE workspace_id=$1 AND account_id=$2 AND sync_lease_token=$3
+               AND sync_lease_until>clock_timestamp()",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(lease)
+        .bind(scan)
+        .execute(&self.pool)
+        .await?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    pub async fn absence_repair_candidates(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+    ) -> Result<Vec<String>, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT facai.gmail_absence_repair_candidates($1,$2,$3)")
+                .bind(ws)
+                .bind(acct)
+                .bind(lease)
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn finish_absence_repair(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+        generation: i32,
+        baseline: u64,
+        checked: &[String],
+        confirmed: &[String],
+    ) -> Result<i32, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT facai.gmail_finish_absence_repair($1,$2,$3,$4,$5::numeric,$6,$7)",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(lease)
+        .bind(generation)
+        .bind(baseline.to_string())
+        .bind(checked)
+        .bind(confirmed)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn list_unresolved_bad_messages(

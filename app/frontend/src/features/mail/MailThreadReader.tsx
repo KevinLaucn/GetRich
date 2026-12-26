@@ -28,6 +28,7 @@ import { matchShortcut } from '@/lib/shortcuts/events';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
+import { addressKey, mailRecipients } from './mail-recipients';
 import { ChatAvatar } from '@/components/common/ChatAvatar';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -171,7 +172,8 @@ function MailThreadCard({
   const toStr = typeof message.to === 'string' ? message.to : '';
   const to = toStr || address;
   const toMe =
-    !isOwn && to.split(',').some((entry) => entry.trim().toLowerCase() === address.toLowerCase());
+    !isOwn &&
+    mailRecipients(to).some((entry) => addressKey(entry) === address.toLowerCase());
   const target = toMe ? '我' : message.toName || to;
   const senderAddress = message.fromEmail || (isOwn ? address : '');
   const initials = display

@@ -153,18 +153,26 @@ export function mailReaderInlineRefs(html: string, ids: readonly string[], inclu
   return mailReaderPartInlineRefs([...visible, ...history], ids);
 }
 
-export function mailReaderPartInlineRefs(refs: readonly string[], availableIds: readonly string[]): string[] {
+export function mailReaderPartInlineRefs(
+  refs: readonly string[],
+  availableIds: readonly string[],
+  resolvedImages?: Record<string, string | null | undefined>,
+): string[] {
   if (!refs.length || !availableIds.length) return [];
   const available = new Set(availableIds);
-  return [...new Set(refs.filter((id) => available.has(id)))].slice(0, 40);
+  const pending = refs.filter(
+    (id) => available.has(id) && (!resolvedImages || !Object.hasOwn(resolvedImages, id)),
+  );
+  return [...new Set(pending)].slice(0, 40);
 }
 
 function safeExternalImage(src: string): string | null {
   try {
-    const url = new URL(src);
+    const normalized = src.trim().startsWith('//') ? `https:${src.trim()}` : src;
+    const url = new URL(normalized);
     // Some older templates still use HTTP for public image sources. Upgrade
     // the default endpoint only; never request the original URL or fall back.
-    if (/^http:\/\//i.test(src) && url.protocol === 'http:' && !url.port) {
+    if (/^http:\/\//i.test(normalized) && url.protocol === 'http:' && !url.port) {
       url.protocol = 'https:';
     }
     const host = url.hostname.toLowerCase().replace(/\.$/, '');
@@ -340,17 +348,35 @@ function reservedPlaceholder(source: Element): HTMLSpanElement | null {
 
 type QuoteKind = 'block' | 'tail';
 
-// Only recognize provider reply scaffolding, never an ordinary editorial blockquote.
+// Only recognize provider reply/forward scaffolding, never an ordinary editorial blockquote.
 function historyQuoteKind(element: Element): QuoteKind | null {
   if (element.tagName !== 'BLOCKQUOTE' && element.tagName !== 'DIV') return null;
   if (
-    element.matches('blockquote[type="cite"], blockquote.gmail_quote') ||
+    element.matches(
+      'blockquote[type="cite"], blockquote.gmail_quote, div.moz-forward-container, div.AppleOriginalContents, div#mail-editor-reference-message-container',
+    ) ||
     (element.matches('div.gmail_quote, div.gmail_quote_container') &&
       element.querySelector('blockquote, .gmail_attr'))
   ) {
     return 'block';
   }
-  if (element.matches('div#divRplyFwdMsg')) return 'tail';
+  if (element.matches('div#divRplyFwdMsg, div.OutlookMessageHeader, div#appendonsend, div.moz-cite-prefix')) {
+    return 'tail';
+  }
+  if (element.tagName === 'DIV') {
+    const text = (element.textContent ?? '').trim();
+    const lines = text.split(/\r?\n/).slice(0, 6).map((l) => l.trim());
+    const firstLine = lines[0] ?? '';
+    const hasForwardHeaderFields = lines.some((l) => /^(?:From|发件人|Subject|主题|Date|日期)\s*[:：]/i.test(l));
+    if (
+      hasForwardHeaderFields &&
+      /^(?:-{5,}\s*Forwarded message\s*-{5,}|-{5,}\s*原始邮件\s*-{5,}|Begin forwarded message:)$/i.test(
+        firstLine,
+      )
+    ) {
+      return 'tail';
+    }
+  }
   return null;
 }
 
@@ -392,32 +418,35 @@ function wrapPlainTextBody(body: HTMLElement): void {
   if (!raw.trim()) return;
   const container = body.ownerDocument.createElement('div');
   container.setAttribute('data-mail-plain', '');
-  let lastIndex = 0;
-  for (const match of raw.matchAll(plainUrlPattern)) {
-    const idx = match.index ?? 0;
-    if (idx > lastIndex) {
-      container.append(body.ownerDocument.createTextNode(raw.slice(lastIndex, idx)));
-    }
-    const href = match[0];
-    try {
-      const parsed = new URL(href);
-      if (['https:', 'http:', 'mailto:'].includes(parsed.protocol)) {
-        const anchor = body.ownerDocument.createElement('a');
-        anchor.href = parsed.href;
-        anchor.target = '_blank';
-        anchor.rel = 'noopener noreferrer';
-        anchor.textContent = href;
-        container.append(anchor);
-      } else {
+  for (const [lineIndex, line] of raw.split('\n').entries()) {
+    if (lineIndex) container.append(body.ownerDocument.createTextNode('\n'));
+    let lastIndex = 0;
+    for (const match of line.matchAll(plainUrlPattern)) {
+      const idx = match.index ?? 0;
+      if (idx > lastIndex) {
+        container.append(body.ownerDocument.createTextNode(line.slice(lastIndex, idx)));
+      }
+      const href = match[0];
+      try {
+        const parsed = new URL(href);
+        if (['https:', 'http:', 'mailto:'].includes(parsed.protocol)) {
+          const anchor = body.ownerDocument.createElement('a');
+          anchor.href = parsed.href;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+          anchor.textContent = href;
+          container.append(anchor);
+        } else {
+          container.append(body.ownerDocument.createTextNode(href));
+        }
+      } catch {
         container.append(body.ownerDocument.createTextNode(href));
       }
-    } catch {
-      container.append(body.ownerDocument.createTextNode(href));
+      lastIndex = idx + href.length;
     }
-    lastIndex = idx + href.length;
-  }
-  if (lastIndex < raw.length) {
-    container.append(body.ownerDocument.createTextNode(raw.slice(lastIndex)));
+    if (lastIndex < line.length) {
+      container.append(body.ownerDocument.createTextNode(line.slice(lastIndex)));
+    }
   }
   body.replaceChildren(container);
 }

@@ -5,6 +5,8 @@
   contain: content;
   color-scheme: light;
   color: CanvasText;
+  background-color: Canvas;
+  border-radius: var(--radius-md, 8px);
   font-size: var(--font-size-body);
   line-height: var(--line-height-message);
   text-align: start;

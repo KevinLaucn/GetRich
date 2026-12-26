@@ -352,10 +352,10 @@ async fn translate_claim(
 
 fn clean_translation_document(html: &str) -> Document {
     // A DOM-only parser performs no requests, executes no scripts, and never includes
-    // remote image/URL attributes, scripts, hidden elements, signatures or quoted history.
+    // remote image/URL attributes, scripts, hidden elements or quoted history.
+    // Visible signature text remains eligible; standalone delimiters are skipped.
     let doc = Document::from(html);
     doc.select("div.gmail_quote:has(blockquote,.gmail_attr),div.gmail_quote_container:has(blockquote,.gmail_attr)").remove();
-    doc.select("div.gmail_signature,[data-smartmail='gmail_signature'],div.signature,#Signature,[id^='Signature']").remove();
     doc.select("head,script,style,template,noscript,svg,iframe,object,embed,form,[hidden],[aria-hidden='true' i],blockquote[type='cite' i],blockquote.gmail_quote").remove();
     if let (Some(body), Some(marker)) =
         (doc.body(), doc.select("div#divRplyFwdMsg").nodes().first())
@@ -381,59 +381,54 @@ fn clean_translation_document(html: &str) -> Document {
 
 fn is_signature_delimiter(text: &str) -> bool {
     let trimmed = text.trim();
-    trimmed == "--" || trimmed == "——" || trimmed == "---"
+    trimmed == "--" || trimmed == "——"
 }
 
-fn collect_visible_text_nodes(
-    node: &dom_query::NodeRef<'_>,
-    out: &mut Vec<String>,
-    stop: &mut bool,
-) {
-    if *stop {
-        return;
+fn push_translation_segment(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() && !is_signature_delimiter(trimmed) {
+        out.push(trimmed.to_owned());
     }
+}
+
+fn collect_visible_text_nodes(node: &dom_query::NodeRef<'_>, out: &mut Vec<String>) {
     if node.is_text() {
-        let raw = node.text();
-        let trimmed = raw.trim();
-        if is_signature_delimiter(trimmed) {
-            *stop = true;
-            return;
-        }
-        if !trimmed.is_empty() {
-            out.push(trimmed.to_owned());
-        }
+        push_translation_segment(out, &node.text());
         return;
     }
     for child in node.children() {
-        if *stop {
-            return;
+        collect_visible_text_nodes(&child, out);
+    }
+}
+
+fn collect_plain_translation_segments(raw: &str, out: &mut Vec<String>) {
+    // Matches wrapPlainTextBody: keep each line independent and linkify visible
+    // URL text without mixing it with adjacent prose. Do not include blank
+    // lines or standalone signature delimiters in the translation contract.
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)https?://[^\s<>"')]+|mailto:[^\s<>"')]+"#).unwrap()
+    });
+    for line in raw.lines() {
+        let mut start = 0;
+        for found in URL.find_iter(line) {
+            push_translation_segment(out, &line[start..found.start()]);
+            push_translation_segment(out, found.as_str());
+            start = found.end();
         }
-        collect_visible_text_nodes(&child, out, stop);
+        push_translation_segment(out, &line[start..]);
     }
 }
 
 fn extract_translation_nodes(html: &str) -> Vec<crate::ai_translation::TranslationNode> {
-    let raw_segments = if !html.contains(['<', '&']) {
-        let mut out = Vec::new();
-        for line in html.lines() {
-            if is_signature_delimiter(line) {
-                break;
-            }
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                out.push(trimmed.to_owned());
-            }
+    let doc = clean_translation_document(html);
+    let mut raw_segments = Vec::new();
+    if let Some(body) = doc.body() {
+        if body.children().iter().all(|node| !node.is_element()) {
+            collect_plain_translation_segments(&body.text(), &mut raw_segments);
+        } else {
+            collect_visible_text_nodes(&body, &mut raw_segments);
         }
-        out
-    } else {
-        let doc = clean_translation_document(html);
-        let mut segments = Vec::new();
-        let mut stop = false;
-        if let Some(body) = doc.body() {
-            collect_visible_text_nodes(&body, &mut segments, &mut stop);
-        }
-        segments
-    };
+    }
     raw_segments
         .into_iter()
         .enumerate()
@@ -487,6 +482,34 @@ mod tests {
         cooldowns.observe(ai, &Err(temporary("rate_limited")));
         assert!(cooldowns.check(ai, false).unwrap_err().retryable);
         assert!(cooldowns.check(google, true).is_ok());
+    }
+
+    #[test]
+    fn plain_translation_segments_match_linkified_reader_lines_and_signature() {
+        let input =
+            "First line\n\nSee https://example.test/proof then reply\n--\nSignature &amp; company";
+        let nodes = extract_translation_nodes(input);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| (node.id.as_str(), node.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("n0", "First line"),
+                ("n1", "See"),
+                ("n2", "https://example.test/proof"),
+                ("n3", "then reply"),
+                ("n4", "Signature & company")
+            ]
+        );
+        let html = "<p>First<br>Second</p><p>--</p><p>Signature</p>";
+        assert_eq!(
+            extract_translation_nodes(html)
+                .into_iter()
+                .map(|node| node.text)
+                .collect::<Vec<_>>(),
+            vec!["First", "Second", "Signature"]
+        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { clearEmergencyDrafts } from './mail-draft-emergency.ts';
 import { QueryClient, type InfiniteData } from '@tanstack/react-query';
 import { globalListScrollStore } from './list/scroll.ts';
 import { isDesktopRuntime, registerAuthoritativeInvalidationHandler, registerDesktopCacheScope } from './platform/index.ts';
@@ -183,6 +184,15 @@ function removeSessionAuxiliaryEntries(scopeKey?: string, legacyOnly = false, se
       for (const key of keys) storage.removeItem(key);
     } catch {
       // Storage can be unavailable (e.g. privacy mode).
+    }
+  }
+  if (!legacyOnly) {
+    try {
+      const storage = globalThis.sessionStorage;
+      if (storage) clearEmergencyDrafts(storage, ({ scope }) =>
+        scope !== keepScope && (!scopeKey || scope === scopeKey));
+    } catch {
+      // Ignore unavailable sessionStorage.
     }
   }
 }

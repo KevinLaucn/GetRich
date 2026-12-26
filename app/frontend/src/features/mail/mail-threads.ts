@@ -1,4 +1,5 @@
 import { scheduledFolder } from './mail-schedule.ts';
+import { mailRecipients } from './mail-recipients.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
@@ -197,10 +198,7 @@ export function extractThreadParticipants(
       add(value.name || value.email, value.email, isOutgoing);
       return;
     }
-    const list = String(value || '')
-      .split(',')
-      .map((entry) => entry.trim())
-      .filter(Boolean);
+    const list = mailRecipients(String(value || ''));
     list.forEach((entry, index) => {
       const name = index === 0 && fallbackName ? fallbackName : entry;
       add(name, entry.includes('@') ? entry : '', isOutgoing && index === 0);

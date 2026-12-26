@@ -52,7 +52,7 @@ export function classifyAttachmentPreview(
   if (ext === 'eps' || epsTypes.has(mime)) return 'eps';
   if (ext === 'psd' || psdTypes.has(mime)) return 'psd';
   if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
-  if (!mime && ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif'].includes(ext)) return 'raster';
+  if ((!mime || mime === 'application/octet-stream') && ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif'].includes(ext)) return 'raster';
   return 'other';
 }
 

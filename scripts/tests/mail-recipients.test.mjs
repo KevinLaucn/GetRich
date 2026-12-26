@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addMailRecipients,
+  mailRecipients,
   normalizeSendRecipients,
   recipientIdentity,
   replyRecipientNames,
@@ -70,4 +71,55 @@ test('send deduplicates To/Cc and Bcc separately, preserves aliases, rejects hid
   assert.throws(() => normalizeSendRecipients({
     to: [r('other@example.test')], cc: [r('buyer@example.test')], bcc: [r('BUYER@example.test')],
   }), /密送/);
+});
+
+test('RFC 5322 structured address parsing handles quoted commas, escapes, comments, groups, and CJK', () => {
+  const list = mailRecipients(
+    '"Doe, John" <john@example.test>, "张 \\"小\\" 三, 经理" (VIP, 销售) <zhang@example.test>, Team: a@example.test, b@example.test;, Undisclosed recipients:;',
+  );
+  assert.equal(list.length, 4);
+  assert.deepEqual(recipientIdentity(list[0]), { name: 'Doe, John', email: 'john@example.test' });
+  assert.deepEqual(recipientIdentity(list[1]), { name: '张 "小" 三, 经理', email: 'zhang@example.test' });
+  assert.deepEqual(recipientIdentity(list[2]), { name: '', email: 'a@example.test' });
+  assert.deepEqual(recipientIdentity(list[3]), { name: '', email: 'b@example.test' });
+});
+
+test('single reply excludes own address and aliases before picking recipient, and allows self-reply fallback', () => {
+  assert.deepEqual(
+    replyRecipients(
+      {
+        direction: 'outgoing',
+        to: 'alias@example.test, client@example.test',
+      },
+      'me@example.test',
+      { replyAll: false, ownAliases: ['alias@example.test'] },
+    ),
+    { to: 'client@example.test', cc: '' },
+  );
+  assert.deepEqual(
+    replyRecipients(
+      {
+        direction: 'incoming',
+        fromEmail: 'me@example.test',
+        to: 'me@example.test',
+      },
+      'me@example.test',
+      { replyAll: false },
+    ),
+    { to: 'me@example.test', cc: '' },
+  );
+  assert.deepEqual(
+    replyRecipients(
+      {
+        direction: 'outgoing',
+        to: 'me@example.test',
+        cc: 'ext1@example.test, ext2@example.test',
+      },
+      'me@example.test',
+      { replyAll: true },
+    ),
+    { to: 'ext1@example.test', cc: 'ext2@example.test' },
+  );
+  const folded = mailRecipients('"Folded,\r\n Name" <folded@example.test>, Foo: bar@example.test');
+  assert.equal(folded.length, 2);
 });

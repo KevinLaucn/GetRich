@@ -219,8 +219,9 @@ async fn gmail_scan_evidence_and_late_revocation_e2e() {
     );
 
     // A concurrent newer receipt is not eligible for inferred deletion.
+    let newer_observed_at = Utc::now();
     store
-        .upsert_archived_message(ws, acct, &fixture_message("newer", 105), Utc::now())
+        .upsert_archived_message(ws, acct, &fixture_message("newer", 105), newer_observed_at)
         .await
         .unwrap();
     mock.mode.store(1, Ordering::SeqCst);
@@ -320,7 +321,10 @@ async fn gmail_scan_evidence_and_late_revocation_e2e() {
             .await
             .unwrap()
     );
-    let old_request = Utc::now() - Duration::seconds(1);
+    // Anchor to the actual stored observation, not wall-clock duration.
+    // The intervening network, reauthorization and repair operations can
+    // legitimately take longer than one second.
+    let old_request = newer_observed_at - Duration::seconds(1);
     assert!(
         store
             .record_bad_message(ws, acct, lease, "newer", "fixture_error", None, old_request)
@@ -414,6 +418,87 @@ async fn gmail_scan_evidence_and_late_revocation_e2e() {
     );
     assert!(!is_deleted(&pool, ws, acct, "newer").await);
     assert!(!unresolved().await.unwrap());
+
+    // A slow bootstrap page may complete only a prefix before yielding.
+    // Re-read the persisted state as the next worker, not an in-memory copy.
+    assert!(
+        store
+            .save_scan_baseline_cas(ws, acct, replacement, Some(106), true, None)
+            .await
+            .unwrap()
+    );
+    let generation = store
+        .get_sync_state(ws, acct)
+        .await
+        .unwrap()
+        .unwrap()
+        .scan_generation;
+    assert!(
+        store
+            .save_bootstrap_work_cas(
+                ws,
+                acct,
+                replacement,
+                generation,
+                None,
+                "same-page",
+                "first-message"
+            )
+            .await
+            .unwrap()
+    );
+    let resumed = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(resumed.bootstrap_work_digest.as_deref(), Some("same-page"));
+    assert_eq!(
+        resumed.bootstrap_work_after_id.as_deref(),
+        Some("first-message")
+    );
+    assert!(!resumed.bootstrap_list_complete);
+    assert!(
+        !store
+            .save_bootstrap_work_cas(ws, acct, lease, generation, None, "stale-page", "stale-id")
+            .await
+            .unwrap()
+    );
+    // Persisted continuation trail survives a fresh read/new worker slice.
+    assert!(
+        store
+            .save_bootstrap_page_token_cas(ws, acct, replacement, generation, Some("A"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .save_bootstrap_page_token_cas(ws, acct, replacement, generation, Some("B"))
+            .await
+            .unwrap()
+    );
+    let resumed = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(resumed.bootstrap_page_trail, vec!["A", "B"]);
+    assert!(resumed.bootstrap_work_digest.is_none());
+    assert!(
+        !store
+            .save_bootstrap_work_cas(
+                ws,
+                acct,
+                replacement,
+                generation,
+                Some("A"),
+                "old",
+                "stale-id"
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .save_scan_baseline_cas(ws, acct, replacement, None, false, None)
+            .await
+            .unwrap()
+    );
+    let reset = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert!(reset.bootstrap_page_trail.is_empty());
+    assert!(!reset.bootstrap_list_complete);
 
     // A NULL expiry is not an active lease.
     sqlx::query("UPDATE facai.gmail_mailbox_sync SET sync_lease_until=NULL WHERE workspace_id=$1 AND account_id=$2")

@@ -1163,3 +1163,352 @@ async fn pubsub_rs256_accepts_legacy_wire_format_and_rejects_wrong_claims() {
         );
     }
 }
+
+#[test]
+fn rfc5322_address_list_handles_quotes_comments_groups_and_cjk() {
+    use crate::gmail::mime::parse_address_list;
+
+    let raw = r#""Doe, John" <john@example.test>, "张 \"小\" 三, 经理" (VIP, 销售) <zhang@example.test>, 销售团队: sales1@example.test, "Li, Mei" <mei@example.test>;, Undisclosed recipients:;"#;
+    let parsed = parse_address_list(raw);
+    assert_eq!(parsed.len(), 4);
+    assert_eq!(parsed[0].name, "Doe, John");
+    assert_eq!(parsed[0].email, "john@example.test");
+    assert_eq!(parsed[1].name, r#"张 "小" 三, 经理"#);
+    assert_eq!(parsed[1].email, "zhang@example.test");
+    assert_eq!(parsed[2].email, "sales1@example.test");
+    assert_eq!(parsed[3].name, "Li, Mei");
+    assert_eq!(parsed[3].email, "mei@example.test");
+}
+
+#[test]
+fn multipart_mixed_preserves_multiple_bodies_and_non_image_cid_attachments() {
+    use crate::gmail::mime::parse_gmail_message;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let b64 = |s: &str| URL_SAFE_NO_PAD.encode(s.as_bytes());
+    let msg = MessageResource {
+        id: "msg-mixed-1".to_string(),
+        thread_id: Some("thr-1".to_string()),
+        label_ids: vec!["INBOX".to_string(), "UNREAD".to_string()],
+        snippet: None,
+        history_id: Some(100),
+        internal_date: Some(1_700_000_000_000),
+        size_estimate: None,
+        raw: None,
+        payload: Some(MessagePart {
+            part_id: Some("0".to_string()),
+            mime_type: Some("multipart/mixed".to_string()),
+            filename: None,
+            headers: vec![],
+            body: None,
+            parts: vec![
+                MessagePart {
+                    part_id: Some("0.0".to_string()),
+                    mime_type: Some("text/plain".to_string()),
+                    filename: None,
+                    headers: vec![MessageHeader {
+                        name: "Content-Type".to_string(),
+                        value: "text/plain; charset=utf-8".to_string(),
+                    }],
+                    body: Some(MessagePartBody {
+                        attachment_id: None,
+                        size: Some(10),
+                        data: Some(b64("Main plain")),
+                    }),
+                    parts: vec![],
+                },
+                MessagePart {
+                    part_id: Some("0.1".to_string()),
+                    mime_type: Some("text/html".to_string()),
+                    filename: None,
+                    headers: vec![MessageHeader {
+                        name: "Content-Type".to_string(),
+                        value: "text/html; charset=utf-8".to_string(),
+                    }],
+                    body: Some(MessagePartBody {
+                        attachment_id: None,
+                        size: Some(18),
+                        data: Some(b64("<p>Footer HTML</p>")),
+                    }),
+                    parts: vec![],
+                },
+                MessagePart {
+                    part_id: Some("0.2".to_string()),
+                    mime_type: Some("application/pdf".to_string()),
+                    filename: Some("quote.pdf".to_string()),
+                    headers: vec![
+                        MessageHeader {
+                            name: "Content-ID".to_string(),
+                            value: "<pdf-1>".to_string(),
+                        },
+                        MessageHeader {
+                            name: "Content-Disposition".to_string(),
+                            value: "inline; filename=\"quote.pdf\"".to_string(),
+                        },
+                    ],
+                    body: Some(MessagePartBody {
+                        attachment_id: Some("att-pdf-1".to_string()),
+                        size: Some(1234),
+                        data: None,
+                    }),
+                    parts: vec![],
+                },
+                MessagePart {
+                    part_id: Some("0.3".to_string()),
+                    mime_type: Some("image/png".to_string()),
+                    filename: Some("unreferenced.png".to_string()),
+                    headers: vec![MessageHeader {
+                        name: "Content-ID".to_string(),
+                        value: "<img-unref>".to_string(),
+                    }],
+                    body: Some(MessagePartBody {
+                        attachment_id: Some("att-img-unref".to_string()),
+                        size: Some(500),
+                        data: None,
+                    }),
+                    parts: vec![],
+                },
+            ],
+        }),
+    };
+
+    let parsed = parse_gmail_message(&msg);
+    let html = parsed.body_html.as_deref().unwrap_or("");
+    assert!(html.contains("Main plain"));
+    assert!(html.contains("Footer HTML"));
+    assert_eq!(parsed.attachments.len(), 2);
+    // Non-image PDF with CID + inline disposition must remain downloadable (is_inline = false)
+    assert!(!parsed.attachments[0].is_inline);
+    // Unreferenced image CID must not be hidden as inline-only
+    assert!(!parsed.attachments[1].is_inline);
+}
+
+#[test]
+fn mislabeled_iso8859_utf8_and_c1_controls_are_decoded_cleanly() {
+    use crate::gmail::mime::parse_gmail_message;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let utf8_bytes = "报价 €100 中文".as_bytes();
+    let mut with_c1 = utf8_bytes.to_vec();
+    with_c1.push(0xC2);
+    with_c1.push(0x81); // U+0081 C1 control char in UTF-8
+
+    let msg = MessageResource {
+        id: "msg-charset-1".to_string(),
+        thread_id: None,
+        label_ids: vec![],
+        snippet: None,
+        history_id: None,
+        internal_date: None,
+        size_estimate: None,
+        raw: None,
+        payload: Some(MessagePart {
+            part_id: Some("0".to_string()),
+            mime_type: Some("text/plain".to_string()),
+            filename: None,
+            headers: vec![MessageHeader {
+                name: "Content-Type".to_string(),
+                value: "text/plain; charset=iso-8859-1".to_string(),
+            }],
+            body: Some(MessagePartBody {
+                attachment_id: None,
+                size: Some(with_c1.len() as i64),
+                data: Some(URL_SAFE_NO_PAD.encode(&with_c1)),
+            }),
+            parts: vec![],
+        }),
+    };
+
+    let parsed = parse_gmail_message(&msg);
+    let text = parsed.body_text.unwrap_or_default();
+    assert_eq!(text, "报价 €100 中文");
+}
+
+#[test]
+fn oauth_deleted_client_maps_to_configuration_invalid_without_revoking_grant() {
+    use crate::gmail::types::GmailErrorKind;
+    let err = crate::gmail::oauth::map_oauth_token_error(
+        401,
+        r#"{"error":"deleted_client","error_description":"The OAuth client was deleted."}"#,
+    );
+    assert_eq!(err.kind, GmailErrorKind::Unavailable);
+    assert_eq!(err.code, "provider_configuration_invalid");
+}
+
+#[test]
+fn quota_inflight_permit_caps_sync_without_starving_interactive_or_send() {
+    use crate::gmail::quota::{GmailQuotaLimiter, GmailQuotaMethod, GmailRequestPriority};
+
+    let limiter = GmailQuotaLimiter::new();
+    let p1 = limiter
+        .try_acquire_permit(
+            "acct-1",
+            GmailQuotaMethod::MessagesGetFull,
+            GmailRequestPriority::BackgroundSync,
+        )
+        .expect("sync 1");
+    let p2 = limiter
+        .try_acquire_permit(
+            "acct-1",
+            GmailQuotaMethod::MessagesGetFull,
+            GmailRequestPriority::BackgroundSync,
+        )
+        .expect("sync 2");
+    let p3 = limiter
+        .try_acquire_permit(
+            "acct-1",
+            GmailQuotaMethod::MessagesGetFull,
+            GmailRequestPriority::BackgroundSync,
+        )
+        .expect("sync 3");
+    // 4th concurrent BackgroundSync must be deferred
+    assert!(
+        limiter
+            .try_acquire_permit(
+                "acct-1",
+                GmailQuotaMethod::MessagesGetFull,
+                GmailRequestPriority::BackgroundSync
+            )
+            .is_err()
+    );
+    // Interactive and Send must still succeed while BackgroundSync is at its cap
+    let interactive = limiter
+        .try_acquire_permit(
+            "acct-1",
+            GmailQuotaMethod::MessagesGetMinimal,
+            GmailRequestPriority::Interactive,
+        )
+        .expect("interactive");
+    let send = limiter
+        .try_acquire_permit(
+            "acct-1",
+            GmailQuotaMethod::MessagesSend,
+            GmailRequestPriority::Send,
+        )
+        .expect("send");
+    drop((p1, interactive, send));
+    // Releasing one sync permit allows another sync request
+    let _p4 = limiter
+        .try_acquire_permit(
+            "acct-1",
+            GmailQuotaMethod::MessagesGetFull,
+            GmailRequestPriority::BackgroundSync,
+        )
+        .expect("sync 4 after drop");
+    drop((p2, p3));
+}
+
+#[test]
+fn cid_reference_ignores_html_comments_and_prose_and_decodes_url_encoded_cid() {
+    use crate::gmail::mime::parse_gmail_message;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let html = r#"<!-- <img src="cid:commented-out@test"> --><p>Mention "cid:prose-only@test" in text</p><a href="cid:prose-only@test">link</a><img title="cid:prose-only@test" src="cid:real%40img.test">"#;
+    let b64 = |s: &str| URL_SAFE_NO_PAD.encode(s.as_bytes());
+    let mk_img = |cid: &str, att_id: &str| MessagePart {
+        part_id: Some(att_id.to_string()),
+        mime_type: Some("image/png".to_string()),
+        filename: Some(format!("{att_id}.png")),
+        headers: vec![MessageHeader {
+            name: "Content-ID".to_string(),
+            value: format!("<{cid}>"),
+        }],
+        body: Some(MessagePartBody {
+            attachment_id: Some(att_id.to_string()),
+            size: Some(100),
+            data: None,
+        }),
+        parts: vec![],
+    };
+
+    let msg = MessageResource {
+        id: "msg-cid-ctx".to_string(),
+        thread_id: None,
+        label_ids: vec![],
+        snippet: None,
+        history_id: None,
+        internal_date: None,
+        size_estimate: None,
+        raw: None,
+        payload: Some(MessagePart {
+            part_id: Some("0".to_string()),
+            mime_type: Some("multipart/related".to_string()),
+            filename: None,
+            headers: vec![],
+            body: None,
+            parts: vec![
+                MessagePart {
+                    part_id: Some("0.0".to_string()),
+                    mime_type: Some("text/html".to_string()),
+                    filename: None,
+                    headers: vec![],
+                    body: Some(MessagePartBody {
+                        attachment_id: None,
+                        size: Some(html.len() as i64),
+                        data: Some(b64(html)),
+                    }),
+                    parts: vec![],
+                },
+                mk_img("commented-out@test", "att-comment"),
+                mk_img("prose-only@test", "att-prose"),
+                mk_img("real@img.test", "att-real"),
+            ],
+        }),
+    };
+    let parsed = parse_gmail_message(&msg);
+    assert_eq!(parsed.attachments.len(), 3);
+    assert!(!parsed.attachments[0].is_inline);
+    assert!(!parsed.attachments[1].is_inline);
+    assert!(parsed.attachments[2].is_inline);
+}
+
+#[test]
+fn google_error_detail_whitelist_never_leaks_reflected_message_or_non_json() {
+    use crate::gmail::mod_for_test_extract_safe_error;
+    let json_secret = r#"{"error":{"code":400,"message":"Invalid token Bearer ya29.secret-leak","errors":[{"reason":"invalidArgument"}]}}"#;
+    let detail = mod_for_test_extract_safe_error(json_secret, Some("invalidArgument"));
+    assert_eq!(detail, "invalidArgument");
+    assert!(!detail.contains("ya29.secret-leak"));
+
+    let unknown_reason = r#"{"error":{"message":"Sensitive body text","errors":[{"reason":"customSensitiveReason"}]}}"#;
+    assert_eq!(
+        mod_for_test_extract_safe_error(unknown_reason, Some("customSensitiveReason")),
+        "google_api_error"
+    );
+
+    assert_eq!(
+        mod_for_test_extract_safe_error("Plaintext sensitive error: token=abc", None),
+        "google_api_non_json_error"
+    );
+}
+
+#[test]
+fn alternative_selects_preferred_body_and_empty_html_does_not_discard_text() {
+    let part = |mime: &str, text: &str| {
+        serde_json::json!({
+            "mimeType": mime, "body": {"data": base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, text)}
+        })
+    };
+    let message = |parts| {
+        serde_json::from_value::<MessageResource>(serde_json::json!({
+        "id": "alternative-fixture", "payload": {"mimeType": "multipart/alternative", "parts": parts}
+    })).unwrap()
+    };
+    let parsed = parse_gmail_message(&message(vec![
+        part("text/plain", "plain"),
+        part("text/html", "<p>obsolete alternative</p>"),
+        part("text/html", "<p>preferred alternative</p>"),
+        part("text/html", ""),
+    ]));
+    assert_eq!(
+        parsed.body_html.as_deref(),
+        Some("<p>preferred alternative</p>")
+    );
+    assert_eq!(parsed.body_text.as_deref(), Some("plain"));
+    let parsed = parse_gmail_message(&message(vec![
+        part("text/plain", "plain"),
+        part("text/html", ""),
+    ]));
+    assert_eq!(parsed.body_html, None);
+    assert_eq!(parsed.body_text.as_deref(), Some("plain"));
+}

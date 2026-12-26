@@ -11363,6 +11363,12 @@
               "$ref": "#/components/schemas/MailContact"
             }
           },
+          "fromEmail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "subject": {
             "type": "string"
           },
@@ -12824,6 +12830,12 @@
               "string",
               "null"
             ]
+          },
+          "sendAsProfiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailSendAsProfile"
+            }
           }
         },
         "additionalProperties": false
@@ -14308,6 +14320,42 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSendAsProfile": {
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "isPrimary": {
+            "type": "boolean"
+          },
+          "replyTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signature": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false

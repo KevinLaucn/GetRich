@@ -21,6 +21,7 @@ description: 开发、排查与验收搞钱办的 Gmail 官方 REST API 集成�
 - **双水位分离**：严格区分 `history_id`（数据库已处理游标，API `processedHistoryId`；首次回填时另有 `bootstrap_live_history_id`）与 `observed_latest_history_id`（来自 `watch` / Pub/Sub / `getProfile` 的上游观测目标）。`watch`、Pub/Sub 推送与 `getProfile` 只能唤醒或抬高观测目标，绝不跳过 `history_id`。
 - **完整分页与原子落库**：`users.history.list` 必须消费全部分页（`nextPageToken`），按 Gmail `messageId` 幂等处理 `messagesAdded`、`messagesDeleted`（永久删除 ≠ `TRASH`）、`labelsAdded`、`labelsRemoved`，同记录仅在通用 `messages` 出现的 ID 也要重新获取权威内容；具体事件优先，同版本删除最高优先，通用变化不能触发新邮件通知。各变更与坏信修复意图（`gmail_bad_messages`）必须持久化、可幂等重放，全部覆盖完成才推进 `history_id`；页内独立提交与断点不等同于已处理游标推进，不跨外部网络请求持有同一数据库事务。
 - **404 语义隔离**：仅 `history.list` 返回 `404` 才判定游标过期（`HistoryExpired`）并触发有界安全重建；单封邮件 `messages.get` 返回 `404` 进入独立修复，不单独作为永久删除证据，不得因此触发全量重建或误删任何邮件。
+- **长期缺失引用结案**：仅对持续 404 且从未归档的 History 引用，使用完整未过滤的消息 ID 分页（含垃圾和废纸篓）、前后稳定且已处理的 History ID、重新单独 messages.get 404，以及 DB 租约/身份代次/无本地记录的原子复核结案。分页异常、游标变化、已存在的邮件或新证据一律不结案，不触发全邮箱正文下载、不推进游标。
 - **Pub/Sub Push 校验**：Topic 须与 OAuth 客户端同项目**且**授予 `gmail-api-push@system.gserviceaccount.com` `roles/pubsub.publisher` 权限；服务端强制校验 OIDC JWT（Audience、Subscription、专用推送 Service Account、`email_verified`、Google JWKS），先持久化再 ACK（`204`）。
 
 ## 3. 消息级标签（Labels）操作矩阵
@@ -33,7 +34,7 @@ description: 开发、排查与验收搞钱办的 Gmail 官方 REST API 集成�
 
 ## 4. 发件、对账与 RFC 3464 DSN 退信
 
-- **不可变提交栅栏**：入队即生成不可变 MIME 与唯一 `RFC Message-ID`；提交前持久化 DB Submit Fence，任何超时/断流/未知响应（`submitting` / `submitted_uncertain` / `accepted`）禁止二次 POST，优先读取已知 Gmail Message ID 的元数据核实 `SENT` 和 RFC Message-ID；未知 ID 时按 `SENT` + 精确 `rfc822msgid:` 唯一匹配只读对账。快查 3/5/15/60s 后还有持久化长间隔核对（300/900/1800/3600/21600/86400 秒）。明确 HTTP 401 拒绝可在同一授权代次下受控刷新并安全重试一次，未知结果不能走此路径。HTTP 客户端明确禁用自动重试与重定向；只读请求/已明确拒绝的可重放标签操作仅在同授权代次明确 HTTP 401 时由应用层受控刷新一次，不能用于发信或创建草稿的未知结果重放。429、5xx、超时等只读查询失败独立计数与退避（最多 24 次查询错误重试），不会消耗正常的无匹配核对机会；耗尽仍为待确认/blocked，不得重发。
+- **不可变提交栅栏**：入队即生成不可变 MIME 与唯一 `RFC Message-ID`；提交前持久化 DB Submit Fence，任何超时/断流/未知响应（`submitting` / `submitted_uncertain` / `accepted`）禁止二次 POST，优先读取独立持久化的可信 Gmail Message ID 核实同邮箱 `SENT` 与发件身份，允许 Gmail 改写 RFC Message-ID（另行保存真实 RFC ID，用于退信）；未知 ID 时按 `SENT` + 精确 `rfc822msgid:` 唯一匹配只读对账。快查 3/5/15/60s 后还有持久化长间隔核对（300/900/1800/3600/21600/86400 秒）。明确 HTTP 401 拒绝可在同一授权代次下受控刷新并安全重试一次，未知结果不能走此路径。HTTP 客户端明确禁用自动重试与重定向；只读请求/已明确拒绝的可重放标签操作仅在同授权代次明确 HTTP 401 时由应用层受控刷新一次，不能用于发信或创建草稿的未知结果重放。429、5xx、超时等只读查询失败独立计数与退避（最多 24 次查询错误重试），不会消耗正常的无匹配核对机会；耗尽仍为待确认/blocked，不得重发。迟到可信回执的写入、旧载荷合并、最终状态必须按相同任务行锁顺序串行；同一回执最多触发一次额外只读恢复。
 - **发送并归档**：入队时冻结已知会话的可归档本地邮件 ID，发送确认后独立写入 GetRich 内部状态，绝不误归档发件期间新到达的回复或覆盖后来手动恢复。
 - **RFC 3464 DSN 退信**：同步遇到 `multipart/report; report-type=delivery-status` 或 `message/delivery-status` 时，严格按同邮箱 `Original-Message-ID` 匹配唯一已发送任务，区分永久失败（`failed` / `5xx`）与临时延迟（`delayed` / `4xx`）；缺 `Original-Message-ID` 或匹配不唯一时跳过自动归因，严禁按主题猜测。
 
@@ -42,4 +43,4 @@ description: 开发、排查与验收搞钱办的 Gmail 官方 REST API 集成�
 - 遵循官方 [Gmail API Quotas](https://developers.google.com/workspace/gmail/api/guides/quotas) 方法权重与优先级调度（`Send > Interactive > BackgroundSync`）。
 - 同步数量来自持久化正文计数，分母使用官方 `getProfile.messagesTotal` 观测，不以邮件数相等认定游标已追平。当前 `provider_limit` 也用于本地准入延迟；不得误称所有此类错误为 Google 返回 429。
 - 429 / 403 配额错误触发邮箱级 `cooldown_until` 与单调 `cooldown_gen`；早发晚回的 `2xx` 响应绝不允许清除更新的 `429` 冷却窗口。
-- 未知 `403`（含 `domainPolicy` / `orgPolicy` / `insufficientPermissions`）映射为权限受限，**不得**吊销 OAuth Refresh Token（HTTP 401 先受控刷新，不能单独作为撤权证据；仅当前授权的明确 `invalid_grant` 可按版本比较标记凭据失效）。所有错误文本截断必须按 UTF-8 字符边界安全截断。
+- 未知 `403`（含 `domainPolicy` / `orgPolicy` / `insufficientPermissions`）映射为权限受限，**不得**吊销 OAuth Refresh Token（HTTP 401 先受控刷新，不能单独作为撤权证据；仅当前授权的明确 `invalid_grant` 可按版本比较标记凭据失效）。对外部错误只保留安全白名单分类，不记录可反射的外部原始文本。

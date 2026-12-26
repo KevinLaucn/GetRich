@@ -153,6 +153,7 @@ use utoipa::OpenApi;
         MailWebhookFailureSummary,
         MailHealthSummaryResponse,
         MailAliasesResponse,
+        MailSendAsProfile,
         MailUnreadRequest,
         MailUnreadResponse,
         MailThreadActionRequest,

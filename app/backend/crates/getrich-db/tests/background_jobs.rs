@@ -1588,3 +1588,263 @@ async fn mail_mutation_receipts_are_scoped_and_unrelated_backoff_does_not_block(
             .unwrap()
     );
 }
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL fixture from scripts/check-db-migrations.sh"]
+async fn immutable_send_receipt_survives_stale_worker_overwrite_and_recovers_blocked_job() {
+    let port = std::env::var("GETRICH_JOB_FIXTURE_PORT")
+        .expect("use scripts/check-db-migrations.sh")
+        .parse::<u16>()
+        .unwrap();
+    let password = std::env::var("GETRICH_JOB_FIXTURE_PASSWORD").unwrap();
+    let db = open_url_pool(
+        &format!("postgresql://facai_owner:{password}@127.0.0.1:{port}/facai"),
+        6,
+    )
+    .await
+    .expect("open isolated jobs fixture");
+
+    let workspace: Uuid =
+        sqlx::query_scalar("SELECT id FROM facai.workspaces WHERE slug = 'studio'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let mailbox_id = Uuid::new_v4();
+    let send_queue = BackgroundJobQueue::new(db.clone(), workspace, "mail_send").unwrap();
+    let due = Utc::now() - Duration::seconds(5);
+    let initial_payload = serde_json::json!({
+        "provider": "gmail",
+        "app_id": "client-1",
+        "region": "google",
+        "account_id": "grant-race",
+        "accountGrant": "grant-race",
+        "accountUuid": mailbox_id,
+        "authGeneration": 1,
+        "requestKey": "req-race-1",
+        "contentDigest": "digest-race-1",
+        "rfcMessageId": "submit-1@getrich.mail",
+        "rawMimeB64": "SGVsbG8=",
+        "submissionPhase": "pending",
+        "reconcileAttempt": 0
+    });
+    let enqueued = send_queue
+        .enqueue_with_payload(
+            "mail.send",
+            "gmail/grant-race/req-race-1",
+            "req-race-1",
+            due,
+            6,
+            Some(&initial_payload),
+        )
+        .await
+        .unwrap();
+
+    // Worker A claims and begins submission.
+    let worker_a = send_queue.claim_mail_send(120_000).await.unwrap().unwrap();
+    assert_eq!(worker_a.id, enqueued.job.id);
+    assert!(
+        send_queue
+            .begin_mail_submission(worker_a.id, worker_a.lease_token.unwrap(), true)
+            .await
+            .unwrap()
+    );
+
+    // Worker A's lease expires; reclaim transitions it to reconciling, and once
+    // due, Worker B claims a stale snapshot without gmailMessageId.
+    sqlx::query("UPDATE facai.background_jobs SET lease_until = clock_timestamp() - interval '5 seconds' WHERE id = $1")
+        .bind(worker_a.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(send_queue.claim_mail_send(120_000).await.unwrap().is_none());
+    sqlx::query("UPDATE facai.background_jobs SET next_run_at = clock_timestamp() - interval '1 second' WHERE id = $1")
+        .bind(worker_a.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let worker_b = send_queue.claim_mail_send(120_000).await.unwrap().unwrap();
+    assert_eq!(worker_b.id, worker_a.id);
+    assert_ne!(worker_b.lease_token, worker_a.lease_token);
+    let mut stale_b_payload = worker_b.payload.clone().unwrap();
+    stale_b_payload["reconcileAttempt"] = serde_json::json!(1);
+
+    // Hold transaction A open after recording the receipt. B must wait for
+    // the job row before inspecting the ledger, not read an absent receipt first.
+    let mut receipt_tx = db.begin().await.unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT facai.record_gmail_send_receipt_fenced($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+        )
+        .bind(workspace)
+        .bind(worker_a.id)
+        .bind(workspace)
+        .bind(mailbox_id)
+        .bind(1_i32)
+        .bind("grant-race")
+        .bind("digest-race-1")
+        .bind("gmail-msg-real-1")
+        .bind("gmail-thr-real-1")
+        .bind("rewritten-by-google@mail.gmail.com")
+        .fetch_one(&mut *receipt_tx)
+        .await
+        .unwrap()
+    );
+    let worker_b_id = worker_b.id;
+    let worker_b_lease = worker_b.lease_token.unwrap();
+    let stale_write =
+        send_queue.persist_gmail_send_job_payload(worker_b_id, worker_b_lease, &stale_b_payload);
+    tokio::pin!(stale_write);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut stale_write)
+            .await
+            .is_err(),
+        "B must wait for A's row lock"
+    );
+    receipt_tx.commit().await.unwrap();
+    assert!(stale_write.await.unwrap());
+
+    // Verify immutable receipt and merged payload were NOT erased by Worker B's stale snapshot.
+    let receipt = send_queue
+        .read_gmail_send_receipt(worker_a.id)
+        .await
+        .unwrap()
+        .expect("immutable receipt must remain intact");
+    assert_eq!(receipt.0, "gmail-msg-real-1");
+    assert_eq!(receipt.1.as_deref(), Some("gmail-thr-real-1"));
+    assert_eq!(
+        receipt.2.as_deref(),
+        Some("rewritten-by-google@mail.gmail.com")
+    );
+
+    let reloaded = send_queue
+        .find_mail_send(Some(worker_a.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let p = reloaded.payload.unwrap();
+    assert_eq!(p["gmailMessageId"], "gmail-msg-real-1");
+    assert_eq!(p["gmailRfcMessageId"], "rewritten-by-google@mail.gmail.com");
+    assert_eq!(p["submissionPhase"], "accepted");
+    assert!(p.get("rawMimeB64").is_none());
+
+    // Stale B tries its final blocked transition before observing A's late
+    // receipt. It must schedule exactly one new read-only reconciliation.
+    let recovered = send_queue
+        .finish(
+            worker_b.id,
+            worker_b.lease_token.unwrap(),
+            "blocked",
+            Some("send_unconfirmed"),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.status, "pending");
+    let next = send_queue.claim_mail_send(120_000).await.unwrap().unwrap();
+    assert_eq!(next.id, worker_a.id);
+    assert_eq!(next.mail_submission_started, Some(true));
+    let exhausted = send_queue
+        .finish(
+            next.id,
+            next.lease_token.unwrap(),
+            "blocked",
+            Some("send_unconfirmed"),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(exhausted.status, "blocked");
+    // Replay does not create unlimited opportunities or allow conflicting IDs.
+    assert!(
+        send_queue
+            .record_gmail_send_receipt_fenced(
+                next.id,
+                workspace,
+                mailbox_id,
+                1,
+                "grant-race",
+                "digest-race-1",
+                "gmail-msg-real-1",
+                Some("gmail-thr-real-1"),
+                None
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !send_queue
+            .record_gmail_send_receipt_fenced(
+                next.id,
+                workspace,
+                mailbox_id,
+                1,
+                "grant-race",
+                "digest-race-1",
+                "gmail-msg-real-1",
+                Some("gmail-thr-real-1"),
+                Some("conflict@example.test")
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        send_queue
+            .find_mail_send(Some(next.id), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "blocked"
+    );
+    // RFC enrichment must be idempotent, and may not attach a different
+    // identity/accepted message or overwrite previously authoritative RFC ID.
+    sqlx::query("UPDATE facai.background_jobs SET status='succeeded' WHERE id=$1")
+        .bind(next.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(
+        send_queue
+            .record_gmail_send_rfc_id(
+                next.id,
+                "gmail-msg-real-1",
+                "rewritten-by-google@mail.gmail.com",
+                workspace,
+                mailbox_id,
+                1,
+                "grant-race"
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !send_queue
+            .record_gmail_send_rfc_id(
+                next.id,
+                "gmail-msg-real-1",
+                "rewritten-by-google@mail.gmail.com",
+                workspace,
+                mailbox_id,
+                2,
+                "grant-race"
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !send_queue
+            .record_gmail_send_rfc_id(
+                next.id,
+                "gmail-msg-real-1",
+                "conflict@example.test",
+                workspace,
+                mailbox_id,
+                1,
+                "grant-race"
+            )
+            .await
+            .unwrap()
+    );
+}

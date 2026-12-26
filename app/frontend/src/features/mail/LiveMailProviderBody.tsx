@@ -54,6 +54,8 @@ export function LiveProviderBody({
   const resolvedInline = useRef<Record<string, string | null>>({});
   const inlineBytes = useRef(0);
   const inlineJobs = useRef(new Map<string, AbortController>());
+  const inlineRetries = useRef(new Map<string, { attempts: number; timer?: ReturnType<typeof setTimeout> }>());
+  const [retryEpoch, setRetryEpoch] = useState(0);
   const [inlineDemand, setInlineDemand] = useState<readonly string[]>([]);
   const updateInlineDemand = useCallback((ids: readonly string[]) => {
     setInlineDemand((previous) => previous.length === ids.length && previous.every((id, i) => id === ids[i])
@@ -70,7 +72,20 @@ export function LiveProviderBody({
   useEffect(() => () => {
     for (const job of inlineJobs.current.values()) job.abort();
     inlineJobs.current.clear();
+    for (const retry of inlineRetries.current.values()) clearTimeout(retry.timer);
+    inlineRetries.current.clear();
   }, []);
+  useEffect(() => {
+    if (!mediaEnabled) return;
+    const resume = () => {
+      for (const retry of inlineRetries.current.values()) clearTimeout(retry.timer);
+      inlineRetries.current.clear();
+      setInline(resolvedInline.current);
+      setRetryEpoch(value => value + 1);
+    };
+    window.addEventListener('online', resume);
+    return () => window.removeEventListener('online', resume);
+  }, [mediaEnabled]);
   useEffect(() => {
     const desired = new Set(mediaEnabled ? inlineDemand : []);
     for (const [cid, job] of inlineJobs.current) {
@@ -78,8 +93,13 @@ export function LiveProviderBody({
       job.abort();
       inlineJobs.current.delete(cid);
     }
+    for (const [cid, retry] of inlineRetries.current) {
+      if (desired.has(cid)) continue;
+      clearTimeout(retry.timer);
+      inlineRetries.current.delete(cid);
+    }
     for (const cid of desired) {
-      if (inlineJobs.current.has(cid) || Object.hasOwn(resolvedInline.current, cid)) continue;
+      if (inlineJobs.current.has(cid) || Object.hasOwn(resolvedInline.current, cid) || (inlineRetries.current.get(cid)?.timer || (inlineRetries.current.get(cid)?.attempts ?? 0) > 3)) continue;
       const job = new AbortController();
       inlineJobs.current.set(cid, job);
       const save = (url: string | null) => {
@@ -87,6 +107,7 @@ export function LiveProviderBody({
         // The aggregate data-URI budget applies when matching results arrive.
         const bounded = url && inlineBytes.current + url.length <= 12 * 1024 * 1024 ? url : null;
         inlineBytes.current += bounded?.length ?? 0;
+        inlineRetries.current.delete(cid);
         resolvedInline.current = { ...resolvedInline.current, [cid]: bounded };
         setInline(resolvedInline.current);
       };
@@ -94,11 +115,30 @@ export function LiveProviderBody({
         if (inlineBytes.current >= 12 * 1024 * 1024) return null;
         const result = await readMailInlineImage(account, thread, message.id, cid, job.signal) as { url?: unknown };
         return typeof result.url === 'string' ? result.url : null;
-      }).then(save, () => save(null)).finally(() => {
+      }).then(save, (error: unknown) => {
+        if (job.signal.aborted || inlineJobs.current.get(cid) !== job) return;
+        if (!transientMailReadError(error)) {
+          save(null);
+          return;
+        }
+        const attempts = (inlineRetries.current.get(cid)?.attempts ?? 0) + 1;
+        if (attempts > 3) {
+          // Show the reader's unavailable placeholder until a new online
+          // event or a fresh opening. Never retry indefinitely in place.
+          inlineRetries.current.set(cid, { attempts });
+          setInline(previous => ({ ...previous, [cid]: null }));
+          return;
+        }
+        const timer = setTimeout(() => {
+          inlineRetries.current.set(cid, { attempts });
+          setRetryEpoch(value => value + 1);
+        }, 1000 * 2 ** (attempts - 1));
+        inlineRetries.current.set(cid, { attempts, timer });
+      }).finally(() => {
         if (inlineJobs.current.get(cid) === job) inlineJobs.current.delete(cid);
       });
     }
-  }, [account, thread, message.id, inlineDemand, mediaEnabled]);
+  }, [account, thread, message.id, inlineDemand, mediaEnabled, retryEpoch]);
 
   const attachments = (
     <MailFiles
@@ -132,6 +172,7 @@ export function LiveProviderBody({
       <MailReaderDocument
         body={html}
         inlineImages={readerInline}
+        resolvedInlineImages={inline}
         snippet={loaded?.snippet || message.body}
         truncated={loaded?.truncated ?? message.truncated}
         remoteImages={remoteImages}

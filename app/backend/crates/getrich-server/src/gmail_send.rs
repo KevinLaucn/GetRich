@@ -37,6 +37,10 @@ pub struct GmailSendJobPayload {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub intent_digest: String,
     pub rfc_message_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gmail_rfc_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_email: Option<String>,
     #[serde(default)]
     pub recipient_emails: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -208,6 +212,27 @@ impl GmailSendProcessor {
             .await;
             return;
         };
+
+        match queue.read_gmail_send_receipt(job_id).await {
+            Ok(Some((msg_id, tid, rfc_id))) => {
+                payload.submission_phase = "accepted".to_string();
+                payload.gmail_message_id = Some(msg_id.clone());
+                payload.provider_message_id = Some(msg_id);
+                if let Some(tid) = tid {
+                    payload.gmail_thread_id.get_or_insert(tid.clone());
+                    payload.provider_thread_id.get_or_insert(tid);
+                }
+                if let Some(rfc_id) = rfc_id {
+                    payload.gmail_rfc_message_id.get_or_insert(rfc_id);
+                }
+                payload.raw_mime_b64.clear();
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(%job_id, error = %err, "Failed to read immutable Gmail send receipt; deferring job");
+                return;
+            }
+        }
 
         // The durable fence, not an in-memory or historical JSON phase, is
         // authoritative. Older builds could crash between the two writes.
@@ -400,6 +425,54 @@ impl GmailSendProcessor {
             return;
         }
 
+        // Older queued Gmail jobs may lack the intent content digest. Freeze a
+        // domain-separated digest of the exact immutable submission parameters
+        // *before* the irreversible POST, under this job's live lease. Already
+        // submitted jobs above remain read-only, even if a legacy digest is absent.
+        // Never infer an authorization generation for an incomplete legacy job.
+        if payload.account_uuid != Some(acct)
+            || payload.auth_generation != Some(auth_gen)
+            || payload.raw_mime_b64.is_empty()
+        {
+            payload.raw_mime_b64.clear();
+            let _ = self
+                .persist_job_payload(job_id, lease_token, &payload)
+                .await;
+            finish_send_job(
+                queue,
+                job_id,
+                lease_token,
+                &JobOutcome::Failed {
+                    error_code: "invalid_mail_input".to_string(),
+                },
+            )
+            .await;
+            return;
+        }
+        if payload.content_digest.is_empty() {
+            use sha2::{Digest, Sha256};
+            let frozen = serde_json::json!([
+                "getrich-gmail-legacy-frozen-mime-v1",
+                payload.account_grant,
+                payload.account_uuid,
+                payload.auth_generation,
+                payload.request_key,
+                payload.rfc_message_id,
+                payload.raw_mime_b64,
+                payload.thread_id,
+                payload.draft_id,
+                payload.draft_revision
+            ]);
+            payload.content_digest = hex::encode(Sha256::digest(frozen.to_string().as_bytes()));
+            if self
+                .persist_job_payload(job_id, lease_token, &payload)
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+
         // Validate the cloud draft before arming the fence. Sending itself will
         // carry the full frozen MIME in the same request that consumes the draft.
         // A revision check alone is not an atomic compare-and-send guarantee.
@@ -541,17 +614,55 @@ impl GmailSendProcessor {
 
         match send_res {
             Ok(msg) => {
+                let actual_rfc = msg
+                    .payload
+                    .as_ref()
+                    .and_then(|p| {
+                        p.headers
+                            .iter()
+                            .find(|h| h.name.eq_ignore_ascii_case("Message-ID"))
+                    })
+                    .and_then(|h| {
+                        getrich_integrations::gmail::mime::normalize_rfc_message_id(&h.value)
+                    });
+                match queue
+                    .record_gmail_send_receipt_fenced(
+                        job_id,
+                        ws,
+                        acct,
+                        auth_gen,
+                        &payload.account_grant,
+                        &payload.content_digest,
+                        &msg.id,
+                        msg.thread_id.as_deref(),
+                        actual_rfc.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::warn!(%job_id, "Fenced Gmail send receipt rejected due to identity or digest mismatch");
+                        return;
+                    }
+                    Err(err) => {
+                        tracing::warn!(%job_id, error = %err, "Failed fenced Gmail send receipt persistence; falling back to lease persist");
+                    }
+                }
                 payload.submission_phase = "accepted".to_string();
                 payload.gmail_message_id = Some(msg.id.clone());
                 payload.gmail_thread_id = msg.thread_id.clone();
                 payload.provider_message_id = Some(msg.id.clone());
                 payload.provider_thread_id = msg.thread_id.clone();
+                if let Some(rfc) = actual_rfc {
+                    payload.gmail_rfc_message_id = Some(rfc);
+                }
                 payload.raw_mime_b64.clear();
                 if self
                     .persist_job_payload(job_id, lease_token, &payload)
                     .await
                     .is_err()
                 {
+                    // Fenced receipt already persisted gmail_message_id; safe for takeover worker to reconcile.
                     return;
                 }
 
@@ -677,6 +788,20 @@ impl GmailSendProcessor {
             Ok(Some(sent)) => {
                 let msg_id = sent.id.clone();
                 let thread_id = sent.thread_id.clone();
+                if let Some(actual_rfc) = sent
+                    .payload
+                    .as_ref()
+                    .and_then(|p| {
+                        p.headers
+                            .iter()
+                            .find(|h| h.name.eq_ignore_ascii_case("Message-ID"))
+                    })
+                    .and_then(|h| {
+                        getrich_integrations::gmail::mime::normalize_rfc_message_id(&h.value)
+                    })
+                {
+                    payload.gmail_rfc_message_id = Some(actual_rfc);
+                }
                 let followup = payload.auto_archive_thread_id.as_ref()
                     .filter(|_| !payload.frozen_inbox_message_ids.is_empty())
                     .map(|tid| serde_json::json!({
@@ -706,6 +831,7 @@ impl GmailSendProcessor {
                     return;
                 }
                 let projection = serde_json::json!({
+                    "send_job_id": job_id,
                     "account_id": payload.account_grant,
                     "account_uuid": payload.account_uuid,
                     "auth_generation": payload.auth_generation,
@@ -842,10 +968,6 @@ impl GmailSendProcessor {
         settings: &GmailSettings,
         access_token: &str,
     ) -> Result<Option<getrich_integrations::gmail::types::MessageResource>, GmailError> {
-        let clean_rfc = payload
-            .rfc_message_id
-            .trim()
-            .trim_matches(|c| c == '<' || c == '>');
         let mut sent_msg: Option<getrich_integrations::gmail::types::MessageResource> = None;
 
         if let Some(ref known_id) = payload.gmail_message_id {
@@ -863,17 +985,28 @@ impl GmailSendProcessor {
             {
                 Ok(msg) => {
                     let has_sent = msg.label_ids.iter().any(|l| l == "SENT");
-                    let header_matches = msg
-                        .payload
-                        .as_ref()
-                        .and_then(|p| {
-                            p.headers
-                                .iter()
-                                .find(|h| h.name.eq_ignore_ascii_case("Message-ID"))
-                        })
-                        .map(|h| h.value.trim().trim_matches(|c| c == '<' || c == '>'))
-                        == Some(clean_rfc);
-                    if msg.id == *known_id && has_sent && header_matches {
+                    let from_matches = match payload.from_email.as_deref() {
+                        Some(expected_from) => {
+                            let from_header = msg.payload.as_ref().and_then(|p| {
+                                p.headers
+                                    .iter()
+                                    .find(|h| h.name.eq_ignore_ascii_case("From"))
+                                    .map(|h| h.value.as_str())
+                            });
+                            from_header.is_none_or(|raw| {
+                                let parsed =
+                                    getrich_integrations::gmail::mime::parse_address_list(raw);
+                                parsed.is_empty()
+                                    || parsed
+                                        .iter()
+                                        .any(|a| a.email.eq_ignore_ascii_case(expected_from))
+                            })
+                        }
+                        None => true,
+                    };
+                    // When Gmail already returned a trusted message ID and it is present in SENT
+                    // under the same authorized mailbox, accept it even if Google rewrote Message-ID.
+                    if msg.id == *known_id && has_sent && from_matches {
                         sent_msg = Some(msg);
                     }
                 }
@@ -921,6 +1054,8 @@ impl GmailSendProcessor {
     ) {
         #[derive(Deserialize)]
         struct Target {
+            #[serde(default)]
+            send_job_id: Option<Uuid>,
             account_id: String,
             account_uuid: Option<Uuid>,
             auth_generation: Option<i32>,
@@ -1055,6 +1190,44 @@ impl GmailSendProcessor {
                 || !matches!(queue.renew(job_id, lease_token, 120_000).await, Ok(true))
             {
                 return Err(None);
+            }
+            if let Some(send_job_id) = target.send_job_id
+                && let Some(actual_rfc) = full
+                    .payload
+                    .as_ref()
+                    .and_then(|p| {
+                        p.headers
+                            .iter()
+                            .find(|h| h.name.eq_ignore_ascii_case("Message-ID"))
+                    })
+                    .and_then(|h| {
+                        getrich_integrations::gmail::mime::normalize_rfc_message_id(&h.value)
+                    })
+            {
+                if !queue
+                    .record_gmail_send_rfc_id(
+                        send_job_id,
+                        &target.message_id,
+                        &actual_rfc,
+                        ws,
+                        acct,
+                        generation,
+                        &target.account_id,
+                    )
+                    .await
+                    .map_err(|_| Some(15))?
+                {
+                    return Err(None);
+                }
+                sqlx::query_scalar::<_, i32>(
+                    "SELECT facai.correlate_pending_gmail_dsns($1, $2, $3)",
+                )
+                .bind(&target.app_id)
+                .bind(&target.region)
+                .bind(&target.account_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| Some(15))?;
             }
             let sync_engine = crate::gmail_sync::GmailSyncEngine::new(
                 self.store.clone(),
@@ -1216,20 +1389,13 @@ impl GmailSendProcessor {
         payload: &GmailSendJobPayload,
     ) -> Result<(), &'static str> {
         let val = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
-        let res = sqlx::query(
-            "UPDATE facai.background_jobs
-             SET payload = $2, updated_at = clock_timestamp()
-             WHERE workspace_id = $1 AND id = $3 AND status = 'running' AND lease_token = $4
-               AND lease_until > clock_timestamp()",
-        )
-        .bind(SYSTEM_WORKSPACE_ID)
-        .bind(val)
-        .bind(job_id)
-        .bind(lease_token)
-        .execute(&self.pool)
-        .await
-        .map_err(|_| "database_unavailable")?;
-        if res.rows_affected() != 1 {
+        let queue = BackgroundJobQueue::new(self.pool.clone(), SYSTEM_WORKSPACE_ID, "mail_send")
+            .map_err(|_| "database_unavailable")?;
+        let saved = queue
+            .persist_gmail_send_job_payload(job_id, lease_token, &val)
+            .await
+            .map_err(|_| "database_unavailable")?;
+        if !saved {
             return Err("lost_lease");
         }
         Ok(())

@@ -35,6 +35,27 @@ const WATCH_RENEW_BEFORE_SECS: i64 = 24 * 3600;
 const SYNC_LEASE_SECS: i64 = 180;
 const PUBSUB_DRAIN_BATCH: usize = 32;
 const FALLBACK_CONCURRENCY: usize = 4;
+// A separate, low-cost repair lane: even a huge mailbox can yield after a
+// bounded ID-only page slice without touching its normal History cursor.
+const ABSENCE_REPAIR_PAGES_PER_SLICE: usize = 16;
+const ABSENCE_REPAIR_SLICE: Duration = Duration::from_secs(8);
+const ABSENCE_REPAIR_HARD_LIMIT: Duration = Duration::from_secs(12);
+const ABSENCE_REPAIR_MAX_PAGES: usize = 1024;
+const ABSENCE_REPAIR_MAX_AGE: ChronoDuration = ChronoDuration::hours(2);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AbsenceRepairScan {
+    baseline: u64,
+    auth_generation: i32,
+    started_at: DateTime<Utc>,
+    candidates: Vec<String>,
+    absent: Vec<String>,
+    page_token: Option<String>,
+    pages: usize,
+    complete: bool,
+    checked_count: usize,
+    confirmed: Vec<String>,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 enum HistoryOp {
@@ -688,6 +709,42 @@ impl GmailSyncEngine {
             {
                 result = Err(err);
             } else if completed {
+                // This probe must never delay the live History lane or change
+                // its checkpoint. A failed proof keeps the repair open.
+                match tokio::time::timeout(
+                    ABSENCE_REPAIR_HARD_LIMIT,
+                    self.reconcile_absent_history_repairs(
+                        lease,
+                        account,
+                        &settings,
+                        access_token,
+                        credentials.auth_generation,
+                    ),
+                )
+                .await
+                {
+                    Ok(Err(err)) => {
+                        if err.is_auth_failure()
+                            || matches!(
+                                err.kind,
+                                GmailErrorKind::InsufficientScope
+                                    | GmailErrorKind::RateLimited
+                                    | GmailErrorKind::QuotaExceeded
+                            )
+                            || matches!(err.code, "stale_sync_lease" | "database_unavailable")
+                        {
+                            result = Err(err);
+                        } else {
+                            tracing::warn!(code=err.code, %acct, "Gmail absence proof deferred");
+                        }
+                    }
+                    Err(_) => {
+                        // The optional check must release the mailbox promptly
+                        // even when a provider call or quota wait is very slow.
+                        tracing::debug!(%acct, "Gmail absence proof yielded at deadline");
+                    }
+                    Ok(Ok(())) => {}
+                }
                 self.store
                     .finish_repair_status_cas(ws, acct, lease_token)
                     .await
@@ -918,6 +975,17 @@ impl GmailSyncEngine {
             .await?;
         }
         let mut pages_in_slice: usize = 0;
+        let slice_started = std::time::Instant::now();
+        let mut seen_page_tokens: HashSet<String> = resume
+            .map(|state| state.bootstrap_page_trail.iter().cloned().collect())
+            .unwrap_or_default();
+        seen_page_tokens.extend(page_token.iter().cloned());
+        let mut bootstrap_progress = resume.and_then(|state| {
+            state
+                .bootstrap_work_digest
+                .clone()
+                .zip(state.bootstrap_work_after_id.clone())
+        });
         while !list_complete {
             if !self
                 .store
@@ -983,17 +1051,42 @@ impl GmailSyncEngine {
             }
 
             let mut unique = HashSet::new();
-            let ids = list
+            let mut ids = list
                 .messages
                 .into_iter()
                 .map(|m| m.id)
                 .filter(|id| unique.insert(id.clone()))
                 .collect::<Vec<_>>();
+            ids.sort_unstable();
+            let mut digest = Sha256::new();
+            digest.update(b"gmail-bootstrap-page-v1");
+            digest.update(scan_gen.to_be_bytes());
+            let token = page_token.as_deref().unwrap_or("");
+            digest.update((token.len() as u64).to_be_bytes());
+            digest.update(token.as_bytes());
+            for id in &ids {
+                digest.update((id.len() as u64).to_be_bytes());
+                digest.update(id.as_bytes());
+            }
+            let digest = hex::encode(digest.finalize());
+            if let Some((previous, last)) = bootstrap_progress.take()
+                && previous == digest
+            {
+                ids.retain(|id| id > &last);
+            }
             let mut changes = 0usize;
             let mut pending_invalidation = false;
             // A failed quota/auth request must not start unrelated provider
             // work. Only drain the current bounded concurrent group.
-            for group in ids.chunks(BOOTSTRAP_FETCH_CONCURRENCY) {
+            for (index, group) in ids.chunks(BOOTSTRAP_FETCH_CONCURRENCY).enumerate() {
+                // Always attempt at least one bounded group even if listing
+                // or a quota wait exhausted this slice's soft budget.
+                if index > 0 && slice_started.elapsed() >= SYNC_SLICE_TIME {
+                    if pending_invalidation {
+                        self.invalidate_scope(settings, account).await;
+                    }
+                    return Ok(false);
+                }
                 let mut fetches = FuturesUnordered::new();
                 for id in group {
                     fetches.push(self.fetch_and_store_message_with_lease(
@@ -1034,12 +1127,48 @@ impl GmailSyncEngine {
                     }
                     return Err(err);
                 }
+                if !self
+                    .store
+                    .save_bootstrap_work_cas(
+                        ws,
+                        acct,
+                        lease_token,
+                        scan_gen,
+                        page_token.as_deref(),
+                        &digest,
+                        group.last().expect("nonempty group"),
+                    )
+                    .await
+                    .map_err(|_| db_err("save_bootstrap_work"))?
+                {
+                    return Err(stale_lease_err());
+                }
             }
             if pending_invalidation {
                 self.invalidate_scope(settings, account).await;
             }
 
-            page_token = list.next_page_token.filter(|s| !s.is_empty());
+            let next_tok = list.next_page_token;
+            if next_tok.as_ref().is_some_and(|tok| {
+                tok.is_empty() || tok.len() > 8192 || !seen_page_tokens.insert(tok.clone())
+            }) {
+                // An invalid continuation invalidates the listing absence proof.
+                // Do not mark a final page or delete any mail.
+                if !self
+                    .store
+                    .save_scan_baseline_cas(ws, acct, lease_token, None, false, None)
+                    .await
+                    .map_err(|_| db_err("reset_invalid_bootstrap_token"))?
+                {
+                    return Err(stale_lease_err());
+                }
+                return Err(GmailError::new(
+                    GmailErrorKind::InvalidResponse,
+                    "invalid_response",
+                    "Malformed or cyclic Gmail messages.list continuation",
+                ));
+            }
+            page_token = next_tok;
             if !self
                 .store
                 .save_bootstrap_page_token_cas(
@@ -1427,6 +1556,17 @@ impl GmailSyncEngine {
         let mut used_persisted_page_token = page_token.is_some();
         let mut pages_done = 0usize;
         let slice_started = std::time::Instant::now();
+        let mut seen_page_tokens: HashSet<String> = existing_sync
+            .as_ref()
+            .map(|state| {
+                if bootstrap_gen.is_some() {
+                    state.bootstrap_live_page_trail.iter().cloned().collect()
+                } else {
+                    state.history_page_trail.iter().cloned().collect()
+                }
+            })
+            .unwrap_or_default();
+        seen_page_tokens.extend(page_token.iter().cloned());
         let mut retained_progress = existing_sync.as_ref().and_then(|state| {
             state
                 .history_work_digest
@@ -1661,7 +1801,38 @@ impl GmailSyncEngine {
             }
             pages_done += 1;
             match page.next_page_token {
-                Some(tok) if !tok.is_empty() => {
+                Some(tok) => {
+                    // An empty History page with a valid continuation is legal.
+                    // Empty tokens, oversized tokens and cycles are not final evidence.
+                    if tok.is_empty() || tok.len() > 8192 || !seen_page_tokens.insert(tok.clone()) {
+                        tracing::warn!(account_id = %account.account_id, "Gmail History returned malformed or cyclic nextPageToken; resetting page cursor");
+                        let reset_ok = if let Some(scan_gen) = bootstrap_gen {
+                            self.store
+                                .save_bootstrap_live_history_cas(
+                                    ws,
+                                    acct,
+                                    lease_token,
+                                    scan_gen,
+                                    start_history_id,
+                                    None,
+                                    None,
+                                )
+                                .await
+                        } else {
+                            self.store
+                                .save_history_page_token_cas(ws, acct, lease_token, None, None)
+                                .await
+                        }
+                        .map_err(|_| db_err("reset_cyclic_history_page_token"))?;
+                        if !reset_ok {
+                            return Err(stale_lease_err());
+                        }
+                        return Err(GmailError::new(
+                            GmailErrorKind::InvalidResponse,
+                            "invalid_response",
+                            "Malformed or cyclic Gmail History continuation",
+                        ));
+                    }
                     let saved_tok = if let Some(scan_gen) = bootstrap_gen {
                         self.store
                             .save_bootstrap_live_history_cas(
@@ -1868,6 +2039,7 @@ impl GmailSyncEngine {
             .pending_message_repair(ws, acct, message_id)
             .await
             .map_err(|_| db_err("pending_message_repair"))?;
+        let new_repair = pending.is_none();
         let notify_from_prior =
             !notify_on_persist && pending.as_ref().is_some_and(|(notify, _, _)| *notify);
         let notify_on_persist = notify_on_persist || notify_from_prior;
@@ -1879,46 +2051,54 @@ impl GmailSyncEngine {
         let required_history_id =
             required_history_id.max(pending.and_then(|(_, version, _)| version));
         let request_started = Utc::now();
-        let fetched: Result<MessageResource, GmailError> = async {
-            let mut msg = self
-                .client
-                .get_message(
-                    settings,
-                    &account.grant_id,
-                    access_token,
-                    message_id,
-                    "full",
-                    RequestPriority::BackgroundSync,
-                )
-                .await?;
-            if msg.id != message_id {
-                return Err(GmailError::new(
-                    GmailErrorKind::InvalidResponse,
-                    "gmail_message_identity_mismatch",
-                    "Gmail returned a different message ID",
-                ));
-            }
-            if required_history_id
-                .is_some_and(|required| msg.history_id.is_none_or(|actual| actual < required))
-            {
-                return Err(GmailError::new(
-                    GmailErrorKind::InvalidResponse,
-                    "gmail_message_history_behind_event",
-                    "Gmail resource has not yet reached the required History version",
-                ));
-            }
-            self.client
-                .hydrate_external_body(
-                    settings,
-                    &account.grant_id,
-                    access_token,
-                    &mut msg,
-                    RequestPriority::BackgroundSync,
-                )
-                .await?;
-            Ok(msg)
-        }
-        .await;
+        let fetched: Result<MessageResource, GmailError> =
+            tokio::time::timeout(Duration::from_secs(35), async {
+                let mut msg = self
+                    .client
+                    .get_message(
+                        settings,
+                        &account.grant_id,
+                        access_token,
+                        message_id,
+                        "full",
+                        RequestPriority::BackgroundSync,
+                    )
+                    .await?;
+                if msg.id != message_id {
+                    return Err(GmailError::new(
+                        GmailErrorKind::InvalidResponse,
+                        "gmail_message_identity_mismatch",
+                        "Gmail returned a different message ID",
+                    ));
+                }
+                if required_history_id
+                    .is_some_and(|required| msg.history_id.is_none_or(|actual| actual < required))
+                {
+                    return Err(GmailError::new(
+                        GmailErrorKind::InvalidResponse,
+                        "gmail_message_history_behind_event",
+                        "Gmail resource has not yet reached the required History version",
+                    ));
+                }
+                self.client
+                    .hydrate_external_body(
+                        settings,
+                        &account.grant_id,
+                        access_token,
+                        &mut msg,
+                        RequestPriority::BackgroundSync,
+                    )
+                    .await?;
+                Ok(msg)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                Err(GmailError::new(
+                    GmailErrorKind::TransportTimeout,
+                    "gmail_message_fetch_timeout",
+                    "Gmail message fetch exceeded its bounded request budget",
+                ))
+            });
         let msg = match fetched {
             Ok(m) => m,
             Err(err)
@@ -1952,6 +2132,27 @@ impl GmailSyncEngine {
                     .map_err(|_| db_err("record_bad_message"))?
                 {
                     return Err(stale_lease_err());
+                }
+                // Existing repair obligations cannot repeatedly stall a history
+                // page. Only a cluster of newly failing resources is evidence
+                // to stop opening additional requests in this slice.
+                if new_repair
+                    && matches!(
+                        err.kind,
+                        GmailErrorKind::Unavailable | GmailErrorKind::TransportTimeout
+                    )
+                    && self
+                        .store
+                        .recent_transient_message_failures(
+                            ws,
+                            acct,
+                            Utc::now() - ChronoDuration::seconds(90),
+                        )
+                        .await
+                        .map_err(|_| db_err("count_transient_failures"))?
+                        >= 3
+                {
+                    return Err(err);
                 }
                 return Ok(false);
             }
@@ -2103,6 +2304,285 @@ impl GmailSyncEngine {
         Ok(())
     }
 
+    /// Resolve a phantom History reference only when three facts agree:
+    /// a prolonged individual 404, absence from every unfiltered listing
+    /// page, and a fresh messages.get 404 at the same mailbox History.
+    /// Never delete a stored message and never infer a provider deletion
+    /// from the existence of a repair record alone.
+    async fn reconcile_absent_history_repairs(
+        &self,
+        lease: SyncLeaseTarget,
+        account: &StoredGmailAccount,
+        settings: &GmailSettings,
+        access_token: &str,
+        auth_generation: i32,
+    ) -> Result<(), GmailError> {
+        let SyncLeaseTarget {
+            ws,
+            acct,
+            lease_token,
+        } = lease;
+        let (saved, due) = self
+            .store
+            .absence_repair_progress(ws, acct, lease_token)
+            .await
+            .map_err(|_| db_err("absence_repair_progress"))?
+            .ok_or_else(stale_lease_err)?;
+        if saved.is_none() && !due {
+            return Ok(());
+        }
+
+        let state = self
+            .store
+            .get_sync_state(ws, acct)
+            .await
+            .map_err(|_| db_err("absence_repair_sync_state"))?
+            .ok_or_else(stale_lease_err)?;
+        let Some(baseline) = state.history_id.filter(|id| {
+            *id > 0
+                && Some(*id) == state.observed_latest_history_id
+                && state.baseline_history_id.is_none()
+                && !state.manual_resync_requested
+        }) else {
+            if saved.is_some() {
+                self.save_absence_progress(lease, None).await?;
+            }
+            return Ok(());
+        };
+        let mut scan = if let Some(value) = saved {
+            match serde_json::from_value::<AbsenceRepairScan>(value) {
+                Ok(scan)
+                    if scan.baseline == baseline
+                        && scan.auth_generation == auth_generation
+                        && scan.started_at > Utc::now() - ABSENCE_REPAIR_MAX_AGE
+                        && scan.pages <= ABSENCE_REPAIR_MAX_PAGES
+                        && !scan.candidates.is_empty()
+                        && scan.candidates.len() <= 10
+                        && scan.absent.iter().all(|id| scan.candidates.contains(id))
+                        && scan.candidates.iter().all(|id| valid_archive_id(id))
+                        && scan.checked_count <= scan.absent.len()
+                        && scan
+                            .confirmed
+                            .iter()
+                            .all(|id| scan.absent[..scan.checked_count].contains(id))
+                        && (!scan.complete || (scan.pages > 0 && scan.page_token.is_none()))
+                        && (scan.complete
+                            || (scan.checked_count == 0 && scan.confirmed.is_empty())) =>
+                {
+                    scan
+                }
+                _ => {
+                    self.save_absence_progress(lease, None).await?;
+                    return Ok(());
+                }
+            }
+        } else {
+            let candidates = self
+                .store
+                .absence_repair_candidates(ws, acct, lease_token)
+                .await
+                .map_err(|_| db_err("absence_repair_candidates"))?;
+            if candidates.is_empty() {
+                return Ok(());
+            }
+            if candidates.iter().any(|id| !valid_archive_id(id)) {
+                return Err(invalid_archive_content(
+                    "Invalid Gmail absence repair identity",
+                ));
+            }
+            AbsenceRepairScan {
+                baseline,
+                auth_generation,
+                started_at: Utc::now(),
+                absent: candidates.clone(),
+                candidates,
+                page_token: None,
+                pages: 0,
+                complete: false,
+                checked_count: 0,
+                confirmed: Vec::new(),
+            }
+        };
+
+        // Profile is read before every slice, including resumed slices. No
+        // pagination proof survives a changed identity or History frontier.
+        let profile = self
+            .client
+            .get_profile(
+                settings,
+                &account.grant_id,
+                access_token,
+                RequestPriority::BackgroundSync,
+            )
+            .await?;
+        if !profile.email_address.eq_ignore_ascii_case(&account.email)
+            || profile.history_id != Some(baseline)
+        {
+            self.save_absence_progress(lease, None).await?;
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let mut slice_pages = 0usize;
+        while !scan.complete {
+            if scan.pages >= ABSENCE_REPAIR_MAX_PAGES {
+                self.save_absence_progress(lease, None).await?;
+                return Ok(());
+            }
+            let prior = scan.page_token.clone();
+            let list = match self
+                .client
+                .list_messages(
+                    settings,
+                    &account.grant_id,
+                    access_token,
+                    ListMessagesParams {
+                        query: None,
+                        label_ids: &[],
+                        max_results: 500,
+                        page_token: prior.as_deref(),
+                        include_spam_trash: true,
+                    },
+                    RequestPriority::BackgroundSync,
+                )
+                .await
+            {
+                Ok(list) => list,
+                Err(err)
+                    if matches!(
+                        err.kind,
+                        GmailErrorKind::BadRequest | GmailErrorKind::NotFound
+                    ) =>
+                {
+                    // An invalid continuation is never a completed listing.
+                    self.save_absence_progress(lease, None).await?;
+                    return Ok(());
+                }
+                Err(err) => return Err(err),
+            };
+            if list.messages.iter().any(|m| !valid_archive_id(&m.id))
+                || (list.messages.is_empty()
+                    && !(scan.pages == 0
+                        && profile.messages_total == Some(0)
+                        && list.next_page_token.is_none()))
+            {
+                self.save_absence_progress(lease, None).await?;
+                return Ok(());
+            }
+            for m in list.messages {
+                scan.absent.retain(|id| *id != m.id);
+            }
+            scan.page_token = list.next_page_token;
+            if scan
+                .page_token
+                .as_ref()
+                .is_some_and(|token| token.is_empty() || Some(token) == prior.as_ref())
+            {
+                self.save_absence_progress(lease, None).await?;
+                return Ok(());
+            }
+            scan.pages += 1;
+            slice_pages += 1;
+            scan.complete = scan.page_token.is_none();
+            self.save_absence_progress(lease, Some(&scan)).await?;
+            if (!scan.complete && slice_pages >= ABSENCE_REPAIR_PAGES_PER_SLICE)
+                || started.elapsed() >= ABSENCE_REPAIR_SLICE
+            {
+                return Ok(());
+            }
+        }
+
+        // A listing without the resource is not enough by itself. Check the
+        // actual message endpoint, not the MIME attachment endpoint, again.
+        while scan.checked_count < scan.absent.len() {
+            let id = &scan.absent[scan.checked_count];
+            match self
+                .client
+                .get_message(
+                    settings,
+                    &account.grant_id,
+                    access_token,
+                    id,
+                    "minimal",
+                    RequestPriority::BackgroundSync,
+                )
+                .await
+            {
+                Err(err) if err.kind == GmailErrorKind::NotFound && err.status == Some(404) => {
+                    scan.confirmed.push(id.clone());
+                }
+                Ok(msg) if msg.id == *id => {} // normal repair still owns hydration
+                Ok(_) => {
+                    return Err(invalid_archive_content(
+                        "Unexpected Gmail absence check identity",
+                    ));
+                }
+                Err(err) => return Err(err),
+            }
+            scan.checked_count += 1;
+            self.save_absence_progress(lease, Some(&scan)).await?;
+            if started.elapsed() >= ABSENCE_REPAIR_SLICE {
+                return Ok(());
+            }
+        }
+        let end = self
+            .client
+            .get_profile(
+                settings,
+                &account.grant_id,
+                access_token,
+                RequestPriority::BackgroundSync,
+            )
+            .await?;
+        if !end.email_address.eq_ignore_ascii_case(&account.email)
+            || end.history_id != Some(baseline)
+        {
+            self.save_absence_progress(lease, None).await?;
+            return Ok(());
+        }
+        let closed = self
+            .store
+            .finish_absence_repair(
+                ws,
+                acct,
+                lease_token,
+                auth_generation,
+                baseline,
+                &scan.candidates,
+                &scan.confirmed,
+            )
+            .await
+            .map_err(|_| db_err("finish_absence_repair"))?;
+        if closed < 0 {
+            // A concurrent observed event, manual resync or reauthorization
+            // superseded the proof. Do not advance History or clear repairs.
+            self.save_absence_progress(lease, None).await?;
+        } else if closed > 0 {
+            tracing::info!(%acct, baseline, closed, "Confirmed absent Gmail History references");
+        }
+        Ok(())
+    }
+
+    async fn save_absence_progress(
+        &self,
+        lease: SyncLeaseTarget,
+        scan: Option<&AbsenceRepairScan>,
+    ) -> Result<(), GmailError> {
+        let value = scan
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| db_err("encode_absence_repair_progress"))?;
+        if self
+            .store
+            .save_absence_repair_progress(lease.ws, lease.acct, lease.lease_token, value.as_ref())
+            .await
+            .map_err(|_| db_err("save_absence_repair_progress"))?
+        {
+            Ok(())
+        } else {
+            Err(stale_lease_err())
+        }
+    }
+
     async fn repair_bad_messages(
         &self,
         lease: SyncLeaseTarget,
@@ -2228,6 +2708,7 @@ impl GmailSyncEngine {
             let justified_recovery = notice_not_before
                 .is_some_and(|cutoff| parsed.internal_date_ms >= cutoff.timestamp_millis());
             if direction != "inbound"
+                || !parsed.unread
                 || !parsed.label_ids.iter().any(|l| l == "INBOX")
                 || parsed
                     .label_ids
@@ -2311,7 +2792,7 @@ impl GmailSyncEngine {
             })).collect::<Vec<_>>(),
         });
 
-        if let Some((event, recovered)) = notice {
+        let persisted = if let Some((event, recovered)) = notice {
             let (_, changed) = self
                 .store
                 .upsert_archived_message_and_stage_notice_with_change(
@@ -2324,7 +2805,7 @@ impl GmailSyncEngine {
                 )
                 .await
                 .map_err(|err| archive_write_error(err, "upsert_archived_message_and_notify"))?;
-            Ok(changed)
+            changed
         } else {
             let (_, changed) = self
                 .store
@@ -2336,8 +2817,9 @@ impl GmailSyncEngine {
                 )
                 .await
                 .map_err(|err| archive_write_error(err, "upsert_archived_message"))?;
-            Ok(changed)
-        }
+            changed
+        };
+        Ok(persisted)
     }
 
     async fn process_pubsub_batch(
@@ -2781,6 +3263,15 @@ fn normalize_archive_message(
     fn text(value: &mut String) {
         if value.contains('\0') {
             *value = value.replace('\0', "\u{fffd}");
+        }
+        if value
+            .chars()
+            .any(|c| ('\u{0080}'..='\u{009F}').contains(&c))
+        {
+            *value = value
+                .chars()
+                .filter(|&c| !('\u{0080}'..='\u{009F}').contains(&c))
+                .collect();
         }
     }
     fn optional_text(value: &mut Option<String>) {
