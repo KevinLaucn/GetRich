@@ -1533,7 +1533,9 @@ regression: try {
     await openPath('/app/mail');
     await click('.mx-write');
     const modal = '.mx-mail-compose-dialog[data-open]';
-    await check(`!!document.querySelector('${modal} input[placeholder=主题]')`);
+    // Composer fields can be mounted before its lazy rich-text editor.
+    // Wait for the actual interactive editor, not just the modal/subject.
+    await check(`!!document.querySelector('${modal} input[placeholder=主题]') && !!document.querySelector('${modal} [contenteditable=true]')`);
     await evaluate(`(() => {
       window.__stagedUploads = [];
       const NativeXHR = window.XMLHttpRequest;
@@ -1623,6 +1625,7 @@ regression: try {
     if (testPreparation) {
       await check('window.__stagedUploads.length === 1');
       const editor = `${modal} [contenteditable=true]`;
+      await check(`!!document.querySelector('${editor}')`);
       await evaluate(`document.querySelector('${editor}').focus()`);
       await call('Input.insertText', { text: 'CID preparation test' });
       await evaluate(`(() => {

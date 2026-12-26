@@ -74,13 +74,24 @@ async fn r2_delete_handler(
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL fixture via run-rust-postgres.sh"]
 async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidation() {
-    let app_pool = PgPool::connect(&std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").unwrap())
+    let app_pool = PgPool::connect(&std::env::var("GETRICH_MAIL_R2_CACHE_TEST_DB_URL").unwrap())
         .await
         .unwrap();
-    let owner_pool =
-        PgPool::connect(&std::env::var("GETRICH_INTEGRATIONS_E2E_OWNER_DB_URL").unwrap())
+    let owner_pool = PgPool::connect(&std::env::var("GETRICH_MAIL_R2_CACHE_OWNER_DB_URL").unwrap())
+        .await
+        .unwrap();
+
+    // The real queue claim below is workspace-global. Fail early if someone
+    // runs this with a shared fixture containing other test jobs.
+    let queued: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM facai.background_jobs WHERE queue='mail_send'")
+            .fetch_one(&app_pool)
             .await
             .unwrap();
+    assert_eq!(
+        queued, 0,
+        "mail attachment lifecycle fixture must own the send queue"
+    );
 
     // Verify getrich_mail_app cannot directly query mail_asset_refs or mail_asset_cache tables.
     let raw_table_res = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.mail_asset_refs")
