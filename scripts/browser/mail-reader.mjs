@@ -1817,8 +1817,8 @@ regression: try {
       const commands = [];
       let mode = 'raw';
       window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
-        commands.push(command);
         if (command === 'desktop_http_binary_request') {
+          commands.push(command);
           if (mode === 'legacy') throw Error('Command desktop_http_binary_request not found');
           if (mode === 'not-found') throw Error('attachment not found');
           if (mode === 'damaged') return new ArrayBuffer(2);
@@ -1829,6 +1829,11 @@ regression: try {
           new DataView(frame.buffer).setUint32(0,meta.length,false);
           frame.set(meta,4); frame.set(bytes,4+meta.length); return frame.buffer;
         }
+        const requestPath = String(args?.request?.path ?? '');
+        if (command === 'desktop_http_request' && !requestPath.startsWith('/api/mail/attachment')) {
+          return { status: 204, bodyBase64: '', headers: {} };
+        }
+        commands.push(command);
         if (command !== 'desktop_http_request' || mode !== 'legacy') throw Error('Unexpected test IPC: ' + command);
         routed.push(args);
         return { status: 200, bodyBase64: ${JSON.stringify(sample)}, headers: {'Content-Type':'application/pdf'} };

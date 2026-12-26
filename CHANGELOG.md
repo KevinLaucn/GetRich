@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.75] - 2026-12-27
+
+### 修复
+
+- 隔离邮件阅读器桌面端附件二进制请求测试中的全局 IPC 拦截，避免后台轮询请求干扰回归门禁。
+
 ## [0.1.74] - 2026-12-27
 
 ### 修复
