@@ -7,24 +7,15 @@
   overflow: hidden;
 }
 
-/* A split owns its own gutters at the shell edges it reaches. On narrow
-   layouts retain the shell padding; the 42rem threshold includes both
-   1rem shell gutters around the 40rem split breakpoint. */
-[data-workspace-main]:has(> [data-workspace-content] > .business-content > [data-sheet-edges]) {
-  container: workspace-sheet / inline-size;
-}
 /* The outer sheet defines the top and bottom seams; each inner pane owns its content padding. */
 [data-workspace-content]:has(> .business-content > [data-sheet-edges]) {
   padding-block: 0;
 }
-
-@container workspace-sheet (width > 42rem) {
-  [data-workspace-content]:has(> .business-content > [data-sheet-edges~='start']) {
-    padding-inline-start: 0;
-  }
-  [data-workspace-content]:has(> .business-content > [data-sheet-edges~='end']) {
-    padding-inline-end: 0;
-  }
+[data-workspace-content]:has(> .business-content > [data-sheet-edges~='start']) {
+  padding-inline-start: 0;
+}
+[data-workspace-content]:has(> .business-content > [data-sheet-edges~='end']) {
+  padding-inline-end: 0;
 }
 
 .workspace-split-frame {

@@ -394,7 +394,11 @@ regression: try {
     call('Page.navigate', { url: new URL('/app/settings/mail', previewOrigin).href });
   if (process.argv.includes('--history-search-only')) {
     await call('Page.navigate', { url: new URL('/app/mail', previewOrigin).href });
+    const searchToggle = `document.querySelector('button[aria-label="搜索邮件"]')`;
+    await check(`!!(${searchToggle}) || !!document.querySelector('input[aria-label="搜索邮件"]')`);
+    await evaluate(`(${searchToggle})?.click()`);
     const input = `document.querySelector('input[aria-label="搜索邮件"]')`;
+    await check(`!!(${input})`);
     const readsFor = term => `window.historySearchReads.filter(x => x.term === ${JSON.stringify(term)})`;
     const seen = value => `document.body.innerText.includes(${JSON.stringify(value)})`;
     const type = (value) => evaluate(`(() => {
@@ -850,11 +854,12 @@ regression: try {
           const right=document.querySelector('.mx-main > .mx-toolbar');
           const a=left.getBoundingClientRect(),b=right.getBoundingClientRect();
           const l=left.querySelector('h2').getBoundingClientRect(),r=right.querySelector('h1').getBoundingClientRect();
-          const search=right.querySelector('.mx-search input');
+          const search=right.querySelector('button[aria-label="搜索邮件"]')??right.querySelector('.mx-search input');
+          const writeBtn=document.querySelector('.mx-nav .mx-write');
           const refresh=right.querySelector('button[aria-label^="刷新"]');
           return {top:Math.abs(a.top-b.top),height:Math.abs(a.height-b.height),center:Math.abs((l.top+l.bottom-r.top-r.bottom)/2),
             separators:getComputedStyle(left).borderBottomWidth==='1px'&&getComputedStyle(right).borderBottomWidth==='1px',
-            compact:a.height===48&&search?.getBoundingClientRect().height===28&&left.querySelector('.mx-write').getBoundingClientRect().height===24,
+            compact:a.height===40&&search?.getBoundingClientRect().height===28&&writeBtn?.getBoundingClientRect().height===36,
             searchRight:!!search && !document.querySelector('.mx-nav .mx-search') && (!refresh || search.getBoundingClientRect().left>=refresh.getBoundingClientRect().right)};
         })()`);
         assert.ok(header.top<=1&&header.height<=1&&header.center<=1&&header.separators&&header.searchRight&&header.compact,JSON.stringify(header));

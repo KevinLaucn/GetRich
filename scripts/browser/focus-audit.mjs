@@ -1658,6 +1658,8 @@ audit: try {
         `[...document.querySelectorAll('[data-editor-selection-menu] [data-slot=item-actions] [data-slot=button]')].find(e=>e.textContent.trim()===${JSON.stringify(label)}).click()`,
       );
     await selectForLink();
+    await evaluate(`document.querySelector('button[aria-label="搜索邮件"]')?.click()`);
+    await check(`!!document.querySelector('.mx-search [data-slot=workspace-input]')`);
     assert.equal(
       await evaluate(`(() => {
       const url = document.querySelector(${JSON.stringify(linkInput)});

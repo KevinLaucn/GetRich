@@ -52,7 +52,7 @@ export function AppShell({
           <SidebarTrigger aria-label="打开导航" />
         </header>
         {toolbar}
-        <div className="workspace-shell-panels flex min-h-0 min-w-0 flex-1 px-2 pb-2 md:p-4">
+        <div className="workspace-shell-panels flex min-h-0 min-w-0 flex-1">
           <WorkspacePanel contentKey={railItem} assistant={assistant}>
             {children}
           </WorkspacePanel>

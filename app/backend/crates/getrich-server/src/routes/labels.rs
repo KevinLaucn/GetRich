@@ -29,9 +29,12 @@ pub struct LabelAssignmentsQuery {
 }
 
 fn require_label_store(state: &AppState) -> Result<WorkspaceLabelStore, Response> {
-    state
-        .label_store()
-        .ok_or_else(|| json_error(StatusCode::SERVICE_UNAVAILABLE, "labels_database_unavailable"))
+    state.label_store().ok_or_else(|| {
+        json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "labels_database_unavailable",
+        )
+    })
 }
 
 fn map_label_error(err: LabelError) -> Response {

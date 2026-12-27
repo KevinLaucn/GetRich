@@ -233,7 +233,10 @@ impl WorkspaceLabelStore {
         Ok(())
     }
 
-    pub async fn reorder_labels(&self, req: &WorkspaceLabelReorderRequest) -> Result<(), LabelError> {
+    pub async fn reorder_labels(
+        &self,
+        req: &WorkspaceLabelReorderRequest,
+    ) -> Result<(), LabelError> {
         if req.ids.len() > 200 {
             return Err(LabelError::InvalidInput("too_many_labels".to_string()));
         }
