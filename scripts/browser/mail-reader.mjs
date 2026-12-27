@@ -521,7 +521,7 @@ regression: try {
   const openLetter = async () => {
     await openPath('/app/mail');
     await click('.mx-row');
-    await check("document.querySelector('.mx-thread-trigger')?.getAttribute('aria-expanded')==='true'");
+    await check("[...document.querySelectorAll('.mx-thread-trigger')].some(el=>el.getAttribute('aria-expanded')==='true')");
     await check("[...document.querySelectorAll('.mx-provider-message')].some(el=>el.shadowRoot?.querySelector('img[alt=Logo]')?.naturalWidth===1)");
   };
 

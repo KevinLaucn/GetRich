@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.81] - 2026-12-27
+
+### 修复
+
+- 修正邮件别名回归测试在重开多消息会话时对已展开邮件触发器的定位逻辑，避免仅匹配首条折叠回复而误判失败。
+
 ## [0.1.80] - 2026-12-27
 
 ### 修复
