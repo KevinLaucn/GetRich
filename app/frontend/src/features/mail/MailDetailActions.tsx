@@ -765,7 +765,7 @@ export function MailThreadHeader({
               key={person.key}
               name={person.name}
               email={person.email}
-              avatarUrl={person.email ? contactPictures[person.email.toLowerCase()] : undefined}
+              avatarUrl={person.email ? contactPictures[person.email.trim().toLowerCase()] : undefined}
               initials={person.initials}
               label={person.display}
               actions={actions}

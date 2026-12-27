@@ -7,6 +7,14 @@ let origin = new URL(process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178')
 assert.ok(['localhost', '127.0.0.1'].includes(origin.hostname), 'Use an isolated loopback preview');
 const readerCsp = process.argv.includes('--reader-csp');
 const starOnly = process.argv.includes('--star-only');
+const coldReplyLayout = process.argv.includes('--reply-layout-cold');
+const replyLayout = process.argv.includes('--reply-layout-only') || coldReplyLayout;
+const sendAsAliases = process.argv.includes('--send-as-aliases-only');
+const narrowReplyLayout = process.argv.includes('--reply-layout-narrow');
+const longMailFold = process.argv.includes('--long-mail-fold');
+const foldTruncated = process.argv.includes('--fold-truncated');
+const foldShort = process.argv.includes('--fold-short');
+const contactAvatarsOnly = process.argv.includes('--contact-avatars-only');
 let cspServer;
 let cspDocuments = 0;
 if (readerCsp) {
@@ -63,7 +71,7 @@ regression: try {
   await call('Network.enable');
   await call('Network.setBlockedURLs', { urls: [new URL('/api/*', origin).href, 'https://*/*'] });
   await call('Emulation.setDeviceMetricsOverride', {
-    width: 2300,
+    width: narrowReplyLayout ? 375 : 2300,
     height: 900,
     deviceScaleFactor: 1,
     mobile: false,
@@ -92,8 +100,8 @@ regression: try {
   const deliveredThread = '00000000-0000-4000-8000-000000000055';
   const threadHeaderAudit = process.argv.includes('--thread-header-only');
   const archivedReplyId = '676574726963682d6172636869766501' + '1'.repeat(32);
-  const longMotionFixture = process.argv.includes('--thread-motion-only')
-    ? Array.from({ length: 31 }, (_, index) => `<p>第 ${index + 1} 段：样品审核，纸张规格、色差和工期确认。Please compare paper finish and ink before confirming this proof.</p>`).join('')
+  const longMotionFixture = (process.argv.includes('--thread-motion-only') || (longMailFold && !foldShort))
+    ? Array.from({ length: longMailFold ? 90 : 31 }, (_, index) => `<p>第 ${index + 1} 段：样品审核，纸张规格、色差和工期确认。Please compare paper finish and ink before confirming this proof.</p>`).join('')
     : '';
   const stableLogoHeight = process.argv.includes('--thread-motion-only') ? ' height="144"' : '';
   const plainTranslation = process.argv.includes('--plain-translation-layout-only');
@@ -226,7 +234,18 @@ regression: try {
      mailDefaultSendAccount:'primary',mailDefaultReplyMode:'reply',mailUndoSendSeconds:0,mailAutoArchiveOnSend:false,mailBlockedSenders:[]
    }));
    if(u.pathname.endsWith('/mail/accounts'))
-     return Promise.resolve(Response.json({accounts:[{id:account,email:'first@example.test',provider:'google',canWrite:true,signatureHtml:'<p><strong>Signature fixture</strong></p>',defaultNewSignature:sessionStorage.getItem('signature-mode')!=='reply',defaultReplySignature:sessionStorage.getItem('signature-mode')==='reply'},{id:'b'.repeat(64),email:'second@example.test',provider:'google',canWrite:${process.argv.includes('--compose-staged-sender')}}]}));
+     return Promise.resolve(Response.json({accounts:[{id:account,email:'first@example.test',provider:'google',canWrite:true,signatureHtml:'<p><strong>Signature fixture</strong></p>',defaultNewSignature:sessionStorage.getItem('signature-mode')!=='reply',defaultReplySignature:sessionStorage.getItem('signature-mode')==='reply',...(${sendAsAliases} ? {aliases:['alias@example.test']} : {})},{id:'b'.repeat(64),email:'second@example.test',provider:'google',canWrite:${process.argv.includes('--compose-staged-sender')}}]}));
+   if (${sendAsAliases} && u.pathname.endsWith('/mail/aliases')) {
+     if (method!=='GET'||u.searchParams.get('account')!==account) throw Error('Unscoped alias lookup');
+     if (!window.aliasesReady) {
+       await new Promise(resolve => { window.releaseAliasProfiles=()=>{window.aliasesReady=true;resolve();}; });
+     }
+     if (sessionStorage.getItem('alias-profile-missing')==='yes') return Response.json({aliases:[],providerSenderName:'Primary',sendAsProfiles:[{email:'first@example.test',displayName:'Primary',isPrimary:true,isDefault:true}]});
+     return Response.json({aliases:['alias@example.test'],providerSenderName:'Primary',
+       sendAsProfiles:[{email:'first@example.test',displayName:'Primary',isPrimary:true,isDefault:true},
+         {email:'alias@example.test',displayName:'Alias',replyTo:'alias-replies@example.test',
+           signature:'<p>Alias fixture signature</p>',isPrimary:false,isDefault:false}]});
+   }
    if (u.pathname.endsWith('/mail/star') && ${starOnly}) {
      if (method !== 'POST' || u.searchParams.get('account') !== account) throw Error('Unscoped star update');
      const payload = await readPayload();
@@ -324,11 +343,21 @@ regression: try {
    }
    if(u.pathname.endsWith('/mail/total-count')) return Promise.resolve(Response.json({totalCount:1}));
    if(u.pathname.endsWith('/mail/unread-count')) return Promise.resolve(Response.json({unreadCount:1}));
-   if(u.pathname.endsWith('/mail/contact-picture')) return Promise.resolve(Response.json({url:
-     sessionStorage.getItem('avatar-fallback')!=='on' && ['sender@example.test','first@example.test'].includes(u.searchParams.get('email'))
+   if(u.pathname.endsWith('/mail/contact-picture')) {
+     const target=u.searchParams.get('email');
+     const url=sessionStorage.getItem('avatar-fallback')!=='on' && ['sender@example.test','first@example.test'].includes(target)
        ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
-       : null}));
-   const original={id:message,sent:sessionStorage.getItem('reader-sent')==='yes',bodyMissing:false,truncated:false,from:[{email:sessionStorage.getItem('reader-from-self')?'first@example.test':'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:'first@example.test',name:''}],cc:${process.argv.includes('--signature-only')} ? [{email:'cc@example.test',name:'CC Fixture'}] : [],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:${JSON.stringify(['logo@example.test', ...extraCidIds, ...(readerImagePolicy ? ['quoted@fixture.test'] : [])])},body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:attachment,filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
+       : null;
+     if (${contactAvatarsOnly}) {
+       const callKey='avatar-fixture-requests:'+target;
+       const count=Number(sessionStorage.getItem(callKey)||0)+1;
+       sessionStorage.setItem(callKey,String(count));
+       if(target==='sender@example.test' && count===1) return Response.json({code:'provider_unavailable'}, {status:503});
+       return Response.json({url,source:url?(target==='sender@example.test'?'brand':'contact'):'initials'});
+     }
+     return Response.json({url});
+   }
+   const original={id:message,sent:sessionStorage.getItem('reader-sent')==='yes',bodyMissing:false,truncated:${foldTruncated},from:[{email:sessionStorage.getItem('reader-from-self')?'first@example.test':'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:${sendAsAliases}?'alias@example.test':'first@example.test',name:''}],cc:${process.argv.includes('--signature-only')} ? [{email:'cc@example.test',name:'CC Fixture'}] : ${contactAvatarsOnly} ? [{email:'absent@example.test',name:'Absent Avatar'}] : [],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:${JSON.stringify(['logo@example.test', ...extraCidIds, ...(readerImagePolicy ? ['quoted@fixture.test'] : [])])},body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:attachment,filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
    if (${threadHeaderAudit} && original.id===message) {
      original.tracking='opened';
      original.sent=true;
@@ -438,7 +467,14 @@ regression: try {
    }
    if(u.pathname.endsWith('/mail/message')){
      window.mailBodyReads++;
-     if (${process.argv.includes('--async-compose-source')} && u.searchParams.get('purpose') === 'compose') {
+     if (${longMailFold} && u.searchParams.get('purpose') === 'compose') {
+       window.foldOriginalReads=(window.foldOriginalReads ?? 0)+1;
+       if (u.searchParams.get('account')!==account || u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message) throw Error('Unscoped reader original');
+       if(window.foldFail) return Response.json({error:'provider_unavailable'},{status:503});
+       return Response.json({message:{...original,truncated:false,body:original.body.replace('</body>','<p>Expanded original tail fixture</p></body>')}});
+     }
+     if (${process.argv.includes('--async-compose-source') || replyLayout} && u.searchParams.get('purpose') === 'compose') {
+       if (u.searchParams.get('account') !== account || u.searchParams.get('thread') !== thread || u.searchParams.get('message') !== message) throw Error('Unscoped compose original read');
        window.composeReads++;
        const signal = init?.signal ?? (uri instanceof Request ? uri.signal : undefined);
        if (!window.composeGateReleased) await new Promise((resolve, reject) => {
@@ -449,7 +485,7 @@ regression: try {
        return Response.json({message:{...original,body:original.body.replace('</body>','<p>Verified original tail</p></body>')}});
      }
 
-     if (${process.argv.includes('--thread-motion-only') || process.argv.includes('--thread-cancel-only')} && !window.releaseMessageBody) {
+     if (${process.argv.includes('--thread-motion-only') || process.argv.includes('--thread-cancel-only') || coldReplyLayout} && !window.releaseMessageBody) {
        const signal = init?.signal ?? (uri instanceof Request ? uri.signal : undefined);
        window.mailBodyWasAborted = false;
        signal?.addEventListener('abort', () => { window.mailBodyWasAborted = true; }, { once:true });
@@ -489,6 +525,134 @@ regression: try {
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
 
+  if (contactAvatarsOnly) {
+    await openLetter();
+    const count = (email) => `Number(sessionStorage.getItem(${JSON.stringify('avatar-fixture-requests:'+email)})||0)`;
+    const owner = '.mx-account-trigger [data-slot=avatar-image]';
+    const sender = '.mx-thread-contact-trigger [data-slot=avatar-image]';
+    const reply = '.mx-thread-reply-prompt [data-slot=avatar-image]';
+    const loaded = (selector) => `document.querySelector(${JSON.stringify(selector)})?.naturalWidth===1`;
+    await check(loaded(owner));
+    await check(loaded(reply));
+    await check(count('absent@example.test') + '===1');
+    await check(count('sender@example.test') + '===1');
+    await check(`document.querySelector('.mx-thread-contact-trigger [data-slot=avatar-fallback]')?.textContent==='S'`);
+    assert.equal(await evaluate(count('first@example.test')), 1, 'owner and reply share the same query');
+    // Full reopen creates a new reader; the prior 503 was never persisted as
+    // a successful missing avatar and must not stop this new lookup.
+    await openLetter();
+    await check(loaded(sender));
+    await check(loaded(owner));
+    await check(loaded(reply));
+    assert.equal(await evaluate(count('sender@example.test')), 2);
+    console.log('Gmail avatars: own mailbox/reply image, absent contact, 503 fallback and subsequent recovered brand PNG verified.');
+    break regression;
+  }
+
+  if (longMailFold) {
+    await openLetter();
+    const viewport = '.mx-mail-body-viewport';
+    const control = '.mx-mail-body-disclosure button';
+    const geometry = () => evaluate(`(()=>{const v=document.querySelector('${viewport}');const b=v.firstElementChild;return {height:v.clientHeight,natural:b.scrollHeight,window:innerHeight,fade:v.hasAttribute('data-fade'),mask:getComputedStyle(v).maskImage}})()`);
+    if (foldShort) {
+      await check(`document.querySelector('${viewport}')?.clientHeight > 0`);
+      assert.equal(await evaluate(`Boolean(document.querySelector('${control}'))`), false, 'Short mail should not show disclosure');
+      assert.equal((await geometry()).fade,false);
+      console.log('Short mail: natural height, no disclosure or gradient.');
+      break regression;
+    }
+    await check(`document.querySelector('${viewport}')?.hasAttribute('data-fade') && document.querySelector('${control}')?.textContent.includes('显示全部')`);
+    const folded = await geometry();
+    assert.ok(folded.height <= folded.window + 1 && folded.natural > folded.height + 1);
+    assert.notEqual(folded.mask,'none');
+    assert.equal(await evaluate('window.foldOriginalReads ?? 0'),0,'Do not fetch original before disclosure');
+    if(foldTruncated){
+      await evaluate('window.foldFail=true');
+      await click(control);
+      await check(`document.querySelector('${control}')?.textContent.includes('重试显示全部')`);
+      assert.equal((await geometry()).height,folded.height,'Failure preserves the preview');
+      await evaluate('window.foldFail=false');
+    }
+    await click(control);
+    await check(`document.querySelector('${control}')?.getAttribute('aria-expanded')==='true'`);
+    if(foldTruncated) await check(reader + '?.textContent.includes("Expanded original tail fixture")');
+    const expanded = await geometry();
+    assert.ok(expanded.height > folded.height);
+    assert.equal(expanded.fade,false);
+    assert.equal(expanded.mask,'none');
+    assert.equal(await evaluate('window.foldOriginalReads ?? 0'),foldTruncated?2:0);
+    await click(control);
+    await check(`document.querySelector('${viewport}')?.hasAttribute('data-fade')`);
+    assert.ok((await geometry()).height <= folded.window + 1);
+    console.log(`Long mail: ${folded.height}px of ${folded.natural}px, expanded ${expanded.height}px, retry and re-collapse verified (original=${foldTruncated}).`);
+    break regression;
+  }
+
+  if (sendAsAliases) {
+    const modal = '.mx-mail-compose-dialog[data-open]';
+    const editor = modal + ' [contenteditable=true]';
+    const identity = modal + ' [aria-label^="发件身份："]';
+    const send = modal + ' button[type=submit]';
+    await openLetter();
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await check(`Boolean(document.querySelector('${editor}')) && typeof window.releaseAliasProfiles === 'function'`);
+    await evaluate(`document.querySelector('${editor}').focus()`);
+    await call('Input.insertText', { text: 'Alias mail fixture body' });
+    await check(`document.querySelector('${modal}')?.textContent.includes('不附加原文')`);
+    assert.equal(await evaluate(`document.querySelector('${send}').disabled`), true, 'A known but not verified alias must not be sent');
+    assert.equal(await evaluate('window.signatureSends.length'), 0);
+    const measureAlias = () => evaluate(`(()=>{const m=document.querySelector('${modal}');const h=s=>m.querySelector(s)?.getBoundingClientRect().height || 0;return {height:m.getBoundingClientRect().height,footer:h('.mx-compose-footer'),error:h('.mx-compose-save-error'),sender:h('.mx-compose-sender'),extras:h('.mx-compose-extras'),body:h('.mx-compose-edit-area')}})()`);
+    await check(`(()=>{const trigger=document.querySelector('${identity}');return Boolean(document.getElementById(trigger?.getAttribute('aria-describedby'))?.textContent.includes('正在核验发件别名身份'))})()`);
+    const pendingGeometry = await measureAlias();
+    assert.equal(pendingGeometry.error, 0, 'An alias check is pending, not a footer error');
+    await evaluate('window.releaseAliasProfiles()');
+    await check(`document.querySelector('${identity}')?.getAttribute('aria-label') === '发件身份：alias@example.test' && !document.querySelector('${send}').disabled && !document.querySelector('${identity}').hasAttribute('aria-describedby') && Boolean(document.querySelector('${modal} .mx-compose-signature'))`);
+    const verifiedGeometry = await measureAlias();
+    assert.equal(verifiedGeometry.footer, pendingGeometry.footer, 'Alias verification must not resize the footer');
+    assert.equal(verifiedGeometry.sender, pendingGeometry.sender, 'Alias verification must not resize the identity row');
+    assert.equal(verifiedGeometry.body, pendingGeometry.body);
+    assert.equal(verifiedGeometry.error, 0);
+    // The new verified identity actually has a signature; only that content may change geometry.
+    assert.ok(Math.abs((verifiedGeometry.height - pendingGeometry.height) - (verifiedGeometry.extras - pendingGeometry.extras)) <= 1,
+      'Alias verification may add the signature, but not transient status rows');
+
+    await click(identity);
+    await check(`[...document.querySelectorAll('[role=menuitemradio]')].some(el=>el.textContent.includes('first@example.test'))`);
+    await evaluate(`[...document.querySelectorAll('[role=menuitemradio]')].find(el=>el.textContent.includes('first@example.test')).click()`);
+    await check(`document.querySelector('${identity}')?.getAttribute('aria-label') === '发件身份：first@example.test'`);
+    // Radio selection keeps the menu open. Reopen only if it closed.
+    if (!await evaluate(`[...document.querySelectorAll('[role=menuitemradio]')].some(el=>el.textContent.includes('alias@example.test'))`)) await click(identity);
+    await check(`[...document.querySelectorAll('[role=menuitemradio]')].some(el=>el.textContent.includes('alias@example.test'))`);
+    await evaluate(`[...document.querySelectorAll('[role=menuitemradio]')].find(el=>el.textContent.includes('alias@example.test')).click()`);
+    await check(`document.querySelector('${identity}')?.getAttribute('aria-label') === '发件身份：alias@example.test' && !document.querySelector('${send}').disabled`);
+    if (await evaluate("!!document.querySelector('[role=menuitemradio]')")) await click(identity);
+    await click(send);
+    await check('window.signatureSends.length===1');
+    const payload = await evaluate('window.signatureSends[0]');
+    assert.equal(payload.fromEmail, 'alias@example.test');
+    assert.equal(payload.kind, 'reply');
+    assert.match(payload.body, /Alias fixture signature/);
+    assert.doesNotMatch(payload.body, /Signature fixture/);
+    await check(`!document.querySelector('${modal}')`);
+    // A truly removed alias still needs a visible recovery path and must never send as primary silently.
+    await evaluate("sessionStorage.setItem('alias-profile-missing','yes')");
+    await openLetter();
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await check(`Boolean(document.querySelector('${editor}')) && typeof window.releaseAliasProfiles === 'function'`);
+    await evaluate(`document.querySelector('${editor}').focus()`);
+    await call('Input.insertText', { text: 'Removed alias fixture body' });
+    await check(`document.querySelector('${modal}')?.textContent.includes('不附加原文')`);
+    await evaluate('window.releaseAliasProfiles()');
+    await check(`document.querySelector('${modal} .mx-compose-save-error')?.textContent.includes('当前发件别名暂未验证、已失效或查询失败')`);
+    assert.equal(await evaluate(`document.querySelector('${send}').disabled`), true);
+    assert.equal(await evaluate('window.signatureSends.length'), 0);
+    await click(identity);
+    await check(`[...document.querySelectorAll('[role=menuitemradio]')].some(el=>el.textContent.includes('first@example.test'))`);
+    await evaluate(`[...document.querySelectorAll('[role=menuitemradio]')].find(el=>el.textContent.includes('first@example.test')).click()`);
+    await check(`!document.querySelector('${send}').disabled && !document.querySelector('${modal} .mx-compose-save-error')`);
+    console.log('Verified scoped SendAs lookup, stable pending geometry, no send before alias verification, recovery from removed alias, explicit identity switching and isolated alias payload/signature.');
+    break regression;
+  }
   if (plainTranslation) {
     await openPath('/app/mail');
     await click('.mx-row');
@@ -561,6 +725,63 @@ regression: try {
     console.log('Strict CSP: hidden preheader, table styling, responsive rules and consent-aware HTTPS upgrade passed. CSS image and legacy trackers blocked.');
     break regression;
   }
+  if (replyLayout) {
+    if (coldReplyLayout) {
+      await openPath('/app/mail');
+      await click('.mx-row');
+      await check('typeof window.releaseMessageBody === "function"');
+    } else {
+      await openLetter();
+    }
+    const quickReply = '.mx-thread-reply-prompt';
+    const modal = '.mx-mail-compose-dialog[data-open]';
+    await check(`!!document.querySelector('${quickReply} .cx-avatar')`);
+    assert.match(await evaluate(`document.querySelector('${quickReply}').getAttribute('aria-label')`), /first@example\.test/);
+    // Capture every laid-out frame from the click through lazy editor mounting
+    // and the held authoritative original. Both paths must reserve the same
+    // quote/action row; no forced modal height or timing threshold is involved.
+    await evaluate(`
+      window.replyLayoutFrames=[]; window.replyLayoutDone=false;
+      const sample=()=>{
+        if(window.replyLayoutDone)return;
+        const dialog=document.querySelector('${modal}');
+        const body=dialog?.querySelector('.mx-compose-edit-area');
+        const footer=dialog?.querySelector('.mx-compose-footer');
+        if(dialog&&body&&footer){
+          const rect=dialog.getBoundingClientRect();
+          const edit=body.getBoundingClientRect();
+          window.replyLayoutFrames.push({
+            height:rect.height,top:rect.top,editHeight:edit.height,editTop:edit.top,
+            footerTop:footer.getBoundingClientRect().top,
+            editorReady:Boolean(body.querySelector('[contenteditable=true]')),
+            sourcePending:Boolean(dialog.querySelector('.mx-compose-source-status')),
+          });
+        }
+        requestAnimationFrame(sample);
+      }; requestAnimationFrame(sample);
+    `);
+    await click(quickReply);
+    await check(`Boolean(document.querySelector('${modal} [contenteditable=true]')) && typeof window.releaseComposeFixture==='function'`);
+    await check(`document.querySelector('${modal} .mx-compose-source-status')?.textContent.includes('${coldReplyLayout ? '正在读取原邮件' : '正在核实原邮件'}')`);
+    assert.ok(await evaluate(`document.querySelector('${modal} .mx-compose-addresses')?.textContent.includes('reply@example.test')`), 'Reader metadata must seed addressing while the source is still held');
+    if (coldReplyLayout) {
+      assert.equal(await evaluate(`Boolean(document.querySelector('${modal} .mx-mail-quote-toggle'))`), false, 'Metadata alone must not render a quote');
+    }
+    assert.equal(await evaluate(`document.querySelector('${modal} button[type=submit]').disabled`), true);
+    await wait(150);
+    await evaluate('window.releaseComposeFixture()');
+    await check(`document.querySelector('${modal}')?.textContent.includes('不附加原文')`);
+    await wait(150);
+    const frames=await evaluate('window.replyLayoutDone=true;window.replyLayoutFrames');
+    assert.equal(await evaluate('window.signatureSends.length'), 0);
+    assert.ok(frames.some(f=>f.sourcePending&&f.editorReady) && frames.some(f=>!f.sourcePending&&f.editorReady));
+    for(const field of ['height','top','editHeight','editTop','footerTop']){
+      const values=frames.map(f=>f[field]);
+      assert.ok(Math.max(...values)-Math.min(...values)<=1,`Reply composer ${field} jumped: ${JSON.stringify([...new Set(values)])}`);
+    }
+    console.log(`Verified reply layout (${coldReplyLayout ? 'cold source' : 'reader preview'}), ${frames.length} frames, height ${frames[0].height}px, mailbox avatar and label; editor and footer remain stationary.`);
+    break regression;
+  }
   if (process.argv.includes('--async-compose-source')) {
     const modal = '.mx-mail-compose-dialog[data-open]';
     const editor = modal + ' [contenteditable=true]';
@@ -577,6 +798,10 @@ regression: try {
     assert.equal(await evaluate(`document.querySelector('${modal} button[type=submit]').disabled`), true);
     await evaluate(`document.querySelector('${editor}').focus()`);
     await call('Input.insertText', {text:'Typed before original verified'});
+    await evaluate(`document.querySelector('${modal} input[aria-label=收件人]').focus()`);
+    await call('Input.insertText', {text:'edited@example.test'});
+    await call('Input.dispatchKeyEvent', {type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await check(`document.querySelector('${modal} .mx-compose-addresses')?.textContent.includes('edited@example.test')`);
     await wait(650);
     assert.equal(await evaluate(`new Promise(resolve => {
       const req = indexedDB.open('getrich-mail-drafts');
@@ -604,6 +829,7 @@ regression: try {
     await evaluate(`[...document.querySelectorAll('${confirmation} button')].find(b=>b.textContent.trim()==='继续编辑').click()`);
     await check(`!document.querySelector('${modal} button[type=submit]').disabled`);
     assert.match(await evaluate(`document.querySelector('${editor}').innerText`), /Typed before original verified/);
+    assert.match(await evaluate(`document.querySelector('${modal} .mx-compose-addresses').textContent`), /edited@example\.test/, 'Late verified addressing must retain the user edit');
     assert.equal(await evaluate('window.signatureSends.length'),0);
     const verifiedReads = await evaluate('window.composeReads');
     await click(modal + ' button[aria-label="关闭"]');

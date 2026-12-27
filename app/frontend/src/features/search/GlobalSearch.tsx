@@ -76,7 +76,7 @@ export function GlobalSearch({ records, crmScope, localCrmKey, go, close }: Glob
         maxLength={128}
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={(event) => { setQs(event.currentTarget.value); setComposing(false); }}
-        placeholder="搜模块、询价或客户…"
+        placeholder="搜模块或客户…"
         aria-label="搜索工作台"
         onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
           if (e.key === 'Enter' && !composing && !e.nativeEvent.isComposing && searchResults[0]) {

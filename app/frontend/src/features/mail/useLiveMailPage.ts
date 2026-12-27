@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type NetworkMode } from '@tanstack/react-query';
 import { useInfiniteList } from '@/hooks/list';
 
 export interface LiveMailPageResponse<TItem, K extends string> {
@@ -20,6 +20,7 @@ export interface UseLiveMailPageOptions {
   maxPages?: number;
   enabled?: boolean;
   refreshHeadOnly?: boolean;
+  networkMode?: NetworkMode;
 }
 
 export function useLiveMailPage<TItem extends { id: string }, K extends string>(
@@ -58,6 +59,7 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
     gcTime: options?.gcTime,
     maxPages: options?.maxPages,
     enabled: options?.enabled,
+    networkMode: options?.networkMode,
     refetchOnWindowFocus: false,
     refreshHeadOnReconnect: options?.refreshHeadOnly,
     retry,

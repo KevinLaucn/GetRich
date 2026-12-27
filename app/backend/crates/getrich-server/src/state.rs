@@ -133,6 +133,8 @@ impl HandleStore {
 }
 
 const MAX_PICTURE_CACHE_ENTRIES: usize = 2048;
+// Domain illustrations hold small raster data rather than just a URL.
+const MAX_BRAND_CACHE_ENTRIES: usize = 128;
 const PICTURE_POSITIVE_TTL_MS: i64 = 6 * 3600 * 1000;
 const PICTURE_NEGATIVE_TTL_MS: i64 = 5 * 60 * 1000;
 
@@ -159,6 +161,8 @@ const PICTURE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 pub enum PictureCacheError {
     #[error("picture lookup concurrency limit reached")]
     AtCapacity,
+    #[error("optional avatar permission unavailable")]
+    UnavailableScope,
     #[error("picture lookup failed upstream")]
     Upstream,
     #[error("picture lookup cancelled")]
@@ -261,6 +265,18 @@ impl PictureCache {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let mut entries = self.entries.lock().unwrap();
         entries.retain(|_, entry| entry.expires_ms > now_ms);
+        if key.provider == "brand"
+            && !entries.contains_key(&key)
+            && entries.keys().filter(|key| key.provider == "brand").count()
+                >= MAX_BRAND_CACHE_ENTRIES
+            && let Some(lru_key) = entries
+                .iter()
+                .filter(|(key, _)| key.provider == "brand")
+                .min_by_key(|(_, entry)| (entry.last_used_ms, entry.seq))
+                .map(|(key, _)| key.clone())
+        {
+            entries.remove(&lru_key);
+        }
         if entries.len() >= MAX_PICTURE_CACHE_ENTRIES
             && !entries.contains_key(&key)
             && let Some(lru_key) = entries

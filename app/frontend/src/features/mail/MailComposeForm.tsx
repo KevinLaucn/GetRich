@@ -1,4 +1,5 @@
 import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Info, X } from 'lucide-react';
@@ -184,6 +185,7 @@ export interface MailComposeFormProps {
   sender: MailComposeSenderOption;
   sendAsProfiles?: MailSendAsProfile[];
   fromEmail?: string;
+  fromIdentityPending?: boolean;
   onFromEmailChange?: (email: string) => void;
   directory: Record<string, string>;
   onSenderChange: (id: string) => void;
@@ -210,6 +212,7 @@ export function MailComposeForm({
   sender,
   sendAsProfiles,
   fromEmail,
+  fromIdentityPending = false,
   onFromEmailChange,
   directory,
   onSenderChange,
@@ -239,6 +242,8 @@ export function MailComposeForm({
   const [subjectOpen, setSubjectOpen] = useState(draft.kind !== 'reply');
   const subjectId = useId();
   const formatId = useId();
+  const fromStatusId = useId();
+  const alternateIdentitySelected = Boolean(fromEmail && fromEmail.toLowerCase() !== sender.email.toLowerCase());
   const [formatting, setFormatting] = useState(false);
   const form = useRef<HTMLFormElement | null>(null);
   const [attachmentError, setAttachmentError] = useState('');
@@ -319,12 +324,14 @@ export function MailComposeForm({
               onChange={onSenderChange}
               disabled={draft.saving}
             />
-            {sendAsProfiles && sendAsProfiles.length > 1 && onFromEmailChange && (
+            {sendAsProfiles && onFromEmailChange &&
+              (sendAsProfiles.length > 1 || alternateIdentitySelected) && (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   type="button"
                   className="mx-compose-pill text-xs focus-visible:outline-2 focus-visible:outline-ring"
                   aria-label={`发件身份：${fromEmail || sender.email}`}
+                  aria-describedby={fromIdentityPending ? fromStatusId : undefined}
                   disabled={draft.saving || readOnlyFields}
                 >
                   <span className="truncate max-w-[220px]">
@@ -335,7 +342,9 @@ export function MailComposeForm({
                       return active?.displayName ? `${active.displayName} <${active.email}>` : (fromEmail || sender.email);
                     })()}
                   </span>
-                  <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  {fromIdentityPending
+                    ? <Spinner className="size-3 shrink-0 text-muted-foreground motion-reduce:animate-none" aria-hidden="true" />
+                    : <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />}
                 </DropdownMenuTrigger>
                 <WorkspaceMenuContent align="start">
                   <DropdownMenuRadioGroup
@@ -361,6 +370,9 @@ export function MailComposeForm({
                   </DropdownMenuRadioGroup>
                 </WorkspaceMenuContent>
               </DropdownMenu>
+            )}
+            {fromIdentityPending && (
+              <span id={fromStatusId} className="sr-only" role="status">正在核验发件别名身份，请稍候…</span>
             )}
             <div className="mx-compose-copy-actions">
               <WorkspaceAction

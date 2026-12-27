@@ -1106,26 +1106,311 @@ pub async fn get_contact_picture(
         Err(r) => return r,
     };
     let target_email = q.email.trim().to_lowercase();
+    let Some(store) = cfg.gmail_store.as_ref() else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
+    };
+    let identity = match store.resolve_account_identity(&acc.grant_id).await {
+        Ok(Some(identity)) if identity.1 == acc.account_id => identity,
+        Ok(_) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
+    };
+    // The authorization generation detects identity replacement; token version
+    // also changes for same-subject OAuth consent (which may change scopes).
+    // Do not leave a prior negative avatar cache attached to new permissions.
+    let (token_version, avatar_scopes) = if identity.3 == "active" {
+        let credentials = match store.read_credentials(identity.0, identity.1).await {
+            Ok(Some(credentials))
+                if credentials.auth_generation == identity.5
+                    && credentials.auth_state == "active" =>
+            {
+                credentials
+            }
+            _ => return json_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable"),
+        };
+        (
+            credentials.token_version,
+            ContactAvatarScopes {
+                formal: credentials.tokens.scopes.iter().any(|s| {
+                    matches!(
+                        s.as_str(),
+                        "https://www.googleapis.com/auth/contacts.readonly"
+                            | "https://www.googleapis.com/auth/contacts"
+                    )
+                }),
+                other: credentials
+                    .tokens
+                    .scopes
+                    .iter()
+                    .any(|s| s == "https://www.googleapis.com/auth/contacts.other.readonly"),
+            },
+        )
+    } else {
+        (0, ContactAvatarScopes::default())
+    };
     let cache_key = crate::state::PictureCacheKey {
         provider: "gmail",
-        config_scope: format!("{}:{}", cfg.app_id, cfg.region),
+        config_scope: format!(
+            "{}:{}:{}:{}:{}",
+            cfg.app_id, cfg.region, identity.0, identity.5, token_version
+        ),
         account_id: acc.grant_id.clone(),
-        email: target_email,
+        email: target_email.clone(),
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let cached = mail.picture_cache.get_fresh(&cache_key, now_ms).flatten();
+    let resolved = if identity.3 != "active" {
+        None
+    } else if !cfg.enabled {
+        mail.picture_cache.get_fresh(&cache_key, now_ms).flatten()
+    } else {
+        let mut warmup_key = cache_key.clone();
+        // Empty email is reserved for the shared People cache warmup. It is
+        // not a valid request email and cannot collide with a picture entry.
+        warmup_key.email.clear();
+        match mail
+            .picture_cache
+            .lookup_or_fetch(cache_key, now_ms, || async {
+                let url = resolve_gmail_contact_picture(
+                    &state,
+                    &mail,
+                    &acc,
+                    &identity,
+                    &target_email,
+                    avatar_scopes,
+                    warmup_key,
+                )
+                .await?;
+                if let Some(url) = url {
+                    crate::mail_avatar_cache::display_contact_avatar(
+                        &state,
+                        identity.0,
+                        identity.1,
+                        identity.5,
+                        token_version,
+                        &acc.grant_id,
+                        &url,
+                    )
+                    .await
+                    .map(Some)
+                } else {
+                    Ok(None)
+                }
+            })
+            .await
+        {
+            Ok(url) => url,
+            // An actual provider failure is not authoritative evidence of a
+            // missing avatar. Return an error rather than a successful null.
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable"),
+        }
+    };
+    let (resolved, source) = if resolved.is_some() {
+        (resolved, "contact")
+    } else if identity.3 == "active"
+        && cfg.enabled
+        && !target_email.eq_ignore_ascii_case(&identity.2)
+        && let Some(domain) = getrich_integrations::brand_avatar::brand_domain(&target_email)
+    {
+        // Public domain art is cached once per domain rather than once per
+        // private address. It is not evidence of a verified sender identity.
+        let key = crate::state::PictureCacheKey {
+            provider: "brand",
+            config_scope: String::new(),
+            account_id: String::new(),
+            email: domain.clone(),
+        };
+        let picture = mail
+            .picture_cache
+            .lookup_or_fetch(key, now_ms, || async {
+                Ok(getrich_integrations::brand_avatar::lookup_brand_logo(&domain).await)
+            })
+            .await
+            .unwrap_or(None);
+        let source = if picture.is_some() {
+            "brand"
+        } else {
+            "initials"
+        };
+        (picture, source)
+    } else {
+        (None, "initials")
+    };
     json_ok(
         StatusCode::OK,
         &MailContactPictureResponse {
-            source: Some(
-                cached
-                    .as_ref()
-                    .map(|_| "contact".to_string())
-                    .unwrap_or_else(|| "initials".to_string()),
-            ),
-            url: cached,
+            source: Some(source.to_owned()),
+            url: resolved,
         },
     )
+}
+
+#[derive(Clone, Copy, Default)]
+struct ContactAvatarScopes {
+    formal: bool,
+    other: bool,
+}
+
+async fn resolve_gmail_contact_picture(
+    state: &AppState,
+    mail: &MailRuntime,
+    acc: &StoredGmailAccount,
+    identity: &(uuid::Uuid, uuid::Uuid, String, String, Option<String>, i32),
+    target_email: &str,
+    avatar_scopes: ContactAvatarScopes,
+    warmup_key: crate::state::PictureCacheKey,
+) -> Result<Option<String>, crate::state::PictureCacheError> {
+    use crate::state::PictureCacheError;
+    use getrich_integrations::gmail::{
+        fetch_userinfo, sanitize_https_avatar_url,
+        types::{GmailError, GmailErrorKind},
+    };
+    let (ws, account_uuid, verified_email, _, google_sub, auth_generation) = identity;
+    let (_, gmail_settings) = crate::gmail_mail_ops::load_gmail_settings(state)
+        .map_err(|_| PictureCacheError::Upstream)?;
+    let settings_ref = &gmail_settings;
+    if target_email.eq_ignore_ascii_case(verified_email) {
+        let client = state.gmail_client.http().clone();
+        return crate::gmail_mail_ops::authorized_request(
+            state,
+            settings_ref,
+            *ws,
+            *account_uuid,
+            &acc.grant_id,
+            Some(*auth_generation),
+            |token| {
+                let http = client.clone();
+                async move {
+                    let info = fetch_userinfo(&http, settings_ref, &token).await?;
+                    if google_sub.as_deref() != Some(info.sub.as_str())
+                        || !info.email.eq_ignore_ascii_case(verified_email)
+                        || info.email_verified != Some(true)
+                    {
+                        return Err(GmailError::new(
+                            GmailErrorKind::InvalidResponse,
+                            "invalid_response",
+                            "Avatar identity mismatch",
+                        ));
+                    }
+                    Ok(info.picture.as_deref().and_then(sanitize_https_avatar_url))
+                }
+            },
+        )
+        .await
+        .map_err(|_| PictureCacheError::Upstream);
+    }
+
+    // Avatar grants are optional: a mailbox with no contact scopes still
+    // works normally and can use the public brand fallback.
+    if avatar_scopes.formal {
+        let formal = async {
+            // Google's search requires one empty-query warmup per account.
+            mail.picture_cache
+                .lookup_or_fetch(
+                    warmup_key.clone(),
+                    chrono::Utc::now().timestamp_millis(),
+                    || async {
+                        crate::gmail_mail_ops::authorized_request(
+                            state,
+                            settings_ref,
+                            *ws,
+                            *account_uuid,
+                            &acc.grant_id,
+                            Some(*auth_generation),
+                            |token| async move {
+                                state
+                                    .gmail_client
+                                    .warm_contact_picture_search(settings_ref, &token)
+                                    .await
+                            },
+                        )
+                        .await
+                        .map_err(|error| {
+                            if error.kind == GmailErrorKind::InsufficientScope {
+                                PictureCacheError::UnavailableScope
+                            } else {
+                                PictureCacheError::Upstream
+                            }
+                        })?;
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        Ok(None)
+                    },
+                )
+                .await?;
+            crate::gmail_mail_ops::authorized_request(
+                state,
+                settings_ref,
+                *ws,
+                *account_uuid,
+                &acc.grant_id,
+                Some(*auth_generation),
+                |token| async move {
+                    state
+                        .gmail_client
+                        .lookup_contact_picture_url(settings_ref, &token, target_email)
+                        .await
+                },
+            )
+            .await
+            .map_err(|error| {
+                if error.kind == GmailErrorKind::InsufficientScope {
+                    PictureCacheError::UnavailableScope
+                } else {
+                    PictureCacheError::Upstream
+                }
+            })
+        }
+        .await;
+        match formal {
+            Ok(Some(url)) => return Ok(Some(url)),
+            Ok(None) | Err(PictureCacheError::UnavailableScope) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if !avatar_scopes.other {
+        return Ok(None);
+    }
+    let scope_key = format!("{}:{}", warmup_key.config_scope, warmup_key.account_id);
+    let scope_key = scope_key.as_str();
+    match crate::gmail_mail_ops::authorized_request(
+        state,
+        settings_ref,
+        *ws,
+        *account_uuid,
+        &acc.grant_id,
+        Some(*auth_generation),
+        |token| async move {
+            state
+                .gmail_client
+                .lookup_other_contact_picture_url(settings_ref, &token, scope_key, target_email)
+                .await
+        },
+    )
+    .await
+    {
+        Ok(url) => Ok(url),
+        Err(error) if error.kind == GmailErrorKind::InsufficientScope => Ok(None),
+        Err(_) => Err(PictureCacheError::Upstream),
+    }
+}
+
+// The existing opaque page identity authenticates the full archive keyset
+// request, including the search term. Recompute it on continuation rather
+// than storing the customer's search text in the handle store.
+fn archive_inbox_page_handle(
+    mail: &MailRuntime,
+    scope: &str,
+    view: &str,
+    search: Option<&str>,
+    sort_at: i64,
+    local_id: &str,
+) -> String {
+    mail.opaque_handle(&[
+        "archive-inbox-page-v1",
+        scope,
+        view,
+        search.unwrap_or_default(),
+        &sort_at.to_string(),
+        local_id,
+    ])
 }
 
 #[utoipa::path(
@@ -1155,6 +1440,7 @@ pub async fn get_inbox(
     let view = q.view.unwrap_or(MailView::Inbox);
     let classified_inbox = matches!(view, MailView::Important | MailView::Other);
     let view_str = view.as_str();
+    let search = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     // Check cursor if present
     let mut prev_before: Option<(Option<i64>, Option<String>)> = None;
@@ -1165,13 +1451,16 @@ pub async fn get_inbox(
             Some(HandleEntry::Page {
                 kind,
                 scope: h_scope,
-                before_sort_at,
-                before_local_id,
+                before_sort_at: Some(sort_at),
+                before_local_id: Some(local_id),
                 ..
-            }) if kind == view_str && h_scope == scope => {
-                if before_sort_at.is_some() || before_local_id.is_some() {
-                    prev_before = Some((before_sort_at, before_local_id));
-                }
+            }) if kind == view_str
+                && h_scope == scope
+                && archive_inbox_page_handle(
+                    &mail, &scope, view_str, search, sort_at, &local_id,
+                ) == *cur_id =>
+            {
+                prev_before = Some((Some(sort_at), Some(local_id)));
             }
             _ => return json_error(StatusCode::CONFLICT, "mail_cursor_expired"),
         }
@@ -1186,7 +1475,7 @@ pub async fn get_inbox(
         let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
         let cache_scope =
             getrich_infra::CacheKeyBuilder::mail_scope(&cfg.app_id, cfg.region, &acc.grant_id);
-        let list_res = if q.cursor.is_none() && q.search.as_deref().is_none_or(str::is_empty) {
+        let list_res = if q.cursor.is_none() && search.is_none() {
             match state
                 .infra
                 .cache
@@ -1227,7 +1516,7 @@ pub async fn get_inbox(
                     cfg.region,
                     &acc.grant_id,
                     view_str,
-                    q.search.as_deref(),
+                    search,
                     b_sort,
                     b_id.as_deref(),
                 )
@@ -1246,21 +1535,14 @@ pub async fn get_inbox(
                         .get("localId")
                         .and_then(|v| v.as_str())
                         .map(ToString::to_string);
-                    // Stable only for the exact scoped archive keyset boundary.
-                    // Rotating provider cursors are deliberately left unchanged.
-                    let c_id =
-                        if let (Some(sort_at), Some(local_id)) = (sort_at, local_id.as_deref()) {
-                            mail.opaque_handle(&[
-                                "archive-inbox-page-v1",
-                                &scope,
-                                view_str,
-                                q.search.as_deref().unwrap_or_default(),
-                                &sort_at.to_string(),
-                                local_id,
-                            ])
-                        } else {
-                            MailRuntime::new_random_id()
-                        };
+                    // Do not return an unusable cursor when the archive fails
+                    // to provide the complete keyset boundary for another page.
+                    let (Some(sort_at), Some(local_id)) = (sort_at, local_id) else {
+                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+                    };
+                    let c_id = archive_inbox_page_handle(
+                        &mail, &scope, view_str, search, sort_at, &local_id,
+                    );
                     mail.keep_handle(
                         c_id.clone(),
                         HandleEntry::Page {
@@ -1269,8 +1551,8 @@ pub async fn get_inbox(
                             thread: None,
                             folder: None,
                             page_token: None,
-                            before_sort_at: sort_at,
-                            before_local_id: local_id,
+                            before_sort_at: Some(sort_at),
+                            before_local_id: Some(local_id),
                             expires_ms: chrono::Utc::now().timestamp_millis() + HANDLE_TTL_MS,
                         },
                     )

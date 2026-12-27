@@ -62,6 +62,7 @@ export function LocalInbox({
     return mailFolderRoutes.some(([name]) => name === saved) ? saved : fromUrl;
   });
   const [query, setQuery] = useState(() => getUiViewState<string>('mail:query', ''));
+  const [searchComposing, setSearchComposing] = useState(false);
   useEffect(() => {
     setUiViewState('mail:selectedAccountId', selectedId);
   }, [selectedId]);
@@ -159,6 +160,7 @@ export function LocalInbox({
     setOpened(null);
     if (readMailThreadRoute()) navigateTo(mailLocation(null), { replace: true });
     setQuery('');
+    setSearchComposing(false);
   }, [view]);
   useEffect(() => {
     if (!routeId || opened?.id === routeId) return;
@@ -1100,7 +1102,8 @@ export function LocalInbox({
         workflowView={workflow ? view : undefined}
         onWorkflowChange={selectView}
         query={query}
-        searchLabel={inDrafts ? "搜索草稿" : "搜索已加载邮件"}
+        searchLabel={inDrafts ? "搜索草稿" : "搜索邮件"}
+        onSearchCompositionChange={setSearchComposing}
         onSearch={(value) => {
           setQuery(value);
           closeThread();
@@ -1114,12 +1117,16 @@ export function LocalInbox({
           setComposer(null);
           closeThread();
           setQuery('');
+          setSearchComposing(false);
           setFolder(defaultMailFolder);
           writeMailFolderToUrl(defaultMailFolder, { replace: true });
           selectView?.(defaultMailView);
         }}
         onFolderChange={(name) => {
-          if (folder !== name) setQuery('');
+          if (folder !== name) {
+            setQuery('');
+            setSearchComposing(false);
+          }
           setFolder(name);
           writeMailFolderToUrl(name);
           closeThread();
@@ -1273,9 +1280,11 @@ export function LocalInbox({
           key={account.id + ':' + folder}
           account={account.id}
           address={account.email}
+          replyIdentity={account}
           aliases={account.aliases ?? undefined}
           folder={folder}
           query={query}
+          searchComposing={searchComposing}
           refreshTotal={async () => {
             await Promise.all([inboxUnread.refresh(), sidebarCounts.refresh()]);
           }}

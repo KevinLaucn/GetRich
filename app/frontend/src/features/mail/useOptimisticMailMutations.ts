@@ -146,11 +146,12 @@ async function refreshAuthoritative(entry: Pending, succeeded: boolean, partial:
         const queryKey = query.queryKey;
         const view = queryKey[3];
         if (typeof view !== 'string') continue;
+        const search = typeof queryKey[4] === 'string' ? queryKey[4] : '';
         appQueryClient.setQueryData<Pages>(queryKey, (data) => {
           if (!data?.pages.length) return data;
           const exists = data.pages.some((page) => page.threads.some(({ id }) => id === thread.id));
           const pages = data.pages.map((page, index) => {
-            const rows = projectMailMutationRows(page.threads, view, change, !exists && index === 0);
+            const rows = projectMailMutationRows(page.threads, view, change, !search && !exists && index === 0);
             return rows === page.threads ? page : { ...page, threads: rows };
           });
           return pages.some((page, i) => page !== data.pages[i]) ? { ...data, pages } : data;
@@ -182,8 +183,9 @@ async function refreshAuthoritative(entry: Pending, succeeded: boolean, partial:
     const settled = new Set<unknown>();
     const results = await settleMailMutationViews(active, controller, async (query) => {
       const view = query.queryKey[3] as MailView;
+      const search = typeof query.queryKey[4] === 'string' ? query.queryKey[4] : '';
       const data = appQueryClient.getQueryData<Pages>(query.queryKey);
-      const fresh = await readAuthoritativeMailInbox(account, view, null, controller.signal);
+      const fresh = await readAuthoritativeMailInbox(account, view, null, controller.signal, search);
       if (!current() || appQueryClient.getQueryCache().find({ queryKey: query.queryKey, exact: true }) !== query) return;
       const targetInTail = data?.pages.slice(1).some(page => page.threads.some(row => row.id === thread.id));
       if (partial && targetInTail) {
@@ -196,7 +198,7 @@ async function refreshAuthoritative(entry: Pending, succeeded: boolean, partial:
           if (!cursor) break;
           if (cursors.has(cursor)) throw new Error('Repeated mail page cursor');
           cursors.add(cursor);
-          const next = await readAuthoritativeMailInbox(account, view, cursor, controller.signal);
+          const next = await readAuthoritativeMailInbox(account, view, cursor, controller.signal, search);
           pages.push(next);
           pageParams.push(cursor);
         }

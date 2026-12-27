@@ -1,10 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chatStates, normalizeChat } from '../../app/frontend/src/lib/chat-record.ts';
-import { matchesChat } from '../../app/frontend/src/features/chat/chat-state.ts';
+import { findChatMessageIds, matchesChat } from '../../app/frontend/src/features/chat/chat-state.ts';
 import { chatChannelForTab, chatTabsForConnectedChannels } from '../../app/frontend/src/config/chat-channels.ts';
 import { chatSeed } from '../../app/frontend/src/services/mock/chat-fixtures.ts';
 import { exampleChatHistory, exampleChatVisitorSession, loadExampleConversations, saveExampleConversations } from '../../app/frontend/src/services/chat-example-store.ts';
+
+test('chat message find treats multiple words as one literal phrase and returns loaded matches in history order', () => {
+  const messages = [
+    { id: 'old', text: 'Blue foil cards' },
+    { id: 'nonadjacent', text: 'Blue matte foil cards' },
+    { id: 'mixed-case', text: 'Need BLUE FOIL please.' },
+    { id: 'empty' },
+    { id: 'literal', text: 'Price [USD] (net)' },
+    { id: 'unicode', text: 'Cafe\u0301' },
+  ];
+  assert.deepEqual(findChatMessageIds(messages, ' blue foil '), ['old', 'mixed-case']);
+  assert.deepEqual(findChatMessageIds(messages, 'foil'), ['old', 'nonadjacent', 'mixed-case']);
+  assert.deepEqual(findChatMessageIds(messages, '[USD] (net)'), ['literal']);
+  assert.deepEqual(findChatMessageIds(messages, 'Café'), ['unicode']);
+  assert.deepEqual(findChatMessageIds(messages, '   '), []);
+  assert.deepEqual(findChatMessageIds(messages, 'unknown'), []);
+  assert.deepEqual(findChatMessageIds(messages.slice(1), 'blue foil'), ['mixed-case']);
+});
 
 test('chat example storage preserves saved replies, old state mappings and extra records', () => {
   const original = chatSeed[0];

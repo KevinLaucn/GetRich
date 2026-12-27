@@ -196,9 +196,17 @@ jobs:
           node scripts/browser/mail-reader.mjs --reader-image-policy
           node scripts/browser/mail-reader.mjs --plain-translation-layout-only
           node scripts/browser/mail-reader.mjs --reply-reconcile-only --beforeinput-paste
+          node scripts/browser/mail-reader.mjs --reply-layout-only
+          node scripts/browser/mail-reader.mjs --reply-layout-cold
+          node scripts/browser/mail-reader.mjs --reply-layout-cold --reply-layout-narrow
+          node scripts/browser/mail-reader.mjs --send-as-aliases-only
+          node scripts/browser/mail-reader.mjs --contact-avatars-only
+          node scripts/browser/mail-reader.mjs --long-mail-fold --fold-short
+          node scripts/browser/mail-reader.mjs --long-mail-fold --fold-truncated
           node scripts/browser/mail-sync.mjs
           node scripts/browser/mail-sync.mjs --gmail-native-details-only
           node scripts/browser/mail-sync.mjs --default-sender-menu-only
+          node scripts/browser/mail-sync.mjs --history-search-only
           node scripts/browser/integration-settings.mjs
           node scripts/browser/integration-oauth-cookies.mjs
           node scripts/browser/settings-sections.mjs --web-account-only --shipping-tools-only

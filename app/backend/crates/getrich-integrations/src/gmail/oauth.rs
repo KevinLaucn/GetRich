@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 use super::types::{
-    GMAIL_REQUIRED_SCOPES, GmailError, GmailErrorKind, GmailSettings, GoogleUserInfo,
-    OAuthTokenResponse,
+    GMAIL_AVATAR_SCOPES, GMAIL_REQUIRED_SCOPES, GmailError, GmailErrorKind, GmailSettings,
+    GoogleUserInfo, OAuthTokenResponse,
 };
 
 use crate::oauth::{self, StandardTokenError};
@@ -22,7 +22,12 @@ pub fn build_authorization_url(
     login_hint: Option<&str>,
 ) -> Result<String, GmailError> {
     let endpoints = settings.endpoints();
-    let scopes = GMAIL_REQUIRED_SCOPES.join(" ");
+    let scopes = GMAIL_REQUIRED_SCOPES
+        .iter()
+        .chain(GMAIL_AVATAR_SCOPES)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut extras = vec![
         ("access_type", "offline"),
         ("prompt", "consent"),

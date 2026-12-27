@@ -3,6 +3,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 pub const GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com/gmail/v1";
+pub const GOOGLE_PEOPLE_API_BASE_URL: &str = "https://people.googleapis.com/v1";
 pub const GOOGLE_OAUTH_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const GOOGLE_OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const GOOGLE_OAUTH_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
@@ -18,12 +19,19 @@ pub const GMAIL_REQUIRED_SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/userinfo.profile",
 ];
 
+/// Requested by default, but not required to connect or sync a mailbox.
+pub const GMAIL_AVATAR_SCOPES: &[&str] = &[
+    "https://www.googleapis.com/auth/contacts.readonly",
+    "https://www.googleapis.com/auth/contacts.other.readonly",
+];
+
 pub const MAX_RAW_MIME_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GmailEndpointOverrides {
     pub gmail_api_base: String,
+    pub people_api_base: String,
     pub oauth_auth_url: String,
     pub oauth_token_url: String,
     pub oauth_revoke_url: String,
@@ -69,6 +77,7 @@ impl GmailSettings {
             let b = base.trim_end_matches('/');
             GmailEndpointOverrides {
                 gmail_api_base: format!("{b}/gmail/v1"),
+                people_api_base: format!("{b}/people/v1"),
                 oauth_auth_url: format!("{b}/o/oauth2/v2/auth"),
                 oauth_token_url: format!("{b}/token"),
                 oauth_revoke_url: format!("{b}/revoke"),
@@ -78,6 +87,7 @@ impl GmailSettings {
         } else {
             GmailEndpointOverrides {
                 gmail_api_base: GMAIL_API_BASE_URL.to_string(),
+                people_api_base: GOOGLE_PEOPLE_API_BASE_URL.to_string(),
                 oauth_auth_url: GOOGLE_OAUTH_AUTH_URL.to_string(),
                 oauth_token_url: GOOGLE_OAUTH_TOKEN_URL.to_string(),
                 oauth_revoke_url: GOOGLE_OAUTH_REVOKE_URL.to_string(),

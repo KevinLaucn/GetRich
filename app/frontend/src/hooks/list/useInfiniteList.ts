@@ -6,6 +6,7 @@ import {
   useIsFetching,
   useQueryClient,
   type InfiniteData,
+  type NetworkMode,
 } from '@tanstack/react-query';
 import {
   LIST_DEFAULTS,
@@ -34,6 +35,7 @@ export interface UseInfiniteListOptions<TPage, TItem, TCursor = string | null> {
   refetchOnWindowFocus?: boolean;
   refreshHeadOnReconnect?: boolean;
   retry?: (failureCount: number, error: unknown) => boolean;
+  networkMode?: NetworkMode;
 }
 
 export function useInfiniteList<TPage, TItem, TCursor = string | null>({
@@ -51,6 +53,7 @@ export function useInfiniteList<TPage, TItem, TCursor = string | null>({
   refetchOnWindowFocus = false,
   refreshHeadOnReconnect = false,
   retry,
+  networkMode,
 }: UseInfiniteListOptions<TPage, TItem, TCursor>) {
   const queryClient = useQueryClient();
 
@@ -81,6 +84,7 @@ export function useInfiniteList<TPage, TItem, TCursor = string | null>({
     gcTime,
     maxPages,
     enabled,
+    ...(networkMode ? { networkMode } : {}),
     ...(retry ? { retry } : {}),
     refetchOnMount: false,
     refetchOnWindowFocus,

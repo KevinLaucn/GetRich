@@ -1,6 +1,7 @@
 pub mod dsn;
 pub mod mime;
 pub mod oauth;
+mod other_contacts;
 pub mod quota;
 pub mod types;
 
@@ -90,6 +91,7 @@ pub struct GmailClient {
     send_client: Client,
     quota: GmailQuotaLimiter,
     jwks: GoogleJwksCache,
+    other_contacts: other_contacts::OtherContactsCache,
 }
 
 impl std::fmt::Debug for GmailClient {
@@ -129,6 +131,7 @@ impl GmailClient {
             send_client,
             quota: GmailQuotaLimiter::new(),
             jwks: GoogleJwksCache::new(),
+            other_contacts: Default::default(),
         }
     }
 
@@ -1156,6 +1159,92 @@ impl GmailClient {
         Ok(Some(msg))
     }
 
+    // People API has its own quota. Do not feed optional avatar requests into
+    // the Gmail mail/send cooldown state. The read-only scopes are optional.
+    pub async fn warm_contact_picture_search(
+        &self,
+        settings: &GmailSettings,
+        access_token: &str,
+    ) -> Result<(), GmailError> {
+        self.fetch_people_search(settings, access_token, "").await?;
+        Ok(())
+    }
+
+    pub async fn lookup_contact_picture_url(
+        &self,
+        settings: &GmailSettings,
+        access_token: &str,
+        email: &str,
+    ) -> Result<Option<String>, GmailError> {
+        let target = email.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let parsed = self
+            .fetch_people_search(settings, access_token, &target)
+            .await?;
+        Ok(extract_matching_person_photo(&parsed, &target))
+    }
+
+    async fn fetch_people_search(
+        &self,
+        settings: &GmailSettings,
+        access_token: &str,
+        query: &str,
+    ) -> Result<PeopleSearchResponse, GmailError> {
+        let endpoints = settings.endpoints();
+        let base = endpoints.people_api_base.trim_end_matches('/');
+        let url = reqwest::Url::parse_with_params(
+            &format!("{base}/people:searchContacts"),
+            &[
+                ("query", query),
+                ("readMask", "photos,emailAddresses"),
+                ("pageSize", "10"),
+            ],
+        )
+        .map_err(|_| {
+            GmailError::new(
+                GmailErrorKind::BadRequest,
+                "invalid_mail_input",
+                "Invalid People search URL",
+            )
+        })?;
+        let res = self
+            .inner
+            .get(url)
+            .bearer_auth(access_token)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| transport_error(e, false))?;
+        let status = res.status().as_u16();
+        if !(200..300).contains(&status) {
+            let (kind, code) = match status {
+                401 => (GmailErrorKind::AuthRevoked, "provider_auth"),
+                403 => (GmailErrorKind::InsufficientScope, "provider_forbidden"),
+                429 => (GmailErrorKind::RateLimited, "provider_limit"),
+                _ => (GmailErrorKind::Unavailable, "provider_unavailable"),
+            };
+            let mut error = GmailError::new(kind, code, "People search failed");
+            error.status = Some(status);
+            return Err(error);
+        }
+        let body = crate::oauth::read_oauth_body(res).await.map_err(|_| {
+            GmailError::new(
+                GmailErrorKind::Unavailable,
+                "provider_unavailable",
+                "People response unavailable",
+            )
+        })?;
+        serde_json::from_slice(&body).map_err(|_| {
+            GmailError::new(
+                GmailErrorKind::InvalidResponse,
+                "invalid_response",
+                "Invalid People response",
+            )
+        })
+    }
+
     async fn decode_response<T: DeserializeOwned>(
         &self,
         mailbox_key: &str,
@@ -1414,5 +1503,115 @@ fn extract_google_error_reason(body: &str) -> Option<String> {
             val.pointer("/error/status")
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
+        })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeopleSearchResponse {
+    #[serde(default)]
+    results: Vec<PeopleSearchResult>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeopleSearchResult {
+    person: Option<PeoplePerson>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeoplePerson {
+    #[serde(default)]
+    email_addresses: Vec<PeopleEmailAddress>,
+    #[serde(default)]
+    photos: Vec<PeoplePhoto>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeopleEmailAddress {
+    value: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeoplePhoto {
+    url: Option<String>,
+    default: Option<bool>,
+    metadata: Option<PeopleFieldMetadata>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeopleFieldMetadata {
+    primary: Option<bool>,
+}
+
+pub fn sanitize_https_avatar_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    let host = parsed.host_str()?;
+    // Only Google-controlled image hosts, not arbitrary/tracking URLs returned
+    // with contact data. The image is loaded by the browser without referrer.
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !(host == "googleusercontent.com" || host.ends_with(".googleusercontent.com"))
+    {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
+fn extract_matching_person_photo(
+    response: &PeopleSearchResponse,
+    target_email: &str,
+) -> Option<String> {
+    for result in &response.results {
+        let Some(person) = result.person.as_ref() else {
+            continue;
+        };
+        let email_matches = person.email_addresses.iter().any(|entry| {
+            entry
+                .value
+                .as_deref()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case(target_email))
+        });
+        if !email_matches {
+            continue;
+        }
+        if let Some(photo) = person_photo(person) {
+            return Some(photo);
+        }
+    }
+    None
+}
+
+fn person_photo(person: &PeoplePerson) -> Option<String> {
+    let photos = || {
+        person
+            .photos
+            .iter()
+            .filter(|photo| !photo.default.unwrap_or(false))
+    };
+    photos()
+        .filter(|photo| {
+            photo
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.primary)
+                .unwrap_or(false)
+        })
+        .filter_map(|photo| photo.url.as_deref())
+        .find_map(sanitize_https_avatar_url)
+        .or_else(|| {
+            photos()
+                .filter_map(|photo| photo.url.as_deref())
+                .find_map(sanitize_https_avatar_url)
         })
 }

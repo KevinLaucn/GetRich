@@ -1,10 +1,11 @@
 import {
-  createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type KeyboardEvent, type MouseEvent,
 } from 'react';
 import { Image as ImageIcon, Link2, Paperclip } from 'lucide-react';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import { ImageLightbox } from '@/components/common/ImageLightbox';
 import {
   getMailReaderImageSource,
@@ -326,6 +327,7 @@ export interface MailReaderDocumentProps {
   body?: string | null;
   snippet?: string | null;
   truncated?: boolean;
+  originalRead?: { pending: boolean; failed: boolean; resolved: boolean; request: () => void };
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   inlineImages?: Record<string, string | null | undefined>;
   /** Provider resolution is independent of an optimistic local display fallback. */
@@ -508,6 +510,7 @@ export function MailReaderDocument({
   body,
   snippet,
   truncated,
+  originalRead,
   remoteImages,
   inlineImages,
   resolvedInlineImages = inlineImages,
@@ -518,6 +521,34 @@ export function MailReaderDocument({
   onInlineDemand,
   translatedText,
 }: MailReaderDocumentProps) {
+  const foldId = useId();
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+  // Keep the initial preview in place while its bounded original is fetched.
+  const expandedNow = expanded && (!truncated || !originalRead || originalRead.resolved);
+  const awaitingOriginal = Boolean(truncated && originalRead && !originalRead.resolved);
+  const showDisclosure = overflowing || awaitingOriginal || expanded;
+  const expandBody = () => {
+    setExpanded(true);
+    if (awaitingOriginal && !originalRead?.pending) originalRead?.request();
+  };
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const content = contentRef.current;
+    if (!viewport || !content || expandedNow) return;
+    const measure = () => {
+      if (viewport.clientHeight > 0) {
+        setOverflowing(content.scrollHeight > viewport.clientHeight + 1);
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [expandedNow]);
   const [manualLoaded, setManualLoaded] = useState(false);
   const [historyOpened, setHistoryOpened] = useState(false);
   const [paintedSource, setPaintedSource] = useState<MailReaderSource | null>(null);
@@ -647,15 +678,50 @@ export function MailReaderDocument({
           </Button>
         </div>
       )}
-      {hasLayout ? (
-        <div className="relative">
-          <div className="mx-provider-message" ref={mountBody} onClick={openImage} onKeyDown={openImage} />
-          <MailImageSourceOverlay hostRef={bodyHost} source={source} measureEpoch={bodyLayoutEpoch} />
+      <div
+        id={foldId}
+        ref={viewportRef}
+        className="mx-mail-body-viewport"
+        data-expanded={expandedNow || undefined}
+        data-fade={(!expandedNow && overflowing) || undefined}
+        onFocusCapture={(event) => {
+          // A keyboard user tabbing to a clipped link must be able to see it.
+          const target = event.nativeEvent.composedPath()[0];
+          if (!expandedNow && overflowing && target instanceof HTMLElement &&
+              target.getBoundingClientRect().bottom > event.currentTarget.getBoundingClientRect().bottom) {
+            expandBody();
+          }
+        }}
+      >
+        <div ref={contentRef} className="mx-mail-body-natural">
+          {hasLayout ? (
+            <div className="relative">
+              <div className="mx-provider-message" ref={mountBody} onClick={openImage} onKeyDown={openImage} />
+              <MailImageSourceOverlay hostRef={bodyHost} source={source} measureEpoch={bodyLayoutEpoch} />
+            </div>
+          ) : (
+            <p className="mx-message-text mx-provider-message" data-plain>
+              {parsedPlainTranslation?.plainText || visible?.content.textContent || snippet || (!visible && '此邮件的正文格式无法显示。')}
+            </p>
+          )}
         </div>
-      ) : (
-        <p className="mx-message-text mx-provider-message" data-plain>
-          {parsedPlainTranslation?.plainText || visible?.content.textContent || snippet || (!visible && '此邮件的正文格式无法显示。')}
-        </p>
+      </div>
+      {showDisclosure && (
+        <div className="mx-mail-body-disclosure">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            aria-controls={foldId}
+            aria-expanded={expandedNow}
+            disabled={originalRead?.pending}
+            onClick={expandedNow ? () => setExpanded(false) : expandBody}
+          >
+            {originalRead?.pending && <Spinner aria-hidden="true" />}
+            {originalRead?.pending ? '正在加载…' : expandedNow ? '收起' : originalRead?.failed ? '重试显示全部' : '显示全部'}
+          </Button>
+          {originalRead?.failed && <span role="alert" className="text-xs text-muted-foreground">完整正文暂不可用，请重试。</span>}
+        </div>
       )}
       {source?.hasHistory && (
         <MailQuote onOpenChange={setHistoryOpened}>
@@ -667,7 +733,7 @@ export function MailReaderDocument({
           ) : <span />}
         </MailQuote>
       )}
-      {truncated && <p role="note">正文过长，此处仅显示前半部分。</p>}
+      {truncated && (!originalRead || originalRead.resolved) && <p role="note">正文超出在线阅读上限，可通过更多操作查看此封邮件原文。</p>}
       {preview && preview.source === source && mediaEnabled && (
         <ImageLightbox
           src={preview.src}

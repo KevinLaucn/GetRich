@@ -40,7 +40,8 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { ArrowLeft, Check, RefreshCw, Star } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, ChevronUp, RefreshCw, Search, Star, X } from 'lucide-react';
+import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import {
   exampleChatHistory,
   exampleChatVisitorSession,
@@ -71,6 +72,7 @@ import {
   matchesChat,
   chatIdentity,
   chatMessages,
+  findChatMessageIds,
   formatChatConversationNumber,
   type ChatReplyEntry,
 } from './chat-state';
@@ -434,6 +436,44 @@ export function ChatWorkspace({
     getActiveCacheScopeKey(), getCacheSessionGeneration(),
     liveRow?.connection ? connectionAuthority(liveRow.connection) : liveRow?.accountId, currentId,
   ]);
+  // A find session belongs to the currently authorized conversation only.
+  // It never queries an external provider or persists text in UI settings.
+  const [messageFind, setMessageFind] = useState<{
+    scope: string; input: string; query: string; selectedId: string | null;
+  } | null>(null);
+  const activeFind = messageFind?.scope === viewIdentity && current ? messageFind : null;
+  const composingFind = useRef(false);
+  const findIds = useMemo(() => findChatMessageIds(messages, activeFind?.query ?? ''),
+    [messages, activeFind?.query]);
+  const findIndex = activeFind?.selectedId ? findIds.indexOf(activeFind.selectedId) : -1;
+  const findActiveIndex = findIds.length ? Math.max(0, findIndex) : -1;
+  const findActiveId = findIds[findActiveIndex] ?? null;
+  useEffect(() => {
+    composingFind.current = false;
+    setMessageFind((previous) => previous?.scope === viewIdentity && currentId ? previous : null);
+  }, [viewIdentity, currentId]);
+  useEffect(() => {
+    // Keep the selected message when another history page arrives. If it was
+    // removed during refresh, select the first still-loaded match instead.
+    setMessageFind((previous) => previous && previous.scope === viewIdentity && previous.query === activeFind?.query &&
+      previous.selectedId !== findActiveId
+      ? { ...previous, selectedId: findActiveId }
+      : previous);
+  }, [viewIdentity, findActiveId, activeFind?.query, activeFind?.selectedId]);
+  function changeFind(value: string, commit = !composingFind.current) {
+    setMessageFind((previous) => previous?.scope === viewIdentity
+      ? { ...previous, input: value, ...(commit ? { query: value, selectedId: null } : {}) }
+      : previous);
+  }
+  function moveFind(direction: -1 | 1) {
+    if (!findIds.length) return;
+    const next = findIds[(findActiveIndex + direction + findIds.length) % findIds.length];
+    setMessageFind((previous) => previous?.scope === viewIdentity ? { ...previous, selectedId: next } : previous);
+  }
+  function closeFind() {
+    composingFind.current = false;
+    setMessageFind(null);
+  }
   const composeMode: ChatComposerMode = canReply ? (composeModes[viewIdentity] ?? 'reply') : 'note';
   const draftKey = viewIdentity + ':' + composeMode;
   const draft = drafts[draftKey] ?? {};
@@ -835,7 +875,7 @@ export function ChatWorkspace({
     ? current.internalNotes.length
     : 0;
   useEffect(() => {
-    if (scroll.current && !scroll.current.querySelector('.cx-virtual-history')) {
+    if (!findActiveId && scroll.current && !scroll.current.querySelector('.cx-virtual-history')) {
       scroll.current.scrollTop = scroll.current.scrollHeight;
     }
   }, [current?.id, repliesLength, internalNotesLength]);
@@ -844,7 +884,7 @@ export function ChatWorkspace({
   const previousLive = useRef<{ conversation?: string; first?: string }>({});
   useEffect(() => {
     if (
-      liveRow &&
+      !findActiveId && liveRow &&
       firstLiveMessage &&
       scroll.current && !scroll.current.querySelector('.cx-virtual-history') &&
       (previousLive.current.conversation !== current?.id || !previousLive.current.first)
@@ -1077,6 +1117,17 @@ export function ChatWorkspace({
               <Button
                 type="button"
                 variant="ghost"
+                size="icon-sm"
+                className="cx-icon shrink-0"
+                aria-label="查找已加载消息"
+                aria-expanded={Boolean(activeFind)}
+                onClick={() => activeFind ? closeFind() : setMessageFind({ scope: viewIdentity, input: '', query: '', selectedId: null })}
+              >
+                <Search aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
                 size="sm"
                 className="cx-icon gap-1"
                 aria-label="添加为待办任务"
@@ -1102,6 +1153,52 @@ export function ChatWorkspace({
                 <span className="hidden sm:inline text-xs">添加待办</span>
               </Button>
             </header>
+            {activeFind && (
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-2 pb-2 workspace-content-width"
+                data-content-width="reading"
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || composingFind.current) return;
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closeFind();
+                  }
+                }}
+              >
+                <WorkspaceSearch
+                  className="min-w-0 grow basis-40"
+                  aria-label="查找已加载消息正文"
+                  placeholder="查找已加载消息"
+                  value={activeFind.input}
+                  onCompositionStart={() => { composingFind.current = true; }}
+                  onCompositionEnd={(event) => {
+                    composingFind.current = false;
+                    changeFind(event.currentTarget.value, true);
+                  }}
+                  onChange={(event) => changeFind(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter' || event.nativeEvent.isComposing || composingFind.current) return;
+                    event.preventDefault();
+                    moveFind(event.shiftKey ? -1 : 1);
+                  }}
+                />
+                <div className="ml-auto flex items-center gap-2">
+                  <span role="status" className="shrink-0 text-xs text-muted-foreground" aria-label="已加载消息匹配情况">
+                    {activeFind.query.trim() ? (findIds.length ? `已加载 · ${findActiveIndex + 1}/${findIds.length}` : '已加载消息无匹配') : '仅已加载消息'}
+                  </span>
+                  <Button type="button" variant="ghost" size="icon-xs" aria-label="上一匹配消息" disabled={findIds.length < 2} onClick={() => moveFind(-1)}>
+                    <ChevronUp aria-hidden="true" />
+                  </Button>
+                  <Button type="button" variant="ghost" size="icon-xs" aria-label="下一匹配消息" disabled={findIds.length < 2} onClick={() => moveFind(1)}>
+                    <ChevronDown aria-hidden="true" />
+                  </Button>
+                  <Button type="button" variant="ghost" size="icon-xs" aria-label="关闭消息查找" onClick={closeFind}>
+                    <X aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            )}
             <ResizablePanelGroup
               orientation="vertical"
               className="cx-vertical-split min-h-0 flex-1"
@@ -1167,6 +1264,8 @@ export function ChatWorkspace({
                             channel={current.channel}
                             avatarUrl={readOptionalString(current, 'avatarUrl')}
                             example={example}
+                            searchTargetId={findActiveId}
+                            searchQuery={activeFind?.query ?? ''}
                           />
                         </div>
                       </MessageScrollerContent>

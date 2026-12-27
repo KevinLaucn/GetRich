@@ -94,6 +94,14 @@ pub trait MailAssetCachePort: Send + Sync {
     }
 
     async fn invalidate_asset(&self, _workspace_id: Uuid, _account_id: Uuid, _asset_id: Uuid) {}
+
+    fn avatar_cache_enabled(&self) -> bool {
+        false
+    }
+    async fn get_avatar(&self, _account_id: Uuid, _digest: &str) -> Option<Vec<u8>> {
+        None
+    }
+    async fn put_avatar(&self, _account_id: Uuid, _digest: &str, _bytes: &[u8]) {}
 }
 
 pub struct NoopMailAssetCache;

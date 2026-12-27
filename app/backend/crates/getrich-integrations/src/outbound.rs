@@ -81,9 +81,13 @@ fn is_safe_ipv6(ip: Ipv6Addr) -> bool {
     {
         return false;
     }
-    // 2001:db8::/32 documentation
+    // Only globally routed unicast space. Reject transition/translation
+    // ranges (including IPv4-compatible, NAT64 and 6to4) that could route a
+    // seemingly public IPv6 destination to a private IPv4 service.
     let segs = ip.segments();
-    !(segs[0] == 0x2001 && segs[1] == 0x0db8)
+    (segs[0] & 0xe000) == 0x2000
+        && !(segs[0] == 0x2001 && (segs[1] < 0x0200 || segs[1] == 0x0db8))
+        && segs[0] != 0x2002
 }
 
 pub fn normalize_strict_https_origin(raw: &str) -> Result<(String, String), OutboundUrlError> {
@@ -277,6 +281,11 @@ mod tests {
         assert!(!is_safe_public_ip("fe80::1".parse().unwrap()));
         assert!(!is_safe_public_ip("fc00::1".parse().unwrap()));
         assert!(!is_safe_public_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_safe_public_ip("::127.0.0.1".parse().unwrap()));
+        assert!(!is_safe_public_ip("64:ff9b::7f00:1".parse().unwrap()));
+        assert!(!is_safe_public_ip("2002:7f00:1::".parse().unwrap()));
+        assert!(is_safe_public_ip("2606:4700:4700::1111".parse().unwrap()));
+        assert!(is_safe_public_ip("::ffff:93.184.216.34".parse().unwrap()));
         assert!(is_safe_public_ip("93.184.216.34".parse().unwrap()));
     }
 }

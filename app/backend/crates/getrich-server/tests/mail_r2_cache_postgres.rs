@@ -232,7 +232,7 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
     assert!(r2_cache.get_original(&key).await.is_none());
     assert_eq!(r2_state.get_calls.load(Ordering::SeqCst), 0);
 
-    // 2. Async backfill stores under mail/cid/{ws}/{acct}/{asset}/{gen}.
+    // 2. Async backfill stores under the scope-bound short mail/cid path.
     r2_cache
         .put_original_async(
             key.clone(),
@@ -245,10 +245,67 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
         let objects = r2_state.objects.lock().await;
         let stored_key = objects.keys().next().unwrap();
         assert!(
-            stored_key.starts_with(&format!("getrich-storage/mail/cid/{ws}/{acct}/")),
+            stored_key.starts_with(&format!(
+                "getrich-storage/mail/cid/{}/",
+                getrich_server::mail_r2_cache::short_mailbox_id(acct)
+            )),
             "unexpected object key: {stored_key}"
         );
     }
+
+    let (asset, generation, object_key): (Uuid, Uuid, String) = sqlx::query_as(
+        "SELECT asset_id,generation,object_key FROM facai.mail_asset_cache WHERE asset_id=$1",
+    )
+    .bind(ensured[0].1)
+    .fetch_one(&owner_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        object_key,
+        getrich_server::mail_r2_cache::build_mail_object_key(
+            getrich_server::mail_r2_cache::MailObjectKind::Cid,
+            ws,
+            acct,
+            asset,
+            generation,
+            false
+        )
+    );
+    let wrong_scope: bool =
+        sqlx::query_scalar("SELECT facai.is_mail_r2_short_owned_key($1,$2,$3,$4,$5)")
+            .bind(Uuid::new_v4())
+            .bind(acct)
+            .bind(asset)
+            .bind(generation)
+            .bind(&object_key)
+            .fetch_one(&owner_pool)
+            .await
+            .unwrap();
+    assert!(!wrong_scope);
+    let collision: bool = sqlx::query_scalar("SELECT facai.reserve_mail_r2_upload($1,$2,$3,$4,$5)")
+        .bind(ws)
+        .bind(acct)
+        .bind(asset)
+        .bind(generation)
+        .bind(&object_key)
+        .fetch_one(&app_pool)
+        .await
+        .unwrap();
+    assert!(
+        !collision,
+        "cannot reserve a key already held by an existing pointer"
+    );
+    let queued: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM facai.mail_r2_delete_queue WHERE object_key=$1)",
+    )
+    .bind(&object_key)
+    .fetch_one(&owner_pool)
+    .await
+    .unwrap();
+    assert!(
+        !queued,
+        "collision must not queue an active object for deletion"
+    );
 
     // 3. Hot read hits R2 directly and returns identical bytes.
     let hit = r2_cache.get_original(&key).await.unwrap();
@@ -638,7 +695,29 @@ async fn low_privilege_role_executes_r2_cold_write_hot_read_reauth_and_invalidat
     // Uncertain uploads have a persistent intent before PUT; simulate restart
     // after a successful PUT but before pointer publication.
     let lost_generation = Uuid::new_v4();
-    let lost_key = format!("mail/cid/{ws}/{acct}/{race_asset_id}/{lost_generation}");
+    let lost_key = getrich_server::mail_r2_cache::build_mail_object_key(
+        getrich_server::mail_r2_cache::MailObjectKind::Cid,
+        ws,
+        acct,
+        race_asset_id,
+        lost_generation,
+        false,
+    );
+    let old_key = format!("mail/cid/{ws}/{acct}/{race_asset_id}/{lost_generation}");
+    let legacy_reserved =
+        sqlx::query_scalar::<_, bool>("SELECT facai.reserve_mail_r2_upload($1,$2,$3,$4,$5)")
+            .bind(ws)
+            .bind(acct)
+            .bind(race_asset_id)
+            .bind(lost_generation)
+            .bind(&old_key)
+            .fetch_one(&app_pool)
+            .await
+            .unwrap();
+    assert!(
+        !legacy_reserved,
+        "legacy object keys can only be cleaned up"
+    );
     let reserved =
         sqlx::query_scalar::<_, bool>("SELECT facai.reserve_mail_r2_upload($1,$2,$3,$4,$5)")
             .bind(ws)

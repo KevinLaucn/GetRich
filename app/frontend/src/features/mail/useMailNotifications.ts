@@ -23,7 +23,6 @@ import {
 } from '@/services/browser-notifications';
 import { quietHoursActive } from '@/services/notification-preferences';
 import {
-  readMailContactPicture,
   readMailAccounts,
   readMailNotificationPreview,
 } from '@/services/integrations/mail';
@@ -187,16 +186,11 @@ function reportOnce(
       message.threadId && isMailThreadId(message.threadId)
         ? mailThreadPath(message.threadId)
         : undefined;
-    let avatarSrc: string | undefined;
-    if (
-      isMailForeground() &&
-      latest.current.mailNotificationPreview !== false &&
-      message.senderEmail
-    ) {
-      avatarSrc = await readMailContactPicture(accountId, message.senderEmail, signal)
-        .then((res) => res?.url || undefined)
-        .catch(() => undefined);
-    }
+    // Deliver the notification without waiting for a decorative image or a
+    // People search warmup. Reuse only this session/mailbox's reader cache.
+    const avatarSrc = isMailForeground() && latest.current.mailNotificationPreview !== false && message.senderEmail
+      ? appQueryClient.getQueryData<string | null>(queryKeys.mail.contactPicture(accountId, message.senderEmail, scope)) ?? undefined
+      : undefined;
     if (!current() || usesPush() || !canNotify(latest.current, accountId)) return;
     const inApp = isMailForeground();
     if (!inApp && latest.current.browserNotificationsEnabled !== true) return;

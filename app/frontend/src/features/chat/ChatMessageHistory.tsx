@@ -152,6 +152,7 @@ function ChatHistoryMessage({
   preferences,
   preferencesLoading,
   refreshPreferences,
+  searchActive = false,
 }: {
   message: ChatDisplayMessage;
   first: boolean;
@@ -164,6 +165,7 @@ function ChatHistoryMessage({
   preferences?: TranslationPreferences;
   preferencesLoading: boolean;
   refreshPreferences: () => void;
+  searchActive?: boolean;
 }) {
   const own = message.author === 'operator';
   const system = message.author === 'system';
@@ -188,15 +190,16 @@ function ChatHistoryMessage({
     refreshPreferences,
   });
   const showMeta = last || translation.available;
+  const searchHighlight = searchActive ? ' rounded-md ring-2 ring-inset ring-ring' : '';
   if (system) {
     return (
-      <p className="text-xs text-muted-foreground text-center" role="note">
+      <p className={'text-xs text-muted-foreground text-center' + searchHighlight} role="note" data-chat-search-active={searchActive || undefined}>
         {message.text || '平台消息状态未知'} {message.label && <time dateTime={message.dateTime}>{message.label}</time>}
       </p>
     );
   }
   return (
-    <Message align={align} className="cx-turn-row">
+    <Message align={align} className={'cx-turn-row' + searchHighlight} data-chat-search-active={searchActive || undefined}>
       <MessageAvatar
         className={own ? 'justify-end bg-transparent' : 'justify-start bg-transparent'}
       >
@@ -274,6 +277,8 @@ export interface ChatMessageHistoryProps {
   channel: string;
   avatarUrl?: string;
   example?: boolean;
+  searchTargetId?: string | null;
+  searchQuery?: string;
 }
 
 // 访客小部件：不要复用后台的本地文件/便签数据。只渲染访客 API 返回的公开消息附件，
@@ -294,6 +299,8 @@ export const ChatMessageHistory = React.memo(function ChatMessageHistory({
   channel,
   avatarUrl,
   example = true,
+  searchTargetId = null,
+  searchQuery = '',
 }: ChatMessageHistoryProps) {
   const translationPrefs = useTranslationPreferences(
     !example && messages.some((message) => Boolean(message.text || message.richHtml)),
@@ -326,7 +333,7 @@ export const ChatMessageHistory = React.memo(function ChatMessageHistory({
   const [scrollMargin, setScrollMargin] = useState(0);
   const lastScrollMargin = useRef<number | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
-  const { virtualizer, keyToIndex } = useListVirtualizer({
+  const { virtualizer, keyToIndex, scrollToKey } = useListVirtualizer({
     rows,
     scrollElementRef,
     enabled: isVirtualized,
@@ -377,6 +384,39 @@ export const ChatMessageHistory = React.memo(function ChatMessageHistory({
   const userMoved = useRef(false);
   const firstId = messages[0]?.id;
   const lastId = messages.at(-1)?.id;
+
+  const previousFindJump = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!searchTargetId) {
+      previousFindJump.current = null;
+      return;
+    }
+    const jump = JSON.stringify([searchTargetId, searchQuery]);
+    if (previousFindJump.current === jump) return;
+    const viewport = scrollElementRef.current;
+    if (!viewport) return;
+    // Search is an intentional navigation action, so initial virtualization
+    // anchoring must no longer jump back to the most recent message.
+    userMoved.current = true;
+    if (isVirtualized) scrollToKey(searchTargetId, 'center');
+    let frame = 0;
+    let remainingFrames = 6;
+    const locate = () => {
+      const target = viewport.querySelector<HTMLElement>('[data-chat-search-active="true"]');
+      if (!target) {
+        if (--remainingFrames > 0) frame = requestAnimationFrame(locate);
+        return;
+      }
+      const row = target.getBoundingClientRect();
+      const view = viewport.getBoundingClientRect();
+      // Correct against the measured row instead of the estimated virtual
+      // offset. Do not scroll any containing pane or move keyboard focus.
+      viewport.scrollTop += row.top - view.top - (viewport.clientHeight - row.height) / 2;
+      previousFindJump.current = jump;
+    };
+    frame = requestAnimationFrame(locate);
+    return () => cancelAnimationFrame(frame);
+  }, [isVirtualized, searchTargetId, searchQuery, scrollToKey, scrollElementRef]);
   useEffect(() => {
     const viewport = scrollElementRef.current;
     if (!isVirtualized || !viewport) return;
@@ -432,6 +472,7 @@ export const ChatMessageHistory = React.memo(function ChatMessageHistory({
         preferences={translationPrefs.query.data}
         preferencesLoading={translationPrefs.query.isPending && !example}
         refreshPreferences={() => void translationPrefs.query.refetch()}
+        searchActive={message.id === searchTargetId}
       />
     );
   }

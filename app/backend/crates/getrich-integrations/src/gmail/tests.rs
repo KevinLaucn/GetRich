@@ -9,7 +9,7 @@ use crate::gmail::types::{
 };
 use std::time::Duration;
 
-fn sample_settings(base: Option<String>) -> GmailSettings {
+pub(super) fn sample_settings(base: Option<String>) -> GmailSettings {
     GmailSettings {
         client_id: "12345.apps.googleusercontent.com".to_string(),
         client_secret: "secret-xyz".to_string(),
@@ -1550,4 +1550,85 @@ fn stable_attachment_part_id_survives_provider_token_rotation_without_name_guess
         resolve_attachment_source(ambiguous.payload.as_ref().unwrap(), "gmail-part:1"),
         None
     );
+}
+
+#[test]
+fn oauth_url_requests_read_only_avatar_scopes() {
+    let settings = sample_settings(None);
+    let pkce = generate_pkce_challenge();
+    let url = build_authorization_url(
+        &settings,
+        "https://desk.example.test/api/integrations/gmail/callback",
+        "state-people",
+        &pkce.code_challenge,
+        None,
+    )
+    .expect("build auth url");
+    let parsed = reqwest::Url::parse(&url).unwrap();
+    let scopes = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "scope")
+        .unwrap()
+        .1;
+    let scopes: Vec<_> = scopes.split_whitespace().collect();
+    for scope in super::types::GMAIL_REQUIRED_SCOPES
+        .iter()
+        .chain(super::types::GMAIL_AVATAR_SCOPES)
+    {
+        assert!(scopes.contains(scope));
+    }
+    assert!(!scopes.contains(&"https://www.googleapis.com/auth/contacts"));
+}
+
+#[test]
+fn people_photo_extraction_matches_exact_email_and_skips_default() {
+    let payload: super::PeopleSearchResponse = serde_json::from_value(serde_json::json!({
+        "results": [
+            {
+                "person": {
+                    "emailAddresses": [{ "value": "other@example.com" }],
+                    "photos": [{ "url": "https://lh3.googleusercontent.com/wrong.jpg", "default": false }]
+                }
+            },
+            {
+                "person": {
+                    "emailAddresses": [{ "value": "Target@Example.com" }],
+                    "photos": [
+                        { "url": "https://lh3.googleusercontent.com/default.jpg", "default": true, "metadata": { "primary": true } },
+                        { "url": "http://insecure.example.com/avatar.jpg", "default": false },
+                        { "url": "https://lh3.googleusercontent.com/secondary.jpg", "default": false },
+                        { "url": "https://lh3.googleusercontent.com/primary.jpg", "default": false, "metadata": { "primary": true } }
+                    ]
+                }
+            }
+        ]
+    }))
+    .expect("parse people response");
+
+    assert_eq!(
+        super::extract_matching_person_photo(&payload, "target@example.com").as_deref(),
+        Some("https://lh3.googleusercontent.com/primary.jpg")
+    );
+    assert_eq!(
+        super::extract_matching_person_photo(&payload, "missing@example.com"),
+        None
+    );
+}
+
+#[test]
+fn gmail_avatar_url_rejects_third_party_and_private_hosts() {
+    assert!(
+        super::sanitize_https_avatar_url("https://lh3.googleusercontent.com/a/photo?s=128")
+            .is_some()
+    );
+    for url in [
+        "https://evil.example/track",
+        "https://lh3.googleusercontent.com.evil.test/photo",
+        "https://127.0.0.1/photo",
+        "https://user@lh3.googleusercontent.com/a",
+        "https://lh3.googleusercontent.com:444/a",
+        "http://lh3.googleusercontent.com/a",
+    ] {
+        assert_eq!(super::sanitize_https_avatar_url(url), None);
+    }
 }

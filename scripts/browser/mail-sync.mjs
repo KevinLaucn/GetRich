@@ -58,10 +58,16 @@ regression: try {
       const auditMailPreferences = ${process.argv.includes('--mail-preferences-only') || process.argv.includes('--default-sender-menu-only')};
       const auditNotifications = ${process.argv.includes('--notifications-only')};
       const auditPartialInbox = ${process.argv.includes('--partial-classified-only')};
+      const auditHistorySearch = ${process.argv.includes('--history-search-only')};
+      window.historySearchReads = [];
+      window.historyStarWrites = 0;
+      window.historyStarred = false;
+      const historyReleases = new Map();
+      window.releaseHistorySearch = term => historyReleases.get(term)?.();
       if (!auditSkeleton) sessionStorage.setItem('fcj-demo-session-v1', JSON.stringify({email}));
       localStorage.setItem('fcj-account-profile:'+email, JSON.stringify({dataSource:sessionStorage.getItem('fixture-mode')||'live'}));
       const accounts=[
-        {id:'a'.repeat(64), email:'first@example.test', provider:'google', canSetSenderName:true, canSetSenderDefaults:true, canSetSignature:true, canDisconnect:true, signatureHtml:'<p>Thanks!</p>', ...JSON.parse(sessionStorage.getItem('speaker-fixture')||'{}')},
+        {id:'a'.repeat(64), email:'first@example.test', provider:'google', ...(auditHistorySearch ? {canWrite:true} : {}), canSetSenderName:true, canSetSenderDefaults:true, canSetSignature:true, canDisconnect:true, signatureHtml:'<p>Thanks!</p>', ...JSON.parse(sessionStorage.getItem('speaker-fixture')||'{}')},
         {id:'b'.repeat(64), email:'second@example.test', provider:'imap', canSetSenderName:true},
       ];
       const mailboxName = id => id === 'a'.repeat(64) ? 'mailbox-a' : id === 'b'.repeat(64) ? 'mailbox-b' : id;
@@ -100,6 +106,7 @@ regression: try {
         window.addEventListener('error', e => window.notificationJsErrors.push(e.message));
         window.previewReads = [];
         window.previewRevision = 0;
+        window.notificationAvatarRequests = 0;
         window.playedSounds = 0;
         window.permissionRequests = 0;
         window.fakeForeground = true;
@@ -198,6 +205,13 @@ regression: try {
           trackingAvailable:false, callbackUrl:location.origin+'/api/integrations/gmail/callback'
         }));
         if(route.endsWith('/mail/accounts')) return replySkeleton('accounts',{accounts:accounts.filter(a=>!sessionStorage.getItem('removed:'+mailboxName(a.id)))});
+        if(auditNotifications && route.endsWith('/mail/contact-picture')) {
+          if(url.searchParams.get('email')==='sender@example.test') {
+            window.notificationAvatarRequests++;
+            if(window.deferNotificationAvatar) return new Promise(()=>{});
+          }
+          return Promise.resolve(Response.json({url:null,source:'initials'}));
+        }
         if(route.endsWith('/mail/notification-preview')) {
           window.previewReads.push(account);
           return Promise.resolve(Response.json({messages:[{
@@ -262,6 +276,42 @@ regression: try {
           window.disconnectCalls.push(account);
           sessionStorage.setItem('removed:'+account,'yes');
           return Promise.resolve(Response.json({disconnected:true}));
+        }
+        if(route.endsWith('/mail/star') && auditHistorySearch) {
+          const payload = JSON.parse(init.body);
+          if (account !== 'mailbox-a' || payload.thread !== 'a1' + '0'.repeat(62) || payload.starred !== true) throw Error('Unexpected star write');
+          window.historyStarWrites++;
+          return new Promise(resolve => { window.releaseHistoryStar = () => {
+            window.historyStarred = true;
+            resolve(Response.json({starred:true}));
+          }; });
+        }
+        if(route.endsWith('/mail/inbox') && auditHistorySearch) {
+          const term = url.searchParams.get('search') || '';
+          const cursor = url.searchParams.get('cursor');
+          const entry = { account, term, cursor, aborted: false };
+          window.historySearchReads.push(entry);
+          const signal = uri instanceof Request ? uri.signal : init?.signal;
+          signal?.addEventListener('abort', () => { entry.aborted = true; }, { once: true });
+          const row = (name, i) => ({
+            id: (account === 'mailbox-a' ? 'a' : 'b') + (name === 'History result' ? '1' : '2') + i.toString(16).padStart(62,'0'),
+            subject: name + ' ' + i, timestamp: 1800000000-i,
+            unread: false, snippet: 'Latest representative message', starred: name === 'History result' && i === 0 && window.historyStarred,
+            hasAttachments: false, participants: [], count: 1,
+          });
+          const response = (threads,nextCursor=null) => Response.json({threads,nextCursor,source:'archive'});
+          if (term === 'slow' || term === 'mailbox-race') {
+            return new Promise(resolve => historyReleases.set(term, () => resolve(response([row('Stale response', 0)]))));
+          }
+          if (term === 'error') return Response.json({error:'storage_error'}, {status:500});
+          if (term === '历史' && account === 'mailbox-a') {
+            return cursor === 'c'.repeat(64)
+              ? response([row('History result',50)])
+              : response(Array.from({length:50},(_,i)=>row('History result',i)), 'c'.repeat(64));
+          }
+          if (term === '历史' && account === 'mailbox-b') return response([row('Second mailbox result',0)]);
+          if (term) return response([]);
+          return response(Array.from({length:50},(_,i)=>row(account === 'mailbox-a' ? 'Recent unrelated' : 'Second mailbox recent',i)), 'd'.repeat(64));
         }
         if(route.endsWith('/mail/inbox') && auditPartialInbox && url.searchParams.get('view') === 'inbox') {
           const phase = window.partialInboxPhase ?? 'pending';
@@ -342,6 +392,81 @@ regression: try {
   const state = (box, value) => `!!${box}?.querySelector('[data-mail-sync-state=${value}]')`;
   const openSettings = () =>
     call('Page.navigate', { url: new URL('/app/settings/mail', previewOrigin).href });
+  if (process.argv.includes('--history-search-only')) {
+    await call('Page.navigate', { url: new URL('/app/mail', previewOrigin).href });
+    const input = `document.querySelector('input[aria-label="搜索邮件"]')`;
+    const readsFor = term => `window.historySearchReads.filter(x => x.term === ${JSON.stringify(term)})`;
+    const seen = value => `document.body.innerText.includes(${JSON.stringify(value)})`;
+    const type = (value) => evaluate(`(() => {
+      const el = ${input};
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(value)});
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await check(seen('Recent unrelated 0'));
+    await evaluate(`(${input}).dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))`);
+    await type('历');
+    await wait(400);
+    assert.equal(await evaluate(`${readsFor('历')}.length`), 0);
+    await type('历史');
+    await evaluate(`(${input}).dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'历史'}))`);
+    await check(seen('History result 0'));
+    assert.equal(await evaluate(seen('Recent unrelated 0')), false);
+    await check(`${readsFor('历史')}.some(x => !x.cursor && x.account === 'mailbox-a')`);
+    const historyRow = `document.querySelector('[data-workspace-row="a1${'0'.repeat(62)}"]')`;
+    const knownStar = `${historyRow}?.querySelector('[aria-label=已收藏]')`;
+    const countBeforeStar = await evaluate(`${readsFor('历史')}.length`);
+    await check(`!!${historyRow}?.querySelector('input[type=checkbox]')`);
+    await evaluate(`${historyRow}.querySelector('input[type=checkbox]').click()`);
+    const bulkAction = `[...document.querySelectorAll('[aria-label="批量邮件操作"] button')].find(x=>x.textContent.trim().startsWith('操作'))`;
+    await check(`!!(${bulkAction})`);
+    await evaluate(`(${bulkAction}).click()`);
+    const star = `[...document.querySelectorAll('[aria-label="批量操作"] [role=menuitem]')].find(x=>x.textContent.trim()==='收藏')`;
+    await check(`!!(${star})`);
+    await evaluate(`(${star}).click()`);
+    await check(`window.historyStarWrites === 1 && !!(${knownStar})`);
+    await evaluate('releaseHistoryStar()');
+    await check(`${readsFor('历史')}.length > ${countBeforeStar}`);
+    await check(`!!(${knownStar})`);
+    assert.equal(await evaluate(seen('Recent unrelated 0')),false);
+    const loadMore = `[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='加载更多')`;
+    await check(`!!(${loadMore})`);
+    await evaluate(`(${loadMore}).click()`);
+    await check(`${readsFor('历史')}.some(x => x.cursor === 'c'.repeat(64))`);
+    // Scroll to the actual last row, virtualized lists render only the viewport.
+    await evaluate(`(() => {const el=document.querySelector('.mx-message-list');el.scrollTop=el.scrollHeight;})()`);
+    await check(seen('History result 50'));
+    await type('slow');
+    await check(`${readsFor('slow')}.length > 0`);
+    await type('missing');
+    await check(seen('已同步邮件中没有匹配项'));
+    await check(`${readsFor('slow')}.some(x => x.aborted)`);
+    await evaluate(`releaseHistorySearch('slow')`);
+    await wait(300);
+    assert.equal(await evaluate(seen('Stale response')),false);
+    await type('历'.repeat(67)); // 201 UTF-8 bytes exceeds the API contract.
+    await check(seen('搜索词太长，请缩短后重试'));
+    assert.equal(await evaluate(`${readsFor('历'.repeat(67))}.length`),0);
+    await type('error');
+    await check(seen('未能读取邮件'));
+    assert.equal(await evaluate(seen('已同步邮件中没有匹配项')),false);
+    await type('mailbox-race');
+    await check(`${readsFor('mailbox-race')}.length > 0`);
+    await evaluate(`document.querySelector('button[aria-label^="邮箱账号："]').click()`);
+    const secondMenu = `[...document.querySelectorAll('[role=menuitemradio]')].find(x=>x.textContent.includes('second@example.test'))`;
+    await check(`!!(${secondMenu})`);
+    await evaluate(`(${secondMenu}).click()`);
+    await check(seen('Second mailbox recent 0'));
+    await check(`${readsFor('mailbox-race')}.some(x => x.aborted)`);
+    await evaluate(`releaseHistorySearch('mailbox-race')`);
+    await type('历史');
+    await check(seen('Second mailbox result 0'));
+    assert.equal(await evaluate(seen('History result 0')),false);
+    await type('');
+    await check(seen('Second mailbox recent 0'));
+    assert.equal(await evaluate(seen('Second mailbox result 0')),false);
+    console.log('Verified historical search at real mail entry: IME gating, prior-page remote match, same-term pagination, stale response cancellation, optimistic star reconciliation, UTF-8 bound, server error, mailbox switch and clearing.');
+    break regression;
+  }
   if (process.argv.includes('--default-sender-menu-only')) {
     for (const width of [1440, 390]) {
       await call('Emulation.setDeviceMetricsOverride', {width, height:900, deviceScaleFactor:1, mobile:false});
@@ -515,6 +640,14 @@ regression: try {
     await check(`!(${cardLink})`);
     assert.equal(await evaluate('window.notifications.length'),1);
     await toggle('通知内容预览', true);
+    await wait(3100);
+    const avatarBefore = await evaluate('window.notificationAvatarRequests');
+    await evaluate('window.deferNotificationAvatar=true');
+    await poll(5);
+    await check(`!!(${cardLink}) && (${card}).textContent.includes('Fixture sender')`);
+    assert.equal(await evaluate('window.notificationAvatarRequests'), avatarBefore, 'an uncached avatar must not delay a live notification');
+    await evaluate('window.deferNotificationAvatar=false');
+    await evaluate(`(${card}).querySelector('[aria-label=关闭通知]').click()`);
     await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '发送测试通知').click()");
     await check("window.notifications.length === 2");
     assert.deepEqual(await evaluate('window.notifications.at(-1)'), {

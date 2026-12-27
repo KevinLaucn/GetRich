@@ -88,6 +88,17 @@ export function matchesChat(
   );
 }
 
+/** Search the original text of each loaded message; a multiword term is one literal phrase. */
+export function findChatMessageIds(
+  messages: ReadonlyArray<Pick<ChatDisplayMessage, 'id' | 'text'>>,
+  query: string,
+): string[] {
+  const term = query.trim().normalize('NFC').toLowerCase();
+  if (!term) return [];
+  return messages.filter(({ text }) => text?.normalize('NFC').toLowerCase().includes(term))
+    .map(({ id }) => id);
+}
+
 export function chatMessages(
   record: ChatTimelineRecord | null | undefined,
   history: ChatHistoryInputMessage[] = [],

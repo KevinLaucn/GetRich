@@ -54,8 +54,8 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 - 根目录 `VERSION` 为全局唯一产品版本来源，使用 `node scripts/release/sync-version.mjs <version>` 同步各端配置，使用 `node scripts/release/check-version-consistency.mjs` 校验一致性。
 - 推送 `main` 前按 AGENTS.md 同步版本、CHANGELOG 及对应标签；`.github/workflows/desktop-windows.yml` 自动校验、编译和签名，通过后发布匹配 `vX.Y.Z` 的 Release。提交消息 `[docker-only]` 跳过 Windows 构建和稳定更新源；审查分支的无签名验收产物不用于正式发布。
 
-- Windows 稳定更新清单使用 [Cloudflare R2 HTTPS 地址](https://pub-93a1cc28ec9e4a4c8cef05f81e410395.r2.dev/windows/stable/latest.json)。独立的 `getrich` 桶只放可公开的签名安装包和清单，正式安装包对应的准确源代码与许可证须可匿名获取。当前客户端只接入 Stable：可自动检查并由用户确认下载安装；未实现的 Beta、自动下载和退出安装选项不在设置界面显示。预发行不更新稳定清单。
-- 自动发布需要 GitHub Actions 变量 `GETRICH_R2_ACCOUNT_ID` 及两个 Secrets `GETRICH_R2_ACCESS_KEY_ID`、`GETRICH_R2_SECRET_ACCESS_KEY`（仅限 `getrich` 桶对象读写）。CI 先核对匿名下载的签名安装包与 SHA-256，再写入 `latest.json`。补齐凭据后可在 Desktop / Windows Client 工作流手动勾选 `publish_r2`，补发当前版本，不重编译。
+- Windows 稳定更新清单使用 [GitHub Release HTTPS 地址](https://github.com/KevinLaucn/GetRich/releases/latest/download/latest.json)，安装包、签名、更新说明及准确源码和许可证均随同一正式 Release 发布，可匿名获取。当前客户端只接入 Stable：可自动检查并由用户确认下载安装；未实现的 Beta、自动下载和退出安装选项不在设置界面显示。预发行不标记为 Latest。
+- CI 在草稿 Release 生成包含真实更新说明和固定版本链接的 latest.json，验证下载产物 SHA256 与本地签名安装包一致后才公开发布。Windows 不再重复上传到 R2；旧 R2 更新源客户端须手动下载并安装 GitHub 新版，现有 R2 文件不由代码删除。邮件等业务 R2 配置不受影响。
 - 已装客户端如果仍使用私有 GitHub 更新源，须手动覆盖安装一次。沿用原安装目录和数据目录，不用先卸载。
 
 ## Windows 安装器与在线更新界面验收

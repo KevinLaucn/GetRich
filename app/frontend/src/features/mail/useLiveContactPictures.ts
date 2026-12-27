@@ -1,17 +1,14 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { useQueries } from '@tanstack/react-query';
-import { cachePolicies, queryKeys } from '@/lib/query-client';
-import { readMailContactPicture } from '@/services/integrations/mail';
+import { getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
+import { mailContactPictureQuery } from './mail-contact-picture-query';
 import { integrationStatuses } from '@/services/integrations/connection-state';
-import { queueMailContactPicture } from './mail-preview-queue';
 
 export interface ContactPictureMessage {
   from?: Array<{ email?: string | null }> | null;
   to?: Array<{ email?: string | null }> | null;
   cc?: Array<{ email?: string | null }> | null;
 }
-
-const accountsWithoutPictureSource = new Set<string>();
 
 export function useLiveContactPictures(
   account: string,
@@ -22,7 +19,7 @@ export function useLiveContactPictures(
     integrationStatuses.getSnapshot,
   );
   const mailDisabled = snapshot.gmail?.data?.enabled === false;
-  const sourceUnsupported = Boolean(account) && accountsWithoutPictureSource.has(account);
+  const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const emails = useMemo(
     () =>
       [
@@ -38,23 +35,7 @@ export function useLiveContactPictures(
   );
 
   const results = useQueries({
-    queries: emails.map((email) => ({
-      queryKey: queryKeys.mail.contactPicture(account, email),
-      enabled: Boolean(account) && !mailDisabled && !sourceUnsupported,
-      staleTime: cachePolicies.contactPicture.staleTime,
-      gcTime: cachePolicies.contactPicture.gcTime,
-      retry: false,
-      queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        if (accountsWithoutPictureSource.has(account)) return null;
-        const { url, source } = await queueMailContactPicture(signal, () =>
-          readMailContactPicture(account, email, signal),
-        );
-        if (source === 'initials' && !url) {
-          accountsWithoutPictureSource.add(account);
-        }
-        return url ?? null;
-      },
-    })),
+    queries: emails.map((email) => mailContactPictureQuery(scope, account, email, Boolean(account) && !mailDisabled)),
   });
 
   return useMemo(() => {

@@ -516,7 +516,18 @@ export const routes = Object.freeze({
   ),
   mailAliases: mailRead(
     'aliases',
-    z.strictObject({ aliases: z.array(s), providerSenderName: nullableText }),
+    z.strictObject({
+      aliases: z.array(s),
+      providerSenderName: nullableText,
+      sendAsProfiles: z.array(z.strictObject({
+        email: s,
+        displayName: nullableText.optional(),
+        replyTo: nullableText.optional(),
+        signature: nullableText.optional(),
+        isPrimary: optBool,
+        isDefault: optBool,
+      })).optional(),
+    }),
   ),
   mailUnread: mailMutationWrite(
     'unread',

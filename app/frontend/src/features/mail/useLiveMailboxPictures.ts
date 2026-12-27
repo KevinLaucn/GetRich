@@ -1,14 +1,11 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import {
-  cachePolicies,
   getMemoryCacheScope,
-  queryKeys,
   subscribeCacheScope,
 } from '@/lib/query-client';
-import { readMailContactPicture } from '@/services/integrations/mail';
+import { mailContactPictureQuery } from './mail-contact-picture-query';
 import { integrationStatuses } from '@/services/integrations/connection-state';
-import { queueMailContactPicture } from './mail-preview-queue';
 
 export interface MailboxPictureState {
   url: string | null;
@@ -35,24 +32,7 @@ export function useLiveMailboxPictures(
   );
 
   const results = useQueries({
-    queries: normalized.map(({ id, email }) => ({
-      queryKey: queryKeys.mail.contactPicture(id, email),
-      enabled: Boolean(id && email) && !mailDisabled,
-      staleTime: cachePolicies.contactPicture.staleTime,
-      gcTime: cachePolicies.contactPicture.gcTime,
-      retry: false,
-      queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        const expectedScope = scope;
-        const { url } = await queueMailContactPicture(signal, () =>
-          readMailContactPicture(id, email, signal),
-        );
-        signal.throwIfAborted();
-        if (getMemoryCacheScope() !== expectedScope) {
-          throw new DOMException('Mail scope changed.', 'AbortError');
-        }
-        return url ?? null;
-      },
-    })),
+    queries: normalized.map(({ id, email }) => mailContactPictureQuery(scope, id, email, Boolean(id && email) && !mailDisabled)),
   });
 
   return useMemo(() => {

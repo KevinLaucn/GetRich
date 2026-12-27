@@ -30,6 +30,7 @@ import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/Wor
 import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { addressKey, mailRecipients } from './mail-recipients';
 import { ChatAvatar } from '@/components/common/ChatAvatar';
+import type { MailAccountMenuOption } from './MailAccountMenu';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import {
@@ -553,6 +554,7 @@ export function MailThreadReader({
 
 export interface MailThreadDraftCardsProps {
   drafts: readonly MailDraftIndexRow[];
+  replyIdentity: MailAccountMenuOption;
   canReply?: boolean;
   replying?: boolean;
   onQuickReply?: () => void;
@@ -562,6 +564,7 @@ export interface MailThreadDraftCardsProps {
 
 export function MailThreadDraftCards({
   drafts,
+  replyIdentity,
   canReply = false,
   replying = false,
   onQuickReply,
@@ -632,14 +635,27 @@ export function MailThreadDraftCards({
         );
       })}
       {showQuickReply && (
-        <WorkspaceAction
-          type="button"
-          className="mx-thread-reply-prompt"
-          onClick={onQuickReply}
-        >
-          <Reply className="size-4 shrink-0" aria-hidden="true" />
-          <span>回复…</span>
-        </WorkspaceAction>
+        <ActionTooltip
+          label={`回复邮箱：${replyIdentity.email}`}
+          trigger={
+            <WorkspaceAction
+              type="button"
+              className="mx-thread-reply-prompt"
+              aria-label={`回复…（邮箱：${replyIdentity.email}）`}
+              onClick={onQuickReply}
+            >
+              <ChatAvatar
+                identity={replyIdentity.email}
+                initials={replyIdentity.initial}
+                avatarSrc={replyIdentity.avatarUrl}
+                avatarPending={replyIdentity.avatarPending}
+                size="sm"
+                className="shrink-0"
+              />
+              <span>回复…</span>
+            </WorkspaceAction>
+          }
+        />
       )}
     </div>
   );

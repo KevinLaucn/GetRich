@@ -27,3 +27,11 @@ test('committing a paged Favorites list does not inject the same record into lat
   const secondPage = [b];
   assert.equal(projectMailMutationRows(secondPage, 'starred', toggleA, false), secondPage);
 });
+
+// Searching uses server-proven membership, not the currently visible subject or
+// locally mutated row. Never insert an unknown match into even the first page.
+test('optimistic search membership patches known results but does not insert other threads', () => {
+  assert.deepEqual(projectMailMutationRows([a], 'inbox', toggleA, false), [{ ...a, starred: true }]);
+  const unrelatedPage = [b];
+  assert.equal(projectMailMutationRows(unrelatedPage, 'starred', toggleA, false), unrelatedPage);
+});

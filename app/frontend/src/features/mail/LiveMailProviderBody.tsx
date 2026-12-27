@@ -40,7 +40,7 @@ import type { MailThreadReaderMessage } from './MailThreadReader';
 import { MailReaderDocument } from './MailReaderDocument';
 import { queueMailInlineImage } from './mail-preview-queue';
 import { MailFiles } from './MailMessageMeta';
-import { mailBodyQuery, previousMailReaderBody, transientMailReadError } from './mail-read-queries';
+import { mailBodyQuery, mailComposeOriginalQuery, previousMailReaderBody, transientMailReadError } from './mail-read-queries';
 import { MailState, MailLoading, MailReadError } from './live-mail-workspace-shared';
 
 export interface LiveReaderMessageExtra extends MailThreadReaderMessage {
@@ -87,7 +87,25 @@ export function LiveProviderBody({
   });
   const bodyFallback = !bodyQuery.data && transientMailReadError(bodyQuery.error) &&
     (bodyQuery.isPending || bodyQuery.isError) ? previousMailReaderBody(bodyOptions.queryKey) : undefined;
-  const loaded = !isOptimistic && message.bodyMissing ? bodyQuery.data ?? bodyFallback : undefined;
+  const previewLoaded = !isOptimistic && message.bodyMissing ? bodyQuery.data ?? bodyFallback : undefined;
+  const [originalRequested, setOriginalRequested] = useState(false);
+  const originalQuery = useQuery({
+    ...mailComposeOriginalQuery(scope, account, thread, message.id, message.bodyRevision ?? null),
+    enabled: active && !isOptimistic && originalRequested,
+  });
+  const original = originalRequested && originalQuery.isSuccess && !originalQuery.data.bodyMissing
+    ? originalQuery.data : undefined;
+  const loaded = original ?? previewLoaded;
+  const needsOriginal = (previewLoaded?.truncated ?? message.truncated) === true && !isOptimistic;
+  const originalRead = needsOriginal ? {
+    pending: originalRequested && originalQuery.isFetching,
+    failed: originalRequested && (originalQuery.isError || originalQuery.data?.bodyMissing === true),
+    resolved: Boolean(original),
+    request: () => {
+      if (originalRequested) void originalQuery.refetch();
+      else setOriginalRequested(true);
+    },
+  } : undefined;
   const [inline, setInline] = useState<Record<string, string | null>>({});
   const resolvedInline = useRef<Record<string, string | null>>({});
   const inlineBytes = useRef(0);
@@ -393,6 +411,7 @@ export function LiveProviderBody({
         resolvedInlineImages={inline}
         snippet={loaded?.snippet || message.body}
         truncated={loaded?.truncated ?? message.truncated}
+        originalRead={originalRead}
         remoteImages={remoteImages}
         sent={(loaded?.sent ?? message.sent) === true}
         inlineIds={loaded?.inlineIds ?? message.inlineIds}

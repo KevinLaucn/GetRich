@@ -27,6 +27,12 @@ use uuid::Uuid;
 #[derive(Default)]
 struct MockGmailState {
     refresh_calls: AtomicUsize,
+    userinfo_calls: AtomicUsize,
+    userinfo_fail_once: AtomicBool,
+    people_warmup_calls: AtomicUsize,
+    people_search_calls: AtomicUsize,
+    other_contacts_calls: AtomicUsize,
+    people_search_fail_once: AtomicBool,
     send_calls: AtomicUsize,
     fail_send_500_once: AtomicBool,
     reject_send_401_count: AtomicUsize,
@@ -49,6 +55,48 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
                     "expires_in": 3600,
                     "token_type": "Bearer"
                 }))
+            }),
+        )
+        .route(
+            "/oauth2/v3/userinfo",
+            get(|State(s): State<Arc<MockGmailState>>| async move {
+                let call = s.userinfo_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if s.userinfo_fail_once.swap(false, Ordering::SeqCst) {
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"temporarily_unavailable"})));
+                }
+                (StatusCode::OK, Json(json!({
+                    "sub": "sub-real", "email": "real@example.com", "email_verified": true,
+                    "picture": format!("https://lh3.googleusercontent.com/avatar-{call}")
+                })))
+            }),
+        )
+        .route(
+            "/people/v1/people:searchContacts",
+            get(|State(s): State<Arc<MockGmailState>>, Query(q): Query<HashMap<String, String>>| async move {
+                assert_eq!(q.get("readMask").map(String::as_str), Some("photos,emailAddresses"));
+                let query = q.get("query").unwrap();
+                if query.is_empty() {
+                    s.people_warmup_calls.fetch_add(1, Ordering::SeqCst);
+                    return (StatusCode::OK, Json(json!({})));
+                }
+                s.people_search_calls.fetch_add(1, Ordering::SeqCst);
+                if s.people_search_fail_once.swap(false, Ordering::SeqCst) {
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":{"message":"transient"}})));
+                }
+                (StatusCode::OK, Json(json!({"results":[{"person":{
+                    "emailAddresses":[{"value":"known@example.com"}],
+                    "photos":[{"url":"https://lh3.googleusercontent.com/contact-picture","default":false}]
+                }}]})))
+            }),
+        )
+        .route(
+            "/people/v1/otherContacts",
+            get(|State(s): State<Arc<MockGmailState>>| async move {
+                s.other_contacts_calls.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"otherContacts":[
+                    {"resourceName":"otherContacts/1","emailAddresses":[{"value":"other@example.com"}],"photos":[{"url":"https://lh3.googleusercontent.com/other-picture"}]},
+                    {"resourceName":"otherContacts/2","emailAddresses":[{"value":"known@example.com"}],"photos":[{"url":"https://lh3.googleusercontent.com/lower-priority"}]}
+                ],"nextSyncToken":"fixture-other-sync"}))
             }),
         )
         .route(
@@ -2019,6 +2067,161 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
     }
     assert_eq!(mock.send_calls.load(Ordering::SeqCst), 0);
 
+    // Avatar route: no photo on one contact is not evidence that the entire
+    // mailbox lacks a source. Old Gmail grants still have their account
+    // profile, and provider failure cannot populate the negative cache.
+    let lookup_picture = |email: &str, authenticated: bool| {
+        let mut builder = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/mail/contact-picture?account={acct_opaque}&email={email}"
+            ))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header("sec-fetch-site", "same-origin");
+        if authenticated {
+            builder = builder.header(header::COOKIE, &cookie);
+        }
+        app.clone().oneshot(builder.body(Body::empty()).unwrap())
+    };
+    assert_eq!(
+        lookup_picture("real@example.com", false)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(mock.userinfo_calls.load(Ordering::SeqCst), 0);
+    let no_scope = lookup_picture("known@example.com", true).await.unwrap();
+    assert_eq!(no_scope.status(), StatusCode::OK);
+    let no_scope: Value =
+        serde_json::from_slice(&to_bytes(no_scope.into_body(), 16384).await.unwrap()).unwrap();
+    assert!(no_scope["url"].is_null());
+    assert_eq!(no_scope["source"], "initials");
+    assert_eq!(mock.people_search_calls.load(Ordering::SeqCst), 0);
+
+    // Isolated public-brand result: no real DNS, Google or arbitrary HTTPS
+    // access in the router fixture. It is independent of People permission,
+    // shares the public domain entry across addresses, and is not "contact".
+    let brand_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=";
+    state
+        .mail
+        .as_ref()
+        .unwrap()
+        .picture_cache
+        .lookup_or_fetch(
+            getrich_server::state::PictureCacheKey {
+                provider: "brand",
+                config_scope: String::new(),
+                account_id: String::new(),
+                email: "google.com".into(),
+            },
+            chrono::Utc::now().timestamp_millis(),
+            || async { Ok(Some(brand_png.to_owned())) },
+        )
+        .await
+        .unwrap();
+    for email in ["support@google.com", "billing@google.com"] {
+        let response = lookup_picture(email, true).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let picture: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap()).unwrap();
+        assert_eq!(picture["url"], brand_png);
+        assert_eq!(picture["source"], "brand");
+    }
+    assert_eq!(mock.people_search_calls.load(Ordering::SeqCst), 0);
+    mock.userinfo_fail_once.store(true, Ordering::SeqCst);
+    assert_eq!(
+        lookup_picture("real@example.com", true)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    for _ in 0..2 {
+        let self_photo = lookup_picture("real@example.com", true).await.unwrap();
+        assert_eq!(self_photo.status(), StatusCode::OK);
+        let self_photo: Value =
+            serde_json::from_slice(&to_bytes(self_photo.into_body(), 16384).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            self_photo["url"],
+            "https://lh3.googleusercontent.com/avatar-2"
+        );
+        assert_eq!(self_photo["source"], "contact");
+    }
+    assert_eq!(mock.userinfo_calls.load(Ordering::SeqCst), 2);
+
+    // Simulate an explicit, pre-existing optional contacts permission, not a
+    // mandatory default OAuth scope. Reauthorization must bypass both the
+    // prior missing-contact cache and the previous positive own-profile cache.
+    gmail_store
+        .upsert_account_with_tokens(
+            "router-client-id",
+            "gmail:real@example.com",
+            "real@example.com",
+            Some("sub-real"),
+            Some("Real User"),
+            &GmailOAuthTokens {
+                access_token: "valid-token".to_owned(),
+                refresh_token: "valid-refresh".to_owned(),
+                expires_at_ms: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                scopes: vec![
+                    "https://www.googleapis.com/auth/gmail.modify".to_owned(),
+                    "https://www.googleapis.com/auth/contacts.readonly".to_owned(),
+                    "https://www.googleapis.com/auth/contacts.other.readonly".to_owned(),
+                ],
+                token_type: "Bearer".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let self_photo = lookup_picture("real@example.com", true).await.unwrap();
+    let self_photo: Value =
+        serde_json::from_slice(&to_bytes(self_photo.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(
+        self_photo["url"],
+        "https://lh3.googleusercontent.com/avatar-3"
+    );
+    let contact = lookup_picture("known@example.com", true).await.unwrap();
+    assert_eq!(contact.status(), StatusCode::OK);
+    let contact: Value =
+        serde_json::from_slice(&to_bytes(contact.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(
+        contact["url"],
+        "https://lh3.googleusercontent.com/contact-picture"
+    );
+    mock.people_search_fail_once.store(true, Ordering::SeqCst);
+    assert_eq!(
+        lookup_picture("missing@example.com", true)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let missing = lookup_picture("missing@example.com", true).await.unwrap();
+    assert_eq!(missing.status(), StatusCode::OK);
+    let missing: Value =
+        serde_json::from_slice(&to_bytes(missing.into_body(), 16384).await.unwrap()).unwrap();
+    assert!(
+        missing["url"].is_null(),
+        "unmatched email must not reuse a different contact's photo"
+    );
+    assert_eq!(mock.people_warmup_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.people_search_calls.load(Ordering::SeqCst), 3);
+    for _ in 0..2 {
+        let response = lookup_picture("other@example.com", true).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let picture: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap()).unwrap();
+        assert_eq!(
+            picture["url"],
+            "https://lh3.googleusercontent.com/other-picture"
+        );
+        assert_eq!(picture["source"], "contact");
+    }
+    assert_eq!(mock.other_contacts_calls.load(Ordering::SeqCst), 1);
+
     // 4. P0-2 Pub/Sub fail-closed when audience/subscription/SA missing.
     let pubsub_rows_before: i64 =
         sqlx::query_scalar("SELECT count(*) FROM facai.gmail_pubsub_notifications")
@@ -2596,6 +2799,243 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
             .await
             .unwrap();
     assert!(persisted_payload.get("rawMimeB64").is_none());
+
+    // Search must filter the full mailbox before pagination, not only the
+    // newest 50 messages. All reads and fixture writes use the app role.
+    for i in 0..109 {
+        let (subject, labels) = if i < 52 {
+            (
+                format!("archive-search-needle-{i:03}"),
+                json!(["INBOX", "IMPORTANT"]),
+            )
+        } else if i == 52 {
+            ("archive-search-needle-other".to_owned(), json!(["INBOX"]))
+        } else if i == 53 {
+            ("archive-search-needle-sent".to_owned(), json!(["SENT"]))
+        } else if i == 108 {
+            (
+                "literal%_\\marker".to_owned(),
+                json!(["INBOX", "IMPORTANT"]),
+            )
+        } else {
+            (
+                format!("unrelated-newer-{i:03}"),
+                json!(["INBOX", "IMPORTANT"]),
+            )
+        };
+        gmail_store
+            .upsert_archived_message(
+                ws,
+                acct,
+                &json!({
+                    "id": format!("gm-search-{i}"),
+                    "thread_id": format!("th-search-{i}"),
+                    "subject": subject,
+                    "snippet": "fixture",
+                    "date": 1_700_000_000 + i,
+                    "body_text": "fixture",
+                    "direction": "inbound",
+                    "unread": true,
+                    "starred": false,
+                    "from": [{"name": "Fixture", "email": "fixture@example.test"}],
+                    "label_ids": labels
+                }),
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+    }
+    let search_request = |view: &str, search: Option<&str>, cursor: Option<&str>| {
+        let mut uri = format!("/api/mail/inbox?account={acct_opaque}&view={view}");
+        if let Some(search) = search {
+            uri.push_str(&format!("&search={search}"));
+        }
+        if let Some(cursor) = cursor {
+            uri.push_str(&format!("&cursor={cursor}"));
+        }
+        Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let read_page = |response: axum::response::Response| async move {
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 256 * 1024).await.unwrap())
+            .unwrap()
+    };
+    let first = read_page(
+        app.clone()
+            .oneshot(search_request(
+                "important",
+                Some("archive-search-needle"),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let cursor = first["nextCursor"]
+        .as_str()
+        .expect("50 results have continuation");
+    let second = read_page(
+        app.clone()
+            .oneshot(search_request(
+                "important",
+                Some("archive-search-needle"),
+                Some(cursor),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(first["threads"].as_array().unwrap().len(), 50);
+    assert_eq!(second["threads"].as_array().unwrap().len(), 2);
+    assert!(second["nextCursor"].is_null());
+    let subjects: Vec<_> = first["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["threads"].as_array().unwrap())
+        .map(|thread| thread["subject"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        subjects,
+        (0..52)
+            .rev()
+            .map(|i| format!("archive-search-needle-{i:03}"))
+            .collect::<Vec<_>>()
+    );
+    let other = read_page(
+        app.clone()
+            .oneshot(search_request("other", Some("archive-search-needle"), None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(other["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        other["threads"][0]["subject"],
+        "archive-search-needle-other"
+    );
+    for (view, search) in [
+        ("important", None),
+        ("important", Some("unrelated-newer")),
+        ("other", Some("archive-search-needle")),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(search_request(view, search, Some(cursor)))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::CONFLICT,
+            "cursor must bind query and view"
+        );
+        let json: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(json["error"], "mail_cursor_expired");
+    }
+    let trimmed = read_page(
+        app.clone()
+            .oneshot(search_request(
+                "important",
+                Some("%20archive-search-needle%20"),
+                Some(cursor),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        trimmed, second,
+        "whitespace normalization must be consistent across pages"
+    );
+    let ordinary = read_page(
+        app.clone()
+            .oneshot(search_request("important", None, None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let ordinary_cursor = ordinary["nextCursor"].as_str().unwrap();
+    let ordinary_next = read_page(
+        app.clone()
+            .oneshot(search_request(
+                "important",
+                Some("%20"),
+                Some(ordinary_cursor),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let ordinary_ids: std::collections::HashSet<_> = ordinary["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ordinary_ids.len(), 50);
+    assert_eq!(ordinary_next["threads"].as_array().unwrap().len(), 50);
+    assert!(
+        ordinary_next["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| !ordinary_ids.contains(row["id"].as_str().unwrap()))
+    );
+    let changed = app
+        .clone()
+        .oneshot(search_request(
+            "important",
+            Some("archive-search-needle"),
+            Some(ordinary_cursor),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        changed.status(),
+        StatusCode::CONFLICT,
+        "ordinary cursor must not enter search"
+    );
+
+    let mut other_mailbox =
+        search_request("important", Some("archive-search-needle"), Some(cursor));
+    *other_mailbox.uri_mut() = format!("/api/mail/inbox?account={readonly_account}&view=important&search=archive-search-needle&cursor={cursor}").parse().unwrap();
+    let other_mailbox_response = app.clone().oneshot(other_mailbox).await.unwrap();
+    assert_eq!(other_mailbox_response.status(), StatusCode::CONFLICT);
+    let error: Value = serde_json::from_slice(
+        &to_bytes(other_mailbox_response.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(error["error"], "mail_cursor_expired");
+
+    // The prior local substring search treated SQL wildcard characters as
+    // literal user input. Server search must preserve that expectation.
+    for search in ["%25", "%5F", "%5C", "literal%25%5F%5C"] {
+        let result = read_page(
+            app.clone()
+                .oneshot(search_request("important", Some(search), None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            result["threads"].as_array().unwrap().len(),
+            1,
+            "literal query {search}"
+        );
+        assert_eq!(result["threads"][0]["subject"], "literal%_\\marker");
+        assert!(result["nextCursor"].is_null());
+    }
 }
 
 #[tokio::test]

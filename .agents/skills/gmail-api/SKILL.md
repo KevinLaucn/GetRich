@@ -9,7 +9,7 @@ description: 开发、排查与验收搞钱办的 Gmail 官方 REST API 集成�
 
 ## 1. OAuth 2.0 与 Restricted Scopes 数据边界
 
-- **最小必要 Scopes**：默认仅申请 `https://www.googleapis.com/auth/gmail.modify`、`https://www.googleapis.com/auth/gmail.settings.basic`、`openid`、`userinfo.email`、`userinfo.profile`。默认不扩大至 `https://mail.google.com/`（完全权限）。
+- **最小必要 Scopes**：默认仅申请 `https://www.googleapis.com/auth/gmail.modify`、`https://www.googleapis.com/auth/gmail.settings.basic`、`openid`、`userinfo.email`、`userinfo.profile`。头像功能默认另请求可拒绝的 `contacts.readonly`、`contacts.other.readonly`，仅在实际授予时按需读取头像；拒绝不影响邮件授权，不申请通讯录写权限。默认不扩大至 `https://mail.google.com/`（完全权限）。
 - **Restricted Scopes 与 Limited Use 边界**：
   - OAuth `client_secret`、`access_token`、`refresh_token` 后端加密落库（`CredentialCrypto`）；邮箱 Token 永不回显，OAuth Client Secret 仅允许按 [管理员凭据回显契约](../../../docs/contracts/integrations.md) 在显式操作时临时显示，普通响应及日志不得包含任何明文。
   - 本地数据库（PostgreSQL）与桌面离线缓存（SQLite）仅保存授权邮箱自己的邮件元数据、正文与附件缓存；严禁将邮件正文、附件、完整地址或原始 Provider 响应写入结构化日志或遥测。

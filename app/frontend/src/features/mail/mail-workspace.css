@@ -896,6 +896,19 @@
 .mx-mail-compose-dialog > .business-dialog {
   padding-block-start: var(--space-workspace-list-inset);
 }
+.mx-mail-compose-dialog .mx-mail-quote-bar {
+  display: flex;
+  flex-wrap: wrap;
+  min-block-size: var(--line-height-message);
+}
+.mx-compose-source-status {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(var(--spacing) * 2);
+  font-size: var(--font-size-aux);
+  color: var(--color-text-subtle);
+}
 .mx-compact-compose {
   gap: 0;
   padding-inline: var(--mx-compose-gutter);
@@ -1120,6 +1133,26 @@
 .mx-thread-message-subject strong {
   color: var(--foreground);
   font-weight: var(--font-weight-label);
+}
+/* Only overflowing reader bodies fold; the thread's single outer scrollbar
+   and reply/attachment controls remain outside this clipped viewport. */
+.mx-mail-body-viewport:not([data-expanded]) {
+  max-block-size: 100vh;
+  max-block-size: 100dvh;
+  overflow: clip;
+}
+.mx-mail-body-viewport[data-fade] {
+  mask-image: linear-gradient(to top, transparent, var(--foreground) calc(var(--spacing) * 8));
+}
+.mx-mail-body-natural {
+  display: flow-root;
+}
+.mx-mail-body-disclosure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing);
+  padding-block: calc(var(--spacing) * 2);
 }
 .mx-provider-message {
   overflow-x: auto;

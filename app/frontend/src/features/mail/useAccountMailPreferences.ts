@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   broadcastQueryInvalidation,
@@ -164,6 +164,7 @@ export function useCachedMailAccounts<T>(enabled: boolean) {
     const outcome = readMailAuthOutcome(window.location.search);
     return outcome === 'connected' || outcome === 'connected_read_only';
   });
+  const avatarAuthInvalidated = useRef(false);
   const scopeKey = getActiveCacheScopeKey() || 'default';
   const queryKey = useMemo(() => queryKeys.integrations.mailAccounts(scopeKey), [scopeKey]);
   const cachedEntry = useMemo(
@@ -208,6 +209,19 @@ export function useCachedMailAccounts<T>(enabled: boolean) {
         throw error;
       });
       const accounts = result.accounts as T[];
+      if (authReturn && current() && !avatarAuthInvalidated.current) {
+        avatarAuthInvalidated.current = true;
+        // The callback does not expose the acted-on mailbox. Revalidate only
+        // the small picture cache for verified mailboxes, not mail histories.
+        for (const account of result.accounts) {
+          const pictures = ['mail', account.id, 'contactPicture'] as const;
+          void queryClient.cancelQueries({ queryKey: pictures }).then(() => {
+            if (!current()) return;
+            void queryClient.resetQueries({ queryKey: pictures });
+            broadcastQueryInvalidation(pictures);
+          });
+        }
+      }
       writePersistentCache('mailAccounts', scopeKey, accounts, generation);
       return accounts;
     },

@@ -411,12 +411,26 @@ export const readMailCounts = (
 ): Promise<MailSidebarCountsResponse> =>
   request<MailSidebarCountsResponse>('mailSidebarCounts', { account }, null, signal);
 
+export const normalizeMailSearch = (value: string) => value.trim();
+
+export const mailSearchInputError = (value: string): string | null =>
+  new TextEncoder().encode(value).length > 200
+    ? '搜索词太长，请缩短后重试'
+    : /\p{Cc}/u.test(value) ? '搜索词包含无效字符' : null;
+
 export const readMailInbox = (
   account: string,
   cursor?: string | null,
   signal?: AbortSignal,
   view: MailView = 'inbox',
+  search = '',
 ): Promise<unknown> => {
+  const term = normalizeMailSearch(search);
+  if (term) {
+    // SQLite and desktop response snapshots do not index the server search.
+    // Never return an ordinary first page as a successful historical search.
+    return retryMailRead(() => readAuthoritativeMailInbox(account, view, cursor, signal, term), signal);
+  }
   const nativeReader =
     view === 'important' || view === 'other' || view === 'archive'
       ? undefined
@@ -1008,8 +1022,12 @@ export async function awaitMailMutation<T extends object>(
 
 /** Status reconciliation must use the server; a desktop offline snapshot is
  * not evidence that a pending provider mutation completed. */
-export const readAuthoritativeMailInbox = (account: string, view: MailView, cursor?: string | null, signal?: AbortSignal) =>
-  requestGeneratedOperation('mailInbox', { query: { account, view, ...(cursor ? { cursor } : {}) }, signal });
+export const readAuthoritativeMailInbox = (account: string, view: MailView, cursor?: string | null, signal?: AbortSignal, search = '') => {
+  const term = normalizeMailSearch(search);
+  return requestGeneratedOperation('mailInbox', {
+    query: { account, view, ...(cursor ? { cursor } : {}), ...(term ? { search: term } : {}) }, signal,
+  });
+};
 
 export type MailSendStatusResult = import('@/generated/api').MailSendStatusResponse;
 

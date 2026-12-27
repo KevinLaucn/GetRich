@@ -44,6 +44,7 @@ export interface MailSidebarProps {
   folder: string | null;
   query: string;
   onSearch: (value: string) => void;
+  onSearchCompositionChange?: (composing: boolean) => void;
   searchLabel?: string;
   onCompose?: () => void;
   hasSendFailure?: boolean;
@@ -75,6 +76,7 @@ export function MailSidebar({
   folder,
   query,
   onSearch,
+  onSearchCompositionChange,
   searchLabel = '搜索邮件',
   onCompose,
   hasSendFailure = false,
@@ -136,6 +138,12 @@ export function MailSidebar({
         placeholder={searchLabel}
         value={query}
         onChange={(event) => onSearch(event.target.value)}
+        onCompositionStart={() => onSearchCompositionChange?.(true)}
+        onBlur={() => onSearchCompositionChange?.(false)}
+        onCompositionEnd={(event) => {
+          onSearch(event.currentTarget.value);
+          onSearchCompositionChange?.(false);
+        }}
       />
       <div className="mx-account">
         <small>账号</small>

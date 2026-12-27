@@ -933,8 +933,8 @@ export const queryKeys = {
     unreadCount: (accountId: string) => ['mail', accountId, 'unreadCount'] as const,
     totalCount: (accountId: string) => ['mail', accountId, 'totalCount'] as const,
     syncStatus: (accountId: string) => ['mail', accountId, 'syncStatus'] as const,
-    contactPicture: (accountId: string, email: string) =>
-      ['mail', accountId, 'contactPicture', email.trim().toLowerCase()] as const,
+    contactPicture: (accountId: string, email: string, scope?: string) =>
+      ['mail', accountId, 'contactPicture', email.trim().toLowerCase(), ...(scope ? [scope] : [])] as const,
   },
   social: {
     all: ['social'] as const,
@@ -1125,6 +1125,13 @@ function ensureSyncChannel(): BroadcastChannel | null {
           // that response before initiating a fresh read in this tab.
           void appQueryClient.cancelQueries({ queryKey: key }).then(() => {
             if (getMemoryCacheScope() === memoryScope) return appQueryClient.invalidateQueries({ queryKey: key });
+          });
+        } else if (key[0] === 'mail' && key[2] === 'contactPicture') {
+          // OAuth success in another tab can change the authorized picture
+          // source without changing the mailbox ID. Retire old in-flight
+          // results and values before refetching, not simply mark them stale.
+          void appQueryClient.cancelQueries({ queryKey: key }).then(() => {
+            if (getMemoryCacheScope() === memoryScope) return appQueryClient.resetQueries({ queryKey: key });
           });
         } else {
           void appQueryClient.invalidateQueries({ queryKey: key });

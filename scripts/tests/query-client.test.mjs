@@ -42,6 +42,8 @@ test('queryKeys isolate scopes and normalize contact picture emails', () => {
     queryKeys.mail.contactPicture('acc-1', '  Alice@Example.COM '),
     ['mail', 'acc-1', 'contactPicture', 'alice@example.com'],
   );
+  assert.notDeepEqual(queryKeys.mail.contactPicture('acc-1','alice@example.com','scope-a'), queryKeys.mail.contactPicture('acc-1','alice@example.com','scope-b'));
+  assert.notDeepEqual(queryKeys.mail.contactPicture('acc-1','alice@example.com','scope-a'), queryKeys.mail.contactPicture('acc-2','alice@example.com','scope-a'));
 });
 
 test('compose originals are memory-only and share the reader invalidation boundary', async (t) => {
@@ -273,6 +275,45 @@ test('peer legacy chat invalidation translates the same workspace generation onl
     key: queryKeys.social.messages(JSON.stringify(['different-workspace', 2]), 'account', 'thread') } }));
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(appQueryClient.getQueryState(key)?.isInvalidated, false);
+});
+
+test('peer OAuth picture refresh discards old avatar results without touching another mailbox or history', async (t) => {
+  const original = globalThis.BroadcastChannel;
+  const peer = new EventTarget();
+  disposeQuerySyncChannel();
+  globalThis.BroadcastChannel = class {
+    addEventListener = peer.addEventListener.bind(peer);
+    postMessage() {}
+    close() {}
+  };
+  t.after(() => {
+    disposeQuerySyncChannel();
+    globalThis.BroadcastChannel = original;
+    resetPersistentCacheScopeForTests();
+    appQueryClient.clear();
+  });
+  setActiveCacheScope({ accountEmail: 'admin@example.com', dataSource: 'live' });
+  const scope = getMemoryCacheScope();
+  const own = queryKeys.mail.contactPicture('a', 'own@example.com', scope);
+  const missing = queryKeys.mail.contactPicture('a', 'contact@example.com', scope);
+  const other = queryKeys.mail.contactPicture('b', 'contact@example.com', scope);
+  const history = queryKeys.mail.thread('a', 't');
+  appQueryClient.setQueryData(own, 'old-photo');
+  appQueryClient.setQueryData(missing, null);
+  appQueryClient.setQueryData(other, 'other-photo');
+  appQueryClient.setQueryData(history, 'history');
+  let finish;
+  const pending = appQueryClient.fetchQuery({queryKey: own, staleTime:0, queryFn:()=>new Promise(resolve=>{finish=resolve;})}).catch(()=>undefined);
+  broadcastQueryInvalidation(queryKeys.mail.all);
+  peer.dispatchEvent(new MessageEvent('message', { data: { type: 'invalidate', key: ['mail','a','contactPicture'] } }));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  finish('late-photo');
+  await pending;
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(appQueryClient.getQueryData(own), undefined);
+  assert.equal(appQueryClient.getQueryData(missing), undefined);
+  assert.equal(appQueryClient.getQueryData(other), 'other-photo');
+  assert.equal(appQueryClient.getQueryData(history), 'history');
 });
 
 test('persistent cache isolates scopes, expires diskTtl, blocks late writes, and preserves CRM data', (t) => {

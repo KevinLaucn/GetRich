@@ -1,9 +1,10 @@
 import { useScrollTopFade } from '@/hooks/useScrollTopFade';
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
 import { EmptyTrayIllustration, VirtualList } from '@/components/list';
 import { useListScrollRestoration, useListVirtualizer } from '@/hooks/list';
+import { listHeadQueryKey } from '@/lib/list/head-refresh';
 import { LIST_DEFAULTS, shouldAutoFillContainer, shouldAutoPrefetch, type VirtualListRow } from '@/lib/list';
 import { appQueryClient, cachePolicies, getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope, subscribeCacheScope, queryKeys, readPersistentIdbEntry, showPagedMailSnapshot, removePersistentIdbEntry, writePersistentIdbEntry } from '@/lib/query-client';
 import { ariaShortcut, mailListBindings, mailNavigationBindings } from '@/lib/shortcuts/bindings';
@@ -21,7 +22,7 @@ import { WorkspaceSplitMain } from '@/components/common/WorkspaceSplit';
 import { DateGroupHeader } from '@/components/common/datetime';
 import { resolveEffectiveTimeZone, useDateTimeState } from '@/lib/datetime';
 import { Button } from '@/components/ui/button';
-import { readMailInbox, readMailSendStatus } from '@/services/integrations/mail';
+import { mailSearchInputError, normalizeMailSearch, readMailInbox, readMailSendStatus } from '@/services/integrations/mail';
 import { isMailThreadId } from '@/config/page-paths';
 import { isClassifiedMailFolder, isInboxMailFolder, mailLocation, openMailWindow } from './mail-location';
 import { useMailReadingScrollAnchor } from './MailThreadReader';
@@ -37,15 +38,18 @@ import { mailThreadRevision } from './mail-read-queries';
 import { clearMailReadProjection, getMailReadProjection, mailReadSummary, subscribeMailReadProjection } from './mail-read-projection';
 import type { BaseThread } from '@/services/http-client';
 import { projectThreadDrafts, projectThreadDraftSummaries, type MailDraftIndexRow } from './local-mail-drafts';
-import { type LiveThreadItem, type BlockedSenderEntry, type OptimisticMailReply, type LocalSentAttempt, type MailContactSelection, liveViews, dateFields, subject, addressList, getErrorInfo, folderEmptyCopy, MailState, MailLoading, MailReadError, type OpenedThread, readMailBlockSender, readLatestMailSource } from './live-mail-workspace-shared';
+import { type LiveThreadItem, type BlockedSenderEntry, type OptimisticMailReply, type LocalSentAttempt, type MailContactSelection, liveViews, dateFields, subject, getErrorInfo, folderEmptyCopy, MailState, MailLoading, MailReadError, type OpenedThread, readMailBlockSender, readLatestMailSource } from './live-mail-workspace-shared';
 import { LiveThread } from './LiveThreadView';
+import type { MailAccountMenuOption } from './MailAccountMenu';
 
 interface LiveInboxProps {
   account: string;
   address: string;
+  replyIdentity: MailAccountMenuOption;
   aliases?: string[];
   folder: string;
   query: string;
+  searchComposing?: boolean;
   opened: OpenedThread | null;
   openThread: (thread: LiveThreadItem) => void;
   closeThread: () => void;
@@ -77,9 +81,11 @@ interface LiveInboxProps {
 export function LiveInbox({
   account,
   address,
+  replyIdentity,
   aliases,
   folder,
   query,
+  searchComposing = false,
   opened,
   openThread,
   closeThread,
@@ -130,13 +136,39 @@ export function LiveInbox({
   useScrollTopFade(readerScroll, opened?.id);
   useMailReadingScrollAnchor(readerScroll, opened?.id);
   const view = liveViews.get(folder) ?? 'all';
-  const deferredQuery = useDeferredValue(query);
-  const filterQuery = query.trim() ? deferredQuery.trim() : '';
+  const currentSearch = normalizeMailSearch(query);
+  const searchError = mailSearchInputError(currentSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(currentSearch);
+  useEffect(() => {
+    if (searchComposing || searchError) return;
+    if (!currentSearch) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearch(currentSearch), 250);
+    return () => window.clearTimeout(timer);
+  }, [currentSearch, searchComposing, searchError]);
+  const filterQuery = currentSearch ? debouncedSearch : '';
+  const searchSettling = searchComposing || currentSearch !== filterQuery;
+  const searchBlocked = searchSettling || Boolean(searchError);
   const scrollScope = `mail:${account}:${view}:${filterQuery}`;
   const inboxScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
-  const inboxQueryKey = useMemo(() => queryKeys.mail.inbox(account, view), [account, view]);
+  const inboxQueryKey = useMemo(() => queryKeys.mail.inbox(account, view, { search: filterQuery }), [account, view, filterQuery]);
   useEffect(() => {
-    if (!account || appQueryClient.getQueryData(inboxQueryKey) !== undefined) return;
+    if (!filterQuery || !searchBlocked) return;
+    // While the user is still typing or composing, retire the old keyword's
+    // in-flight requests, including the independently cached head refresh.
+    void appQueryClient.cancelQueries({ queryKey: inboxQueryKey, exact: true });
+    void appQueryClient.cancelQueries({ queryKey: listHeadQueryKey(inboxQueryKey), exact: true });
+  }, [filterQuery, inboxQueryKey, searchBlocked]);
+  useEffect(() => {
+    if (!filterQuery) return;
+    return () => {
+      void appQueryClient.cancelQueries({ queryKey: listHeadQueryKey(inboxQueryKey), exact: true });
+    };
+  }, [filterQuery, inboxQueryKey]);
+  useEffect(() => {
+    if (!account || filterQuery || searchBlocked || appQueryClient.getQueryData(inboxQueryKey) !== undefined) return;
     const expectedScope = inboxScope;
     const generation = getCacheSessionGeneration();
     void readPersistentIdbEntry<
@@ -145,7 +177,7 @@ export function LiveInbox({
       if (!cached || getMemoryCacheScope() !== expectedScope) return;
       showPagedMailSnapshot(inboxQueryKey, cached.data, cached.updatedAt);
     });
-  }, [inboxScope, account, view, inboxQueryKey]);
+  }, [inboxScope, account, view, inboxQueryKey, filterQuery, searchBlocked]);
   const fetchPage = useCallback<FetchLiveMailPage<LiveThreadItem, 'threads'>>(
     async (cursor, signal) => {
       const generation = getCacheSessionGeneration();
@@ -157,6 +189,7 @@ export function LiveInbox({
           cursor,
           signal,
           view as Parameters<typeof readMailInbox>[3],
+          filterQuery,
         )) as unknown as LiveMailPageResponse<LiveThreadItem, 'threads'> & {
           threads: LiveThreadItem[];
         };
@@ -164,7 +197,7 @@ export function LiveInbox({
         if (getMemoryCacheScope() !== expectedScope) {
           throw new DOMException('Mail scope changed.', 'AbortError');
         }
-        if (cursor === null) {
+        if (cursor === null && !filterQuery) {
           void writePersistentIdbEntry(
             'mailLists',
             `${account}:${view}`,
@@ -177,18 +210,20 @@ export function LiveInbox({
         }
         return result;
       } catch (error) {
-        if (cursor !== null && (error as { code?: string } | null)?.code === 'mail_cursor_expired') {
+        if (!filterQuery && cursor !== null && (error as { code?: string } | null)?.code === 'mail_cursor_expired') {
           void removePersistentIdbEntry('mailLists', `${account}:${view}`, expectedScopeKey);
         }
         throw error;
       }
     },
-    [account, view],
+    [account, view, filterQuery],
   );
   const page = useLiveMailPage(inboxQueryKey, fetchPage, 'threads', {
     staleTime: cachePolicies.mailList.staleTime,
     gcTime: cachePolicies.mailList.gcTime,
     refreshHeadOnly: true,
+    enabled: !searchBlocked,
+    networkMode: filterQuery ? 'always' : undefined,
   });
   const openedMutation = opened ? pendingMutations.get(opened.id) : undefined;
   const openedRow = opened ? page.entries.find((entry) => entry.id === opened.id) : undefined;
@@ -203,7 +238,7 @@ export function LiveInbox({
     return startMailMutation({ account, thread, row, view, action: starred ? 'star' : 'unstar', silent: options?.silent });
   }
   useEffect(() => {
-    if (!account || view !== 'inbox' || page.fetching || !page.pages || page.error || opened) return;
+    if (!account || filterQuery || searchBlocked || view !== 'inbox' || page.fetching || !page.pages || page.error || opened) return;
     if (document.visibilityState !== 'visible') return;
     const expectedScope = inboxScope;
     const generation = getCacheSessionGeneration();
@@ -238,17 +273,17 @@ export function LiveInbox({
       clearTimeout(timer);
       if (idleId !== undefined) window.cancelIdleCallback?.(idleId);
     };
-  }, [account, inboxScope, opened, page.error, page.fetching, page.pages, view]);
+  }, [account, inboxScope, opened, page.error, page.fetching, page.pages, view, filterQuery, searchBlocked]);
   const classificationPending = classifiedFolder &&
     getErrorInfo(page.error).code === 'mail_inbox_classification_pending';
-  const waitingForRows = classificationPending || syncInProgress;
+  const waitingForRows = classificationPending || (!filterQuery && syncInProgress);
   const autoFilledRef = useRef(0);
   useEffect(() => {
     autoFilledRef.current = 0;
   }, [scrollScope]);
   useEffect(() => {
     const el = navigation.list.current;
-    if (!el || page.pending) return;
+    if (!el || searchBlocked || page.pending) return;
     if (
       shouldAutoFillContainer({
         scrollHeight: el.scrollHeight,
@@ -263,10 +298,10 @@ export function LiveInbox({
       autoFilledRef.current += 1;
       void page.load(page.cursor);
     }
-  }, [navigation.list, page.cursor, page.entries.length, page.error, page.load, page.pending]);
+  }, [navigation.list, page.cursor, page.entries.length, page.error, page.load, page.pending, searchBlocked]);
   useEffect(() => {
-    if (!syncMarker) return;
-    const scope = `${account}:${view}`;
+    if (!syncMarker || searchBlocked) return;
+    const scope = scrollScope;
     if (lastSyncMarker.current.scope !== scope) {
       lastSyncMarker.current = { scope, marker: syncMarker, status: syncStatus };
       return;
@@ -289,7 +324,7 @@ export function LiveInbox({
       void refreshTotal();
     }
   }, [
-    account, view, syncMarker, syncStatus, syncInProgress,
+    account, scrollScope, searchBlocked, syncMarker, syncStatus, syncInProgress,
     page.pending, page.pages, page.refresh, refreshTotal,
   ]);
   function moveThread(
@@ -372,28 +407,19 @@ export function LiveInbox({
   const timeZone = resolveEffectiveTimeZone(prefs.timeZone);
   const today = dayKey(nowMs);
   const group = useMemo(() => dateGroup(new Date(nowMs)), [today, timeZone]);
-  const searchIndex = useMemo(() => new WeakMap<LiveThreadItem, string[]>(), [inboxScope]);
   const itemDayIndex = useMemo(() => new WeakMap<object, string>(), [timeZone]);
   const term = filterQuery.toLocaleLowerCase();
-  const currentTerm = query.trim().toLocaleLowerCase();
   const readProjection = useSyncExternalStore(subscribeMailReadProjection, getMailReadProjection);
   const ordered = useMemo(() => {
-    return projectMailMutationRows(page.entries, view, pendingMutations)
+    if (searchBlocked) return [];
+    // A search hit may match an older message not represented in this row's
+    // summary. Keep server membership; only project known rows, never inject
+    // unrelated optimistic rows into search results.
+    return projectMailMutationRows(page.entries, view, pendingMutations, !filterQuery)
       .map((row) => pendingMutations.has(row.id) && mutationUnread(pendingMutations.get(row.id)!.action) !== undefined
         ? row : mailReadSummary(readProjection, inboxScope, account, row, mailThreadRevision(row)))
       .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
-  }, [account, inboxScope, page.entries, readProjection, pendingMutations, view]);
-  const sorted = useMemo(() => {
-    if (!term) return ordered;
-    return ordered.filter((item) => {
-      let parts = searchIndex.get(item);
-      if (!parts) {
-        parts = [subject(item), item.snippet, addressList(item.participants)].map((value) => value.toLocaleLowerCase());
-        searchIndex.set(item, parts);
-      }
-      return parts.some((value) => value.includes(term));
-    });
-  }, [ordered, searchIndex, term]);
+  }, [account, inboxScope, page.entries, readProjection, pendingMutations, view, filterQuery, searchBlocked]);
   const sentProjection = useMemo(() => projectOptimisticSentAttempts(
     view === 'sent' ? sentAttempts : [],
     new Set(page.entries.map(({ id }) => id)),
@@ -456,7 +482,8 @@ export function LiveInbox({
   type ListItem = LiveThreadItem | { id: string; timestamp: number; failedAttempt: MailSendHistoryEntry } |
     { id: string; timestamp: number; sentAttempt: LocalSentAttempt };
   const listEntries = useMemo((): ListItem[] => {
-    if (view !== 'sent') return sorted;
+    if (searchBlocked) return [];
+    if (view !== 'sent') return ordered;
     const localJobs = new Set(sentProjection.visible.map(({ jobId }) => jobId).filter(Boolean));
     const local = sentProjection.visible
       .filter((attempt) => !term || [attempt.subject, attempt.recipient, attempt.snippet, '发送中', '待确认', '发送失败']
@@ -475,12 +502,12 @@ export function LiveInbox({
           failedAttempt,
         };
       });
-    return [...sorted, ...local, ...attempts].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
-  }, [view, sentProjection.visible, sendFailures.failedAttempts, sorted, term]);
+    return [...ordered, ...local, ...attempts].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+  }, [view, sentProjection.visible, sendFailures.failedAttempts, ordered, term, searchBlocked]);
   useEffect(() => {
     setPicked(new Set());
     setBulkMenuOpen(false);
-  }, [account, folder, view]);
+  }, [account, folder, view, currentSearch]);
   const selecting = canWrite && !opened && picked.size > 0;
   const clearSelection = useCallback(() => {
     setPicked(new Set());
@@ -639,7 +666,7 @@ export function LiveInbox({
   const { save: saveScroll } = useListScrollRestoration({
     scopeKey: scrollScope,
     scrollElementRef: navigation.list,
-    ready: !page.pending,
+    ready: !page.pending && !searchBlocked,
     getAnchorItemTop,
     findVisibleAnchor,
     focusedKey: opened?.id ?? null,
@@ -673,9 +700,10 @@ export function LiveInbox({
                 <MailSyncStatus
                   account={{ id: account, email: address }}
                   align="start"
-                  busy={page.pending}
+                  busy={!searchError && (page.pending || searchSettling)}
                   showStatus={syncInProgress}
                   onRefresh={() => {
+                    if (searchBlocked) return;
                     void (page.entries.length ? page.refresh({ manual: true }) : page.load());
                     refreshTotal();
                   }}
@@ -699,6 +727,7 @@ export function LiveInbox({
             key={opened.id}
             account={account}
             address={address}
+            replyIdentity={replyIdentity}
             aliases={aliases}
             thread={projectedOpened ?? opened}
             folder={folder}
@@ -737,7 +766,7 @@ export function LiveInbox({
           onScroll={(event) => {
             saveScroll();
             const el = event.currentTarget;
-            if (
+            if (!searchBlocked &&
               shouldAutoPrefetch({
                 scrollHeight: el.scrollHeight,
                 scrollTop: el.scrollTop,
@@ -752,18 +781,19 @@ export function LiveInbox({
             }
           }}
           ref={navigation.list}
-          aria-busy={currentTerm !== term || undefined}
+          aria-busy={(!searchError && (searchSettling || page.pending)) || undefined}
         >
 
-          {page.error != null && !classificationPending && (
+          {searchError && <MailState isSearchResult title={searchError} />}
+          {!searchBlocked && page.error != null && !classificationPending && (
             <div className={listEntries.length ? 'px-(--space-workspace-toolbar-inline)' : 'flex min-h-full items-center justify-center workspace-pane-inset'}>
               <MailReadError centered={!listEntries.length} error={page.error} retry={() => void page.load(page.cursor)} />
             </div>
           )}
-          {page.pending && !page.error && !listEntries.length && !waitingForRows && <MailLoading fillList grouped />}
-          {!page.pending && !page.error && !waitingForRows && !listEntries.length && (term || !page.cursor) && (
+          {!searchError && (searchSettling || (page.pending && !page.error && !listEntries.length && !waitingForRows)) && <MailLoading fillList grouped />}
+          {!searchBlocked && !page.pending && !page.error && !waitingForRows && !listEntries.length && !page.cursor && (
             term ? (
-              <MailState isSearchResult title="当前已加载邮件没有匹配项" />
+              <MailState isSearchResult title="已同步邮件中没有匹配项" />
             ) : (
               <MailState
                 centered
@@ -916,7 +946,7 @@ export function LiveInbox({
               );
             }}
           />
-          {page.cursor && (
+          {!searchBlocked && page.cursor && (
             <div className="flex justify-center p-3">
               <Button
                 type="button"

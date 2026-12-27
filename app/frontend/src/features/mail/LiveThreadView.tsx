@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { mergeMailConversations, readMailConversationMeta, readMailRawMessage, renameMailConversation, splitMailConversation, unlinkMailThread } from '@/services/integrations/mail';
 import { isMailThreadId } from '@/config/page-paths';
 import { MailThreadDraftCards, MailThreadReader, type MailThreadReaderMessage } from './MailThreadReader';
+import type { MailAccountMenuOption } from './MailAccountMenu';
 import { useMailSource } from './use-mail-source';
 import { useMailMutations } from './useOptimisticMailMutations';
 import { mutationUnread } from './mail-mutation-projection';
@@ -34,6 +35,7 @@ import { type LiveMessageDetail, type BlockedSenderEntry, type OptimisticMailRep
 interface LiveThreadProps {
   account: string;
   address: string;
+  replyIdentity: MailAccountMenuOption;
   aliases?: string[];
   thread: OpenedThread;
   folder: string;
@@ -65,6 +67,7 @@ interface LiveThreadProps {
 export function LiveThread({
   account,
   address,
+  replyIdentity,
   aliases,
   thread,
   folder,
@@ -417,7 +420,10 @@ export function LiveThread({
       thread: originalThread,
       sourceMessageId: message.id,
       sourceBodyRevision,
-      sourcePreview: preview?.id === message.id && !preview.bodyMissing
+      // Reply addressing is available in the thread metadata even before the
+      // body is fetched. Seed the draft without treating that metadata as a
+      // verified original or displaying a missing body as a quote.
+      sourcePreview: preview?.id === message.id && (action === 'reply' || !preview.bodyMissing)
         ? { ...preview, timestamp: preview.timestamp ?? null, replyTo: preview.replyTo ?? [] } : undefined,
     });
   }
@@ -605,7 +611,7 @@ export function LiveThread({
           address={address}
           focusId={messages.at(-1)?.id}
           messages={messages.map((message) => {
-            const firstEmail = message.from[0]?.email?.toLowerCase();
+            const firstEmail = message.from[0]?.email?.trim().toLowerCase();
             const optimisticStatus = optimisticStatusById.get(message.id) ?? null;
             return {
               ...dateFields(message.timestamp),
@@ -650,6 +656,7 @@ export function LiveThread({
       {onResumeDraft && onDeleteDraft && (
         <MailThreadDraftCards
           drafts={threadDrafts}
+          replyIdentity={replyIdentity}
           canReply={canWrite && Boolean(latest) && folder !== '草稿' && folder !== '废纸篓'}
           replying={isReplying}
           onQuickReply={() => void respond('reply')}

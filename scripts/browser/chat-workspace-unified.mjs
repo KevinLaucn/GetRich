@@ -1046,12 +1046,50 @@ audit: try {
   assert.equal(anchor.count, 1, 'Prepend must keep its previous viewport anchor and deduplicate IDs');
   assert.ok(anchor.authoritative, 'A duplicate on an older page must not overwrite the current head record');
   assert.ok(Math.abs(anchor.top - oldAnchorTop) <= 8, 'Prepend must not jump: '+JSON.stringify({oldAnchorTop,anchor}));
+  const historyFindInput = 'input[aria-label="查找已加载消息正文"]';
+  const setMessageFind = (value) => evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(historyFindInput)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const pressFindKey = (key, shiftKey = false) => evaluate(`document.querySelector(${JSON.stringify(historyFindInput)}).dispatchEvent(new KeyboardEvent('keydown', {key:${JSON.stringify(key)}, shiftKey:${shiftKey}, bubbles:true, cancelable:true}))`);
+  const activeHistoryMatchVisible = (key) => `(() => {
+    const target = document.querySelector('[data-chat-search-active="true"]');
+    const view = document.querySelector('.cx-thread-viewport');
+    if (!target || target.closest('[data-chat-history-key]')?.dataset.chatHistoryKey !== ${JSON.stringify(key)}) return false;
+    return target.getBoundingClientRect().bottom > view.getBoundingClientRect().top && target.getBoundingClientRect().top < view.getBoundingClientRect().bottom;
+  })()`;
+  const beforeFind = messageHistoryRequests.length;
+  await evaluate(`document.querySelector('button[aria-label="查找已加载消息"]').click()`);
+  await waitFor(`document.querySelector(${JSON.stringify(historyFindInput)})`);
+  await setMessageFind('History 13');
+  await waitFor(`document.querySelector('[aria-label="已加载消息匹配情况"]')?.textContent === '已加载消息无匹配'`);
+  await setMessageFind('History fixture 13');
+  await waitFor(activeHistoryMatchVisible('long-13'));
+  await pressFindKey('Enter');
+  await waitFor(activeHistoryMatchVisible('long-130'));
+  await pressFindKey('Enter', true);
+  await waitFor(activeHistoryMatchVisible('long-13'));
+  assert.equal(messageHistoryRequests.length, beforeFind, 'Loaded-only message find must never request provider history');
+  await pressFindKey('Escape');
+  await waitFor(`!document.querySelector(${JSON.stringify(historyFindInput)})`);
+  assert.ok(await evaluate(`!!document.querySelector('[data-chat-back]') && !document.querySelector('[data-chat-search-active="true"]')`), 'Escape closes only the find bar');
+  // Leave the find bar open before switching conversations to prove its state is scoped.
+  await evaluate(`document.querySelector('button[aria-label="查找已加载消息"]').click()`);
+  await setMessageFind('History fixture 13');
+  await waitFor(activeHistoryMatchVisible('long-13'));
   const beforeWarm = messageHistoryRequests.length;
   await evaluate(`document.querySelector('[data-chat-back]').click()`);
   await setSearch('Customer 0');
   await waitFor("document.querySelector('[data-chat-row-key=\"acc-ig-1:conv-0\"]')");
   await evaluate(`document.querySelector('[data-chat-row-key="acc-ig-1:conv-0"]').click()`);
   await waitFor("document.body.innerText.includes('Hello from conv-0')");
+  assert.ok(!(await evaluate(`Boolean(document.querySelector(${JSON.stringify(historyFindInput)}))`)), 'Find term must not cross conversation identity');
+  await evaluate(`document.querySelector('button[aria-label="查找已加载消息"]').click()`);
+  await setMessageFind('Hello from conv-0');
+  await waitFor(`document.querySelector('[data-chat-search-active="true"]')?.textContent.includes('Hello from conv-0')`);
+  await pressFindKey('Escape');
+  await waitFor(`!document.querySelector(${JSON.stringify(historyFindInput)})`);
   assert.equal(messageHistoryRequests.length, beforeWarm, 'A/B/A must use scoped history without a second read');
   await evaluate(`document.querySelector('[data-chat-back]').click()`);
 
@@ -1093,6 +1131,25 @@ audit: try {
   assert.equal(mobileOverflow, false, 'Mobile dark chat list must not overflow horizontally');
   const mobileLayoutMetrics = await evaluate(listLayout);
   assertListGeometry(mobileLayoutMetrics, 8);
+  await waitFor("document.querySelector('[data-chat-row-key=\"acc-ig-1:conv-1\"]')");
+  await evaluate(`document.querySelector('[data-chat-row-key="acc-ig-1:conv-1"]').click()`);
+  await waitFor(`document.querySelector('button[aria-label="查找已加载消息"]')`);
+  await evaluate(`document.querySelector('button[aria-label="查找已加载消息"]').click()`);
+  await setMessageFind('History fixture 13');
+  await waitFor(activeHistoryMatchVisible('long-13'));
+  const mobileFindFits = await evaluate(`(() => {
+    const detail = document.querySelector('.cx-detail');
+    const inputs = [...detail.querySelectorAll('input[aria-label="查找已加载消息正文"], button[aria-label$="匹配消息"], button[aria-label="关闭消息查找"]')];
+    return inputs.length === 4 && inputs.every(node => {
+      const box = node.getBoundingClientRect(), pane = detail.getBoundingClientRect();
+      return box.width > 0 && box.left >= pane.left - 1 && box.right <= pane.right + 1;
+    }) && document.documentElement.scrollWidth <= window.innerWidth;
+  })()`);
+  assert.equal(mobileFindFits, true, 'Mobile dark message find must remain inside the reading pane');
+  if (screenshotDir) {
+    const shot = await call('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(screenshotDir, 'chat-message-find-mobile.png'), Buffer.from(shot.data, 'base64'));
+  }
 
   console.log(JSON.stringify({
     ok: true,

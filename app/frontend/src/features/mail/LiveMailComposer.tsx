@@ -296,9 +296,9 @@ export function LiveMailComposer({
     !aliasesQuery.isError &&
     (aliasesQuery.data?.sendAsProfiles ?? []).some((p) => p.email.toLowerCase() === effectiveFromEmail.toLowerCase())
   );
-  const aliasBlockingError = explicitAliasRequested && !aliasVerified
-    ? (aliasesQuery.isPending ? '正在核验发件别名身份，请稍候…'
-      : '当前发件别名暂未验证、已失效或查询失败，请重新选择发件身份。') : '';
+  const aliasVerificationPending = explicitAliasRequested && !aliasVerified && aliasesQuery.isPending;
+  const aliasBlockingError = explicitAliasRequested && !aliasVerified && !aliasVerificationPending
+    ? '当前发件别名暂未验证、已失效或查询失败，请重新选择发件身份。' : '';
   const initialDraft = useRef(composer.draft ?? composeDraft(kind, original ?? sourcePreview, account, replyMode));
   const currentDraft = useRef(draft);
   const editorSnapshot = useRef<RichTextEditorSnapshot | undefined>(undefined);
@@ -620,10 +620,11 @@ export function LiveMailComposer({
     [kind, original, originalComplete],
   );
   const displayOriginal = sourceNeeded ? sourcePreview : original;
+  const replyPreviewReady = Boolean(sourcePreview && !sourcePreview.bodyMissing && !sourcePreview.truncated);
   const displayQuote = useMemo(
-    () => sourceNeeded && sourcePreview && kind !== 'new'
+    () => sourceNeeded && sourcePreview && kind !== 'new' && (kind === 'forward' || replyPreviewReady)
       ? buildMailOriginalQuote(sourcePreview, kind) : originalQuote,
-    [kind, sourceNeeded, sourcePreview, originalQuote],
+    [kind, sourceNeeded, sourcePreview, replyPreviewReady, originalQuote],
   );
 
   const writeDraft = useCallback((spec: LiveMailComposerSpec, snapshot?: RichTextEditorSnapshot) => {
@@ -1263,6 +1264,28 @@ export function LiveMailComposer({
     }
   }
 
+  // Verification is asynchronous even when the reader can supply a preview.
+  // Keep its status in the reply quote's action row rather than adding a
+  // temporary extra row that makes the centered composer move on success.
+  const replySourceStatus = sourceNeeded ? (
+    <span className="mx-compose-source-status" role={sourceError ? 'alert' : 'status'}>
+      {sourceError || (replyPreviewReady ? '正在核实原邮件，可先编辑正文。' : '正在读取原邮件，可先编辑正文。')}
+      {sourceError && <Button type="button" variant="outline" size="sm" onClick={() => setSourceRetry((n) => n + 1)}>重试</Button>}
+    </span>
+  ) : null;
+  const replyQuoteAction = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      disabled={pending || uncertain}
+      className="h-auto px-0 py-0 text-[length:var(--font-size-aux)] font-normal text-[var(--color-text-subtle)] hover:bg-transparent hover:text-[var(--color-text-muted)]"
+      onClick={() => change({ includeOriginalQuote: !includeOriginal })}
+    >
+      {includeOriginal ? '不附加原文' : '附加原文'}
+    </Button>
+  );
+
   return (
     <>
     <Modal
@@ -1317,6 +1340,7 @@ export function LiveMailComposer({
         }
         sendAsProfiles={sendAsProfiles}
         fromEmail={effectiveFromEmail}
+        fromIdentityPending={aliasVerificationPending}
         onFromEmailChange={(nextEmail) => {
           const matched = sendAsProfiles.find((p) => p.email.toLowerCase() === nextEmail.toLowerCase());
           if (!matched || inFlight.current || closing.current || uncertain) return;
@@ -1342,7 +1366,7 @@ export function LiveMailComposer({
             .reduce((sum, att) => sum + (att.byteSize ?? 0), 0);
         })() : 0}
         quotedPreview={<>
-          {sourceNeeded && (
+          {kind !== 'reply' && sourceNeeded && (
           <div className="flex items-center gap-2" role={sourceError ? 'alert' : 'status'}>
             <p>{sourceError || (sourcePreview ? '正在核实原邮件，可先编辑正文。' : '正在读取原邮件，可先编辑正文。')}</p>
             {sourceError && <Button type="button" variant="outline" size="sm" onClick={() => setSourceRetry((n) => n + 1)}>重试</Button>}
@@ -1377,51 +1401,20 @@ export function LiveMailComposer({
             })()}
             {!sourceNeeded && !originalQuote && <p role="status">无法读取完整原文，暂不能转发。</p>}
           </>
-        ) : kind === 'reply' && displayOriginal ? (
-          includeOriginal ? (
-            displayQuote ? (
-              <MailQuote
-                triggerSuffix={!sourceNeeded && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={pending || uncertain}
-                    className="h-auto px-0 py-0 text-[length:var(--font-size-aux)] font-normal text-[var(--color-text-subtle)] hover:bg-transparent hover:text-[var(--color-text-muted)]"
-                    onClick={() => change({ includeOriginalQuote: false })}
-                  >
-                    不附加原文
-                  </Button>
-                )}
-              >
-                <ProviderMailBody body={displayQuote.body.innerHTML} />
-              </MailQuote>
-            ) : (
-              <>
-                <p role="status">无法读取完整原文。可取消附加引用后回复。</p>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  disabled={pending || uncertain}
-                  className="h-auto px-0 py-0 text-[length:var(--font-size-aux)] font-normal text-[var(--color-text-subtle)] hover:bg-transparent hover:text-[var(--color-text-muted)]"
-                  onClick={() => change({ includeOriginalQuote: false })}
-                >
-                  不附加原文
-                </Button>
-              </>
-            )
+        ) : kind === 'reply' && (displayOriginal || sourceNeeded) ? (
+          includeOriginal && displayQuote ? (
+            <MailQuote triggerSuffix={sourceNeeded ? replySourceStatus : replyQuoteAction}>
+              <ProviderMailBody body={displayQuote.body.innerHTML} />
+            </MailQuote>
           ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={pending || uncertain}
-              className="h-auto justify-self-start px-0 py-0 text-[length:var(--font-size-aux)] font-normal text-[var(--color-text-subtle)] hover:bg-transparent hover:text-[var(--color-text-muted)]"
-              onClick={() => change({ includeOriginalQuote: true })}
-            >
-              附加原文
-            </Button>
+            <div className="mx-mail-quote">
+              <div className="mx-mail-quote-bar">
+                {sourceNeeded ? replySourceStatus : includeOriginal && (
+                  <span className="mx-compose-source-status" role="status">无法读取完整原文。可取消附加引用后回复。</span>
+                )}
+                {displayOriginal && (!includeOriginal || !sourceNeeded) && replyQuoteAction}
+              </div>
+            </div>
           )
         ) : null}
         </>}

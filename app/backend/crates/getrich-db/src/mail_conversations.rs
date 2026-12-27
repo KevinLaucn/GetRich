@@ -103,7 +103,14 @@ impl MailConversationStore {
         .bind(region)
         .bind(grant_id)
         .bind(view)
-        .bind(search_text)
+        // The SQL projection encloses the term in ILIKE wildcards. Escape the
+        // term's pattern characters so the API remains a literal substring
+        // search, including addresses, filenames and backslashes.
+        .bind(search_text.map(|text| {
+            text.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        }))
         .bind(before_at)
         .bind(before_id);
         self.compatible(q).await

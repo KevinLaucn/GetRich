@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } fr
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireChangelogNotes } from './changelog-notes.mjs';
+import { prepareWindowsUpdate } from './prepare-windows-update.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const version = readFileSync(join(root, 'VERSION'), 'utf8').trim();
@@ -37,6 +38,9 @@ if (existsSync(bundleDir)) {
 writeFileSync(join(outDir, 'RELEASE_NOTES.md'), `${releaseNotes}\n`, 'utf8');
 
 if (existsSync(bundleDir)) {
+  const { manifest } = prepareWindowsUpdate(version, bundleDir, outDir);
+  writeFileSync(join(bundleDir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  if (outDir !== bundleDir) copyFileSync(join(bundleDir, 'latest.json'), join(outDir, 'latest.json'));
   const files = readdirSync(bundleDir).filter(
     (name) => name.endsWith('.exe') || name.endsWith('.sig') || name === 'latest.json',
   );
