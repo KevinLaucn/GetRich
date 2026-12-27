@@ -415,7 +415,6 @@
   width: var(--size-mail-unread-dot);
   height: var(--size-mail-unread-dot);
   border-radius: var(--radius-circle);
-  background: var(--surface-unread-badge);
   background-color: var(--unread-dot-base);
   pointer-events: none;
 }
@@ -436,7 +435,7 @@
 }
 .mx-from-direction {
   flex: none;
-  color: var(--color-text-muted);
+  color: var(--unread-dot-base);
 }
 .mx-from-self {
   color: var(--unread-dot-base);

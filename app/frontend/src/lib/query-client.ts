@@ -220,6 +220,26 @@ export async function invalidateToolsSettings(scope = getMemoryCacheScope()) {
   return appQueryClient.invalidateQueries({ queryKey, exact: true });
 }
 
+export const webdavSettingsKey = (scope: string) => ['account', 'webdav-settings', scope] as const;
+export const webdavFilesKey = (scope: string, path: string, search = '') =>
+  ['account', 'webdav-files', scope, path, search] as const;
+export const webdavCredentialsKey = (scope: string) =>
+  ['account', 'webdav-credentials', scope] as const;
+export const webdavActivityKey = (scope: string) => ['account', 'webdav-activity', scope] as const;
+
+export async function invalidateWebDavSettings(scope = getMemoryCacheScope()) {
+  const queryKey = webdavSettingsKey(scope);
+  await appQueryClient.cancelQueries({ queryKey, exact: true });
+  return appQueryClient.invalidateQueries({ queryKey, exact: true });
+}
+
+export async function invalidateWebDavWorkspace(scope = getMemoryCacheScope()) {
+  await appQueryClient.invalidateQueries({ queryKey: ['account', 'webdav-files', scope] });
+  await appQueryClient.invalidateQueries({ queryKey: webdavCredentialsKey(scope), exact: true });
+  await appQueryClient.invalidateQueries({ queryKey: webdavActivityKey(scope), exact: true });
+  await invalidateWebDavSettings(scope);
+}
+
 export function getMemoryCacheScope(): string {
   return JSON.stringify([getActiveCacheScopeKey(), cacheSessionGeneration]);
 }

@@ -527,15 +527,35 @@ pub async fn query_fedex_rates(
     if let Some(ref date) = input.ship_date {
         requested_shipment["shipDateStamp"] = serde_json::Value::String(date.clone());
     }
+    // OPS-style quotation estimates only. Never store these assumptions as
+    // actual shipment/customs data or send them to any shipment-creation API.
+    let estimated_customs = (input.origin_country != input.destination_country
+        && input.customs_declaration.is_none()
+        && input.ship_date.is_some())
+    .then(|| ShippingCustomsDeclaration {
+        description: "General merchandise".to_owned(),
+        country_of_manufacture: input.origin_country.clone(),
+        quantity: 1,
+        net_weight_kg: input.weight_kg(),
+        declared_value: 10.0,
+        declared_currency: "USD".to_owned(),
+        duties_payer: ShippingDutiesPayer::Sender,
+    });
+    let customs = input
+        .customs_declaration
+        .as_ref()
+        .or(estimated_customs.as_ref());
     if input.origin_country != input.destination_country
-        && let Some(declaration) = &input.customs_declaration
+        && let Some(declaration) = customs
     {
         requested_shipment["customsClearanceDetail"] = fedex_customs_clearance(declaration);
     }
 
-    let body = serde_json::json!({
+    let mut return_transit_times =
+        input.origin_country == input.destination_country || customs.is_some();
+    let mut body = serde_json::json!({
         "accountNumber": { "value": creds.account_number },
-        "rateRequestControlParameters": { "returnTransitTimes": true },
+        "rateRequestControlParameters": { "returnTransitTimes": return_transit_times },
         "requestedShipment": requested_shipment
     });
 
@@ -553,6 +573,26 @@ pub async fn query_fedex_rates(
             fetch_fedex_token_inner(client, cache, creds, origin_override, true, Some(&token)).await
     {
         token = refreshed;
+        res = client
+            .post(format!("{base}/rate/v1/rates/quotes"))
+            .bearer_auth(&token)
+            .json(&body)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await;
+    }
+    // If the optional estimate is rejected, try the plain rate request with
+    // the same address and parcel. Do not conceal a rejected user declaration.
+    if estimated_customs.is_some()
+        && res
+            .as_ref()
+            .is_ok_and(|response| response.status() == StatusCode::BAD_REQUEST)
+    {
+        return_transit_times = false;
+        body["rateRequestControlParameters"]["returnTransitTimes"] = serde_json::json!(false);
+        if let Some(shipment) = body["requestedShipment"].as_object_mut() {
+            shipment.remove("customsClearanceDetail");
+        }
         res = client
             .post(format!("{base}/rate/v1/rates/quotes"))
             .bearer_auth(&token)
@@ -590,7 +630,23 @@ pub async fn query_fedex_rates(
             provider_id: "fedex",
             carrier_name: "FedEx",
             success: false,
-            error: Some(quote_http_error("FedEx", status)),
+            error: Some(
+                if status == StatusCode::BAD_REQUEST
+                    && payload
+                        .get("errors")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|errors| {
+                            errors.iter().any(|e| {
+                                e.get("code").and_then(|v| v.as_str())
+                                    == Some("RATE.PAYMENTTYPE.NOTALLOWED")
+                            })
+                        })
+                {
+                    "FedEx 当前账号不支持所选税费承担方，请核对申报条件。".to_owned()
+                } else {
+                    quote_http_error("FedEx", status)
+                },
+            ),
             warning: None,
             duration_ms: elapsed,
             quotes: Vec::new(),
@@ -624,14 +680,20 @@ pub async fn query_fedex_rates(
         carrier_name: "FedEx",
         success: has_valid_quote,
         error: (!has_valid_quote).then(|| "FedEx 返回服务但没有有效的运费金额及币种。".to_owned()),
-        warning: Some("FedEx 按计划取件及自备包装估算运输运费；展示金额未包含独立报列的关税和税费，也不保证指定日期的实际服务可用性。".to_owned()),
+        warning: Some(if return_transit_times && estimated_customs.is_some() {
+            "FedEx 时效按 10 USD 货值估算，仅供询价；运费不含独立关税和税费。"
+        } else if return_transit_times {
+            "FedEx 按计划取件及自备包装估算运输运费；展示金额未包含独立报列的关税和税费，也不保证指定日期的实际服务可用性。"
+        } else {
+            "FedEx 已返回普通运费，暂未提供预计时效；报价不含独立关税和税费。"
+        }.to_owned()),
         duration_ms: elapsed,
         quotes,
     }
 }
 
-// Rate API requires a factual commodity declaration on cross-border goods
-// quotes. Every amount/name/weight here comes from the caller's input.
+// FedEx requires commodity details for cross-border transit-time estimates,
+// but returns ordinary rates without them (verified against Rate v1).
 fn fedex_customs_clearance(declaration: &ShippingCustomsDeclaration) -> serde_json::Value {
     serde_json::json!({
         "documentContent": "NON_DOCUMENTS",
@@ -685,11 +747,6 @@ pub fn validate_fedex_location(
 // The exact ten-day window is evaluated in the shipper's local time zone.
 // Only reject dates outside the window in every UTC offset.
 fn validate_fedex_input(input: &RateQueryInput) -> Option<&'static str> {
-    if input.origin_country != input.destination_country && input.customs_declaration.is_none() {
-        return Some(
-            "FedEx 跨境货品报价需要商品清关资料：商品描述、制造国、数量、净重、申报金额/币种和关税付款方。",
-        );
-    }
     if let Err(error) = validate_fedex_location(
         input.origin_postal_code.as_deref(),
         input.origin_city.as_deref(),
@@ -1207,18 +1264,21 @@ fn ups_rate_request(
         }
     });
 
-    // UPS international transit-time requests require genuine invoice and
-    // gross shipment weight. Never make up a customs value to request transit.
+    // The rating-only endpoint requires invoice value for international
+    // transit estimates. Use the approved OPS 100 CNY assumption only when
+    // the caller has not supplied a specific quote declaration.
     let international = input.origin_country != input.destination_country;
-    let request_option = if (!international || input.customs_declaration.is_some())
-        && !(input.destination_country == "US" && input.destination_city.is_none())
+    let request_option = if !(input.destination_country == "US" && input.destination_city.is_none())
         && let Some(ref date) = input.ship_date
     {
-        if international && let Some(declaration) = &input.customs_declaration {
-            body["RateRequest"]["Shipment"]["InvoiceLineTotal"] = serde_json::json!({
-                "CurrencyCode": declaration.declared_currency,
-                "MonetaryValue": declaration.declared_value.to_string()
-            });
+        if international {
+            body["RateRequest"]["Shipment"]["InvoiceLineTotal"] = match &input.customs_declaration {
+                Some(declaration) => serde_json::json!({
+                    "CurrencyCode": declaration.declared_currency,
+                    "MonetaryValue": declaration.declared_value.to_string()
+                }),
+                None => serde_json::json!({"CurrencyCode":"CNY", "MonetaryValue":"100"}),
+            };
             body["RateRequest"]["Shipment"]["ShipmentTotalWeight"] = serde_json::json!({
                 "UnitOfMeasurement": {"Code":weight_unit,"Description":weight_unit_description},
                 "Weight": ups_weight_string(input.weight).ok_or_else(|| "UPS 包裹重量超出接口支持的格式。".to_owned())?
@@ -1244,7 +1304,7 @@ pub async fn query_ups_rates(
 ) -> CarrierQuoteResult {
     let start = Instant::now();
     let base = creds.base_url(origin_override);
-    let (request_option, body) = match ups_rate_request(creds, input) {
+    let (mut request_option, mut body) = match ups_rate_request(creds, input) {
         Ok(request) => request,
         Err(err) => {
             return CarrierQuoteResult {
@@ -1289,6 +1349,29 @@ pub async fn query_ups_rates(
             fetch_ups_token_inner(client, cache, creds, origin_override, true, Some(&token)).await
     {
         token = refreshed;
+        res = client
+            .post(format!("{base}/api/rating/v2409/{request_option}"))
+            .bearer_auth(&token)
+            .header("transId", hex::encode(rand::random::<[u8; 16]>()))
+            .header("transactionSrc", "getrich")
+            .json(&body)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await;
+    }
+    if request_option == "Shoptimeintransit"
+        && input.customs_declaration.is_none()
+        && res
+            .as_ref()
+            .is_ok_and(|response| response.status() == StatusCode::BAD_REQUEST)
+    {
+        request_option = "Shop";
+        body["RateRequest"]["Request"]["RequestOption"] = serde_json::json!("Shop");
+        if let Some(shipment) = body["RateRequest"]["Shipment"].as_object_mut() {
+            shipment.remove("InvoiceLineTotal");
+            shipment.remove("ShipmentTotalWeight");
+            shipment.remove("DeliveryTimeInformation");
+        }
         res = client
             .post(format!("{base}/api/rating/v2409/{request_option}"))
             .bearer_auth(&token)
@@ -1375,9 +1458,14 @@ pub async fn query_ups_rates(
         && input.destination_country == "US"
         && input.destination_city.is_none()
     {
-        "UPS 美国指定日期时效需要收货城市；已返回普通运费。跨境指定日期查询还需真实申报金额。"
+        "UPS 美国路线填写收货城市可查询预计时效；已返回普通运费。"
     } else if request_option == "Shop" && input.ship_date.is_some() {
-        "UPS 按商业收货地址试算；跨境报价未使用指定发货日期，需要真实申报金额才能查询该日期的预计时效。"
+        "UPS 已返回普通运费，暂未提供指定日期的预计时效。"
+    } else if request_option == "Shoptimeintransit"
+        && input.origin_country != input.destination_country
+        && input.customs_declaration.is_none()
+    {
+        "UPS 时效按 100 CNY 货值估算，仅供询价；住宅派送可能产生额外费用。"
     } else if input.origin_country != input.destination_country
         && input.customs_declaration.is_some()
     {
@@ -2138,6 +2226,15 @@ mod tests {
         assert_eq!(ups_rate_request(&creds, &input).unwrap().0, "Shop");
         input.destination_city = Some("Los Angeles".to_owned());
         input.destination_state_province = None;
+        let mut without_declaration = input.clone();
+        without_declaration.customs_declaration = None;
+        let (option, estimated_request) = ups_rate_request(&creds, &without_declaration).unwrap();
+        assert_eq!(option, "Shoptimeintransit");
+        assert_eq!(
+            estimated_request["RateRequest"]["Shipment"]["InvoiceLineTotal"],
+            serde_json::json!({"CurrencyCode":"CNY","MonetaryValue":"100"})
+        );
+        assert!(without_declaration.customs_declaration.is_none());
         let (option, request) = ups_rate_request(&creds, &input).unwrap();
         assert_eq!(option, "Shoptimeintransit");
         let shipment = &request["RateRequest"]["Shipment"];
@@ -2324,6 +2421,152 @@ mod tests {
         assert_eq!(normalize_currency(Some("rmb")), Some("CNY".to_owned()));
         assert_eq!(normalize_currency(Some("USD")), Some("USD".to_owned()));
         assert_eq!(normalize_currency(Some("")), None);
+    }
+
+    #[tokio::test]
+    async fn optional_transit_estimate_rejection_retries_plain_rate_only() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for fedex in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                for step in 0..3 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut headers = Vec::new();
+                    while !headers.ends_with(b"\r\n\r\n") {
+                        headers.push(socket.read_u8().await.unwrap());
+                    }
+                    let headers = String::from_utf8(headers).unwrap();
+                    let size = headers
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                        .unwrap()
+                        .1
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap();
+                    let mut bytes = vec![0; size];
+                    socket.read_exact(&mut bytes).await.unwrap();
+                    let (status, response) = if step == 0 {
+                        (
+                            "200 OK",
+                            serde_json::json!({"access_token":"fixture-token","expires_in":3600}),
+                        )
+                    } else {
+                        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        if fedex {
+                            assert!(headers.starts_with("POST /rate/v1/rates/quotes "));
+                            assert_eq!(
+                                body["rateRequestControlParameters"]["returnTransitTimes"],
+                                step == 1
+                            );
+                            let shipment = &body["requestedShipment"];
+                            assert_eq!(shipment["recipient"]["address"]["postalCode"], "90002");
+                            if step == 1 {
+                                assert_eq!(
+                                    shipment["customsClearanceDetail"]["customsValue"],
+                                    serde_json::json!({"amount":10.0,"currency":"USD"})
+                                );
+                            } else {
+                                assert!(shipment.get("customsClearanceDetail").is_none());
+                            }
+                        } else {
+                            let shipment = &body["RateRequest"]["Shipment"];
+                            assert_eq!(shipment["ShipTo"]["Address"]["PostalCode"], "90002");
+                            if step == 1 {
+                                assert!(
+                                    headers
+                                        .starts_with("POST /api/rating/v2409/Shoptimeintransit ")
+                                );
+                                assert_eq!(
+                                    shipment["InvoiceLineTotal"],
+                                    serde_json::json!({"CurrencyCode":"CNY","MonetaryValue":"100"})
+                                );
+                            } else {
+                                assert!(headers.starts_with("POST /api/rating/v2409/Shop "));
+                                assert!(shipment.get("InvoiceLineTotal").is_none());
+                                assert!(shipment.get("DeliveryTimeInformation").is_none());
+                            }
+                        }
+                        if step == 1 {
+                            ("400 Bad Request", serde_json::json!({}))
+                        } else if fedex {
+                            (
+                                "200 OK",
+                                serde_json::json!({"output":{"rateReplyDetails":[{"serviceType":"INTERNATIONAL_PRIORITY","ratedShipmentDetails":[{"rateType":"ACCOUNT","currency":"CNY","totalNetCharge":100}]}]}}),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                serde_json::json!({"RateResponse":{"RatedShipment":[{"Service":{"Code":"65"},"TotalCharges":{"CurrencyCode":"CNY","MonetaryValue":"100"}}]}}),
+                            )
+                        }
+                    };
+                    let response = response.to_string();
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+                }
+            });
+            let input = RateQueryInput {
+                origin_country: "CN".into(),
+                origin_postal_code: Some("528000".into()),
+                origin_city: None,
+                origin_state_province: None,
+                destination_country: "US".into(),
+                destination_postal_code: Some("90002".into()),
+                destination_city: Some("Los Angeles".into()),
+                destination_state_province: None,
+                weight: 1.0,
+                weight_unit: WeightUnit::Kg,
+                length: None,
+                width: None,
+                height: None,
+                dimension_unit: DimensionUnit::Cm,
+                ship_date: Some(chrono::Utc::now().date_naive().to_string()),
+                customs_declaration: None,
+            };
+            let client = crate::http_client_builder().no_proxy().build().unwrap();
+            let cache = ShippingTokenCache::new();
+            let result = if fedex {
+                query_fedex_rates(
+                    &client,
+                    &cache,
+                    &FedExCredentials {
+                        env: ShippingEnvMode::Sandbox,
+                        api_key: "fixture".into(),
+                        secret_key: "fixture".into(),
+                        account_number: "fixture".into(),
+                    },
+                    Some(&base),
+                    &input,
+                )
+                .await
+            } else {
+                query_ups_rates(
+                    &client,
+                    &cache,
+                    &UpsCredentials {
+                        env: ShippingEnvMode::Sandbox,
+                        client_id: "fixture".into(),
+                        client_secret: "fixture".into(),
+                        account_number: "fixture".into(),
+                    },
+                    Some(&base),
+                    &input,
+                )
+                .await
+            };
+            assert!(result.success, "{:?}", result.error);
+            assert_eq!(result.quotes.len(), 1);
+            assert_eq!(result.quotes[0].total_amount.as_deref(), Some("100.00"));
+            assert!(result.quotes[0].delivery_date.is_none());
+            assert!(result.warning.as_deref().unwrap().contains("普通运费"));
+            assert!(input.customs_declaration.is_none());
+            tokio::time::timeout(Duration::from_secs(2), server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
     }
 
     #[tokio::test]

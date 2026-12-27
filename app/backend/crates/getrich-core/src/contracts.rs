@@ -1243,6 +1243,8 @@ pub struct ShippingToolQuoteRequest {
     pub ship_date: Option<String>,
     pub providers: Option<Vec<String>>,
     pub customs_declaration: Option<ShippingCustomsDeclaration>,
+    #[serde(default)]
+    pub force_refresh: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1287,6 +1289,17 @@ pub struct ShippingCarrierQuoteOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct ShippingRateQuoteResponse {
     pub carriers: Vec<ShippingCarrierQuoteOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<ShippingQuoteSnapshot>,
+}
+
+/// Metadata for a complete, successful tool rate snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShippingQuoteSnapshot {
+    pub captured_at: String,
+    pub expires_at: String,
+    pub hit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -12,6 +12,7 @@ pub const WORKSPACE_PATHS: &[&str] = &[
     "/app/tasks",
     "/app/vault",
     "/app/tools",
+    "/app/webdav",
     "/app/settings",
 ];
 
@@ -136,6 +137,16 @@ mod tests {
         assert!(is_app_page_path("/app/settings/account"));
         assert!(is_app_page_path("/app/contacts/r1"));
         assert!(is_app_page_path("/app/contacts/company/c1"));
+        assert!(is_app_page_path("/app/webdav"));
+        assert!(!is_app_page_path("/dav"));
+        assert!(!is_app_page_path("/dav/"));
+        assert!(!is_app_page_path("/dav/Tampermonkey/scripts.json"));
+        assert_eq!(workspace_redirect_path("/dav"), None);
+        assert_eq!(workspace_redirect_path("/dav/"), None);
+        assert_eq!(
+            workspace_redirect_path("/webdav"),
+            Some("/app/webdav".to_string())
+        );
         assert!(!is_app_page_path("/app/contacts/company"));
         assert!(!is_app_page_path("/app/quotes"));
         assert_eq!(workspace_redirect_path("/quotes"), None);

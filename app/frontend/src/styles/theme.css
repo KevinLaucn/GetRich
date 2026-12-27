@@ -80,13 +80,34 @@
 }
 
 :root {
+  --color-brand-blue: #54728d;
+  --color-brand-blue-soft: #627c9b;
+  --color-brand-blue-focus: #8e9ab0;
+  --color-tool-route-wash: #f4f7fb;
+  --color-tool-route-start: #bfcbd8;
+  --color-tool-route-end: #718aab;
+  --color-tool-route-dot: #8da3be;
+  --color-tool-route-node-fill: #ffffff;
+  --color-tool-route-node-tile: #f7fafc;
+  --color-tool-route-node-border: #cfdae4;
+  --color-tool-route-ring-start: #b7c5d6;
+  --color-tool-route-ring-end: #aebfd2;
+  --color-tool-route-check: #647e9e;
+  --color-tool-route-tile-edge: #c7d4e2;
+  --color-tool-route-ink: #7088a4;
+  --color-tool-route-grid: #54728d;
+  --color-tool-link: var(--color-brand-blue-soft);
+  --color-tool-storage-ink: #688099;
+  --color-tool-yuntu-bg: #f2f0ed;
+  --color-tool-yuntu-ink: #8b806f;
+  --color-tool-provider-bg: #ffffff;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
+  --primary: var(--color-brand-blue);
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
@@ -97,16 +118,16 @@
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --ring: var(--color-brand-blue-focus);
   --radius: 0.625rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary: var(--color-brand-blue);
   --sidebar-primary-foreground: oklch(0.985 0 0);
   --sidebar-accent: oklch(0.97 0 0);
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar-ring: var(--color-brand-blue-focus);
 
   color-scheme: light;
   --font-device-sans:
@@ -255,10 +276,10 @@
   /* Optical compensation for thin glyphs on the tinted left rail only. */
   --color-rail-icon: color-mix(in srgb, var(--color-text) 96%, var(--palette-white));
   --color-rail-icon-current: color-mix(in srgb, var(--workspace-nav-active-ink) 96%, var(--palette-white));
-  --color-action: var(--palette-mauve-700);
+  --color-action: var(--color-brand-blue);
   --color-on-action: var(--palette-white);
-  --color-accent: var(--palette-teal-700);
-  --color-unread: #3f6eaa;
+  --color-accent: var(--color-brand-blue-soft);
+  --color-unread: var(--color-brand-blue);
   --size-mail-unread-dot: 0.5rem;
   --color-mail-selection: color-mix(in srgb, var(--color-unread) 12%, var(--color-surface));
   --color-mail-thread-hover: color-mix(in srgb, var(--color-fill-hover) 72%, transparent);
@@ -274,7 +295,7 @@
   --color-chat-avatar-mint: color-mix(in srgb, rgb(var(--wash-green)) 19%, var(--color-surface));
   --color-chat-avatar-mauve: color-mix(in srgb, var(--wash-right-warm) 65%, var(--color-surface));
   --color-chat-avatar-glow: color-mix(in srgb, var(--color-surface) 72%, transparent);
-  --color-chat-accent: var(--palette-mauve-600);
+  --color-chat-accent: var(--color-brand-blue-soft);
   --color-brand-whatsapp: #25d366;
   --color-brand-wechat: #07c160;
   --color-chat-timestamp: color-mix(in srgb, var(--color-text-muted) 86%, transparent);
@@ -424,7 +445,7 @@
   /* Use the shell's layered color wash instead of narrow bands in this small badge. */
   --unread-badge-wash-opacity: 0.09;
   --unread-badge-base: color-mix(in srgb, var(--palette-mauve-100) 72%, var(--palette-white));
-  --unread-dot-base: color-mix(in srgb, var(--palette-violet-300) 55%, var(--palette-mauve-300));
+  --unread-dot-base: var(--color-unread);
   --surface-unread-badge-foreground: var(--foreground);
   --surface-progress-theme-fill: linear-gradient(
     90deg,
@@ -478,14 +499,35 @@
 }
 
 .dark {
+  --color-brand-blue: #9db4d4;
+  --color-brand-blue-soft: #b2c3dd;
+  --color-brand-blue-focus: #93a2ba;
+  --color-tool-route-wash: #343a43;
+  --color-tool-route-start: #5a6a82;
+  --color-tool-route-end: #9ab2d1;
+  --color-tool-route-dot: #9ab2d1;
+  --color-tool-route-node-fill: #24272d;
+  --color-tool-route-node-tile: #2c313b;
+  --color-tool-route-node-border: #556478;
+  --color-tool-route-ring-start: #5a6a80;
+  --color-tool-route-ring-end: #65768d;
+  --color-tool-route-check: #b2c3dd;
+  --color-tool-route-tile-edge: #5d6e84;
+  --color-tool-route-ink: #b2c3dd;
+  --color-tool-route-grid: #8da2be;
+  --color-tool-link: var(--color-brand-blue-soft);
+  --color-tool-storage-ink: #9ab0ce;
+  --color-tool-yuntu-bg: #35322d;
+  --color-tool-yuntu-ink: #c7bba8;
+  --color-tool-provider-bg: var(--card);
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
   --card-foreground: oklch(0.985 0 0);
   --popover: oklch(0.205 0 0);
   --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
+  --primary: var(--color-brand-blue);
+  --primary-foreground: #1b2028;
   --secondary: oklch(0.269 0 0);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.269 0 0);
@@ -495,15 +537,15 @@
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --ring: var(--color-brand-blue-focus);
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-primary: var(--color-brand-blue);
+  --sidebar-primary-foreground: #1b2028;
   --sidebar-accent: oklch(0.269 0 0);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar-ring: var(--color-brand-blue-focus);
 
   color-scheme: dark;
   --color-surface: var(--card);
@@ -523,12 +565,12 @@
   --color-rail-icon: var(--color-text);
   --color-rail-icon-current: var(--workspace-nav-active-ink);
   --color-mail-thread-hover: var(--color-fill-hover);
-  --color-action: var(--palette-mauve-200);
-  --color-on-action: var(--palette-neutral-900);
-  --color-accent: var(--palette-teal-300);
-  --color-unread: #9bbef3;
+  --color-action: var(--color-brand-blue);
+  --color-on-action: #1b2028;
+  --color-accent: var(--color-brand-blue-soft);
+  --color-unread: var(--color-brand-blue-soft);
   --color-info: var(--info);
-  --color-chat-accent: var(--palette-violet-300);
+  --color-chat-accent: var(--color-brand-blue-soft);
   --color-chat-own-message: color-mix(in srgb, var(--color-surface) 92%, var(--palette-violet-300));
   --color-star: var(--palette-amber-300);
   --color-mail-star: var(--palette-amber-300);
@@ -596,7 +638,7 @@
   --pastel-badge-ink-strength: 75%;
   --unread-badge-wash-opacity: 0.13;
   --unread-badge-base: var(--palette-mauve-800);
-  --unread-dot-base: color-mix(in srgb, var(--palette-violet-300) 40%, var(--palette-mauve-500));
+  --unread-dot-base: var(--color-unread);
   --surface-unread-badge-foreground: var(--palette-white);
   --menu-lift: var(--accent);
   --menu-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
@@ -770,9 +812,11 @@
 }
 
 /* Shared ReUI badge accents; semantic danger and focus stay independent. */
-[data-badge-variant='secondary'],
-[data-badge-variant='primary-light'] {
+[data-badge-variant='secondary'] {
   --badge-pastel: var(--shell-pastel-lilac);
+}
+[data-badge-variant='primary-light'] {
+  --badge-pastel: var(--shell-pastel-blue);
 }
 [data-badge-variant='success-light'],
 [data-badge-variant='success-outline'] {

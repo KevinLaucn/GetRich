@@ -72,7 +72,12 @@ const isWorkspacePath = (path: string): boolean =>
   Boolean(contactDetailFromPath(path));
 const landingPath = (email: string): string => {
   const { landing } = readLocalProfile(email) as { landing?: string };
-  return landing && landing !== 'settings' && landing !== 'vault' && landing !== 'tools' && isWorkspaceRoute(landing)
+  return landing &&
+    landing !== 'settings' &&
+    landing !== 'vault' &&
+    landing !== 'tools' &&
+    landing !== 'webdav' &&
+    isWorkspaceRoute(landing)
     ? workspacePaths[landing]
     : workspacePaths.home;
 };

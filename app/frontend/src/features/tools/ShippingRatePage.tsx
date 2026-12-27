@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ChevronDown, Search } from 'lucide-react';
+import { ArrowLeft, ChevronDown, RefreshCw, Search } from 'lucide-react';
 import { useTable, type ColumnDef, type TableFeatures } from '@tanstack/react-table';
 import { DataGrid, dataGridFeatures } from '@/components/reui/data-grid/data-grid';
 import { DataGridTable } from '@/components/reui/data-grid/data-grid-table';
@@ -7,6 +7,14 @@ import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/fr
 import { Badge } from '@/components/reui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  Combobox,
+  ComboboxInput,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxItem,
+  ComboboxList,
+} from '@/components/ui/combobox';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -16,9 +24,21 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Spinner } from '@/components/ui/spinner';
-import { CountryCombobox } from '@/components/common/CountryCombobox';
+import { CountryCombobox, countryDisplayName } from '@/components/common/CountryCombobox';
+import { WorkspaceDatePicker } from '@/components/common/WorkspaceDatePicker';
+import {
+  WorkspaceTabs,
+  WorkspaceTab,
+  WorkspaceTabList,
+  WorkspaceTabPanel,
+} from '@/components/common/WorkspaceTabs';
 import {
   shippingAddressFields,
+  loadShippingGeography,
+  shippingSearchText,
+  carrierRegionCode,
+  shippingPostalPlaceholder,
+  type ShippingRegion,
   type ShippingAddressField,
 } from '@/components/common/shipping-address-model';
 import { ShippingCustomsFields } from '@/components/common/ShippingCustomsFields';
@@ -152,6 +172,34 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
   }));
   const [advanced, setAdvanced] = useState(false);
   const [addressMore, setAddressMore] = useState(false);
+  const [geography, setGeography] = useState<{ country: string; regions: ShippingRegion[] }>({
+    country: '',
+    regions: [],
+  });
+  const [regionCode, setRegionCode] = useState('');
+  const [regionSearch, setRegionSearch] = useState('');
+  const regions = geography.country === criteria.destinationCountry ? geography.regions : [];
+  const regionMap = useMemo(() => new Map(regions.map((region) => [region[0], region])), [regions]);
+  const regionOptions = useMemo(() => {
+    const codes = [...regionMap.keys()];
+    const manual = carrierRegionCode(regionSearch);
+    if (manual && !regionMap.has(manual)) codes.push(manual);
+    return codes;
+  }, [regionMap, regionSearch]);
+  const cityOptions = useMemo(() => {
+    const query = shippingSearchText(criteria.destinationCity);
+    const source = regionCode
+      ? (regionMap.get(regionCode)?.[3] ?? [])
+      : regions.flatMap((region) => region[3]);
+    const matches = new Set<string>();
+    for (const [name, native] of source) {
+      if (!query || shippingSearchText(`${name} ${native ?? ''}`).includes(query))
+        matches.add(name);
+      if (matches.size >= 60) break;
+    }
+    if (criteria.destinationCity.trim()) matches.add(criteria.destinationCity.trim());
+    return [...matches];
+  }, [regions, regionMap, regionCode, criteria.destinationCity]);
   const [customsOpen, setCustomsOpen] = useState(false);
   const [customs, setCustoms] = useState(emptyCustomsDeclaration);
   const hasFedex = settings.availableProviders.some((p) => p.providerId === 'fedex');
@@ -164,7 +212,7 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
   const needsCity =
     ['HK', 'AE'].includes(criteria.destinationCountry) &&
     settings.availableProviders.some((p) => ['fedex', 'ups'].includes(p.providerId));
-  const addressFields = shippingAddressFields(criteria.destinationCountry, hasUps);
+  const addressFields = shippingAddressFields(criteria.destinationCountry);
   const upsUsCityHint =
     criteria.destinationCountry === 'US' &&
     settings.availableProviders.some((p) => p.providerId === 'ups');
@@ -174,6 +222,21 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
   const [provider, setProvider] = useState('all');
   const [sort, setSort] = useState<RateSort>('price');
   const controller = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const country = criteria.destinationCountry;
+    void loadShippingGeography(country)
+      .then((regions) => {
+        if (active) setGeography({ country, regions });
+      })
+      .catch(() => {
+        if (active) setGeography({ country, regions: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, [criteria.destinationCountry]);
 
   useEffect(
     () => () => {
@@ -199,6 +262,8 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
       setCustoms(emptyCustomsDeclaration());
       setAddressMore(false);
       setCustomsOpen(false);
+      setRegionCode('');
+      setRegionSearch('');
     }
     setCriteria((current) => ({
       ...current,
@@ -209,8 +274,20 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
     }));
   }
 
-  async function query(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function selectRegion(code: string) {
+    if (code === regionCode) return;
+    clearQuote();
+    setRegionCode(code);
+    setRegionSearch('');
+    setCriteria((current) => ({
+      ...current,
+      destinationStateProvince: carrierRegionCode(code),
+      destinationCity: '',
+    }));
+  }
+
+  async function query(event?: FormEvent<HTMLFormElement>, forceRefresh = false) {
+    event?.preventDefault();
     if (controller.current) return;
     const weight = Number(criteria.weight);
     if (
@@ -244,8 +321,7 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
     controller.current = next;
     setPending(true);
     setError('');
-    setResponse(null);
-    setProvider('all');
+    if (!forceRefresh) setProvider('all');
     try {
       const body = {
         destinationCountry: criteria.destinationCountry,
@@ -265,9 +341,19 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
           : {}),
         ...(customsResult.declaration ? { customsDeclaration: customsResult.declaration } : {}),
         providers: settings.availableProviders.map((item) => item.providerId),
+        ...(forceRefresh ? { forceRefresh: true } : {}),
       };
       const data = await toolsApi.quoteRates(body, next.signal);
-      if (controller.current === next && !next.signal.aborted) setResponse(data);
+      if (controller.current === next && !next.signal.aborted) {
+        if (
+          forceRefresh &&
+          !data.carriers.some((carrier) => carrier.success && carrier.quotes.length)
+        ) {
+          setError('重新报价失败，保留上次报价。');
+        } else {
+          setResponse(data);
+        }
+      }
     } catch (failure) {
       if (controller.current === next && !next.signal.aborted)
         setError(shippingQuoteError(failure));
@@ -280,6 +366,13 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
   }
 
   const rows = useMemo(() => quoteRows(response, provider, sort), [response, provider, sort]);
+  const carrierReports = response?.carriers.filter(
+    (carrier) => provider === 'all' || carrier.providerId === provider,
+  );
+  const originLabel = settings.originCountry
+    ? countryDisplayName(settings.originCountry)
+    : '未设置';
+  const providerTabs = [{ providerId: 'all', carrierName: '全部' }, ...settings.availableProviders];
   const table = useTable({
     features: dataGridFeatures,
     data: rows,
@@ -294,7 +387,7 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
         id: 'shipping-postcode',
         label: '目的邮编',
         key: 'destinationPostalCode',
-        placeholder: '邮政编码',
+        placeholder: shippingPostalPlaceholder(criteria.destinationCountry),
       },
       city: {
         id: 'shipping-destinationCity',
@@ -313,12 +406,79 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
     return (
       <div key={field} className="flex min-w-0 flex-col gap-2">
         <Label htmlFor={id}>{label}</Label>
-        <Input
-          id={id}
-          value={criteria[key]}
-          placeholder={placeholder}
-          onChange={(event) => edit(key, event.target.value)}
-        />
+        {field === 'state' && regions.length ? (
+          <>
+            <Combobox
+              items={regionOptions}
+              value={regionCode || criteria.destinationStateProvince || null}
+              onValueChange={(code: string | null) => selectRegion(code ?? '')}
+              onInputValueChange={(value: string, details: { reason: string }) => {
+                if (details.reason === 'input-change') setRegionSearch(value);
+              }}
+              itemToStringLabel={(code: string) => regionMap.get(code)?.[1] ?? code}
+              itemToStringValue={(code: string) => code}
+              filter={(code: string, query: string) => {
+                const region = regionMap.get(code);
+                const exact = query.normalize('NFKC').trim().toUpperCase();
+                if (regionMap.has(exact)) return code === exact;
+                return shippingSearchText(
+                  `${code} ${region?.[1] ?? ''} ${region?.[2] ?? ''}`,
+                ).includes(shippingSearchText(query));
+              }}
+            >
+              <ComboboxInput id={id} placeholder="搜索州/省或代码" className="w-full" showClear />
+              <ComboboxContent>
+                <ComboboxEmpty>无匹配地区</ComboboxEmpty>
+                <ComboboxList>
+                  {(code: string) => (
+                    <ComboboxItem key={code} value={code}>
+                      <span className="min-w-0 flex-1 truncate">
+                        {regionMap.get(code)?.[1] ?? code}
+                      </span>
+                      <small className="shrink-0 text-muted-foreground">{code}</small>
+                    </ComboboxItem>
+                  )}
+                </ComboboxList>
+              </ComboboxContent>
+            </Combobox>
+            {regionCode && !carrierRegionCode(regionCode) && (
+              <small className="text-muted-foreground">用于筛选城市，不传递该地区代码。</small>
+            )}
+          </>
+        ) : field === 'city' && regions.length ? (
+          <Combobox
+            items={cityOptions}
+            value={criteria.destinationCity || null}
+            inputValue={criteria.destinationCity}
+            onInputValueChange={(value: string, details: { reason: string }) => {
+              if (details.reason === 'input-change' && value !== criteria.destinationCity)
+                edit(key, value);
+            }}
+            onValueChange={(value: string | null) => {
+              if ((value ?? '') !== criteria.destinationCity) edit(key, value ?? '');
+            }}
+            filter={() => true}
+          >
+            <ComboboxInput id={id} placeholder="搜索或填写城市" className="w-full" showClear />
+            <ComboboxContent>
+              <ComboboxEmpty>可直接填写城市</ComboboxEmpty>
+              <ComboboxList>
+                {(name: string) => (
+                  <ComboboxItem key={name} value={name}>
+                    {name}
+                  </ComboboxItem>
+                )}
+              </ComboboxList>
+            </ComboboxContent>
+          </Combobox>
+        ) : (
+          <Input
+            id={id}
+            value={criteria[key]}
+            placeholder={placeholder}
+            onChange={(event) => edit(key, event.target.value)}
+          />
+        )}
       </div>
     );
   }
@@ -335,19 +495,14 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
         </Button>
         <h1 className="text-lg font-medium">运费查询</h1>
       </div>
-      <Frame spacing="default">
-        <FramePanel fit={undefined} className="flex flex-col gap-3">
-          <p className="text-sm text-muted-foreground">
-            发货地区：
-            {[
-              settings.originCountry,
-              settings.originPostalCode,
-              settings.originStateProvince,
-              settings.originCity,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
+      <Frame spacing="sm">
+        <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
+          <FrameTitle>查询条件</FrameTitle>
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            发货地：<span className="font-medium text-foreground">{originLabel}</span>
           </p>
+        </FrameHeader>
+        <FramePanel fit={undefined} className="flex flex-col gap-3">
           <form onSubmit={query} className="flex flex-col gap-3">
             <div
               className={`grid items-end gap-3 sm:grid-cols-2 ${
@@ -369,7 +524,7 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
               </div>
               {addressFields.primary.map(renderAddressField)}
               <div className="flex min-w-0 flex-col gap-2">
-                <Label htmlFor="shipping-weight">包裹重量（kg）</Label>
+                <Label htmlFor="shipping-weight">重量（kg）</Label>
                 <Input
                   required
                   id="shipping-weight"
@@ -383,13 +538,13 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
               </div>
               <div className="flex min-w-0 flex-col gap-2">
                 <Label htmlFor="shipping-date">发货日期</Label>
-                <Input
+                <WorkspaceDatePicker
                   required
                   id="shipping-date"
-                  type="date"
                   min={localShipDate()}
                   value={criteria.shipDate}
-                  onChange={(event) => edit('shipDate', event.target.value)}
+                  onValueChange={(value) => edit('shipDate', value)}
+                  className="w-full"
                 />
               </div>
               <Button
@@ -418,7 +573,7 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
                     aria-hidden="true"
                     className={addressMore ? 'rotate-180' : undefined}
                   />{' '}
-                  更多地址字段
+                  更多地址
                 </Button>
               )}
               <Button
@@ -446,23 +601,31 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
                   跨境货品申报（仅询价）
                 </Button>
               )}
+              {upsUsCityHint && !criteria.destinationCity.trim() && (
+                <span className="text-xs text-muted-foreground">UPS 预计送达需填写城市。</span>
+              )}
             </div>
             {addressMore && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                {addressFields.additional.map(renderAddressField)}
-              </div>
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {[...addressFields.additional]
+                    .sort((a, b) => (a === 'state' ? -1 : b === 'state' ? 1 : 0))
+                    .map(renderAddressField)}
+                </div>
+                {regions.length > 0 && (
+                  <a
+                    className="self-start text-xs text-muted-foreground hover:underline"
+                    href="https://github.com/dr5hn/countries-states-cities-database"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    地区数据：Countries States Cities Database（ODbL）
+                  </a>
+                )}
+              </>
             )}
             {needsCity && !criteria.destinationCity.trim() && (
-              <p className="text-sm text-muted-foreground">
-                香港、阿联酋的 FedEx / UPS
-                报价需要目的城市；没有邮编可留空。未填写城市仍可查询其他运输商。
-              </p>
-            )}
-            {upsUsCityHint && !criteria.destinationCity.trim() && (
-              <p className="text-sm text-muted-foreground">
-                UPS
-                美国路线建议填写目的城市，以获取指定发货日期的时效；仅填写邮编时可能只返回普通运价。
-              </p>
+              <p className="text-sm text-muted-foreground">FedEx / UPS 需填写目的城市。</p>
             )}
             {advanced && (
               <div className="grid gap-3 sm:grid-cols-3">
@@ -487,24 +650,11 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
                 ))}
               </div>
             )}
-            {showCustoms && !customsOpen && (
-              <p className="text-xs text-muted-foreground">
-                {hasFedex ? 'FedEx 跨境报价需要真实货品申报。' : ''}
-                {hasUps ? 'UPS 可查询普通运价；真实申报信息可用于指定日期时效。' : ''}
-                可展开货品申报填写。
-                {hasFedex && settings.availableProviders.some((p) => p.providerId !== 'fedex')
-                  ? '不填写仍可查询其他运输商。'
-                  : ''}
-              </p>
-            )}
             {showCustoms && customsOpen && (
               <ShippingCustomsFields
                 idPrefix="shipping-customs"
-                fedexRequired={hasFedex}
+                fedexDateOptional={hasFedex}
                 upsDateOptional={hasUps}
-                otherCarriersAvailable={settings.availableProviders.some(
-                  (p) => p.providerId !== 'fedex',
-                )}
                 value={customs}
                 onChange={editCustoms}
               />
@@ -517,118 +667,155 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
           </form>
         </FramePanel>
       </Frame>
-      <Frame spacing="sm">
-        <FrameHeader className="flex-row flex-wrap items-center justify-between gap-3">
-          <FrameTitle>
-            查询结果 {response && <span className="text-muted-foreground">（{rows.length}）</span>}
-          </FrameTitle>
-          <div className="flex flex-wrap items-center gap-2">
-            <Select
-              value={provider}
-              onValueChange={(value: string | null) => value && setProvider(value)}
-            >
-              <SelectTrigger aria-label="筛选运输商">
-                <SelectValue>
-                  {provider === 'all'
-                    ? '全部运输商'
-                    : settings.availableProviders.find((item) => item.providerId === provider)
-                        ?.carrierName}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部运输商</SelectItem>
-                {settings.availableProviders.map((item) => (
-                  <SelectItem key={item.providerId} value={item.providerId}>
-                    {item.carrierName}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select
-              value={sort}
-              onValueChange={(value: RateSort | null) => value && setSort(value)}
-            >
-              <SelectTrigger aria-label="排序方式">
-                <SelectValue>
-                  {{ price: '价格（按币种分组）', transit: '运输时效', carrier: '运输商' }[sort]}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="price">价格（按币种分组）</SelectItem>
-                <SelectItem value="transit">运输时效</SelectItem>
-                <SelectItem value="carrier">运输商</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </FrameHeader>
-        <FramePanel fit={undefined} className="min-w-0">
-          <div aria-live="polite" className="flex flex-col gap-3">
-            {pending && (
-              <p className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
-                <Spinner /> 正在向运输商查询，请稍候…
-              </p>
-            )}
-            {!pending && !response && (
-              <p className="py-4 text-center text-sm text-muted-foreground">
-                填写查询条件后，获取运输商实时报价。
-              </p>
-            )}
-            {response?.carriers.map((carrier) =>
-              !carrier.success ? (
-                <div key={carrier.providerId} className="flex flex-wrap items-center gap-2 text-sm">
-                  <IntegrationBrand id={carrier.providerId} compact />
-                  <span>{carrier.carrierName}</span>
-                  <Badge variant="destructive-light" size="sm">
-                    查询失败
-                  </Badge>
-                  <span className="min-w-0 break-words text-muted-foreground">
-                    {carrier.error || '运输商未返回有效结果。'}
-                  </span>
-                </div>
-              ) : !carrier.quotes.length ? (
-                <div
-                  key={carrier.providerId}
-                  className="flex items-center gap-2 text-sm text-muted-foreground"
+      <WorkspaceTabs value={provider} onValueChange={setProvider} className="min-w-0">
+        <Frame spacing="sm">
+          <FrameHeader className="flex-row flex-wrap items-center gap-3">
+            <FrameTitle>
+              查询结果{' '}
+              {response && <span className="text-muted-foreground">（{rows.length}）</span>}
+            </FrameTitle>
+            <div className="order-1 ml-auto flex flex-wrap items-center gap-2 sm:order-2">
+              {response?.snapshot && (
+                <span className="text-xs text-muted-foreground">
+                  {response.snapshot.hit ? '快照' : '报价于'}{' '}
+                  {new Date(response.snapshot.capturedAt).toLocaleString('zh-CN', {
+                    month: '2-digit',
+                    day: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false,
+                  })}
+                </span>
+              )}
+              {response && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() => void query(undefined, true)}
                 >
-                  <IntegrationBrand id={carrier.providerId} compact />
-                  {carrier.carrierName}：未返回可用报价
-                </div>
-              ) : null,
-            )}
-            {response?.carriers
-              .filter((carrier) => carrier.warning)
-              .map((carrier) => (
-                <div key={carrier.providerId} className="flex items-start gap-2 text-sm">
-                  <IntegrationBrand id={carrier.providerId} compact />
-                  <span className="min-w-0 break-words text-muted-foreground">
-                    {carrier.carrierName}：{carrier.warning}
-                  </span>
-                </div>
-              ))}
-            {response && rows.length === 0 && (
-              <p className="py-4 text-center text-sm text-muted-foreground">
-                当前筛选下没有可用报价。
-              </p>
-            )}
-          </div>
-          {rows.length > 0 && (
-            <div className="min-w-0 overflow-x-auto">
-              <DataGrid
-                table={table}
-                recordCount={rows.length}
-                tableLayout={{ dense: true, headerBackground: true, rowBorder: true }}
+                  {pending ? <Spinner /> : <RefreshCw aria-hidden="true" />}
+                  重新报价
+                </Button>
+              )}
+              <Select
+                value={sort}
+                onValueChange={(value: RateSort | null) => value && setSort(value)}
               >
-                <DataGridTable />
-              </DataGrid>
+                <SelectTrigger aria-label="排序方式">
+                  <SelectValue>
+                    {{ price: '价格（按币种分组）', transit: '运输时效', carrier: '运输商' }[sort]}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="price">价格（按币种分组）</SelectItem>
+                  <SelectItem value="transit">运输时效</SelectItem>
+                  <SelectItem value="carrier">运输商</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
-          )}
-          {response && (
-            <p className="mt-3 text-xs text-muted-foreground">
-              金额以运输商返回的币种为准。报价不保证包含关税、清关及实际发生的额外费用；预计时效以运输商实际履约为准。测试报价不代表实际运费。
-            </p>
-          )}
-        </FramePanel>
-      </Frame>
+            <WorkspaceTabList
+              density="compact"
+              aria-label="运输商"
+              className="order-2 h-auto max-w-full flex-wrap justify-start sm:order-1"
+            >
+              {providerTabs.map(({ providerId, carrierName }) => (
+                <WorkspaceTab key={providerId} value={providerId} className="min-w-0 shrink-0 px-2">
+                  {providerId !== 'all' && <IntegrationBrand id={providerId} compact />}
+                  {carrierName}
+                </WorkspaceTab>
+              ))}
+            </WorkspaceTabList>
+          </FrameHeader>
+          {providerTabs.map(({ providerId }) => (
+            <WorkspaceTabPanel key={providerId} value={providerId} className="min-w-0">
+              {providerId === provider && (
+                <FramePanel fit={undefined} className="min-w-0">
+                  <div aria-live="polite" className="flex flex-col gap-3">
+                    {pending && (
+                      <p className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+                        <Spinner /> {response ? '正在更新报价…' : '正在向运输商查询，请稍候…'}
+                      </p>
+                    )}
+                    {!pending && !response && (
+                      <p className="py-4 text-center text-sm text-muted-foreground">
+                        填写查询条件后，获取运输商实时报价。
+                      </p>
+                    )}
+                    {carrierReports?.map((carrier) =>
+                      !carrier.success ? (
+                        <div
+                          key={carrier.providerId}
+                          className="flex flex-wrap items-center gap-2 text-sm"
+                        >
+                          <IntegrationBrand id={carrier.providerId} compact />
+                          <span>{carrier.carrierName}</span>
+                          <Badge variant="destructive-light" size="sm">
+                            查询失败
+                          </Badge>
+                          <span className="min-w-0 break-words text-muted-foreground">
+                            {carrier.error || '运输商未返回有效结果。'}
+                          </span>
+                        </div>
+                      ) : !carrier.quotes.length ? (
+                        <div
+                          key={carrier.providerId}
+                          className="flex items-center gap-2 text-sm text-muted-foreground"
+                        >
+                          <IntegrationBrand id={carrier.providerId} compact />
+                          {carrier.carrierName}：未返回可用报价
+                        </div>
+                      ) : null,
+                    )}
+                    {carrierReports
+                      ?.filter((carrier) => carrier.warning)
+                      .map((carrier) => (
+                        <div key={carrier.providerId} className="flex items-start gap-2 text-sm">
+                          <IntegrationBrand id={carrier.providerId} compact />
+                          <span className="min-w-0 break-words text-muted-foreground">
+                            {carrier.carrierName}：{carrier.warning}
+                          </span>
+                        </div>
+                      ))}
+                    {response && rows.length === 0 && (
+                      <p className="py-4 text-center text-sm text-muted-foreground">
+                        当前筛选下没有可用报价。
+                      </p>
+                    )}
+                  </div>
+                  {rows.length > 0 && (
+                    <div
+                      className={
+                        carrierReports?.some(
+                          (carrier) =>
+                            !carrier.success || !carrier.quotes.length || carrier.warning,
+                        )
+                          ? 'mt-3 min-w-0 overflow-x-auto'
+                          : 'min-w-0 overflow-x-auto'
+                      }
+                    >
+                      <DataGrid
+                        table={table}
+                        recordCount={rows.length}
+                        tableLayout={{ dense: true, headerBackground: true, rowBorder: true }}
+                      >
+                        <DataGridTable />
+                      </DataGrid>
+                    </div>
+                  )}
+                  {response && (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      报价可能不含关税及清关费用，最终费用与时效以运输商为准。
+                      {rows.some((row) => row.isSandbox) ? '测试报价不代表实际运费。' : ''}
+                    </p>
+                  )}
+                </FramePanel>
+              )}
+            </WorkspaceTabPanel>
+          ))}
+        </Frame>
+      </WorkspaceTabs>
     </>
   );
 }

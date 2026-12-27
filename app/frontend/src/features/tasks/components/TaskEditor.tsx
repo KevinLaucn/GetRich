@@ -1,3 +1,4 @@
+import { WorkspaceDatePicker } from '@/components/common/WorkspaceDatePicker';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -404,11 +405,10 @@ export function TaskEditor({
             <div className="space-y-1.5">
               <span className="block text-xs font-medium text-foreground">截止日期与时间</span>
               <div className="grid grid-cols-2 gap-2">
-                <Input
-                  type="date"
+                <WorkspaceDatePicker
                   aria-label="截止日期"
                   value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
+                  onValueChange={setDueDate}
                   disabled={saving}
                 />
                 <Input

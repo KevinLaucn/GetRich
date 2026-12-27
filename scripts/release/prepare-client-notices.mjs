@@ -234,6 +234,16 @@ export function prepareClientNotices(
   ])
     addText(parts, file, join(noticeDir, file));
   addText(parts, 'Brand provenance', join(root, 'docs/brands.md'));
+  addText(
+    parts,
+    'Shipping geography source and license',
+    join(root, 'app/frontend/src/assets/shipping-geography/NOTICE.md'),
+  );
+  addText(
+    parts,
+    'Shipping geography ODbL notice',
+    join(root, 'app/frontend/src/assets/shipping-geography/LICENSE.txt'),
+  );
   npmClientLicenses(parts);
   if (desktop) desktopLicenses(parts);
   writeFileSync(join(licenses, 'LICENSES.txt'), parts.join('\n'));

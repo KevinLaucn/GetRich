@@ -12,6 +12,7 @@ export function AppShell({
   active = "home",
   vaultEnabled = false,
   toolsEnabled = false,
+  webdavEnabled = false,
   onActiveChange,
   children,
   assistant,
@@ -38,6 +39,7 @@ export function AppShell({
         active={railItem}
         vaultEnabled={vaultEnabled}
           toolsEnabled={toolsEnabled}
+          webdavEnabled={webdavEnabled}
         onActiveChange={setRailItem}
         onSearch={onSearch}
         onSettings={onSettings}

@@ -119,3 +119,16 @@ test('tools path and feature management settings have canonical distinct paths',
   assert.equal(settingsSectionFromPath('/app/settings/features'), 'features');
   assert.ok(filterSettingsGroups('运费查询').flatMap(({sections}) => sections).some(section => section.id === 'features'));
 });
+
+test('webdav path resolves under workspace and keeps /dav protocol endpoint outside SPA routes', () => {
+  assert.equal(workspacePaths.webdav, '/app/webdav');
+  assert.equal(isAppPagePath('/app/webdav'), true);
+  assert.equal(workspaceRouteKey('/app/webdav'), 'webdav');
+  assert.equal(workspaceRedirectPath('/webdav'), '/app/webdav');
+  assert.equal(isAppPagePath('/dav'), false);
+  assert.equal(isAppPagePath('/dav/'), false);
+  assert.equal(isAppPagePath('/dav/Tampermonkey/scripts.json'), false);
+  assert.equal(workspaceRedirectPath('/dav'), null);
+  assert.equal(workspaceRedirectPath('/dav/'), null);
+  assert.ok(filterSettingsGroups('WebDAV').flatMap(({sections}) => sections).some(section => section.id === 'features'));
+});

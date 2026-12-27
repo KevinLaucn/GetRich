@@ -17,5 +17,6 @@ pub mod pool;
 pub mod push;
 pub mod tasks;
 pub mod web_sessions;
+pub mod webdav;
 
 pub mod desktop_sessions;

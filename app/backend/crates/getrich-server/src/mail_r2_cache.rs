@@ -4,15 +4,16 @@ use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::mail_asset_reader::{MailAssetCacheKey, MailAssetCachePort};
-
-type HmacSha256 = Hmac<Sha256>;
+use crate::r2_storage::{
+    SharedR2Config, classify_r2_http_status, sanitized_r2_request_id,
+    sha256_hex as shared_sha256_hex, valid_r2_bucket, valid_r2_endpoint,
+};
 
 const R2_TTL_DAYS: i64 = 30;
 const MAX_PENDING_WRITE_BYTES: usize = 32 * 1024 * 1024;
@@ -22,33 +23,6 @@ const CIRCUIT_BREAKER_SECS: i64 = 30;
 
 pub fn is_mail_r2_enabled() -> bool {
     MailR2Config::from_env().is_some()
-}
-
-fn valid_r2_endpoint(endpoint: &str) -> bool {
-    reqwest::Url::parse(endpoint).is_ok_and(|url| {
-        url.scheme() == "https"
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == "/"
-            && url.query().is_none()
-            && url.fragment().is_none()
-    })
-}
-
-fn valid_r2_bucket(bucket: &str) -> bool {
-    (3..=63).contains(&bucket.len())
-        && bucket
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && bucket
-            .as_bytes()
-            .last()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && bucket
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
 #[derive(Clone)]
@@ -229,13 +203,11 @@ fn is_avatar_object_key(key: &str) -> bool {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex::encode(hasher.finalize())
+    shared_sha256_hex(bytes)
 }
 
 pub struct R2MailAssetCache {
-    config: MailR2Config,
+    shared: SharedR2Config,
     http: reqwest::Client,
     pool: PgPool,
     write_sem: Arc<Semaphore>,
@@ -245,19 +217,17 @@ pub struct R2MailAssetCache {
 
 impl R2MailAssetCache {
     pub fn new(config: MailR2Config, pool: PgPool) -> Self {
-        let http = getrich_integrations::http_client_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(config.request_timeout)
-            .build()
-            .unwrap_or_else(|_| {
-                reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(config.request_timeout)
-                    .build()
-                    .expect("fixed R2 HTTP client configuration must be valid")
-            });
+        let shared = SharedR2Config {
+            bucket: config.bucket,
+            endpoint: config.endpoint,
+            region: config.region,
+            access_key_id: config.access_key_id,
+            secret_access_key: config.secret_access_key,
+            request_timeout: config.request_timeout,
+        };
+        let http = shared.build_http_client();
         Self {
-            config,
+            shared,
             http,
             pool,
             write_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_WRITES)),
@@ -278,12 +248,7 @@ impl R2MailAssetCache {
     }
 
     fn object_url(&self, object_key: &str) -> String {
-        format!(
-            "{}/{}/{}",
-            self.config.endpoint,
-            self.config.bucket,
-            object_key.trim_start_matches('/')
-        )
+        self.shared.object_url(object_key)
     }
 
     fn sign_request(
@@ -294,92 +259,24 @@ impl R2MailAssetCache {
         now: DateTime<Utc>,
         avatar_fingerprint: Option<&str>,
     ) -> Vec<(&'static str, String)> {
-        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let date_stamp = now.format("%Y%m%d").to_string();
-        let canonical_uri = format!(
-            "/{}/{}",
-            self.config.bucket,
-            object_key.trim_start_matches('/')
-        );
-        let host = self
-            .config
-            .endpoint
-            .strip_prefix("https://")
-            .or_else(|| self.config.endpoint.strip_prefix("http://"))
-            .unwrap_or(&self.config.endpoint)
-            .split('/')
-            .next()
-            .unwrap_or("");
-        let (canonical_headers, signed_headers) = if let Some(fingerprint) = avatar_fingerprint {
-            (
-                format!(
-                    "host:{host}\nif-none-match:*\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\nx-amz-meta-getrich-avatar:{fingerprint}\n"
-                ),
-                "host;if-none-match;x-amz-content-sha256;x-amz-date;x-amz-meta-getrich-avatar",
-            )
+        let extra = if let Some(fingerprint) = avatar_fingerprint {
+            vec![
+                ("if-none-match", "*".to_string()),
+                ("x-amz-meta-getrich-avatar", fingerprint.to_string()),
+            ]
         } else {
-            (
-                format!(
-                    "host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-                ),
-                "host;x-amz-content-sha256;x-amz-date",
-            )
+            Vec::new()
         };
-        let canonical_request = format!(
-            "{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
-        );
-        let credential_scope = format!("{date_stamp}/{}/s3/aws4_request", self.config.region);
-        let string_to_sign = format!(
-            "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
-            sha256_hex(canonical_request.as_bytes())
-        );
-
-        let k_secret = format!("AWS4{}", self.config.secret_access_key);
-        let k_date = hmac_sha256(k_secret.as_bytes(), date_stamp.as_bytes());
-        let k_region = hmac_sha256(&k_date, self.config.region.as_bytes());
-        let k_service = hmac_sha256(&k_region, b"s3");
-        let k_signing = hmac_sha256(&k_service, b"aws4_request");
-        let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
-
-        let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
-            self.config.access_key_id, credential_scope, signed_headers, signature
-        );
-
-        let mut headers = vec![
-            ("authorization", authorization),
-            ("x-amz-date", amz_date),
-            ("x-amz-content-sha256", payload_hash.to_string()),
-        ];
-        if let Some(fingerprint) = avatar_fingerprint {
-            headers.push(("if-none-match", "*".into()));
-            headers.push(("x-amz-meta-getrich-avatar", fingerprint.into()));
-        }
-        headers
+        self.shared
+            .sign_s3_v4_request(method, Some(object_key), &[], payload_hash, now, &extra)
     }
 
     fn sanitized_request_id(headers: &reqwest::header::HeaderMap) -> String {
-        headers
-            .get("x-amz-request-id")
-            .or_else(|| headers.get("cf-ray"))
-            .and_then(|v| v.to_str().ok())
-            .map(|s| {
-                s.chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                    .take(48)
-                    .collect()
-            })
-            .unwrap_or_default()
+        sanitized_r2_request_id(headers)
     }
 
     fn classify_http_status(status: u16) -> &'static str {
-        match status {
-            401 | 403 => "auth_failed",
-            404 => "not_found",
-            429 => "rate_limited",
-            500..=599 => "server_error",
-            _ => "rejected",
-        }
+        classify_r2_http_status(status)
     }
 
     async fn r2_get(
@@ -720,12 +617,6 @@ impl R2MailAssetCache {
             tracing::warn!(error = %err, "invalidate_mail_asset_cache_generation failed");
         }
     }
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
-    mac.update(data);
-    mac.finalize().into_bytes().to_vec()
 }
 
 /// Evaluate whether a cached object with `expires_at` is still logically valid at `now`.

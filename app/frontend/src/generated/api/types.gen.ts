@@ -2340,6 +2340,15 @@ export type ShippingQuoteOption = {
     transitDays?: string | null;
 };
 
+/**
+ * Metadata for a complete, successful tool rate snapshot.
+ */
+export type ShippingQuoteSnapshot = {
+    capturedAt: string;
+    expiresAt: string;
+    hit: boolean;
+};
+
 export type ShippingRateQuoteRequest = {
     customsDeclaration?: null | ShippingCustomsDeclaration;
     destinationCity?: string | null;
@@ -2362,6 +2371,7 @@ export type ShippingRateQuoteRequest = {
 
 export type ShippingRateQuoteResponse = {
     carriers: Array<ShippingCarrierQuoteOutcome>;
+    snapshot?: null | ShippingQuoteSnapshot;
 };
 
 export type ShippingTestResponse = {
@@ -2382,6 +2392,7 @@ export type ShippingToolQuoteRequest = {
     destinationPostalCode?: string | null;
     destinationStateProvince?: string | null;
     dimensionUnit?: null | ShippingDimensionUnit;
+    forceRefresh?: boolean;
     height?: number | null;
     length?: number | null;
     providers?: Array<string> | null;
@@ -2753,6 +2764,145 @@ export type VaultwardenUpdateRequest = {
     revision?: string | null;
     vaultEmail?: string | null;
 };
+
+export type WebDavActivityItemDto = {
+    appName: string;
+    byteSize?: number | null;
+    errorSummary?: string | null;
+    id: string;
+    method: string;
+    occurredAt: string;
+    outcome: WebDavActivityOutcome;
+    requestPath: string;
+    statusCode: number;
+};
+
+export type WebDavActivityListResponse = {
+    hasMore: boolean;
+    items: Array<WebDavActivityItemDto>;
+    nextCursor?: string | null;
+};
+
+export type WebDavActivityOutcome = 'succeeded' | 'failed' | 'denied';
+
+export type WebDavBreadcrumbDto = {
+    name: string;
+    path: string;
+};
+
+export type WebDavCredentialCreateRequest = {
+    appName: string;
+    createDirectory?: boolean | null;
+    permission: WebDavPermission;
+    rootPath: string;
+    username?: string | null;
+};
+
+export type WebDavCredentialDto = {
+    accessUrl: string;
+    appName: string;
+    createdAt: string;
+    displayPath: string;
+    id: string;
+    lastUsedAt?: string | null;
+    permission: WebDavPermission;
+    revokedAt?: string | null;
+    rootPath: string;
+    status: WebDavCredentialStatus;
+    username: string;
+};
+
+export type WebDavCredentialListResponse = {
+    items: Array<WebDavCredentialDto>;
+};
+
+export type WebDavCredentialSecretResponse = {
+    appPassword: string;
+    credential: WebDavCredentialDto;
+};
+
+export type WebDavCredentialStatus = 'active' | 'revoked';
+
+export type WebDavEntryDeleteRequest = {
+    items: Array<WebDavEntryTarget>;
+};
+
+export type WebDavEntryKind = 'folder' | 'file';
+
+export type WebDavEntryMoveRequest = {
+    kind: WebDavEntryKind;
+    overwrite?: boolean | null;
+    path: string;
+    targetDirectory: string;
+};
+
+export type WebDavEntryRenameRequest = {
+    kind: WebDavEntryKind;
+    newName: string;
+    path: string;
+};
+
+export type WebDavEntryTarget = {
+    kind: WebDavEntryKind;
+    path: string;
+};
+
+export type WebDavFileItemDto = {
+    etag?: string | null;
+    kind: WebDavEntryKind;
+    mimeType?: string | null;
+    modifiedAt?: string | null;
+    name: string;
+    path: string;
+    sizeBytes: number;
+};
+
+export type WebDavFileListResponse = {
+    breadcrumbs: Array<WebDavBreadcrumbDto>;
+    currentPath: string;
+    fileCount: number;
+    folderCount: number;
+    items: Array<WebDavFileItemDto>;
+    quotaBytes: number;
+    usedBytes: number;
+};
+
+export type WebDavFolderCreateRequest = {
+    name: string;
+    parentPath: string;
+};
+
+export type WebDavMutationResponse = {
+    affected: number;
+};
+
+export type WebDavPermission = 'readonly' | 'readwrite';
+
+export type WebDavSettingsResponse = {
+    activeCredentialCount: number;
+    available: boolean;
+    canManage: boolean;
+    checkedAt?: string | null;
+    effectiveEnabled: boolean;
+    enabled: boolean;
+    lastAccessedAt?: string | null;
+    lastErrorAt?: string | null;
+    lastErrorSummary?: string | null;
+    quotaBytes: number;
+    r2Configured: boolean;
+    revision?: string | null;
+    serviceUrl: string;
+    storageMessage?: string | null;
+    storageState: WebDavStorageState;
+    usedBytes: number;
+};
+
+export type WebDavSettingsUpdateRequest = {
+    enabled: boolean;
+    revision?: string | null;
+};
+
+export type WebDavStorageState = 'healthy' | 'not_configured' | 'auth_failed' | 'unreachable';
 
 export type WebsiteHeartbeatRequest = {
     presence: string;
@@ -6971,6 +7121,456 @@ export type TranslationTextRunResponses = {
 };
 
 export type TranslationTextRunResponse = TranslationTextRunResponses[keyof TranslationTextRunResponses];
+
+export type WebdavActivityListData = {
+    body?: never;
+    path?: never;
+    query?: {
+        limit?: number;
+        cursor?: string;
+    };
+    url: '/api/account/webdav/activity';
+};
+
+export type WebdavActivityListErrors = {
+    /**
+     * Invalid cursor
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * WebDAV disabled
+     */
+    403: ApiErrorResponse;
+};
+
+export type WebdavActivityListError = WebdavActivityListErrors[keyof WebdavActivityListErrors];
+
+export type WebdavActivityListResponses = {
+    /**
+     * Recent WebDAV request activity log
+     */
+    200: WebDavActivityListResponse;
+};
+
+export type WebdavActivityListResponse = WebdavActivityListResponses[keyof WebdavActivityListResponses];
+
+export type WebdavCredentialsListData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/webdav/credentials';
+};
+
+export type WebdavCredentialsListErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * WebDAV disabled
+     */
+    403: ApiErrorResponse;
+};
+
+export type WebdavCredentialsListError = WebdavCredentialsListErrors[keyof WebdavCredentialsListErrors];
+
+export type WebdavCredentialsListResponses = {
+    /**
+     * List WebDAV application credentials
+     */
+    200: WebDavCredentialListResponse;
+};
+
+export type WebdavCredentialsListResponse = WebdavCredentialsListResponses[keyof WebdavCredentialsListResponses];
+
+export type WebdavCredentialCreateData = {
+    body: WebDavCredentialCreateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/webdav/credentials';
+};
+
+export type WebdavCredentialCreateErrors = {
+    /**
+     * Invalid input
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorResponse;
+    /**
+     * Username already exists
+     */
+    409: ApiErrorResponse;
+};
+
+export type WebdavCredentialCreateError = WebdavCredentialCreateErrors[keyof WebdavCredentialCreateErrors];
+
+export type WebdavCredentialCreateResponses = {
+    /**
+     * Application credential created with one-time password
+     */
+    201: WebDavCredentialSecretResponse;
+};
+
+export type WebdavCredentialCreateResponse = WebdavCredentialCreateResponses[keyof WebdavCredentialCreateResponses];
+
+export type WebdavCredentialResetPasswordData = {
+    body?: never;
+    path: {
+        /**
+         * Credential ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/webdav/credentials/{id}/reset-password';
+};
+
+export type WebdavCredentialResetPasswordErrors = {
+    /**
+     * Invalid ID
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorResponse;
+    /**
+     * Credential not found
+     */
+    404: ApiErrorResponse;
+    /**
+     * Credential already revoked
+     */
+    409: ApiErrorResponse;
+};
+
+export type WebdavCredentialResetPasswordError = WebdavCredentialResetPasswordErrors[keyof WebdavCredentialResetPasswordErrors];
+
+export type WebdavCredentialResetPasswordResponses = {
+    /**
+     * Application password rotated (shown once)
+     */
+    200: WebDavCredentialSecretResponse;
+};
+
+export type WebdavCredentialResetPasswordResponse = WebdavCredentialResetPasswordResponses[keyof WebdavCredentialResetPasswordResponses];
+
+export type WebdavCredentialRevokeData = {
+    body?: never;
+    path: {
+        /**
+         * Credential ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/webdav/credentials/{id}/revoke';
+};
+
+export type WebdavCredentialRevokeErrors = {
+    /**
+     * Invalid ID
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorResponse;
+    /**
+     * Credential not found
+     */
+    404: ApiErrorResponse;
+};
+
+export type WebdavCredentialRevokeError = WebdavCredentialRevokeErrors[keyof WebdavCredentialRevokeErrors];
+
+export type WebdavCredentialRevokeResponses = {
+    /**
+     * Credential immediately revoked
+     */
+    200: WebDavCredentialDto;
+};
+
+export type WebdavCredentialRevokeResponse = WebdavCredentialRevokeResponses[keyof WebdavCredentialRevokeResponses];
+
+export type WebdavFilesListData = {
+    body?: never;
+    path?: never;
+    query?: {
+        path?: string;
+        search?: string;
+    };
+    url: '/api/account/webdav/files';
+};
+
+export type WebdavFilesListErrors = {
+    /**
+     * Invalid path
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * WebDAV disabled
+     */
+    403: ApiErrorResponse;
+    /**
+     * Directory not found
+     */
+    404: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type WebdavFilesListError = WebdavFilesListErrors[keyof WebdavFilesListErrors];
+
+export type WebdavFilesListResponses = {
+    /**
+     * WebDAV directory listing
+     */
+    200: WebDavFileListResponse;
+};
+
+export type WebdavFilesListResponse = WebdavFilesListResponses[keyof WebdavFilesListResponses];
+
+export type WebdavEntryDeleteData = {
+    body: WebDavEntryDeleteRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/webdav/files/delete';
+};
+
+export type WebdavEntryDeleteErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorResponse;
+};
+
+export type WebdavEntryDeleteError = WebdavEntryDeleteErrors[keyof WebdavEntryDeleteErrors];
+
+export type WebdavEntryDeleteResponses = {
+    /**
+     * Entries deleted
+     */
+    200: WebDavMutationResponse;
+};
+
+export type WebdavEntryDeleteResponse = WebdavEntryDeleteResponses[keyof WebdavEntryDeleteResponses];
+
+export type WebdavEntryMoveData = {
+    body: WebDavEntryMoveRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/webdav/files/move';
+};
+
+export type WebdavEntryMoveErrors = {
+    /**
+     * Invalid path
+     */
+    400: ApiErrorResponse;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorResponse;
+    /**
+     * Not found
+     */
+    404: ApiErrorResponse;
+    /**
+     * Target conflict
+     */
+    409: ApiErrorResponse;
+};
+
+export type WebdavEntryMoveError = WebdavEntryMoveErrors[keyof WebdavEntryMoveErrors];
+
+export type WebdavEntryMoveResponses = {
+    /**
+     * Entry moved
+     */
+    200: WebDavMutationResponse;
+};
+
+export type WebdavEntryMoveResponse = WebdavEntryMoveResponses[keyof WebdavEntryMoveResponses];
+
+export type WebdavEntryRenameData = {
+    body: WebDavEntryRenameRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/webdav/files/rename';
+};
+
+export type WebdavEntryRenameErrors = {
+    /**
+     * Invalid name or path
+     */
+    400: ApiErrorResponse;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorResponse;
+    /**
+     * Source not found
+     */
+    404: ApiErrorResponse;
+    /**
+     * Destination already exists
+     */
+    409: ApiErrorResponse;
+};
+
+export type WebdavEntryRenameError = WebdavEntryRenameErrors[keyof WebdavEntryRenameErrors];
+
+export type WebdavEntryRenameResponses = {
+    /**
+     * Entry renamed
+     */
+    200: WebDavMutationResponse;
+};
+
+export type WebdavEntryRenameResponse = WebdavEntryRenameResponses[keyof WebdavEntryRenameResponses];
+
+export type WebdavFolderCreateData = {
+    body: WebDavFolderCreateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/webdav/folders';
+};
+
+export type WebdavFolderCreateErrors = {
+    /**
+     * Invalid folder name or path
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorResponse;
+    /**
+     * Already exists or parent missing
+     */
+    409: ApiErrorResponse;
+};
+
+export type WebdavFolderCreateError = WebdavFolderCreateErrors[keyof WebdavFolderCreateErrors];
+
+export type WebdavFolderCreateResponses = {
+    /**
+     * Folder created
+     */
+    201: WebDavFileItemDto;
+};
+
+export type WebdavFolderCreateResponse = WebdavFolderCreateResponses[keyof WebdavFolderCreateResponses];
+
+export type WebdavSettingsGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        refresh?: boolean;
+    };
+    url: '/api/account/webdav/settings';
+};
+
+export type WebdavSettingsGetErrors = {
+    /**
+     * Invalid query
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type WebdavSettingsGetError = WebdavSettingsGetErrors[keyof WebdavSettingsGetErrors];
+
+export type WebdavSettingsGetResponses = {
+    /**
+     * Workspace WebDAV settings and storage health
+     */
+    200: WebDavSettingsResponse;
+};
+
+export type WebdavSettingsGetResponse = WebdavSettingsGetResponses[keyof WebdavSettingsGetResponses];
+
+export type WebdavSettingsUpdateData = {
+    body: WebDavSettingsUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/webdav/settings';
+};
+
+export type WebdavSettingsUpdateErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Administrator permission required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Revision conflict
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type WebdavSettingsUpdateError = WebdavSettingsUpdateErrors[keyof WebdavSettingsUpdateErrors];
+
+export type WebdavSettingsUpdateResponses = {
+    /**
+     * Updated WebDAV settings
+     */
+    200: WebDavSettingsResponse;
+};
+
+export type WebdavSettingsUpdateResponse = WebdavSettingsUpdateResponses[keyof WebdavSettingsUpdateResponses];
 
 export type GetGmailIntegrationData = {
     body?: never;

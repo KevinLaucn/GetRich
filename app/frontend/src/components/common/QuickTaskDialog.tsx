@@ -1,3 +1,4 @@
+import { WorkspaceDatePicker } from '@/components/common/WorkspaceDatePicker';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -199,11 +200,10 @@ export function QuickTaskDialog({
             </label>
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-foreground">截止日期</span>
-              <Input
-                type="date"
+              <WorkspaceDatePicker
                 aria-label="截止日期"
                 value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
+                onValueChange={setDueDate}
                 disabled={saving}
               />
             </label>

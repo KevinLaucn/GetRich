@@ -40,6 +40,7 @@ const CRMSettings = lazy(() => import('./sections/CRMSettings').then(({ CRMSetti
 const DesktopSettings = lazy(() => import('./sections/DesktopSettings').then(({ DesktopSettings }) => ({ default: DesktopSettings })));
 const LabelSettings = lazy(() => import('./sections/LabelSettings').then(({ LabelSettings }) => ({ default: LabelSettings })));
 const MailboxSettings = lazy(() => import('./sections/MailboxSettings').then(({ MailboxSettings }) => ({ default: MailboxSettings })));
+const SystemStatusSettings = lazy(() => import('./sections/SystemStatusSettings').then(({ SystemStatusSettings }) => ({ default: SystemStatusSettings })));
 const DebugSettings = lazy(() => import('./sections/DebugSettings').then(({ DebugSettings }) => ({ default: DebugSettings })));
 
 const descriptions: Record<string, string | undefined> = {
@@ -220,6 +221,11 @@ export function SettingsPage({
                   <AISettings />
                 ) : section === 'webhook' ? (
                   <WebhookSettings
+                    live={normalizeDataSource(profile?.dataSource) === 'live'}
+                    isSuperAdmin={isSuperAdmin}
+                  />
+                ) : section === 'system' ? (
+                  <SystemStatusSettings
                     live={normalizeDataSource(profile?.dataSource) === 'live'}
                     isSuperAdmin={isSuperAdmin}
                   />

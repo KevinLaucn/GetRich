@@ -259,6 +259,7 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
         agent_runtime,
         agent_store: None,
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
+        webdav: Arc::new(getrich_server::webdav_dav::WebDavRuntime::disabled()),
     });
     let app = build_router(Arc::clone(&state));
     assert_eq!(

@@ -4,6 +4,7 @@ import { chatTabsForConnectedChannels } from './chat-channels';
 import { workspacePaths, workspaceRouteKey } from './page-paths';
 import { mailViews } from './mail-views';
 import {
+  HardDrive,
   LayoutDashboard,
   Mail,
   MessagesSquare,
@@ -35,6 +36,7 @@ export const nav: NavItemTuple[] = [
   ['tasks', '任务', CheckSquare2],
   ['vault', '保险库', ShieldCheck],
   ['tools', '工具', Wrench],
+  ['webdav', 'WebDAV', HardDrive],
   ['settings', '设置', Settings],
 ];
 export const views: Record<WorkspaceRoute, readonly string[]> = {
@@ -46,6 +48,7 @@ export const views: Record<WorkspaceRoute, readonly string[]> = {
   tasks: ['待办', '例行任务'],
   vault: ['保险库'],
   tools: ['工具'],
+  webdav: ['WebDAV'],
   settings: ['设置'],
 };
 export const scopes = {
@@ -67,6 +70,26 @@ export const RAIL_ITEMS: RailItem[] = nav.map(([id, label, Icon]) => ({
   icon: <Icon className="size-4.5" strokeWidth={2 * 15 / 18} aria-hidden="true" />,
 }));
 
-// The optional vault must be gated consistently in both desktop and Web navigation.
-export const availableNav = (vaultEnabled: boolean, toolsEnabled = false) => nav.filter(([route]) => (route !== 'vault' || vaultEnabled) && (route !== 'tools' || toolsEnabled));
-export const availableRailItems = (vaultEnabled: boolean, toolsEnabled = false) => RAIL_ITEMS.filter(({ id }) => (id !== 'vault' || vaultEnabled) && (id !== 'tools' || toolsEnabled));
+// Optional features (vault, tools, webdav) must be gated consistently in both desktop and Web navigation.
+export const availableNav = (
+  vaultEnabled: boolean,
+  toolsEnabled = false,
+  webdavEnabled = false,
+) =>
+  nav.filter(
+    ([route]) =>
+      (route !== 'vault' || vaultEnabled) &&
+      (route !== 'tools' || toolsEnabled) &&
+      (route !== 'webdav' || webdavEnabled),
+  );
+export const availableRailItems = (
+  vaultEnabled: boolean,
+  toolsEnabled = false,
+  webdavEnabled = false,
+) =>
+  RAIL_ITEMS.filter(
+    ({ id }) =>
+      (id !== 'vault' || vaultEnabled) &&
+      (id !== 'tools' || toolsEnabled) &&
+      (id !== 'webdav' || webdavEnabled),
+  );

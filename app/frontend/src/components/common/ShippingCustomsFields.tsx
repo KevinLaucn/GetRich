@@ -13,15 +13,13 @@ import { emptyCustomsDeclaration, type CustomsDeclarationFields } from './shippi
 
 export function ShippingCustomsFields({
   idPrefix,
-  otherCarriersAvailable = true,
-  fedexRequired = true,
+  fedexDateOptional = true,
   upsDateOptional = false,
   value,
   onChange,
 }: {
   idPrefix: string;
-  otherCarriersAvailable?: boolean;
-  fedexRequired?: boolean;
+  fedexDateOptional?: boolean;
   upsDateOptional?: boolean;
   value: CustomsDeclarationFields;
   onChange: (next: CustomsDeclarationFields) => void;
@@ -32,12 +30,11 @@ export function ShippingCustomsFields({
     <fieldset className="grid min-w-0 gap-3 border-t border-border pt-3">
       <legend className="text-sm font-medium">跨境货品申报（仅询价）</legend>
       <p className="text-xs text-muted-foreground">
-        {fedexRequired ? 'FedEx 跨境货品报价需要准确的单项商品申报信息。' : ''}
+        {fedexDateOptional ? 'FedEx 默认按 10 USD 货值估算时效。' : ''}
         {upsDateOptional
-          ? 'UPS 普通运价无需申报；填写完整真实申报资料可以查询指定发货日期的预计时效。'
+          ? 'UPS 默认按 100 CNY 货值估算时效。'
           : ''}
-        {fedexRequired && otherCarriersAvailable ? '留空时仍可查询其他已连接运输商。' : ''}
-        请输入真实信息，此操作不会创建货件。
+        可填写实际商品信息提高准确性；仅询价，不创建货件。
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-2 sm:col-span-2">

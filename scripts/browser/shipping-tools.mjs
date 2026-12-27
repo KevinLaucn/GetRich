@@ -43,8 +43,13 @@ window.fetch=async(input,init)=>{
  if(url.pathname==='/api/account/tools/shipping-rates'){
   const body=await req.json();window.requests.push(body);
   if(window.hold)await new Promise(r=>{window.releaseQuote=r});
-  if(body.providers?.length===1&&body.providers[0]==='ups')return Response.json({carriers:[result.carriers[1]]});
-  return Response.json(body.customsDeclaration?result:{carriers:[{providerId:'fedex',carrierName:'FedEx',durationMs:0,success:false,quotes:[],error:'Fixture FedEx requires customs'},...result.carriers.slice(1)]});
+  if(body.providers?.length===1&&body.providers[0]==='ups') {
+    const capturedAt=new Date().toISOString();
+    const snapshot=window.snapshotMode?{capturedAt,expiresAt:new Date(Date.now()+3600000).toISOString(),hit:!body.forceRefresh}:undefined;
+    if(window.snapshotMode&&body.forceRefresh&&window.snapshotRefreshFails) return Response.json({carriers:[{...result.carriers[1],success:false,quotes:[],error:'Fixture refresh failed'}]});
+    return Response.json({carriers:[window.snapshotMode?{...result.carriers[1],quotes:result.carriers[1].quotes.map(q=>({...q,isSandbox:false}))}:result.carriers[1]],snapshot});
+  }
+  return Response.json(body.customsDeclaration?result:{carriers:[{...result.carriers[0],warning:'FedEx 时效按 10 USD 货值估算，仅供询价。'},...result.carriers.slice(1)]});
  }
  throw Error('Unmocked request '+url.pathname);
 };
@@ -146,7 +151,11 @@ try {
   await call('Page.navigate', { url: origin + '/' + name });
   await until(hasText('打开工具'));
   await click('打开工具');
-  await until(hasText('发货地区'));
+  await until(hasText('查询条件'));
+  assert.equal(await evaluate('document.body.textContent.includes("发货地：中国")'), true);
+  assert.equal(await evaluate(hasText('518000')), false, 'origin address leaked into query header');
+  assert.equal(await evaluate('document.getElementById("shipping-date").tagName'), 'BUTTON');
+  assert.equal(await evaluate('document.querySelectorAll("[role=tab]").length'), 4);
   assert.equal(await evaluate('!!document.getElementById("shipping-postcode")'), false);
   assert.equal(await evaluate('!!document.getElementById("shipping-destinationCity")'), false);
   const pickCountry = async (query, code) => {
@@ -174,24 +183,80 @@ try {
   await until('!!document.getElementById("shipping-postcode")');
   assert.equal(await evaluate('!!document.getElementById("shipping-destinationCity")'), false);
   await pickCountry('United States', 'US');
-  await until(
-    '!!document.getElementById("shipping-postcode")&&!!document.getElementById("shipping-destinationCity")',
-  );
+  await until('!!document.getElementById("shipping-postcode")');
+  await until(hasText('UPS 预计送达需填写城市。'));
+  assert.equal(await evaluate('!!document.getElementById("shipping-destinationCity")'), false);
   assert.equal(
     await evaluate('!!document.getElementById("shipping-destinationStateProvince")'),
     false,
   );
-  await click('更多地址字段');
+  await click('更多地址');
   await until('document.getElementById("shipping-destinationStateProvince")!==null');
-  await setInput('shipping-destinationStateProvince', 'CA');
+  await evaluate('document.getElementById("shipping-destinationStateProvince").focus()');
+  await call('Input.insertText', { text: 'California' });
+  await until(
+    'Array.from(document.querySelectorAll("[role=option]")).some(x=>x.textContent.includes("California")&&x.textContent.trim().endsWith("CA"))',
+  );
+  await evaluate(
+    'Array.from(document.querySelectorAll("[role=option]")).find(x=>x.textContent.includes("California")&&x.textContent.trim().endsWith("CA")).click()',
+  );
+  await evaluate(
+    'document.getElementById("shipping-destinationStateProvince").closest("[data-slot=input-group]").querySelector("[data-slot=combobox-clear]").click()',
+  );
+  await until('document.getElementById("shipping-destinationStateProvince").value===""');
+  await evaluate('document.getElementById("shipping-destinationStateProvince").focus()');
+  await call('Input.insertText', { text: 'CA' });
+  await until(
+    'Array.from(document.querySelectorAll("[role=option]")).some(x=>x.textContent.includes("California")&&x.textContent.trim().endsWith("CA"))',
+  );
+  await evaluate(
+    'Array.from(document.querySelectorAll("[role=option]")).find(x=>x.textContent.includes("California")&&x.textContent.trim().endsWith("CA")).click()',
+  );
+  await evaluate('document.getElementById("shipping-destinationCity").focus()');
+  await call('Input.insertText', { text: 'Los Ang' });
+  await until(
+    'Array.from(document.querySelectorAll("[role=option]")).some(x=>x.textContent.trim()==="Los Angeles")',
+  );
+  await evaluate(
+    'Array.from(document.querySelectorAll("[role=option]")).find(x=>x.textContent.trim()==="Los Angeles").click()',
+  );
+  assert.equal(await evaluate(hasText('UPS 预计送达需填写城市。')), false);
   await setInput('shipping-postcode', '90210');
   await setInput('shipping-weight', '2');
+  const dateBefore = await evaluate('document.getElementById("shipping-date").textContent.trim()');
+  await evaluate('document.getElementById("shipping-date").click()');
+  await until('!!document.querySelector("[data-slot=calendar]")');
+  const futureDay = await evaluate(`(() => {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const localDate = button => new Date(button.dataset.day);
+    const future = () => Array.from(document.querySelectorAll('[data-slot=calendar] button[data-day]'))
+      .find(button => !button.disabled && localDate(button) > today);
+    const button = future();
+    return button?.dataset.day ?? null;
+  })()`);
+  if (!futureDay) {
+    await evaluate('document.querySelector("[data-slot=calendar] .rdp-button_next").click()');
+  }
+  await evaluate(`(() => {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    Array.from(document.querySelectorAll('[data-slot=calendar] button[data-day]'))
+      .find(button => !button.disabled && new Date(button.dataset.day) > today).click();
+  })()`);
+  await until(
+    `document.getElementById("shipping-date").textContent.trim()!==${JSON.stringify(dateBefore)}`,
+  );
+  const selectedDate = await evaluate(
+    'document.getElementById("shipping-date").textContent.trim().replaceAll("/","-")',
+  );
   assert.equal(await evaluate('requests.length'), 0, 'quote fired before click');
   await click('查询运费');
-  await until(hasText('Fixture FedEx requires customs'));
+  await until(hasText('International Priority'));
+  await until(hasText('FedEx 时效按 10 USD 货值估算'));
   await until(hasText('UPS Saver'));
   assert.equal(await evaluate('requests.length'), 1);
   assert.equal(await evaluate('requests[0].customsDeclaration??null'), null);
+  assert.equal(await evaluate('requests[0].destinationCity'), 'Los Angeles');
+  assert.equal(await evaluate('requests[0].shipDate'), selectedDate);
   await click('跨境货品申报（仅询价）');
   await setInput('shipping-customs-description', 'Printed cards');
   await click('查询运费');
@@ -244,16 +309,20 @@ try {
   );
   assert.equal(await evaluate(hasText('32.00 USD')), true);
   assert.equal(await evaluate(hasText('200.00 CNY')), true);
-  await evaluate('document.querySelector("[aria-label=筛选运输商]").click()');
-  await until(
-    'Array.from(document.querySelectorAll("[role=option]")).some(x=>x.textContent.trim()==="UPS")',
-  );
   await evaluate(
-    'Array.from(document.querySelectorAll("[role=option]")).find(x=>x.textContent.trim()==="UPS").click()',
+    'Array.from(document.querySelectorAll("[role=tab]")).find(x=>x.textContent.trim()==="UPS").click()',
   );
   await until(hasText('UPS Saver'));
   assert.equal(await evaluate(hasText('International Priority')), false);
-  assert.equal(await evaluate(hasText('Fixture carrier timeout')), true);
+  assert.equal(await evaluate(hasText('Fixture carrier timeout')), false);
+  assert.equal(await evaluate(hasText('Fixture UPS date not supported')), true);
+  assert.equal(await evaluate('requests.length'), 2, 'carrier tab unexpectedly sent a new request');
+  await click('YunTu');
+  await until(hasText('Fixture carrier timeout'));
+  assert.equal(await evaluate(hasText('UPS Saver')), false);
+  await click('全部');
+  await until(hasText('International Priority'));
+  await until(hasText('Fixture carrier timeout'));
   await evaluate('window.hold=true');
   await click('查询运费');
   await until('typeof releaseQuote==="function"');
@@ -267,6 +336,16 @@ try {
   );
   await click('查询运费');
   await until(hasText('International Priority'));
+  await click('更多地址');
+  await click('跨境货品申报（仅询价）');
+  await until('!document.getElementById("shipping-customs-description")');
+  assert.equal(await evaluate(hasText('International Priority')), true);
+  if (process.env.GETRICH_SHIPPING_SCREENSHOT_DIR) {
+    await writeFile(
+      resolve(process.env.GETRICH_SHIPPING_SCREENSHOT_DIR, 'shipping-desktop.png'),
+      Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+  }
   await call('Emulation.setDeviceMetricsOverride', {
     width: 390,
     height: 844,
@@ -278,6 +357,12 @@ try {
     await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth+1'),
     'narrow view overflowed page instead of scrolling table',
   );
+  if (process.env.GETRICH_SHIPPING_SCREENSHOT_DIR) {
+    await writeFile(
+      resolve(process.env.GETRICH_SHIPPING_SCREENSHOT_DIR, 'shipping-narrow.png'),
+      Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    );
+  }
   await call('Emulation.clearDeviceMetricsOverride');
   await evaluate('window.hold=true');
   await click('查询运费');
@@ -307,13 +392,24 @@ try {
   );
   await until(hasText('跨境货品申报（仅询价）'));
   await click('跨境货品申报（仅询价）');
-  await until(hasText('UPS 普通运价无需申报'));
-  assert.equal(await evaluate(hasText('FedEx 跨境货品报价需要准确的')), false);
+  await until(hasText('UPS 默认按 100 CNY 货值估算时效'));
+  assert.equal(await evaluate(hasText('FedEx 默认按 10 USD 货值估算时效')), false);
   await setInput('shipping-weight', '2');
   await click('查询运费');
   await until(hasText('UPS Saver'));
   assert.deepEqual(await evaluate('requests.at(-1).providers'), ['ups']);
   assert.equal(await evaluate('requests.at(-1).customsDeclaration??null'), null);
+  await evaluate('window.snapshotMode=true');
+  await click('查询运费');
+  await until(hasText('快照'));
+  await click('重新报价');
+  await until(hasText('报价于'));
+  assert.equal(await evaluate('requests.at(-1).forceRefresh'), true);
+  await evaluate('window.snapshotRefreshFails=true');
+  await click('重新报价');
+  await until(hasText('重新报价失败，保留上次报价'));
+  assert.equal(await evaluate(hasText('UPS Saver')), true);
+  assert.equal(await evaluate(hasText('报价于')), true);
   await evaluate('window.disableTool()');
   await until(hasText('暂无已启用的工具'));
   assert.equal(await evaluate('!!document.querySelector("#shipping-country")'), false);

@@ -83,7 +83,7 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
   {
     title: '工作区',
     sections: [
-      { id: 'features', name: '功能管理', icon: Wrench, keywords: '工具 运费查询 功能 开启 关闭 实验性 物流 FedEx UPS 云途 发货地' },
+      { id: 'features', name: '功能管理', icon: Wrench, keywords: '工具 运费查询 WebDAV 文件同步 备份 功能 开启 关闭 实验性 物流 FedEx UPS 云途 发货地' },
       {
         id: 'crm',
         name: 'CRM',
@@ -129,7 +129,7 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
         icon: Database,
         keywords: '邮件 示例 模拟 真实 开发 测试 生产 Mock Gmail',
       },
-      { id: 'system', name: '系统状态', icon: Activity, keywords: '运行状态 服务健康' },
+      { id: 'system', name: '系统状态', icon: Activity, keywords: '运行状态 服务健康 WebDAV R2 存储' },
       { id: 'debug', name: '调试日志', icon: Bug, keywords: '调试 日志 错误' },
     ],
   },

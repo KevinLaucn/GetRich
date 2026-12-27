@@ -190,9 +190,12 @@ pub async fn handle_request(
     let path = uri.path();
     let search = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
 
-    // Never fall back to SPA HTML for API or unknown /api/ paths
+    // Never fall back to SPA HTML for API, WebDAV protocol, or unknown /api/ paths
     if path == "/api" || path.starts_with("/api/") {
         return json_error(StatusCode::NOT_FOUND, "not_found");
+    }
+    if path == "/dav" || path.starts_with("/dav/") {
+        return StatusCode::NOT_FOUND.into_response();
     }
 
     if method != Method::GET && method != Method::HEAD {

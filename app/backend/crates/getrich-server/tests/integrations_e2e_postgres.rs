@@ -496,6 +496,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         agent_runtime,
         agent_store: None,
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
+        webdav: Arc::new(getrich_server::webdav_dav::WebDavRuntime::disabled()),
     });
     let app = build_router(state.clone());
     // Optional password service is absent initially, and saving a disabled
@@ -2290,9 +2291,8 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             .0,
         StatusCode::BAD_REQUEST
     );
-    // Missing customs is a carrier-specific failure instead of blocking UPS
-    // or YunTu. FedEx must not even make an upstream quote request.
-    let fedex_before = counters.fedex_last_quote.lock().await.clone();
+    // Live FedEx Rate API accepts an ordinary cross-border quote without
+    // customs; only transit-time estimation needs the declaration.
     let mut no_customs = quote_body.clone();
     no_customs
         .as_object_mut()
@@ -2301,12 +2301,21 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     let (st, _, partial) = req_json(&app, "POST", quote_path, cookie, Some(no_customs)).await;
     assert_eq!(st, StatusCode::OK);
     let partial_carriers = partial["carriers"].as_array().unwrap();
-    let blocked = partial_carriers
+    let ordinary_fedex = partial_carriers
         .iter()
         .find(|c| c["providerId"] == "fedex")
         .unwrap();
-    assert_eq!(blocked["success"], false);
-    assert!(blocked["error"].as_str().unwrap().contains("清关资料"));
+    assert_eq!(ordinary_fedex["success"], true);
+    let basic_payload = counters.fedex_last_quote.lock().await.clone().unwrap();
+    assert_eq!(
+        basic_payload["rateRequestControlParameters"]["returnTransitTimes"],
+        false
+    );
+    assert!(
+        basic_payload["requestedShipment"]
+            .get("customsClearanceDetail")
+            .is_none()
+    );
     assert!(
         partial_carriers
             .iter()
@@ -2317,7 +2326,39 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             .iter()
             .any(|c| c["providerId"] == "yuntu" && c["success"] == true)
     );
-    assert_eq!(*counters.fedex_last_quote.lock().await, fedex_before);
+    let mut estimate = quote_body.clone();
+    estimate
+        .as_object_mut()
+        .unwrap()
+        .remove("customsDeclaration");
+    estimate["shipDate"] = json!(
+        (chrono::Utc::now() + chrono::Duration::days(1))
+            .date_naive()
+            .to_string()
+    );
+    estimate["providers"] = json!(["fedex"]);
+    let (st, _, result) = req_json(&app, "POST", quote_path, cookie, Some(estimate)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(result["carriers"][0]["success"], true);
+    assert!(
+        result["carriers"][0]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("10 USD")
+    );
+    let estimated_payload = counters.fedex_last_quote.lock().await.clone().unwrap();
+    assert_eq!(
+        estimated_payload["rateRequestControlParameters"]["returnTransitTimes"],
+        true
+    );
+    assert_eq!(
+        estimated_payload["requestedShipment"]["customsClearanceDetail"]["customsValue"],
+        json!({"amount":10.0,"currency":"USD"})
+    );
+    assert_eq!(
+        estimated_payload["requestedShipment"]["customsClearanceDetail"]["dutiesPayment"]["paymentType"],
+        "SENDER"
+    );
 
     // Forged or invalid declaration is rejected before providers are called.
     for (key, value) in [
@@ -2351,6 +2392,10 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(shipper["postalCode"], "518000");
     assert_eq!(shipper["city"], "Shenzhen");
     assert_eq!(shipper["stateOrProvinceCode"], "GD");
+    assert_eq!(
+        fedex_payload["rateRequestControlParameters"]["returnTransitTimes"],
+        true
+    );
     let customs = &fedex_payload["requestedShipment"]["customsClearanceDetail"];
     assert_eq!(customs["documentContent"], "NON_DOCUMENTS");
     assert_eq!(customs["dutiesPayment"]["paymentType"], "SENDER");
@@ -2729,6 +2774,151 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             counters.fedex_oauth_calls.load(Ordering::SeqCst),
         )
     );
+
+    // Switch the isolated mock integrations to explicit production credentials.
+    // Sandbox prices must not populate reusable production-rate snapshots.
+    for (provider, mut edit) in [
+        (
+            "ups",
+            json!({"environment":"production","accountNumber":"987654","clientId":"ups-prod-cid","clientSecret":"ups-prod-secret"}),
+        ),
+        (
+            "yuntu",
+            json!({"environment":"production","appId":"yt-prod-app","appSecret":"yt-prod-secret"}),
+        ),
+    ] {
+        let path = format!("/api/account/integrations/{provider}");
+        let (_, _, config) = req_json(&app, "GET", &path, cookie, None).await;
+        edit["revision"] = config["revision"].clone();
+        let (st, _, saved) = req_json(&app, "PUT", &path, cookie, Some(edit)).await;
+        assert_eq!(st, StatusCode::OK, "{provider}: {saved}");
+        let (st, _, _) = req_json(
+            &app,
+            "PATCH",
+            &format!("{path}/enabled"),
+            cookie,
+            Some(json!({"enabled":true,"revision":saved["revision"]})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let (_, _, settings) = req_json(&app, "GET", settings_path, cookie, None).await;
+    let (st, _, settings) = req_json(
+        &app, "PATCH", settings_path, cookie,
+        Some(json!({"enabled":true,"originCountry":"CN","originPostalCode":"518000","originCity":null,"originStateProvince":null,"revision":settings["revision"]})),
+    ).await;
+    assert_eq!(st, StatusCode::OK);
+    let mut rate = json!({"destinationCountry":"US","destinationPostalCode":"90001","weight":1.25,"providers":["ups","yuntu"]});
+    let calls = counters.ups_rate_calls.load(Ordering::SeqCst);
+    counters.ups_missing_amount.store(false, Ordering::SeqCst);
+    let (st, _, first) = req_json(&app, "POST", quote_path, cookie, Some(rate.clone())).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(counters.ups_rate_calls.load(Ordering::SeqCst), calls + 1);
+    assert_eq!(first["snapshot"]["hit"], false);
+    let captured =
+        chrono::DateTime::parse_from_rfc3339(first["snapshot"]["capturedAt"].as_str().unwrap())
+            .unwrap();
+    let expires =
+        chrono::DateTime::parse_from_rfc3339(first["snapshot"]["expiresAt"].as_str().unwrap())
+            .unwrap();
+    assert_eq!(expires - captured, chrono::Duration::hours(1));
+    assert!(
+        first["carriers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["success"] == true)
+    );
+
+    let mut reordered = rate.clone();
+    reordered["providers"] = json!(["YUNTU", " UPS ", "ups"]);
+    reordered["destinationCountry"] = json!("us");
+    reordered["destinationPostalCode"] = json!(" 90001 ");
+    let (_, _, cached) = req_json(&app, "POST", quote_path, cookie, Some(reordered)).await;
+    assert_eq!(cached["snapshot"]["hit"], true);
+    assert_eq!(
+        cached["snapshot"]["capturedAt"],
+        first["snapshot"]["capturedAt"]
+    );
+    assert_eq!(cached["carriers"], first["carriers"]);
+    assert_eq!(counters.ups_rate_calls.load(Ordering::SeqCst), calls + 1);
+    assert_eq!(
+        req_json(&app, "POST", quote_path, None, Some(rate.clone()))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Partial refresh remains visibly unsuccessful, but a later normal request
+    // may still use the earlier good quote before its one-hour expiration.
+    counters.ups_missing_amount.store(true, Ordering::SeqCst);
+    rate["forceRefresh"] = json!(true);
+    let (_, _, partial) = req_json(&app, "POST", quote_path, cookie, Some(rate.clone())).await;
+    assert!(partial.get("snapshot").is_none());
+    assert_eq!(partial["carriers"][0]["success"], false);
+    assert_eq!(counters.ups_rate_calls.load(Ordering::SeqCst), calls + 2);
+    rate["forceRefresh"] = json!(false);
+    let (_, _, again) = req_json(&app, "POST", quote_path, cookie, Some(rate.clone())).await;
+    assert_eq!(again["snapshot"]["hit"], true);
+    assert_eq!(
+        again["snapshot"]["capturedAt"],
+        first["snapshot"]["capturedAt"]
+    );
+
+    let mut failed_key = rate.clone();
+    failed_key["weight"] = json!(1.26);
+    for i in 3..=4 {
+        let (_, _, response) =
+            req_json(&app, "POST", quote_path, cookie, Some(failed_key.clone())).await;
+        assert!(response.get("snapshot").is_none());
+        assert_eq!(counters.ups_rate_calls.load(Ordering::SeqCst), calls + i);
+    }
+    counters.ups_missing_amount.store(false, Ordering::SeqCst);
+    rate["forceRefresh"] = json!(true);
+    let (_, _, refreshed) = req_json(&app, "POST", quote_path, cookie, Some(rate.clone())).await;
+    assert_eq!(refreshed["snapshot"]["hit"], false);
+    assert_eq!(counters.ups_rate_calls.load(Ordering::SeqCst), calls + 5);
+
+    // A changed credential revision invalidates the snapshot even when every
+    // quote input stays identical. No credential is returned in its metadata.
+    let ups_path = "/api/account/integrations/ups";
+    let (_, _, config) = req_json(&app, "GET", ups_path, cookie, None).await;
+    let (st, _, _) = req_json(
+        &app,
+        "PUT",
+        ups_path,
+        cookie,
+        Some(json!({
+            "environment":"production","accountNumber":"987654","clientId":"ups-prod-cid",
+            "clientSecret":"ups-rotated-secret","revision":config["revision"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    rate["forceRefresh"] = json!(false);
+    let (_, _, after_revision) =
+        req_json(&app, "POST", quote_path, cookie, Some(rate.clone())).await;
+    assert_eq!(after_revision["snapshot"]["hit"], false);
+    assert_eq!(counters.ups_rate_calls.load(Ordering::SeqCst), calls + 6);
+    assert_eq!(after_revision["snapshot"].as_object().unwrap().len(), 3);
+
+    // Feature switch is authoritative even for a previously cached request.
+    let (st, _, _) = req_json(
+        &app,
+        "PATCH",
+        settings_path,
+        cookie,
+        Some(json!({"enabled":false,"revision":settings["revision"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        req_json(&app, "POST", quote_path, cookie, Some(rate))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(counters.ups_rate_calls.load(Ordering::SeqCst), calls + 6);
 
     mock_task.abort();
 }

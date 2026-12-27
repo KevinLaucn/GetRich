@@ -11,6 +11,7 @@ export function AppSidebar({
   active,
   vaultEnabled = false,
   toolsEnabled = false,
+  webdavEnabled = false,
   onActiveChange,
   onSearch,
   onSettings,
@@ -47,6 +48,7 @@ export function AppSidebar({
           active={active}
           vaultEnabled={vaultEnabled}
           toolsEnabled={toolsEnabled}
+          webdavEnabled={webdavEnabled}
           onActiveChange={onActiveChange}
         />
       </SidebarContent>

@@ -473,6 +473,8 @@ pub struct IntegrationAdministration {
     pub ups_write: Mutex<()>,
     pub yuntu_write: Mutex<()>,
     pub shipping_token_cache: ShippingTokenCache,
+    #[doc(hidden)]
+    pub shipping_quote_snapshots: crate::shipping_quote_snapshot::ShippingQuoteSnapshots,
     /// Bounded workspace-wide live quotes (both tool and integration trial).
     pub shipping_quote_slots: Semaphore,
     pub gmail_origin_override: Option<String>,
@@ -546,6 +548,7 @@ impl IntegrationAdministration {
             ups_write: Mutex::new(()),
             yuntu_write: Mutex::new(()),
             shipping_token_cache: ShippingTokenCache::new(),
+            shipping_quote_snapshots: Default::default(),
             shipping_quote_slots: Semaphore::new(2),
             gmail_origin_override,
             // Zernio's mock URL is confined to explicitly isolated DB runs.

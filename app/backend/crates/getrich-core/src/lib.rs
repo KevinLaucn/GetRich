@@ -10,3 +10,4 @@ pub mod mail_translation_contracts;
 pub mod navigation;
 pub mod task_contracts;
 pub mod validation;
+pub mod webdav_contracts;

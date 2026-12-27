@@ -28,8 +28,8 @@ function LeafNavItem({
   )
 }
 
-export function NavMain({ active, vaultEnabled = false, toolsEnabled = false, onActiveChange }) {
-  const items = availableRailItems(vaultEnabled, toolsEnabled)
+export function NavMain({ active, vaultEnabled = false, toolsEnabled = false, webdavEnabled = false, onActiveChange }) {
+  const items = availableRailItems(vaultEnabled, toolsEnabled, webdavEnabled)
   return (
     <SidebarGroup className="group-data-[collapsible=icon]:px-1.5">
       <SidebarGroupLabel className="in-data-[state=collapsed]:hidden">工作台</SidebarGroupLabel>

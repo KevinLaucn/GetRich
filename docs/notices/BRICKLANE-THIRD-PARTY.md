@@ -24,6 +24,8 @@ Official free registry implementations are vendored under `src/components/reui`,
 
 ## Other dependencies
 
+The shipping address selectors use a compact 21-country reference dataset, derived from `@countrystatecity/countries-browser` 1.0.2 and the [Countries States Cities Database](https://github.com/dr5hn/countries-states-cities-database). The adapted database is available under ODbL-1.0 in [shipping-geography](../../app/frontend/src/assets/shipping-geography/NOTICE.md), with its [original license notice](../../app/frontend/src/assets/shipping-geography/LICENSE.txt); the client software license does not relicense the database.
+
 Radix UI (MIT), Tailwind CSS (MIT), React (MIT), Lucide (ISC), Recharts (MIT), Sonner (MIT), Geist and Kalam fonts (SIL Open Font License), Prism React Renderer (MIT), and their dependencies retain their respective licenses in node_modules / upstream packages. Demo photos use remote Unsplash image URLs and remain subject to the Unsplash license; no REUI premium imagery is downloaded or bundled.
 
 The official shadcn CSS utilities are vendored in src/styles/shadcn.css to avoid a runtime dependency on the CLI toolchain.

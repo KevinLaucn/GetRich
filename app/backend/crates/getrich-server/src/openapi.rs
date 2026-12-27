@@ -3,6 +3,7 @@ use getrich_core::contracts::*;
 use getrich_core::label_contracts::*;
 use getrich_core::mail_translation_contracts::*;
 use getrich_core::task_contracts::*;
+use getrich_core::webdav_contracts::*;
 use utoipa::OpenApi;
 
 #[derive(OpenApi)]
@@ -108,6 +109,7 @@ use utoipa::OpenApi;
         ShippingQuoteOption,
         ShippingCarrierQuoteOutcome,
         ShippingRateQuoteResponse,
+        ShippingQuoteSnapshot,
         FrankfurterSyncFrequency,
         FrankfurterLastStatus,
         FrankfurterSettings,
@@ -287,6 +289,28 @@ use utoipa::OpenApi;
         CodexStatusResponse,
         CodexTestResponse,
         crate::routes::codex::CodexLoginCancelRequest,
+        WebDavStorageState,
+        WebDavPermission,
+        WebDavCredentialStatus,
+        WebDavEntryKind,
+        WebDavActivityOutcome,
+        WebDavSettingsResponse,
+        WebDavSettingsUpdateRequest,
+        WebDavBreadcrumbDto,
+        WebDavFileItemDto,
+        WebDavFileListResponse,
+        WebDavFolderCreateRequest,
+        WebDavEntryRenameRequest,
+        WebDavEntryMoveRequest,
+        WebDavEntryTarget,
+        WebDavEntryDeleteRequest,
+        WebDavMutationResponse,
+        WebDavCredentialDto,
+        WebDavCredentialListResponse,
+        WebDavCredentialCreateRequest,
+        WebDavCredentialSecretResponse,
+        WebDavActivityItemDto,
+        WebDavActivityListResponse,
     ))
 )]
 pub struct GetRichApiDoc;

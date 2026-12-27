@@ -8,6 +8,7 @@ export const workspacePaths = Object.freeze({
   tasks: `${workspaceRoot}/tasks`,
   vault: `${workspaceRoot}/vault`,
   tools: `${workspaceRoot}/tools`,
+  webdav: `${workspaceRoot}/webdav`,
   settings: `${workspaceRoot}/settings`,
 });
 export const taskDetailPath = (taskId) =>

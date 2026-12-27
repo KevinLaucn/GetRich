@@ -21,6 +21,7 @@ mod social_webhook;
 pub mod static_spa;
 pub mod tasks;
 mod vaultwarden;
+pub mod webdav;
 pub mod website_chat;
 
 use axum::extract::DefaultBodyLimit;
@@ -308,7 +309,23 @@ pub fn build_openapi_router(
             .routes(routes!(agent::list_messages))
             .routes(routes!(agent::start_run_stream))
             .routes(routes!(agent::cancel_run))
-            .routes(routes!(agent::get_usage));
+            .routes(routes!(agent::get_usage))
+            .routes(routes!(
+                webdav::get_webdav_settings,
+                webdav::update_webdav_settings
+            ))
+            .routes(routes!(webdav::list_webdav_files))
+            .routes(routes!(webdav::create_webdav_folder))
+            .routes(routes!(webdav::rename_webdav_entry))
+            .routes(routes!(webdav::move_webdav_entry))
+            .routes(routes!(webdav::delete_webdav_entries))
+            .routes(routes!(
+                webdav::list_webdav_credentials,
+                webdav::create_webdav_credential
+            ))
+            .routes(routes!(webdav::reset_webdav_credential_password))
+            .routes(routes!(webdav::revoke_webdav_credential))
+            .routes(routes!(webdav::list_webdav_activity));
     }
 
     if mail_enabled {
@@ -388,7 +405,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         state.config.is_mail_enabled() || state.mail.is_some() || state.gmail_store.is_some();
     let (router, _openapi) = build_openapi_router(account_enabled, mail_enabled).split_for_parts();
 
-    router
+    let mut router = router
         .route(
             commerce_integrations::AMAZON_ADS_CALLBACK_PATH,
             axum::routing::get(commerce_integrations::amazon_ads_oauth_callback),
@@ -412,6 +429,40 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/account/crm/files/{id}/content",
             axum::routing::get(crm::crm_download_file),
+        );
+
+    if account_enabled {
+        router = router
+            .merge(
+                Router::new()
+                    .route(
+                        "/api/account/webdav/files/upload",
+                        axum::routing::post(webdav::upload_webdav_file),
+                    )
+                    .layer(DefaultBodyLimit::max(webdav::WEBDAV_UPLOAD_BODY_LIMIT)),
+            )
+            .route(
+                "/api/account/webdav/files/download",
+                axum::routing::get(webdav::download_webdav_file),
+            );
+    }
+
+    router
+        .merge(
+            Router::new()
+                .route(
+                    "/dav",
+                    axum::routing::any(crate::webdav_dav::handle_dav_request),
+                )
+                .route(
+                    "/dav/",
+                    axum::routing::any(crate::webdav_dav::handle_dav_request),
+                )
+                .route(
+                    "/dav/{*path}",
+                    axum::routing::any(crate::webdav_dav::handle_dav_request),
+                )
+                .layer(DefaultBodyLimit::max(webdav::WEBDAV_UPLOAD_BODY_LIMIT)),
         )
         .merge(social_webhook::router())
         .merge(meta_webhook::router())

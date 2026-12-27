@@ -1829,6 +1829,7 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
         agent_runtime,
         agent_store: None,
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
+        webdav: Arc::new(getrich_server::webdav_dav::WebDavRuntime::disabled()),
     });
     let app = getrich_server::routes::build_router(Arc::clone(&state));
 
@@ -3433,6 +3434,7 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         agent_runtime,
         agent_store: None,
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
+        webdav: Arc::new(getrich_server::webdav_dav::WebDavRuntime::disabled()),
     });
     let (mutation_stop, mutation_stop_rx) = tokio::sync::watch::channel(false);
     getrich_server::gmail_mail_ops::start_mutation_workers(&state, pool.clone(), mutation_stop_rx);

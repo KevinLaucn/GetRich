@@ -60,6 +60,7 @@ function groupFor(path) {
   if (accountPath.startsWith('tasks')) return 'tasks';
   if (accountPath.startsWith('agent/')) return 'assistant';
   if (accountPath.startsWith('chat/')) return 'chat';
+  if (accountPath.startsWith('webdav/')) return 'webdav';
   if (accountPath.startsWith('mail-translation/') || path.startsWith('/api/mail/')) return 'mail';
   if (accountPath.startsWith('integrations/') || path.startsWith('/api/integrations/')) return 'integrations';
   return 'account';

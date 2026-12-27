@@ -1,3 +1,4 @@
+import { WorkspaceDatePicker } from '@/components/common/WorkspaceDatePicker';
 import { useState, type FormEvent } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
@@ -126,10 +127,9 @@ export function ContactTasksTab({
                 placeholder="输入任务标题，例如：跟进打样报价…"
                 aria-label="任务标题"
               />
-              <WorkspaceInput
-                type="date"
+              <WorkspaceDatePicker
                 value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
+                onValueChange={setDueDate}
                 aria-label="截止日期"
               />
             </div>

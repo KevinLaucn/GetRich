@@ -437,17 +437,12 @@ export function ShippingRateTrialButton({
                     >
                       更多条件：跨境货品申报（仅询价）
                     </Button>
-                    {customsOpen ? (
+                    {customsOpen && (
                       <ShippingCustomsFields
                         idPrefix="trial-customs"
-                        otherCarriersAvailable={false}
                         value={customs}
                         onChange={setCustoms}
                       />
-                    ) : (
-                      <p className="text-xs text-muted-foreground">
-                        FedEx 跨境报价需要真实货品申报。
-                      </p>
                     )}
                   </div>
                 )}

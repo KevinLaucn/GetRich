@@ -1,4 +1,4 @@
-import { BarChart3, Braces, Package, PlugZap, type LucideIcon } from 'lucide-react';
+import { BarChart3, Braces, PlugZap, type LucideIcon } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { cn } from 'cn';
 import { chatChannelIcons } from '@/components/common/ChatChannelIcons';
@@ -13,6 +13,7 @@ import instagramLogo from '@/assets/brands/integrations/instagram.png?inline';
 import medusaLogo from '@/assets/brands/integrations/medusa.svg';
 import openaiLogo from '@/assets/brands/integrations/openai.png?inline';
 import upsLogo from '@/assets/brands/integrations/ups.svg';
+import yuntuLogo from '@/assets/brands/integrations/yuntu.svg';
 import wechatLogo from '@/assets/brands/integrations/wechat.svg';
 import whatsappLogo from '@/assets/brands/integrations/whatsapp.svg';
 import vaultwardenLogo from '@/assets/brands/integrations/vaultwarden.svg';
@@ -35,7 +36,7 @@ const serviceDisplay: Record<string, ServiceBrandDisplay> = {
   medusa: { logo: medusaLogo },
   fedex: { logo: fedexLogo },
   ups: { logo: upsLogo },
-  yuntu: { icon: Package, rainbow: true },
+  yuntu: { logo: yuntuLogo },
   zernio: { logo: zernioLogo, logoClass: 'rounded-lg' },
   gmail: { logo: gmailLogo },
   'site-analytics': { icon: BarChart3, rainbow: true },

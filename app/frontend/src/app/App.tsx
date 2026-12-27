@@ -3,6 +3,7 @@ import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToolsSettings } from '@/features/tools/useToolsSettings';
+import { useWebDavSettings } from '@/features/webdav/useWebDavSettings';
 import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 import { AppShell } from '@/components/blocks/app-shell/components/app-shell';
 import { NotificationHost, notify } from '@/components/common/notifications';
@@ -281,6 +282,8 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   );
   const toolsSettings = useToolsSettings(cacheDataSource === 'live' && getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope));
   const toolsEnabled = getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope) && cacheDataSource === 'live' && toolsSettings.data?.effectiveEnabled === true && !toolsSettings.isError;
+  const webdavSettings = useWebDavSettings(cacheDataSource === 'live' && getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope));
+  const webdavEnabled = getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope) && cacheDataSource === 'live' && webdavSettings.data?.enabled === true && !webdavSettings.isError;
   useLayoutEffect(() => {
     setActiveCacheScope(cacheScope);
     const updateNotificationScope = () => notify.setScope(getMemoryCacheScope());
@@ -367,7 +370,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   useEffect(() => () => crmLookup.current?.abort(), [cacheScope]);
   const go = (requestedPage: string, record?: WorkspaceRecord | null): void => {
     crmLookup.current?.abort();
-    const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) && (requestedPage !== 'vault' || vaultEnabled) && (requestedPage !== 'tools' || toolsEnabled) ? requestedPage : 'home';
+    const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) && (requestedPage !== 'vault' || vaultEnabled) && (requestedPage !== 'tools' || toolsEnabled) && (requestedPage !== 'webdav' || webdavEnabled) ? requestedPage : 'home';
     setSearch(false);
     if (page === 'contacts' && record?.id) {
       const kind = record.type === 'company' ? 'company' : 'contact';
@@ -457,6 +460,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
           active={route}
           vaultEnabled={vaultEnabled}
           toolsEnabled={toolsEnabled}
+          webdavEnabled={webdavEnabled}
           onActiveChange={go}
           onSearch={() => setSearch(true)}
           onSettings={() => go('settings')}
@@ -508,7 +512,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         <OptionalFeatureBoundary label="全局搜索" onFailure={() => setSearch(false)}>
           <GlobalSearch
             records={[
-              ...availableNav(vaultEnabled, toolsEnabled).map(([page, name]) => ({ name, page })),
+              ...availableNav(vaultEnabled, toolsEnabled, webdavEnabled).map(([page, name]) => ({ name, page })),
             ]}
             crmScope={crmMode === 'live' ? formatCacheScopeKey(cacheScope) : null}
             localCrmKey={crmMode === 'live' ? null : localCrmKey}

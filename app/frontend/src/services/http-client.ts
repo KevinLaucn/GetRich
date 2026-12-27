@@ -102,7 +102,8 @@ async function desktopAwareFetch(
   const isBinaryDownload =
     req.method === 'GET' &&
     (parsedUrl.pathname === '/api/mail/attachment' ||
-      parsedUrl.pathname === '/api/mail/message/raw');
+      parsedUrl.pathname === '/api/mail/message/raw' ||
+      parsedUrl.pathname === '/api/account/webdav/files/download');
   if (isBinaryDownload) {
     let binRes;
     try {
@@ -722,4 +723,180 @@ export function isValidSocialInboxConfiguration(payload: unknown): boolean {
 
 export function isValidMailAccounts(accounts: unknown): boolean {
   return zMailAccountsResponse.safeParse({ accounts }).success;
+}
+
+export async function uploadWebDavBinary<T>(
+  query: { directory: string; filename: string; overwrite?: boolean },
+  file: Blob | Uint8Array,
+  options?: {
+    contentType?: string;
+    signal?: AbortSignal;
+    onProgress?: (loaded: number, total: number) => void;
+  },
+): Promise<T> {
+  const context = captureRequestContext(options?.signal);
+  const searchParams = new URLSearchParams({
+    directory: query.directory,
+    filename: query.filename,
+  });
+  if (query.overwrite !== undefined) {
+    searchParams.set('overwrite', String(query.overwrite));
+  }
+  const targetUrl = new URL(`/api/account/webdav/files/upload?${searchParams.toString()}`, context.baseUrl);
+  if (targetUrl.origin !== new URL(context.baseUrl).origin) {
+    throw invalid(400, 'invalid_request');
+  }
+  const contentType =
+    options?.contentType ||
+    (file instanceof Blob && file.type ? file.type : 'application/octet-stream');
+
+  if (context.desktopServer) {
+    const rawBytes = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
+    context.ensureCurrent();
+    options?.onProgress?.(0, rawBytes.byteLength);
+    const transfer = new AbortController();
+    const checkContext = () => {
+      try {
+        context.ensureCurrent();
+      } catch (error) {
+        transfer.abort(error);
+      }
+    };
+    const unsubscribe = subscribeCacheScope(checkContext);
+    options?.signal?.addEventListener('abort', checkContext, { once: true });
+    checkContext();
+    let res;
+    try {
+      res = await desktopPlatform.httpUploadBinary(context.desktopServer, {
+        method: 'POST',
+        path: targetUrl.pathname + targetUrl.search,
+        contentType,
+        bytes: rawBytes,
+        signal: transfer.signal,
+        onProgress: options?.onProgress,
+      });
+      context.ensureCurrent();
+    } finally {
+      unsubscribe();
+      options?.signal?.removeEventListener('abort', checkContext);
+    }
+    options?.onProgress?.(rawBytes.byteLength, rawBytes.byteLength);
+    if (res.status < 200 || res.status >= 300) {
+      let code = 'upload_failed';
+      try {
+        const parsed = JSON.parse(res.body) as { error?: string };
+        if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
+      } catch {
+        // ignore
+      }
+      throw invalid(res.status, code);
+    }
+    return JSON.parse(res.body) as T;
+  }
+
+  if (typeof XMLHttpRequest !== 'undefined' && file instanceof Blob) {
+    return new Promise<T>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const onAbort = () => {
+        xhr.abort();
+        reject(new DOMException('Upload aborted', 'AbortError'));
+      };
+      if (options?.signal?.aborted) {
+        onAbort();
+        return;
+      }
+      options?.signal?.addEventListener('abort', onAbort, { once: true });
+      xhr.open('POST', targetUrl.href, true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Content-Type', contentType);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          options?.onProgress?.(event.loaded, event.total);
+        }
+      };
+      xhr.onload = () => {
+        options?.signal?.removeEventListener('abort', onAbort);
+        try {
+          context.ensureCurrent();
+        } catch (err) {
+          reject(err);
+          return;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText) as T);
+          } catch {
+            reject(invalid(xhr.status, 'invalid_response'));
+          }
+        } else {
+          let code = 'upload_failed';
+          try {
+            const parsed = JSON.parse(xhr.responseText) as { error?: string };
+            if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
+          } catch {
+            // ignore
+          }
+          reject(invalid(xhr.status, code));
+        }
+      };
+      xhr.onerror = () => {
+        options?.signal?.removeEventListener('abort', onAbort);
+        reject(invalid(0, 'network_error'));
+      };
+      xhr.send(file);
+    });
+  }
+
+  const body = file instanceof Uint8Array ? (file as unknown as BodyInit) : file;
+  const response = await fetch(targetUrl.href, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': contentType },
+    body,
+    signal: options?.signal,
+  });
+  context.ensureCurrent();
+  if (!response.ok) {
+    let code = 'upload_failed';
+    try {
+      const parsed = (await response.json()) as { error?: string };
+      if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
+    } catch {
+      // ignore
+    }
+    throw invalid(response.status, code);
+  }
+  return (await response.json()) as T;
+}
+
+export async function downloadWebDavBinary(
+  path: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const context = captureRequestContext(signal);
+  context.ensureCurrent();
+  const params = new URLSearchParams({ path });
+  const targetUrl = new URL(`/api/account/webdav/files/download?${params.toString()}`, context.baseUrl);
+  if (targetUrl.origin !== new URL(context.baseUrl).origin) {
+    throw invalid(400, 'invalid_request');
+  }
+  const response = await desktopAwareFetch(context, targetUrl, {
+    method: 'GET',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    signal,
+  });
+  context.ensureCurrent();
+  if (!response.ok) {
+    let code = 'download_failed';
+    try {
+      const parsed = (await response.json()) as { error?: string };
+      if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
+    } catch {
+      // ignore
+    }
+    throw invalid(response.status, code);
+  }
+  return guardStreamingResponse(response, context);
 }

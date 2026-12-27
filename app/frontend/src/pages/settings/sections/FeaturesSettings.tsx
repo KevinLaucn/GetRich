@@ -1,21 +1,21 @@
-import { useState } from 'react';
-import { Truck } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { HardDrive, Truck } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/reui/badge';
+import { IntegrationBrand } from '@/components/common/IntegrationBrand';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { notify } from '@/components/common/notifications';
 import { CountryCombobox, isIsoCountryCode } from '@/components/common/CountryCombobox';
-import {
-  shippingAddressFields,
-  isShippingPostalMarket,
-  type ShippingAddressField,
-} from '@/components/common/shipping-address-model';
+import { isShippingPostalMarket } from '@/components/common/shipping-address-model';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 import { settingsSectionPath } from '../settings-sections';
 import { navigateTo } from '@/lib/browser-navigation';
 import { useToolsSettings } from '@/features/tools/useToolsSettings';
 import { toolsSettingsKey, toolsApi, invalidateToolsSettings } from '@/services/tools';
+import { useWebDavSettings } from '@/features/webdav/useWebDavSettings';
+import { webdavErrorMessage } from '@/features/webdav/webdav-format';
+import { invalidateWebDavSettings, webdavApi, webdavSettingsKey } from '@/services/webdav';
 import { appQueryClient, getMemoryCacheScope } from '@/lib/query-client';
 
 type Settings = NonNullable<ReturnType<typeof useToolsSettings>['data']>;
@@ -36,88 +36,42 @@ function fromSettings(data: Settings): Draft {
   };
 }
 
-function ShippingSettingsForm({ data }: { data: Settings }) {
+function ShippingSettingsForm({ data, scope }: { data: Settings; scope: string }) {
   const [draft, setDraft] = useState(() => fromSettings(data));
   const [pending, setPending] = useState(false);
-  const [addressMore, setAddressMore] = useState(false);
-  const patch = (value: Partial<Draft>) => setDraft((current) => ({ ...current, ...value }));
-  const validCountry = isIsoCountryCode(draft.originCountry);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(fromSettings(data));
+  const writeBusy = useRef(false);
   const editable = data.canManage && !pending;
-  const hasFedex = data.availableProviders.some(({ providerId }) => providerId === 'fedex');
-  const hasUps = data.availableProviders.some(({ providerId }) => providerId === 'ups');
-  const hasExpress = hasFedex || hasUps;
-  const hasYuntuForOrigin =
-    draft.originCountry === 'CN' &&
-    data.availableProviders.some(({ providerId }) => providerId === 'yuntu');
-  const needsPostal =
-    isShippingPostalMarket(draft.originCountry) && hasExpress && !hasYuntuForOrigin;
-  const originUsable =
-    validCountry &&
-    (hasYuntuForOrigin ||
+  const hasExpress = data.availableProviders.some(({ providerId }) =>
+    providerId === 'fedex' || providerId === 'ups',
+  );
+  const yuntuAvailable = data.availableProviders.some(({ providerId }) => providerId === 'yuntu');
+  const originUsable = (value: Draft) =>
+    isIsoCountryCode(value.originCountry) &&
+    ((value.originCountry === 'CN' && yuntuAvailable) ||
       (hasExpress &&
-        (!needsPostal || draft.originPostalCode.trim()) &&
-        (draft.originPostalCode.trim() || draft.originCity.trim())));
-  const fields = shippingAddressFields(draft.originCountry);
-  function renderAddressField(field: ShippingAddressField) {
-    if (field === 'postal')
-      return (
-        <SettingsRow key={field} title="默认发货邮编" labelFor="shipping-origin-postal">
-          <Input
-            id="shipping-origin-postal"
-            value={draft.originPostalCode}
-            onChange={(e) => patch({ originPostalCode: e.target.value })}
-            disabled={!editable}
-            placeholder={needsPostal ? '必填' : '选填'}
-            autoComplete="postal-code"
-          />
-        </SettingsRow>
-      );
-    if (field === 'city')
-      return (
-        <SettingsRow key={field} title="默认发货城市" labelFor="shipping-origin-city">
-          <Input
-            id="shipping-origin-city"
-            value={draft.originCity}
-            onChange={(e) => patch({ originCity: e.target.value })}
-            disabled={!editable}
-            placeholder={['HK', 'AE'].includes(draft.originCountry) && hasExpress ? '必填' : '选填'}
-            autoComplete="address-level2"
-          />
-        </SettingsRow>
-      );
-    return (
-      <SettingsRow
-        key={field}
-        title="发货州 / 省"
-        labelFor="shipping-origin-state"
-        description="按实际发货地址选填州省代码。"
-      >
-        <Input
-          id="shipping-origin-state"
-          value={draft.originStateProvince}
-          onChange={(e) => patch({ originStateProvince: e.target.value })}
-          disabled={!editable}
-          placeholder="选填州 / 省代码"
-          autoComplete="address-level1"
-        />
-      </SettingsRow>
-    );
-  }
-  const canSave = editable && dirty && (!draft.enabled || (data.available && originUsable));
-  async function save() {
-    if (!canSave) return;
-    const scope = getMemoryCacheScope();
+        (isShippingPostalMarket(value.originCountry)
+          ? !!value.originPostalCode.trim()
+          : !!(value.originPostalCode.trim() || value.originCity.trim()))));
+  const postalMarket = isShippingPostalMarket(draft.originCountry);
+  const needsLocation = hasExpress && !(draft.originCountry === 'CN' && yuntuAvailable) &&
+    (postalMarket || !draft.originPostalCode.trim());
+  const dirty = JSON.stringify(draft) !== JSON.stringify(fromSettings(data));
+
+  async function save(next: Draft) {
+    if (!data.canManage || getMemoryCacheScope() !== scope || writeBusy.current ||
+        JSON.stringify(next) === JSON.stringify(fromSettings(data)) ||
+        (next.enabled && (!data.available || !originUsable(next)))) return;
+    writeBusy.current = true;
     setPending(true);
     try {
       await appQueryClient.cancelQueries({ queryKey: toolsSettingsKey(scope), exact: true });
       if (getMemoryCacheScope() !== scope) return;
       const updated = await toolsApi.updateSettings({
-        enabled: draft.enabled,
-        originCountry: draft.originCountry || null,
-        originPostalCode: draft.originPostalCode.trim() || null,
-        originCity: draft.originCity.trim() || null,
-        originStateProvince: draft.originStateProvince.trim() || null,
+        enabled: next.enabled,
+        originCountry: next.originCountry || null,
+        originPostalCode: next.originPostalCode.trim() || null,
+        originCity: next.originCity.trim() || null,
+        originStateProvince: next.originStateProvince.trim() || null,
         revision: data.revision ?? null,
       });
       if (getMemoryCacheScope() !== scope) return;
@@ -133,38 +87,61 @@ function ShippingSettingsForm({ data }: { data: Settings }) {
         void invalidateToolsSettings(scope);
       }
     } finally {
+      writeBusy.current = false;
       setPending(false);
     }
   }
+  // Keep the currently saved configuration active while an edited origin is incomplete.
+  // The enable switch always writes the current valid draft in one revision-checked request.
+  function saveOrigin(next: Draft) {
+    if (isIsoCountryCode(next.originCountry) && (!data.available || originUsable(next)))
+      void save(next);
+  }
+
   return (
-    <SettingsGroup
-      id="shipping-tool"
-      title="运费查询"
-      icon={Truck}
-      description="统一查询已连接物流服务的运费。开启后在左侧显示工具入口。"
-    >
+    <SettingsGroup id="shipping-tool" title="运费查询" icon={Truck}>
       <SettingsRow
         title="启用运费查询"
         description={
-          data.available
-            ? '启用前请选择默认发货国家或地区，并填写对应物流服务所需的邮编、州省，再保存设置。'
-            : '至少需要连接一个支持运费查询的物流服务。'
+          !data.canManage
+            ? '仅管理员可以管理功能配置。'
+            : pending
+              ? '正在保存…'
+              : !data.available
+                ? '至少需要连接一个支持运费查询的物流服务。'
+                : dirty && !originUsable(draft)
+                  ? '补全发货地后生效。'
+                  : data.enabled && !data.effectiveEnabled
+                    ? '发货地不符合物流服务要求。'
+                    : undefined
         }
       >
         <Switch
-          checked={draft.enabled}
-          onCheckedChange={(enabled: boolean) => patch({ enabled })}
-          disabled={!editable || (!draft.enabled && (!data.available || !originUsable))}
+          checked={data.enabled}
+          onCheckedChange={(enabled: boolean) => {
+            // Turning off is allowed even if the draft is unfinished. Preserve the
+            // last saved origin in that case instead of erasing hidden address data.
+            const origin = originUsable(draft) ? draft : fromSettings(data);
+            void save({ ...origin, enabled });
+          }}
+          disabled={!editable || (!data.enabled && (!data.available || !originUsable(draft)))}
           aria-label="启用运费查询"
+          aria-busy={pending || undefined}
         />
       </SettingsRow>
-      <SettingsRow title="可用物流服务">
+      <SettingsRow title="可用物流">
         {data.availableProviders.length ? (
-          <div className="flex flex-wrap justify-end gap-1">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {data.availableProviders.map((provider) => (
-              <Badge key={provider.providerId} variant="outline">
-                {provider.carrierName}
-              </Badge>
+              <ActionTooltip
+                key={provider.providerId}
+                label={provider.carrierName}
+                trigger={
+                  <span role="img" aria-label={provider.carrierName}>
+                    <IntegrationBrand id={provider.providerId} compact />
+                  </span>
+                }
+              />
             ))}
           </div>
         ) : (
@@ -177,57 +154,167 @@ function ShippingSettingsForm({ data }: { data: Settings }) {
           </Button>
         )}
       </SettingsRow>
-      <SettingsRow
-        title="默认发货国家或地区"
-        labelFor="shipping-origin-country"
-        description="计算运费时使用此发货地。"
-      >
+      <SettingsRow title="默认发货地" labelFor="shipping-origin-country">
         <CountryCombobox
           id="shipping-origin-country"
           value={draft.originCountry}
           onValueChange={(originCountry) => {
-            if (originCountry !== draft.originCountry) {
-              setAddressMore(false);
-              patch({
-                originCountry,
-                originPostalCode: '',
-                originCity: '',
-                originStateProvince: '',
-              });
-            }
+            if (originCountry === draft.originCountry) return;
+            const saved = fromSettings(data);
+            const next = originCountry === saved.originCountry
+              ? { ...saved, enabled: data.enabled }
+              : { ...draft, originCountry, originPostalCode: '', originCity: '', originStateProvince: '' };
+            setDraft(next);
+            saveOrigin(next);
           }}
           disabled={!editable}
         />
       </SettingsRow>
-      {fields.primary.map(renderAddressField)}
-      {fields.additional.length > 0 && (
-        <SettingsRow title="其他地址信息">
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-expanded={addressMore}
-            onClick={() => setAddressMore(!addressMore)}
-          >
-            {addressMore ? '收起地址字段' : '更多地址字段'}
-          </Button>
+      {draft.originCountry && (hasExpress || !data.available) && (
+        <SettingsRow
+          title={postalMarket ? '默认发货邮编' : '默认发货城市'}
+          labelFor={postalMarket ? 'shipping-origin-postal' : 'shipping-origin-city'}
+        >
+          <Input
+            id={postalMarket ? 'shipping-origin-postal' : 'shipping-origin-city'}
+            value={postalMarket ? draft.originPostalCode : draft.originCity}
+            onChange={(e) => setDraft((current) => ({
+              ...current,
+              [postalMarket ? 'originPostalCode' : 'originCity']: e.target.value,
+            }))}
+            onBlur={(e) => {
+              // Pointer/keyboard movement to the switch must not start a separate
+              // write that prevents its immediate enable/disable request.
+              if (!(e.relatedTarget instanceof HTMLElement && e.relatedTarget.closest('[data-slot="switch"]')))
+                saveOrigin(draft);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveOrigin(draft);
+            }}
+            disabled={!editable}
+            placeholder={needsLocation ? '必填' : '选填'}
+            autoComplete={postalMarket ? 'postal-code' : 'address-level2'}
+            maxLength={postalMarket ? 32 : 128}
+          />
         </SettingsRow>
       )}
-      {addressMore && fields.additional.map(renderAddressField)}
-      <SettingsRow
-        title={data.effectiveEnabled ? '运费查询已启用' : '运费查询未启用'}
-        description={
-          !data.canManage
-            ? '仅管理员可以管理功能配置。'
-            : data.enabled && !data.available
-              ? '物流连接不可用，工具入口暂时隐藏。'
-              : data.enabled && !data.effectiveEnabled
-                ? '当前发货地不符合已连接的物流服务要求，工具入口暂时隐藏。'
-                : undefined
-        }
+    </SettingsGroup>
+  );
+}
+
+function WebDavFeatureGroup({ live }: { live: boolean }) {
+  const query = useWebDavSettings(live);
+  const [pending, setPending] = useState(false);
+  const writeBusy = useRef(false);
+
+  if (!live || !query.eligible) {
+    return (
+      <SettingsGroup
+        id="webdav-feature"
+        title="WebDAV"
+        description="提供远程文件同步与备份服务。开启后在左侧显示 WebDAV 入口。"
+        icon={HardDrive}
       >
-        <Button size="sm" disabled={!canSave} onClick={save}>
-          {pending ? '正在保存…' : '保存设置'}
-        </Button>
+        <SettingsRow title="切换到真实数据后可配置" />
+      </SettingsGroup>
+    );
+  }
+
+  if (query.isPending) {
+    return (
+      <SettingsGroup
+        id="webdav-feature"
+        title="WebDAV"
+        description="提供远程文件同步与备份服务。开启后在左侧显示 WebDAV 入口。"
+        icon={HardDrive}
+      >
+        <SettingsRow title="启用 WebDAV" description="允许通过 WebDAV 协议访问和同步文件。" loading>
+          <Switch aria-label="启用 WebDAV" disabled />
+        </SettingsRow>
+      </SettingsGroup>
+    );
+  }
+
+  if (query.isError || !query.data) {
+    return (
+      <SettingsGroup
+        id="webdav-feature"
+        title="WebDAV"
+        description="提供远程文件同步与备份服务。开启后在左侧显示 WebDAV 入口。"
+        icon={HardDrive}
+      >
+        <SettingsRow title="暂时无法读取 WebDAV 功能配置">
+          <Button size="sm" variant="outline" onClick={() => void query.refetch()}>
+            重试
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
+    );
+  }
+
+  const data = query.data;
+  const scope = query.scope;
+  const r2Ready = data.r2Configured && data.storageState === 'healthy';
+  const editable = data.canManage && !pending;
+
+  const description = !data.canManage
+    ? '仅管理员可以修改 WebDAV 功能开关。'
+    : pending
+      ? '正在保存…'
+      : !data.r2Configured
+        ? '尚未配置 Cloudflare R2 私有存储，无法启用。'
+        : data.storageState !== 'healthy'
+          ? data.storageMessage || 'R2 存储当前不可用，请检查存储配置。'
+          : '允许通过 WebDAV 协议访问和同步文件。';
+
+  async function toggleEnabled(nextEnabled: boolean) {
+    if (!data.canManage || writeBusy.current || getMemoryCacheScope() !== scope) return;
+    if (nextEnabled && !r2Ready) {
+      notify.error({ title: data.storageMessage || 'R2 存储未就绪，无法启用 WebDAV。' });
+      return;
+    }
+    writeBusy.current = true;
+    setPending(true);
+    try {
+      await appQueryClient.cancelQueries({ queryKey: webdavSettingsKey(scope), exact: true });
+      if (getMemoryCacheScope() !== scope) return;
+      const updated = await webdavApi.updateSettings({
+        enabled: nextEnabled,
+        revision: data.revision ?? null,
+      });
+      if (getMemoryCacheScope() !== scope) return;
+      appQueryClient.setQueryData(webdavSettingsKey(scope), updated);
+      void invalidateWebDavSettings(scope);
+      notify.success({ title: nextEnabled ? '已启用 WebDAV 服务' : '已关闭 WebDAV 服务' });
+    } catch (error) {
+      if (getMemoryCacheScope() === scope) {
+        notify.error({ title: webdavErrorMessage(error, '未能保存 WebDAV 功能设置，请重试。') });
+        void invalidateWebDavSettings(scope);
+      }
+    } finally {
+      writeBusy.current = false;
+      setPending(false);
+    }
+  }
+
+  return (
+    <SettingsGroup
+      id="webdav-feature"
+      title="WebDAV"
+      description="提供远程文件同步与备份服务。开启后在左侧显示 WebDAV 入口。"
+      icon={HardDrive}
+    >
+      <SettingsRow
+        title="启用 WebDAV"
+        description={description}
+      >
+        <Switch
+          checked={data.enabled}
+          onCheckedChange={(checked: boolean) => void toggleEnabled(checked)}
+          disabled={!editable || (!data.enabled && !r2Ready)}
+          aria-label="启用 WebDAV"
+          aria-busy={pending || undefined}
+        />
       </SettingsRow>
     </SettingsGroup>
   );
@@ -235,22 +322,19 @@ function ShippingSettingsForm({ data }: { data: Settings }) {
 
 export function FeaturesSettings({ live }: { live: boolean }) {
   const query = useToolsSettings(live);
-  if (!live || !query.eligible)
-    return (
+  const scope = getMemoryCacheScope();
+  const shippingSection =
+    !live || !query.eligible ? (
       <SettingsGroup id="shipping-tool" title="运费查询" icon={Truck}>
         <SettingsRow title="切换到真实数据后可配置" />
       </SettingsGroup>
-    );
-  if (query.isPending)
-    return (
+    ) : query.isPending ? (
       <SettingsGroup id="shipping-tool" title="运费查询" icon={Truck}>
         <SettingsRow title="启用运费查询" loading>
           <Switch aria-label="启用运费查询" disabled />
         </SettingsRow>
       </SettingsGroup>
-    );
-  if (query.isError || !query.data)
-    return (
+    ) : query.isError || !query.data ? (
       <SettingsGroup id="shipping-tool" title="运费查询" icon={Truck}>
         <SettingsRow title="暂时无法读取功能配置">
           <Button size="sm" variant="outline" onClick={() => void query.refetch()}>
@@ -258,11 +342,18 @@ export function FeaturesSettings({ live }: { live: boolean }) {
           </Button>
         </SettingsRow>
       </SettingsGroup>
+    ) : (
+      <ShippingSettingsForm
+        key={`${scope}:${query.data.revision ?? ''}`}
+        scope={scope}
+        data={query.data}
+      />
     );
+
   return (
-    <ShippingSettingsForm
-      key={`${getMemoryCacheScope()}:${query.data.revision ?? ''}`}
-      data={query.data}
-    />
+    <div className="space-y-6">
+      {shippingSection}
+      <WebDavFeatureGroup live={live} />
+    </div>
   );
 }

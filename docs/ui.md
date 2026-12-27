@@ -131,6 +131,11 @@ Gmail、Zernio 和 Frankfurter 的配置复用现有居中弹窗、ReUI Frame �
 - `RightContextToolbar`、`ContextPanel`、`ContextPanelProvider`（位于 `app/frontend/src/components/common/context-panel/`）为 GetRich 全局公共布局基础设施。全局「招财 AI」（Lucide `Sparkles` 图标）通过应用组装层的 `globalTools` 注册并排在顶部折叠面板按钮下方、业务工具首位；业务模块通过 `useRegisterContextTools` 注册真实可用工具图标与面板内容，与全局槽位隔离且互不覆盖，禁止在业务页面各自维护右侧浮动/折叠容器。
 - 右侧工具栏固定宽度 `46px` 贴合最右侧并对齐中央工作区高度；面板默认收起、展开默认 `320px`（拖拽范围 `280px–480px`），持久化的展开状态与宽度不得因切换邮件或列表刷新而强制改变。
 
+## 日期选择与下拉控件复用
+
+- 纯日期输入统一使用 [WorkspaceDatePicker](../app/frontend/src/components/common/WorkspaceDatePicker.tsx)，组合现有 Calendar、Popover、Button。业务传入本地 `YYYY-MM-DD` 字符串，按需要传最早日期、必填、禁用；禁止新增原生日期输入或另造日历。需要日期和时刻的场景复用 Calendar 与 TimePicker（如定时发送），保持日期和时刻的语义。
+- 单选字段使用现有 Select，搜索选择使用 Combobox，国家/地区复用 CountryCombobox；业务操作菜单用 WorkspaceMenu，列表筛选页签优先 WorkspaceTabs。统一复用菜单浮层、选择项、Chevron、键盘焦点、开合交互；业务模块只提供数据、状态和操作。不要用原生 select 或重复实现弹层。
+
 ## 全局日期时间显示规范
 
 - 所有时间显示统一复用 `DateTimeText`（支持 `compact` / `detail` / `time` / `date` / `relative` / `full`）与 `DateGroupHeader`，默认通过白色 `ActionTooltip` 展示完整本地时间与 `(UTC±HH:MM)` 偏移，禁止使用浏览器原生 `title` 属性或手写 `toLocaleString()`。

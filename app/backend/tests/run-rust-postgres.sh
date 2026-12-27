@@ -90,6 +90,8 @@ start_fixture mail_translation_fixture
 translation_address="$fixture_address"
 start_fixture crm_fixture
 crm_address="$fixture_address"
+start_fixture webdav_fixture
+webdav_address="$fixture_address"
 # Native chat mutates its own connection registry and messages. Keep those
 # records out of every other fixture and run through the least-privileged app role.
 start_fixture chat_core_fixture
@@ -127,6 +129,7 @@ GETRICH_PROVIDER_SETTINGS_OWNER_DB_URL="postgres://facai_owner:$owner_password@$
   GETRICH_MAIL_TRANSLATION_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$translation_address/mail_translation_fixture" \
   GETRICH_CRM_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$crm_address/crm_fixture" \
   GETRICH_CRM_OWNER_DB_URL="postgres://facai_owner:$owner_password@$crm_address/crm_fixture" \
+  GETRICH_WEBDAV_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$webdav_address/webdav_fixture" \
   GETRICH_RECONCILE_FIXTURE_OWNER="postgres://facai_owner:$owner_password@$reconciliation_address/reconciliation_fixture" \
   GETRICH_RECONCILE_FIXTURE_SYNC="postgres://getrich_mail_sync:$sync_password@$reconciliation_address/reconciliation_fixture" \
   GETRICH_PUSH_TEST_OWNER_URL="postgres://facai_owner:$owner_password@$push_address/getrich_push_test" \

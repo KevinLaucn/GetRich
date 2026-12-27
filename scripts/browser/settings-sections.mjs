@@ -16,6 +16,7 @@ const signinAssets = process.argv.includes('--signin-assets');
 const assistantIsolation = process.argv.includes('--assistant-isolation');
 
 const shippingToolsOnly = process.argv.includes('--shipping-tools-only');
+const webdavOnly = process.argv.includes('--webdav-only');
 const vaultwardenOnly = process.argv.includes('--vaultwarden-only');
 const vaultwardenDialogOnly = process.argv.includes('--vaultwarden-dialog-only');
 const accountOnly = desktopAccountOnly || webAccountOnly;
@@ -150,11 +151,40 @@ try {
       quietHoursEnabled: false, quietHoursEnd: '08:00', quietHoursStart: '22:00',
     };
     const hasCarrier = new URL(location.href).searchParams.has('carrier');
+    const allCarriers = new URL(location.href).searchParams.get('carrier') === 'all';
+    const hasR2 = !new URL(location.href).searchParams.has('r2-missing');
+    const r2Healthy = hasR2 && !new URL(location.href).searchParams.has('r2-unhealthy');
     window.fixtureShippingSettings = {
       enabled:false, available:hasCarrier, effectiveEnabled:false, canManage:!isMember,
-      originCountry:null, originPostalCode:null, originCity:null, originStateProvince:null, revision:null,
-      availableProviders:hasCarrier ? [{providerId:'fedex',carrierName:'FedEx',environment:'production'}] : [],
+      originCountry:allCarriers?'CN':null, originPostalCode:allCarriers?'528000':null, originCity:allCarriers?'Foshan':null, originStateProvince:allCarriers?'GD':null, revision:null,
+      availableProviders:allCarriers ? [{providerId:'fedex',carrierName:'FedEx',environment:'production'},{providerId:'ups',carrierName:'UPS',environment:'production'},{providerId:'yuntu',carrierName:'云途',environment:'production'}] : hasCarrier ? [{providerId:'fedex',carrierName:'FedEx',environment:'production'}] : [],
     };
+    window.fixtureWebDavSettings = {
+      enabled: false,
+      available: r2Healthy,
+      effectiveEnabled: false,
+      r2Configured: hasR2,
+      storageState: !hasR2 ? 'not_configured' : r2Healthy ? 'healthy' : 'unreachable',
+      storageMessage: !hasR2 ? '尚未配置 Cloudflare R2 私有存储环境变量。' : r2Healthy ? null : 'Cloudflare R2 存储不可达',
+      canManage: !isMember,
+      serviceUrl: location.origin + '/dav/',
+      usedBytes: 131072,
+      quotaBytes: 1073741824,
+      activeCredentialCount: 0,
+      lastAccessedAt: null,
+      lastErrorSummary: null,
+      lastErrorAt: null,
+      checkedAt: new Date().toISOString(),
+      revision: null,
+    };
+    window.fixtureWebDavFolders = ['Tampermonkey', 'Clash'];
+    window.fixtureWebDavFiles = [
+      { name: 'scripts.json', path: '/Tampermonkey/scripts.json', kind: 'file', sizeBytes: 131072, modifiedAt: '2026-12-28T05:28:00Z', mimeType: 'application/json', etag: 'tm-1' },
+    ];
+    window.fixtureWebDavCredentials = [];
+    window.fixtureWebDavActivities = [
+      { id: '1', appName: 'Tampermonkey', method: 'PUT', requestPath: '/Tampermonkey/scripts.json', occurredAt: '2026-12-28T05:28:00Z', statusCode: 201, outcome: 'succeeded', errorSummary: null, byteSize: 131072 },
+    ];
     const fixtures = {
       '/api/account/session': { email, isSuperAdmin: !isMember },
       '/api/account/mail-preferences': ${accountOnly} ? prefs : {},
@@ -170,7 +200,7 @@ try {
       '/api/mail/accounts': { accounts: [] },
       '/api/integrations/gmail/status': { configured: null, callbackUrl: '', managed: true, trackingAvailable: true },
     };
-    const fixtureFor = (path) => path === '/api/account/tools/settings' ? {status:200,body:window.fixtureShippingSettings} : path === '/api/account/integrations/vaultwarden/test' && window.fixtureVaultwardenProbeError
+    const fixtureFor = (path) => path === '/api/account/tools/settings' ? {status:200,body:window.fixtureShippingSettings} : path === '/api/account/webdav/settings' ? {status:200,body:window.fixtureWebDavSettings} : path === '/api/account/integrations/vaultwarden/test' && window.fixtureVaultwardenProbeError
       ? {status:400, body:{error:window.fixtureVaultwardenProbeError}}
       : path === '/api/account/session' && window.fixtureVaultwardenOrigin
       ? { status: 200, body: {...fixtures[path], vaultwardenOrigin: window.fixtureVaultwardenOrigin} }
@@ -219,8 +249,105 @@ try {
         const body = await request.json();
         const previous = window.fixtureShippingSettings;
         if (!previous.canManage || (body.enabled && (!previous.available || !body.originCountry))) return Response.json({error:'forbidden'},{status:403});
+        if (body.revision !== previous.revision) return Response.json({error:'configuration_changed'},{status:409});
+        if (window.fixtureShippingWriteFailure) return Response.json({error:'storage_unavailable'},{status:503});
         window.fixtureShippingSettings = {...previous,...body,effectiveEnabled:body.enabled&&previous.available,revision: String(Number(previous.revision ?? 0)+1)};
         return Response.json(window.fixtureShippingSettings);
+      }
+      if (url.pathname === '/api/account/webdav/settings' && request.method === 'PATCH') {
+        const body = await request.json();
+        const previous = window.fixtureWebDavSettings;
+        if (!previous.canManage) return Response.json({error:'forbidden'},{status:403});
+        if (body.enabled && (!previous.r2Configured || previous.storageState !== 'healthy')) return Response.json({error:'webdav_r2_unavailable'},{status:503});
+        if (body.revision !== previous.revision) return Response.json({error:'configuration_changed'},{status:409});
+        if (window.fixtureWebDavWriteFailure) return Response.json({error:'storage_unavailable'},{status:503});
+        window.fixtureWebDavSettings = {
+          ...previous,
+          enabled: body.enabled,
+          effectiveEnabled: body.enabled && previous.r2Configured && previous.storageState === 'healthy',
+          revision: String(Number(previous.revision ?? 0) + 1),
+        };
+        return Response.json(window.fixtureWebDavSettings);
+      }
+      if (url.pathname.startsWith('/api/account/webdav/') && url.pathname !== '/api/account/webdav/settings') {
+        if (!window.fixtureWebDavSettings.effectiveEnabled) {
+          return Response.json({ error: 'webdav_disabled' }, { status: 403 });
+        }
+        if (url.pathname === '/api/account/webdav/files' && request.method === 'GET') {
+          const curPath = url.searchParams.get('path') || '/';
+          const search = (url.searchParams.get('search') || '').trim().toLowerCase();
+          const folderItems = curPath === '/'
+            ? window.fixtureWebDavFolders.map((name) => ({
+                name, path: '/' + name, kind: 'folder', sizeBytes: 0, modifiedAt: '2026-12-28T05:28:00Z', mimeType: null, etag: null,
+              }))
+            : [];
+          const fileItems = window.fixtureWebDavFiles.filter((f) => {
+            const idx = f.path.lastIndexOf('/');
+            const parent = idx <= 0 ? '/' : f.path.slice(0, idx);
+            return parent === curPath;
+          });
+          const items = [...folderItems, ...fileItems].filter((item) => !search || item.name.toLowerCase().includes(search));
+          const breadcrumbs = curPath === '/'
+            ? [{ name: '根目录', path: '/' }]
+            : [{ name: '根目录', path: '/' }, { name: curPath.slice(1), path: curPath }];
+          return Response.json({
+            currentPath: curPath,
+            breadcrumbs,
+            items,
+            folderCount: items.filter((i) => i.kind === 'folder').length,
+            fileCount: items.filter((i) => i.kind === 'file').length,
+            usedBytes: window.fixtureWebDavSettings.usedBytes,
+            quotaBytes: window.fixtureWebDavSettings.quotaBytes,
+          });
+        }
+        if (url.pathname === '/api/account/webdav/folders' && request.method === 'POST') {
+          const body = await request.json();
+          const clean = String(body.name || '').trim();
+          if (!window.fixtureWebDavFolders.includes(clean)) window.fixtureWebDavFolders.push(clean);
+          return Response.json({
+            name: clean, path: '/' + clean, kind: 'folder', sizeBytes: 0, modifiedAt: new Date().toISOString(), mimeType: null, etag: null,
+          });
+        }
+        if (url.pathname === '/api/account/webdav/credentials' && request.method === 'GET') {
+          return Response.json({ items: window.fixtureWebDavCredentials });
+        }
+        if (url.pathname === '/api/account/webdav/credentials' && request.method === 'POST') {
+          const body = await request.json();
+          const id = 'cred-' + (window.fixtureWebDavCredentials.length + 1);
+          const rootPath = body.rootPath || '/';
+          const cleanRoot = rootPath.split('/').filter(Boolean).join('/');
+          if (cleanRoot && !window.fixtureWebDavFolders.includes(cleanRoot)) {
+            if (body.createDirectory) window.fixtureWebDavFolders.push(cleanRoot);
+          }
+          const cred = {
+            id,
+            appName: body.appName,
+            username: body.username || body.appName.trim().toLowerCase().split(' ').filter(Boolean).join('-'),
+            accessUrl: window.fixtureWebDavSettings.serviceUrl + (cleanRoot ? cleanRoot + '/' : ''),
+            rootPath,
+            displayPath: rootPath === '/' ? '/' : rootPath + '/',
+            permission: body.permission || 'readwrite',
+            status: 'active',
+            createdAt: new Date().toISOString(),
+            lastUsedAt: null,
+            revokedAt: null,
+          };
+          window.fixtureWebDavCredentials.unshift(cred);
+          window.fixtureWebDavSettings.activeCredentialCount = window.fixtureWebDavCredentials.filter((c) => c.status === 'active').length;
+          return Response.json({ credential: cred, appPassword: 'abcd-efgh-ijkl-mnop-qrst-uvwx' });
+        }
+        if (url.pathname.endsWith('/revoke') && request.method === 'POST') {
+          const id = url.pathname.split('/').slice(-2)[0];
+          const target = window.fixtureWebDavCredentials.find((c) => c.id === id);
+          if (!target) return Response.json({ error: 'not_found' }, { status: 404 });
+          target.status = 'revoked';
+          target.revokedAt = new Date().toISOString();
+          window.fixtureWebDavSettings.activeCredentialCount = window.fixtureWebDavCredentials.filter((c) => c.status === 'active').length;
+          return Response.json(target);
+        }
+        if (url.pathname === '/api/account/webdav/activity' && request.method === 'GET') {
+          return Response.json({ items: window.fixtureWebDavActivities, nextCursor: null, hasMore: false });
+        }
       }
       const { status, body } = fixtureFor(url.pathname);
       return Promise.resolve(Response.json(body, { status }));
@@ -419,7 +546,7 @@ try {
     await until(txt('至少需要连接一个支持运费查询的物流服务。'));
     assert.equal(await evaluate("document.querySelector('[aria-label=启用运费查询]').matches(':disabled,[data-disabled],[aria-disabled=true]')"),true);
     await navigate('/app/settings/features?fixture=1&carrier=1');
-    await until("!!document.querySelector('#shipping-origin-country') && document.body.innerText.includes('FedEx')");
+    await until("!!document.querySelector('#shipping-origin-country') && !!document.querySelector('[aria-label=FedEx] img')");
     assert.equal(await evaluate(`!!${rail}`),false);
     assert.equal(await evaluate("!!document.querySelector('#shipping-origin-postal')"),false);
     assert.equal(await evaluate("!!document.querySelector('#shipping-origin-city')"),false);
@@ -435,8 +562,11 @@ try {
     await until("!!document.querySelector('#shipping-origin-city')");
     assert.equal(await evaluate("!!document.querySelector('#shipping-origin-postal')"),false);
     await evaluate("(()=>{const el=document.querySelector('#shipping-origin-city');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Kowloon');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
-    await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='保存设置').click()");
-    await until("window.fixtureShippingSettings.originCountry==='HK'");
+    assert.equal(await evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='保存设置')"),false);
+    await evaluate("document.querySelector('#shipping-origin-city').focus()");
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await until("window.fixtureShippingSettings.originCountry==='HK' && !document.querySelector('[aria-label=启用运费查询]').matches('[aria-busy=true]')");
     assert.equal(await evaluate("window.fixtureShippingSettings.originCity"),'Kowloon');
     assert.equal(await evaluate("window.fixtureShippingSettings.originPostalCode"),null);
     await pickOrigin('AE','AE');
@@ -448,10 +578,14 @@ try {
     assert.equal(await evaluate("!!document.querySelector('#shipping-origin-state')"),false);
     await evaluate("(()=>{const el=document.querySelector('#shipping-origin-postal');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'518000');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
     await until("!document.querySelector('[aria-label=启用运费查询]').matches(':disabled,[data-disabled],[aria-disabled=true]')");
-    await evaluate("document.querySelector('[aria-label=启用运费查询]').click()");
-    await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='保存设置').click()");
+    await evaluate("window.fixtureShippingWriteFailure=true; document.querySelector('[aria-label=启用运费查询]').click()");
+    await until(txt('未能保存功能设置，请确认物流集成及设置状态后重试。'));
+    assert.equal(await evaluate("window.fixtureShippingSettings.enabled"),false);
+    assert.equal(await evaluate(`!!${rail}`),false);
+    await evaluate("window.fixtureShippingWriteFailure=false; document.querySelector('[aria-label=启用运费查询]').click()");
     await until(`!!${rail}`);
     assert.equal(await evaluate("window.fixtureShippingSettings.originCountry"),'CN');
+    assert.equal(await evaluate("window.fixtureShippingSettings.originPostalCode"),'518000');
     await evaluate(`${rail}.click()`);
     await until("location.pathname==='/app/tools' && document.body.innerText.includes('运费查询')");
     await until("performance.getEntriesByType('resource').some(r=>r.name.includes('/ToolsPage-') || new URL(r.name).pathname.endsWith('/ToolsPage.tsx'))");
@@ -460,15 +594,122 @@ try {
     await click('功能管理');
     await until("document.querySelector('[aria-label=启用运费查询]')?.getAttribute('aria-checked')==='true'");
     await evaluate("document.querySelector('[aria-label=启用运费查询]').click()");
-    await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='保存设置').click()");
     await until(`!${rail}`);
     assert.equal(await evaluate("window.fixtureShippingSettings.enabled"),false);
     assert.equal(await evaluate("settingsRequests.filter(p=>p==='/api/account/tools/shipping-rates').length"),0);
+    await navigate('/app/settings/features?fixture=1&carrier=all');
+    await until("!!document.querySelector('#shipping-origin-postal') && ['FedEx','UPS','云途'].every(name=>!!document.querySelector('[aria-label='+name+'] img'))");
+    assert.equal(await evaluate("document.querySelector('#shipping-origin-postal').value"),'528000');
+    assert.equal(await evaluate("!!document.querySelector('#shipping-origin-city') || !!document.querySelector('#shipping-origin-state') || document.body.innerText.includes('其他地址信息')"),false);
+    await evaluate("(()=>{const el=document.querySelector('#shipping-origin-postal');el.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'528001');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    // A real pointer click while the postal field owns focus must save the
+    // edited address and enablement together, not drop the switch click on blur.
+    const originSwitch = await evaluate("(()=>{const r=document.querySelector('[aria-label=启用运费查询]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()");
+    await call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...originSwitch});
+    await call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...originSwitch});
+    await until("window.fixtureShippingSettings.enabled && window.fixtureShippingSettings.originPostalCode==='528001'");
+    assert.equal(await evaluate("window.fixtureShippingSettings.originCity"),'Foshan');
+    assert.equal(await evaluate("window.fixtureShippingSettings.originStateProvince"),'GD');
     await navigate('/app/settings/features?fixture=1&carrier=1&member=1');
     await until(txt('仅管理员可以管理功能配置。'));
     assert.equal(await evaluate("document.querySelector('[aria-label=启用运费查询]').matches(':disabled,[data-disabled],[aria-disabled=true]')"),true);
     assert.equal(await evaluate(`!!${rail}`),false);
     console.info('SHIPPING_TOOLS_GATE_PASS');
+  } else if (webdavOnly) {
+    assert.ok(webAccountOnly, 'WebDAV UI verification requires the web account fixture');
+    const rail = `document.querySelector('button[aria-label="WebDAV"]')`;
+    const webdavLoaded = "performance.getEntriesByType('resource').some(r=>r.name.includes('/WebDavPage-') || new URL(r.name).pathname.endsWith('/WebDavPage.tsx'))";
+
+    // 1. Default disabled state hides nav entry and blocks direct /app/webdav access without loading WebDavPage.
+    await navigate('/app/webdav?fixture=1');
+    await until(txt('WebDAV 服务尚未启用。'));
+    assert.equal(await evaluate(`!!${rail}`), false);
+    assert.equal(await evaluate(webdavLoaded), false, 'disabled WebDAV direct route must not load WebDavPage module');
+    assert.equal(await evaluate("settingsRequests.some(p => p.startsWith('/api/account/webdav/') && p !== '/api/account/webdav/settings')"), false, 'disabled WebDAV must not request files/credentials/activity');
+
+    // 2. When R2 is unconfigured, WebDAV feature switch is disabled with explicit state.
+    await navigate('/app/settings/features?fixture=1&r2-missing=1');
+    await until(txt('尚未配置 Cloudflare R2 私有存储，无法启用。'));
+    assert.equal(await evaluate('document.querySelector(\'[aria-label="启用 WebDAV"]\').matches(":disabled,[data-disabled],[aria-disabled=true]")'), true);
+
+    // 3. Admin enables WebDAV -> sidebar entry appears live between 工具 and 设置 without reload.
+    await navigate('/app/settings/features?fixture=1');
+    await until('!!document.querySelector(\'[aria-label="启用 WebDAV"]\') && !document.querySelector(\'[aria-label="启用 WebDAV"]\').matches(":disabled,[data-disabled],[aria-disabled=true]")');
+    assert.equal(await evaluate(`!!${rail}`), false);
+    await evaluate('document.querySelector(\'[aria-label="启用 WebDAV"]\').click()');
+    await until(`window.fixtureWebDavSettings.enabled === true && !!${rail}`);
+
+    const orderOk = await evaluate(`(() => {
+      const labels = [...document.querySelectorAll('button[aria-label]')].map(b => b.getAttribute('aria-label'));
+      const tasksIdx = labels.indexOf('任务');
+      const toolsIdx = labels.indexOf('工具');
+      const davIdx = labels.indexOf('WebDAV');
+      const settingsIdx = labels.indexOf('设置');
+      return tasksIdx >= 0 && davIdx > tasksIdx && settingsIdx > davIdx && (toolsIdx < 0 || davIdx > toolsIdx);
+    })()`);
+    assert.equal(orderOk, true, 'WebDAV rail item must sit after Tools and before Settings');
+
+    // 4. Open Tools overview with Shipping + WebDAV enabled, verify both cards render, then open WebDAV.
+    await navigate('/app/settings/features?fixture=1&carrier=all');
+    await until('!!document.querySelector(\'[aria-label="启用运费查询"]\') && !document.querySelector(\'[aria-label="启用运费查询"]\').matches(":disabled,[data-disabled],[aria-disabled=true]") && !!document.querySelector(\'[aria-label="启用 WebDAV"]\') && !document.querySelector(\'[aria-label="启用 WebDAV"]\').matches(":disabled,[data-disabled],[aria-disabled=true]")');
+    await evaluate('document.querySelector(\'[aria-label="启用运费查询"]\').click()');
+    await evaluate('document.querySelector(\'[aria-label="启用 WebDAV"]\').click()');
+    await until(`window.fixtureShippingSettings.effectiveEnabled === true && window.fixtureWebDavSettings.enabled === true && !!document.querySelector('button[aria-label="工具"]') && !!${rail}`);
+    await evaluate('document.querySelector(\'button[aria-label="工具"]\').click()');
+    await until("location.pathname==='/app/tools'");
+    await until(txt('比较多家物流运费与时效'));
+    await until(txt('远程文件同步与备份'));
+    await until(txt('R2 私有存储'));
+    await evaluate("[...document.querySelectorAll('button')].filter(b=>b.textContent.trim()==='打开工具')[1].click()");
+    await until("location.pathname==='/app/webdav' && document.body.innerText.includes('服务运行中')");
+    assert.equal(await evaluate(txt('128.0 KB')), true);
+    await until(txt('Tampermonkey'));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Tampermonkey').click()");
+    await until(txt('scripts.json'));
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('根目录')).click()");
+    await until(txt('Clash'));
+
+    // 5. Switch to 访问凭据 tab, create a custom credential, verify one-time password shown once.
+    await evaluate("[...document.querySelectorAll('[role=tab]')].find(b=>b.textContent.includes('访问凭据')).click()");
+    await until("[...document.querySelectorAll('button')].some(b=>b.textContent.includes('创建凭据'))");
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('创建凭据')).click()");
+    await until("!!document.querySelector('#webdav-cred-app')");
+    await evaluate("(()=>{const el=document.querySelector('#webdav-cred-app');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Clash Verge');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    await evaluate("[...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent.trim()==='创建凭据').click()");
+    await until(txt('应用凭据已生成'));
+    assert.equal(await evaluate(txt('abcd-efgh-ijkl-mnop-qrst-uvwx')), true);
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='我已妥善保存').click()");
+    await until("document.body.innerText.includes('Clash Verge')");
+    assert.equal(await evaluate(txt('abcd-efgh-ijkl-mnop-qrst-uvwx')), false, 'app password must not remain visible after closing one-time modal');
+
+    // 6. Switch to 活动记录 tab and verify audit entries render.
+    await evaluate("[...document.querySelectorAll('[role=tab]')].find(b=>b.textContent.includes('活动记录')).click()");
+    await until(txt('/Tampermonkey/scripts.json'));
+
+    // 7. System status page shows WebDAV status.
+    await evaluate("document.querySelector('button[aria-label=设置]').click()");
+    await until(`!!document.querySelector('${nav}')`);
+    await click('系统状态');
+    await until(txt('WebDAV 服务'));
+    await until(txt('协议服务状态'));
+    assert.equal(await evaluate(txt('运行正常')), true);
+    assert.equal(await evaluate(txt('活跃凭据 1 个')), true);
+    assert.equal(await evaluate(txt('R2 存储连接')), true);
+
+    // 8. Disabling WebDAV hides nav entry and blocks direct /app/webdav access cleanly.
+    await click('功能管理');
+    await until('document.querySelector(\'[aria-label="启用 WebDAV"]\')?.getAttribute("aria-checked")==="true"');
+    await evaluate('document.querySelector(\'[aria-label="启用 WebDAV"]\').click()');
+    await until(`window.fixtureWebDavSettings.enabled === false && !${rail}`);
+    await navigate('/app/webdav?fixture=1');
+    await until(txt('WebDAV 服务尚未启用。'));
+    assert.equal(await evaluate(`!!${rail}`), false);
+
+    // 9. Ordinary non-admin user cannot modify WebDAV toggle.
+    await navigate('/app/settings/features?fixture=1&member=1');
+    await until(txt('仅管理员可以修改 WebDAV 功能开关。'));
+    assert.equal(await evaluate('document.querySelector(\'[aria-label="启用 WebDAV"]\').matches(":disabled,[data-disabled],[aria-disabled=true]")'), true);
+    console.info('WEBDAV_SETTINGS_AND_UI_PASS');
   } else if (vaultwardenOnly) {
     assert.ok(accountOnly, 'Vaultwarden requires authenticated account fixture');
     const modeQuery = desktopAccountOnly ? '?desktop=1' : '?fixture=1';

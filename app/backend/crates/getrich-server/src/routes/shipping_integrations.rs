@@ -8,7 +8,7 @@ use crate::integration_settings::{
     IntegrationAdministration, SavedFedExSettings, SavedUpsSettings, SavedYunTuSettings,
     valid_ident, valid_key,
 };
-use crate::state::AppState;
+use crate::{shipping_quote_snapshot::SnapshotKey, state::AppState};
 use axum::{
     body::Bytes,
     extract::State,
@@ -32,6 +32,7 @@ use getrich_integrations::shipping::{
     fetch_yuntu_token, query_fedex_rates, query_ups_rates, query_yuntu_rates,
     validate_fedex_location, validate_ups_address,
 };
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1061,7 +1062,7 @@ pub async fn quote_shipping_rates(
         Ok(rows) => rows,
         Err(e) => return e,
     };
-    quote_carriers(&state, admin, input, req.providers, rows, false).await
+    quote_carriers(&state, admin, input, req.providers, rows, false, None).await
 }
 
 async fn quote_carriers(
@@ -1071,6 +1072,7 @@ async fn quote_carriers(
     providers: Option<Vec<String>>,
     rows: ShippingCarrierRows,
     strict_tool_address: bool,
+    snapshot_key: Option<SnapshotKey>,
 ) -> Response {
     // An admitted quote may finish after an integration has been disabled.
     // No provider lock is held during network I/O; new requests repeat the
@@ -1078,6 +1080,7 @@ async fn quote_carriers(
     let Ok(_permit) = admin.shipping_quote_slots.try_acquire() else {
         return json_error_retry_after(StatusCode::TOO_MANY_REQUESTS, "shipping_quote_busy", 2);
     };
+    let snapshot = snapshot_key.and_then(|key| admin.shipping_quote_snapshots.begin(key));
     let requested_filter = providers.map(|list| {
         list.into_iter()
             .map(|p| p.trim().to_ascii_lowercase())
@@ -1258,7 +1261,14 @@ async fn quote_carriers(
         carriers.push(item);
     }
 
-    json_ok(StatusCode::OK, &ShippingRateQuoteResponse { carriers })
+    let mut result = ShippingRateQuoteResponse {
+        carriers,
+        snapshot: None,
+    };
+    if let Some(flight) = snapshot {
+        flight.capture(&mut result);
+    }
+    json_ok(StatusCode::OK, &result)
 }
 
 // Fixed current studio workspace, shared with integration credentials. Reads
@@ -1687,6 +1697,8 @@ pub async fn quote_shipping_tool_rates(
     if !has_compatible_origin(&saved, &eligible) {
         return tool_origin_unavailable();
     }
+    let force_refresh = req.force_refresh;
+    let origin_revision = saved.revision;
     let (input, providers) = match validate_tool_quote(req, saved) {
         Ok(v) => v,
         Err(e) => return e,
@@ -1703,7 +1715,81 @@ pub async fn quote_shipping_tool_rates(
     if !eligible.iter().any(|item| item.provider_id == "yuntu") {
         rows.yuntu = None;
     }
-    quote_carriers(&state, admin, input, providers, rows, true).await
+    let key = tool_snapshot_key(&input, origin_revision, providers.as_deref(), &rows);
+    if !force_refresh && let Some(response) = admin.shipping_quote_snapshots.get(&key) {
+        return json_ok(StatusCode::OK, &response);
+    }
+    quote_carriers(&state, admin, input, providers, rows, true, Some(key)).await
+}
+
+// The carrier rows are already filtered to currently enabled, syntactically
+// configured integrations. Hash only normalized validated request fields and
+// configuration revisions, never provider keys or secrets. Studio is the
+// existing fixed workspace boundary used by IntegrationSettingsStore.
+fn tool_snapshot_key(
+    input: &RateQueryInput,
+    origin_revision: Option<Uuid>,
+    providers: Option<&[String]>,
+    rows: &ShippingCarrierRows,
+) -> SnapshotKey {
+    use getrich_core::contracts::ShippingDutiesPayer;
+    use serde_json::json;
+
+    let revisions = [
+        ("fedex", rows.fedex.as_ref().map(|(revision, _)| *revision)),
+        ("ups", rows.ups.as_ref().map(|(revision, _)| *revision)),
+        ("yuntu", rows.yuntu.as_ref().map(|(revision, _)| *revision)),
+    ];
+    let requested = providers.map(|p| p.to_vec()).unwrap_or_else(|| {
+        revisions
+            .iter()
+            .filter(|(_, revision)| revision.is_some())
+            .map(|(id, _)| (*id).to_owned())
+            .collect()
+    });
+    let declaration = input.customs_declaration.as_ref().map(|v| {
+        json!([
+            v.description,
+            v.country_of_manufacture,
+            v.quantity,
+            v.net_weight_kg,
+            v.declared_value,
+            v.declared_currency,
+            match v.duties_payer {
+                ShippingDutiesPayer::Sender => "sender",
+                ShippingDutiesPayer::Recipient => "recipient",
+            }
+        ])
+    });
+    let normalized = json!([
+        "studio:shipping-rate:v1",
+        origin_revision,
+        revisions,
+        requested,
+        input.origin_country,
+        input.origin_postal_code,
+        input.origin_city,
+        input.origin_state_province,
+        input.destination_country,
+        input.destination_postal_code,
+        input.destination_city,
+        input.destination_state_province,
+        input.weight,
+        match input.weight_unit {
+            WeightUnit::Kg => "kg",
+            WeightUnit::Lb => "lb",
+        },
+        input.length,
+        input.width,
+        input.height,
+        match input.dimension_unit {
+            DimensionUnit::Cm => "cm",
+            DimensionUnit::In => "in",
+        },
+        input.ship_date,
+        declaration,
+    ]);
+    Sha256::digest(normalized.to_string().as_bytes()).into()
 }
 
 // Validate only known-required address fields here rather than inventing

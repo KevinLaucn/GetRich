@@ -139,6 +139,7 @@ export const zShippingToolQuoteRequest = z.object({
     destinationPostalCode: z.string().nullish(),
     destinationStateProvince: z.string().nullish(),
     dimensionUnit: zShippingDimensionUnit.nullish(),
+    forceRefresh: z.boolean().optional(),
     height: z.number().nullish(),
     length: z.number().nullish(),
     providers: z.array(z.string()).nullish(),

@@ -351,6 +351,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         agent_runtime,
         agent_store: None,
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
+        webdav: Arc::new(getrich_server::webdav_dav::WebDavRuntime::disabled()),
     });
     let app = build_router(Arc::clone(&state));
 

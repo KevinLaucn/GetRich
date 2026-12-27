@@ -66,6 +66,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         agent_runtime,
         agent_store: None,
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
+        webdav: Arc::new(getrich_server::webdav_dav::WebDavRuntime::disabled()),
     })
 }
 
@@ -610,6 +611,7 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         ups_write: Mutex::default(),
         yuntu_write: Mutex::default(),
         shipping_token_cache: Default::default(),
+        shipping_quote_snapshots: Default::default(),
         shipping_quote_slots: tokio::sync::Semaphore::new(2),
         gmail_origin_override: None,
         zernio_origin_override: None,
@@ -671,6 +673,7 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         agent_runtime,
         agent_store: None,
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
+        webdav: Arc::new(getrich_server::webdav_dav::WebDavRuntime::disabled()),
     }));
 
     let thread_handle =

@@ -141,6 +141,25 @@ try {
   assert.equal(await evaluate(includes('核对 PO-2026-0418')), false);
   await evaluate(button('新建待办') + '.click()');
   await check("Boolean(document.querySelector('[role=dialog] form input'))");
+  await check("Boolean(document.querySelector('[role=dialog] button[aria-label=截止日期]'))");
+  const duePicker = "document.querySelector('[role=dialog] button[aria-label=截止日期]')";
+  await evaluate(duePicker + '.click()');
+  await check("Boolean(document.querySelector('[data-slot=calendar] button[data-day]:not(:disabled)'))");
+  const selectedDay = await evaluate(`(() => {
+    const day = document.querySelector('[data-slot=calendar] button[data-day]:not(:disabled)');
+    const value = day.dataset.day;
+    day.click();
+    return value;
+  })()`);
+  await check(duePicker + ".textContent.trim() !== '选择日期'");
+  assert.equal(await evaluate(duePicker + '.textContent.trim().replaceAll("/", "-")'), selectedDay.split('/').map((part, index) => index === 0 ? part : part.padStart(2, '0')).join('-'));
+  await evaluate(duePicker + '.click()');
+  await check("Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === '清除日期'))");
+  await evaluate(button('清除日期') + '.click()');
+  await check(duePicker + ".textContent.trim() === '选择日期'");
+  await evaluate(duePicker + '.click()');
+  await check("Boolean(document.querySelector('[data-slot=calendar] button[data-day]:not(:disabled)'))");
+  await evaluate("document.querySelector('[data-slot=calendar] button[data-day]:not(:disabled)').click()");
   await evaluate(`(() => {
     const input = document.querySelector('[role=dialog] form input');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Write through desktop bridge');

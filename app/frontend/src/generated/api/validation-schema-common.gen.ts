@@ -148,8 +148,15 @@ export const zShippingCarrierQuoteOutcome = z.object({
     warning: z.string().nullish()
 });
 
+export const zShippingQuoteSnapshot = z.object({
+    capturedAt: z.string(),
+    expiresAt: z.string(),
+    hit: z.boolean()
+});
+
 export const zShippingRateQuoteResponse = z.object({
-    carriers: z.array(zShippingCarrierQuoteOutcome)
+    carriers: z.array(zShippingCarrierQuoteOutcome),
+    snapshot: zShippingQuoteSnapshot.nullish()
 });
 
 export const zShippingWeightUnit = z.enum(['kg', 'lb']);

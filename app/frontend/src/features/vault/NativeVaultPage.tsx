@@ -118,6 +118,7 @@ export function NativeVaultPage({origin}:{origin:string}){
   const [folderOpen,setFolderOpen]=useState(false),[folderName,setFolderName]=useState('');
   const [confirmTrash,setConfirmTrash]=useState(false),[confirmDiscard,setConfirmDiscard]=useState(false),[pane,setPane]=useState<'sidebar'|'main'>('main');
   const [readbackWarning,setReadbackWarning]=useState(''),[sort,setSort]=useState<'recent'|'name'>('recent');
+  const [sidebarCollapsed,setSidebarCollapsed]=useWorkspaceSidebarCollapsed('getrich.vault.sidebar.collapsed');
   const manualLocked=()=>{try{return sessionStorage.getItem(lockKey)==='1'}catch{return false}};
   const markLocked=(value:boolean)=>{try{if(value)sessionStorage.setItem(lockKey,'1');else sessionStorage.removeItem(lockKey)}catch{}};
   function clear(){generation.current++;setPendingReconcile(false);setReadbackWarning('');setPin('');setResetOpen(false);setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
@@ -247,7 +248,6 @@ export function NativeVaultPage({origin}:{origin:string}){
   const platformRows=[...groups.values()].map(group=>({id:'platform:'+group.id,name:group.label,icon:({className}:{className?:string})=><VaultPlatformIcon brand={group.brand} fallback={KeyRound} className={className}/>}));
   const setCategory=(id:string)=>{if(busyRef.current||draft)return;setFilter(id);setDetail(null);setPane('main');};
   const currentName=[...primary,...types,...library,...folderRows,...platformRows].find(g=>g.id===filter)?.name??'项目';
-  const [sidebarCollapsed,setSidebarCollapsed]=useWorkspaceSidebarCollapsed('getrich.vault.sidebar.collapsed');
   return <><WorkspaceSplit narrow="switch" activePane={pane} sheetEdges="start end">
     {!sidebarCollapsed&&<WorkspaceSplitSidebar className="workspace-split-scroll vault-sidebar" aria-label="密码保险库分类">
       <header className="workspace-split-toolbar workspace-pane-header workspace-sidebar-header">

@@ -591,6 +591,7 @@ pub struct AppState {
     pub agent_runtime: Arc<AgentRuntime>,
     pub agent_store: Option<AgentStore>,
     pub infra: Arc<InfraRuntime>,
+    pub webdav: Arc<crate::webdav_dav::WebDavRuntime>,
 }
 
 impl AppState {

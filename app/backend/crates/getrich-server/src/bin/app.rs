@@ -400,6 +400,10 @@ async fn main() {
         }
     }
 
+    let webdav = Arc::new(getrich_server::webdav_dav::WebDavRuntime::from_env(
+        pool.clone(),
+    ));
+
     let state = Arc::new(AppState {
         integrations,
         config: config.clone(),
@@ -425,6 +429,7 @@ async fn main() {
         agent_runtime,
         agent_store,
         infra,
+        webdav,
     });
 
     let foreground = Some(foreground_hub);

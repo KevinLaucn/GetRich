@@ -1,6 +1,7 @@
 import { lazy, Suspense, useSyncExternalStore, type ComponentType, type Dispatch, type SetStateAction } from 'react';
 import { WorkspaceRouteBoundary } from '@/components/common/WorkspaceRouteBoundary';
 import { useToolsSettings } from '@/features/tools/useToolsSettings';
+import { useWebDavSettings } from '@/features/webdav/useWebDavSettings';
 import { Button } from '@/components/ui/button';
 import { navigateTo } from '@/lib/browser-navigation';
 import { workspaceSettingsPath } from '@/config/page-paths';
@@ -51,6 +52,41 @@ function GuardedToolsPage({profile}: WorkspacePageProps) {
   </div>;
 }
 
+const WebDavPage = lazy(() => import('@/features/webdav/WebDavPage'));
+function GuardedWebDavPage({ profile }: WorkspacePageProps) {
+  const live = normalizeDataSource(profile?.dataSource) === 'live';
+  const query = useWebDavSettings(live);
+  if (live && query.eligible && query.isPending && !query.isError) {
+    return (
+      <div className="m-4 flex items-center gap-2 text-muted-foreground" role="status">
+        <Spinner />
+        正在读取 WebDAV 配置…
+      </div>
+    );
+  }
+  if (live && query.eligible && query.data?.enabled && !query.isError) {
+    return <WebDavPage scope={query.scope} settings={query.data} />;
+  }
+  return (
+    <div className="workspace-content-width space-y-3 p-4" data-content-width="settings">
+      <h1>WebDAV</h1>
+      <p className="text-muted-foreground">
+        {query.isError ? '暂时无法读取 WebDAV 功能配置。' : 'WebDAV 服务尚未启用。'}
+      </p>
+      <div className="flex gap-2">
+        {query.isError && (
+          <Button variant="outline" onClick={() => void query.refetch()}>
+            重试
+          </Button>
+        )}
+        <Button variant="outline" onClick={() => navigateTo(workspaceSettingsPath('features'))}>
+          前往功能管理
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
   home: lazy(() => import('./dashboard/HomePage').then(({ HomePage }) => ({ default: HomePage }))),
   contacts: lazy(() =>
@@ -62,6 +98,7 @@ const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
   mail: lazy(() => import('./mail/MailPage').then(({ MailPage }) => ({ default: MailPage }))),
   chat: lazy(() => import('./chat/ChatPage').then(({ ChatPage }) => ({ default: ChatPage }))),
   tools: GuardedToolsPage,
+  webdav: GuardedWebDavPage,
   vault: lazy(() => import('./vault/VaultPage').then(({ VaultPage }) => ({ default: VaultPage }))),
   settings: lazy(() =>
     import('./settings/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })),
