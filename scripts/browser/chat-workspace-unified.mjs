@@ -190,8 +190,9 @@ audit: try {
       unifiedRequests.push({ path, body });
       const connection = connectionFixture().find((c) => c.connectionId === body.connectionId);
       if (!connection?.enabled) return reply(409, { error: 'integration_disabled' });
-      assert.equal(body.authGeneration, connection.authGeneration, 'request is fenced to observed authorization');
-      assert.equal(body.configurationRevision, connection.configurationRevision, 'request is fenced to observed configuration');
+      if (body.authGeneration !== connection.authGeneration || body.configurationRevision !== connection.configurationRevision) {
+        return reply(409, { error: 'stale_connection_revision' });
+      }
       if (path.endsWith('/conversations')) {
         if (partialProviderAudit) {
           if (connection.provider === 'meta' && !body.archived) return reply(503, { error: 'provider_unavailable' });

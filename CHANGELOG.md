@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.87] - 2026-12-28
+
+### 修复
+
+- 修复聊天工作台集成测试在切换配置版本瞬间因在途旧请求到达 mock 拦截器而偶发断言失败的竞态问题。
+
 ## [0.1.86] - 2026-12-28
 
 ### 修复
