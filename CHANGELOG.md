@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.85] - 2026-12-28
+
+### 修复
+
+- 修复邮件历史搜索浏览器回归测试在切换邮箱账号清空搜索词后，未重新展开搜索图标直接向输入框派发事件导致空引用的问题。
+
 ## [0.1.84] - 2026-12-28
 
 ### 修复

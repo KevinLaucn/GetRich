@@ -401,11 +401,15 @@ regression: try {
     await check(`!!(${input})`);
     const readsFor = term => `window.historySearchReads.filter(x => x.term === ${JSON.stringify(term)})`;
     const seen = value => `document.body.innerText.includes(${JSON.stringify(value)})`;
-    const type = (value) => evaluate(`(() => {
-      const el = ${input};
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(value)});
-      el.dispatchEvent(new Event('input',{bubbles:true}));
-    })()`);
+    const type = async (value) => {
+      await evaluate(`document.querySelector('button[aria-label="搜索邮件"]')?.click()`);
+      await check(`!!(${input})`);
+      await evaluate(`(() => {
+        const el = ${input};
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(value)});
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+      })()`);
+    };
     await check(seen('Recent unrelated 0'));
     await evaluate(`(${input}).dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))`);
     await type('历');
