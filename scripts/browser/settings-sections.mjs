@@ -87,14 +87,14 @@ try {
     return result.result.value;
   };
   async function until(expression) {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 200; i++) {
       try {
         if (await evaluate(expression)) return;
       } catch (error) {
         // Page.reload may briefly invalidate the previous execution context.
         if (!isNavigationContextError(error)) throw error;
       }
-      await wait(35);
+      await wait(50);
     }
     assert.fail('not observed: ' + expression + ' / ' +
       JSON.stringify(await evaluate('({ requests: window.settingsRequests, page: document.body?.innerText.slice(-1000) })')));

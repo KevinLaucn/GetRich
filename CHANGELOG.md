@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.79] - 2026-12-27
+
+### 修复
+
+- 放宽桌面设置浏览器回归在页面重载后的就绪等待时间，避免发布验证阶段因瞬时高负载偶发超时。
+
 ## [0.1.78] - 2026-12-27
 
 ### 修复
