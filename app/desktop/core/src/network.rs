@@ -16,6 +16,7 @@ const LOGOUT_PATH: &str = "/api/account/logout";
 const REFRESH_PATH: &str = "/api/account/desktop/refresh";
 const VAULT_CONFIG_PATH: &str = "/api/account/integrations/vaultwarden";
 const VAULT_UNLOCK_PATH: &str = "/api/account/integrations/vaultwarden/unlock";
+const VAULT_PIN_PATH: &str = "/api/account/integrations/vaultwarden/pin";
 const VAULT_REQUEST_MAX: usize = 4 * 1024 * 1024;
 const VAULT_HEADER_MAX: usize = 16 * 1024;
 const DEVICE_COOKIE_PREFIX: &str = "getrich_desktop_device_";
@@ -1033,7 +1034,8 @@ fn vault_server_origin(raw: &str) -> Result<String, NetworkError> {
 
 pub fn vault_account_secret_request(req: &DesktopHttpRequest) -> bool {
     (req.method.eq_ignore_ascii_case("PUT") && req.path == VAULT_CONFIG_PATH)
-        || (req.method.eq_ignore_ascii_case("POST") && req.path == VAULT_UNLOCK_PATH)
+        || (req.method.eq_ignore_ascii_case("POST")
+            && matches!(req.path.as_str(), VAULT_UNLOCK_PATH | VAULT_PIN_PATH))
 }
 
 fn vault_header_allowed(name: &str) -> bool {
@@ -1312,6 +1314,18 @@ mod tests {
         assert!(vault_account_secret_request(&vault_req(
             "POST",
             VAULT_UNLOCK_PATH
+        )));
+        assert!(vault_account_secret_request(&vault_req(
+            "POST",
+            VAULT_PIN_PATH
+        )));
+        assert!(!vault_account_secret_request(&vault_req(
+            "GET",
+            VAULT_PIN_PATH
+        )));
+        assert!(!vault_account_secret_request(&vault_req(
+            "POST",
+            "/api/account/integrations/vaultwarden/pin?extra=1"
         )));
         assert!(!vault_account_secret_request(&vault_req(
             "GET",

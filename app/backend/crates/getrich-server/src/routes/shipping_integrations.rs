@@ -165,7 +165,7 @@ fn fedex_to_public(row: Option<(Uuid, &SavedFedExSettings)>) -> FedExConfigurati
         None => FedExConfigurationResponse {
             configured: false,
             enabled: false,
-            environment: ShippingEnvironment::Sandbox,
+            environment: ShippingEnvironment::Production,
             account_number: None,
             api_key_masked: None,
             has_secret_key: false,
@@ -356,7 +356,10 @@ pub async fn test_fedex(
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let prev = saved.as_ref().map(|(_, c)| c);
+    let prev = saved
+        .as_ref()
+        .map(|(_, c)| c)
+        .filter(|c| c.environment == req.environment);
     let account_number =
         normal_text(req.account_number).or_else(|| prev.map(|c| c.account_number.clone()));
     let api_key = normal_text(req.api_key).or_else(|| prev.map(|c| c.api_key.clone()));
@@ -433,7 +436,7 @@ fn ups_to_public(row: Option<(Uuid, &SavedUpsSettings)>) -> UpsConfigurationResp
         None => UpsConfigurationResponse {
             configured: false,
             enabled: false,
-            environment: ShippingEnvironment::Sandbox,
+            environment: ShippingEnvironment::Production,
             account_number: None,
             client_id: None,
             has_client_secret: false,
@@ -599,7 +602,10 @@ pub async fn test_ups(
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let prev = saved.as_ref().map(|(_, c)| c);
+    let prev = saved
+        .as_ref()
+        .map(|(_, c)| c)
+        .filter(|c| c.environment == req.environment);
     let account_number =
         normal_text(req.account_number).or_else(|| prev.map(|c| c.account_number.clone()));
     let client_id = normal_text(req.client_id).or_else(|| prev.map(|c| c.client_id.clone()));
@@ -678,7 +684,7 @@ fn yuntu_to_public(row: Option<(Uuid, &SavedYunTuSettings)>) -> YunTuConfigurati
         None => YunTuConfigurationResponse {
             configured: false,
             enabled: false,
-            environment: ShippingEnvironment::Sandbox,
+            environment: ShippingEnvironment::Production,
             app_id: None,
             has_app_secret: false,
             source_key: None,
@@ -875,7 +881,10 @@ pub async fn test_yuntu(
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let prev = saved.as_ref().map(|(_, c)| c);
+    let prev = saved
+        .as_ref()
+        .map(|(_, c)| c)
+        .filter(|c| c.environment == req.environment);
     let app_id = normal_text(req.app_id).or_else(|| prev.map(|c| c.app_id.clone()));
     let app_secret = normal_text(req.app_secret).or_else(|| prev.map(|c| c.app_secret.clone()));
     let source_key =

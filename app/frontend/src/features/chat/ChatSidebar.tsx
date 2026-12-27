@@ -3,8 +3,11 @@ import instagramLogo from '@/assets/brands/integrations/instagram.png';
 import facebookLogo from '@/assets/brands/integrations/facebook.png';
 import whatsappLogo from '@/assets/brands/integrations/whatsapp.svg';
 import wechatLogo from '@/assets/brands/integrations/wechat.svg';
-import { WorkspaceSplitSidebar } from '@/components/common/WorkspaceSplit';
-import { WorkspaceNavigation } from '@/components/common/WorkspaceNavigation';
+import {
+  WorkspaceSidebarToggleButton,
+  WorkspaceSplitSidebar,
+} from '@/components/common/WorkspaceSplit';
+import { WorkspaceNavigation, WorkspaceNavigationCount } from '@/components/common/WorkspaceNavigation';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { chatChannelIcons, type ChatChannel } from '@/components/common/ChatChannelIcons';
 import { chatStates } from './chat-state';
@@ -53,6 +56,7 @@ export interface ChatSidebarProps {
   selectedAccountId: string;
   onAccountChange: (accountId: string) => void;
   loadedUnreadCount: number;
+  onCollapseSidebar?: () => void;
 }
 
 export function ChatSidebar({
@@ -65,6 +69,7 @@ export function ChatSidebar({
   selectedAccountId,
   onAccountChange,
   loadedUnreadCount,
+  onCollapseSidebar,
 }: ChatSidebarProps) {
   const navRows = example
     ? [
@@ -76,9 +81,9 @@ export function ChatSidebar({
           compact: true,
           trailing:
             loadedUnreadCount > 0 ? (
-              <span className="cx-nav-badge" title="已加载会话中的未读数">
+              <WorkspaceNavigationCount title="已加载会话中的未读数">
                 {loadedUnreadCount}
-              </span>
+              </WorkspaceNavigationCount>
             ) : null,
         },
         ...Object.entries(chatStates).map(([key, meta]) => ({
@@ -97,9 +102,9 @@ export function ChatSidebar({
           compact: true,
           trailing:
             loadedUnreadCount > 0 ? (
-              <span className="cx-nav-badge" title="已加载会话中的未读数">
+              <WorkspaceNavigationCount title="已加载会话中的未读数">
                 {loadedUnreadCount}
-              </span>
+              </WorkspaceNavigationCount>
             ) : null,
         },
         { id: 'archived', name: '已归档', icon: Archive, compact: true },
@@ -107,6 +112,12 @@ export function ChatSidebar({
 
   return (
     <WorkspaceSplitSidebar className="cx-nav workspace-split-scroll" aria-label="会话导航">
+      <header className="workspace-split-toolbar workspace-pane-header workspace-sidebar-header">
+        <h2 className="text-sm font-semibold">会话</h2>
+        {onCollapseSidebar && (
+          <WorkspaceSidebarToggleButton collapsed={false} onToggle={onCollapseSidebar} />
+        )}
+      </header>
       <WorkspaceSearch
         appearance="surface"
         aria-label={example ? '搜索访客会话' : '搜索会话'}

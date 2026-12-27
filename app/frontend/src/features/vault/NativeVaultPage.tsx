@@ -1,7 +1,10 @@
-import { requestCredentialPassword } from '@/components/common/CredentialStepUpDialog';
+import { VaultUnlockCodeInput } from '@/components/common/VaultUnlockCodeInput';
+import { getVaultwardenConfig } from '@/services/integrations/vaultwarden';
+import { VaultPinResetDialog } from '@/components/common/VaultPinResetDialog';
+import type { VaultwardenConfigurationResponse } from '@/services/http-client';
 import {useEffect,useLayoutEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {LayoutGrid,Star,KeyRound,FileText,CreditCard,Contact,Terminal,Timer,Archive,Trash2,LockKeyhole,Plus,Eye,EyeOff,Copy,RefreshCw,ChevronDown,ChevronRight,ArrowLeft,Folder,ShieldCheck,EllipsisVertical,Pencil,ExternalLink,TriangleAlert,CircleAlert} from 'lucide-react';
-import {WorkspaceSplit,WorkspaceSplitSidebar,WorkspaceSplitMain,WorkspaceListHeader} from '@/components/common/WorkspaceSplit';
+import {WorkspaceSplit,WorkspaceSplitSidebar,WorkspaceSplitMain,WorkspaceListHeader,WorkspaceSidebarToggleButton,useWorkspaceSidebarCollapsed} from '@/components/common/WorkspaceSplit';
 import {WorkspaceNavigation,type WorkspaceNavigationRow} from '@/components/common/WorkspaceNavigation';
 import {WorkspaceAction} from '@/components/common/WorkspaceAction';
 import {WorkspaceInput,WorkspaceSearch} from '@/components/common/WorkspaceField';
@@ -105,7 +108,8 @@ export function NativeVaultPage({origin}:{origin:string}){
   const owner=useVaultwardenOwner(),worker=useRef<VaultClient|null>(null),generation=useRef(0),active=useRef(false),busyRef=useRef(false);
   const lockKey='getrich-vault-manual-lock:'+owner+'::'+origin;
   const [mode,setMode]=useState<'login'|'locked'|'open'|'loading'>('loading');
-  const [masterPassword,setMasterPassword]=useState(''),[email,setEmail]=useState('');
+  const [config,setConfig]=useState<VaultwardenConfigurationResponse|null>(null),[pin,setPin]=useState(''),[resetOpen,setResetOpen]=useState(false);
+  const hasPin=Boolean(config?.hasPin);
   const [data,setData]=useState(empty),[filter,setFilter]=useState('all'),[query,setQuery]=useState(''),[detail,setDetail]=useState<VaultDetail|null>(null);
   const [draft,setDraft]=useState<VaultDraft|null>(null),[editing,setEditing]=useState<string|null>(null),[conflict,setConflict]=useState(false);
   const [pendingReconcile,setPendingReconcile]=useState(false);
@@ -114,10 +118,9 @@ export function NativeVaultPage({origin}:{origin:string}){
   const [folderOpen,setFolderOpen]=useState(false),[folderName,setFolderName]=useState('');
   const [confirmTrash,setConfirmTrash]=useState(false),[confirmDiscard,setConfirmDiscard]=useState(false),[pane,setPane]=useState<'sidebar'|'main'>('main');
   const [readbackWarning,setReadbackWarning]=useState(''),[sort,setSort]=useState<'recent'|'name'>('recent');
-  const credentialPrompt=useRef<AbortController|null>(null);
   const manualLocked=()=>{try{return sessionStorage.getItem(lockKey)==='1'}catch{return false}};
   const markLocked=(value:boolean)=>{try{if(value)sessionStorage.setItem(lockKey,'1');else sessionStorage.removeItem(lockKey)}catch{}};
-  function clear(){credentialPrompt.current?.abort();credentialPrompt.current=null;generation.current++;setPendingReconcile(false);setReadbackWarning('');setMasterPassword('');setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
+  function clear(){generation.current++;setPendingReconcile(false);setReadbackWarning('');setPin('');setResetOpen(false);setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
   function watchWorker(w:VaultClient){w.bindLifecycle(origin,owner);w.onUnexpectedClose=reason=>{if(active.current&&worker.current===w)reset(true,reason+' 如有提交，请重新解锁后核对结果。');};return w;}
   function reset(lock=false,message=''){
     worker.current?.close();clear();worker.current=watchWorker(new VaultClient());setError(message);setMode(lock?'locked':'login');if(lock)markLocked(true);
@@ -132,8 +135,16 @@ export function NativeVaultPage({origin}:{origin:string}){
     const onSessionClear=()=>{markLocked(false);reset(false);};
     const onPageHide=()=>{worker.current?.close();clear();setMode('login');};
     window.addEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.addEventListener('pagehide',onPageHide);
-    return()=>{credentialPrompt.current?.abort();credentialPrompt.current=null;active.current=false;generation.current++;worker.current?.close();worker.current=null;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.removeEventListener('pagehide',onPageHide);};
+    return()=>{active.current=false;generation.current++;worker.current?.close();worker.current=null;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.removeEventListener('pagehide',onPageHide);};
   },[owner,origin]);
+  useEffect(()=>{
+    if(mode==='open'||mode==='loading')return;
+    const controller=new AbortController();setPin('');setConfig(null);
+    void getVaultwardenConfig(controller.signal).then(config=>{
+      if(!controller.signal.aborted)setConfig(config.origin===origin?config:null);
+    },()=>{});
+    return()=>controller.abort();
+  },[mode,owner,origin]);
   function rpc<T>(kind:string,...args:unknown[]):Promise<T>{
     return worker.current?worker.current.rpc<T>(kind,...args):Promise.reject(Object.assign(new Error('加密工作单元尚未启动'),{workerClosed:true}));
   }
@@ -146,17 +157,15 @@ export function NativeVaultPage({origin}:{origin:string}){
       else{setError(e instanceof Error?e.message:'操作未完成');if(fault.conflict)setConflict(true);}
     }}finally{busyRef.current=false;if(active.current)setBusy(false);}
   };
-  async function authenticate(event?:FormEvent<HTMLFormElement>){
-    event?.preventDefault();const secret=masterPassword;setMasterPassword('');
+  async function authenticate(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();const pinValue=pin;setPin('');
+    if(pinValue.length!==6||!hasPin)return;
     await perform(async g=>{
-      const controller=new AbortController();credentialPrompt.current=controller;
-      const accountPassword=event?null:await requestCredentialPassword(controller.signal);
-      if(credentialPrompt.current===controller)credentialPrompt.current=null;
-      if(controller.signal.aborted||!active.current||g!==generation.current||(!event&&!accountPassword))return;
-      const result=await rpc<VaultDataset>(event?'login':'autoLogin',origin,...(event?[email,secret]:['',accountPassword]));
+      const result=await rpc<VaultDataset>('autoLogin',origin,'',pinValue,true);
       if(active.current&&g===generation.current){setData(result);markLocked(false);setMode('open');}
     });
   }
+
   function lock(){reset(true);}
   function logout(){markLocked(true);reset(true);}
   useEffect(()=>{
@@ -214,12 +223,23 @@ export function NativeVaultPage({origin}:{origin:string}){
     </div>;
   };
   if(mode==='loading')return <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">正在解锁保险库…</div>;
-  if(mode!=='open')return <div className="flex min-h-0 flex-1 items-center justify-center p-4"><form onSubmit={event=>void authenticate(event)} className="flex w-full max-w-sm flex-col gap-4 rounded-xl border bg-background p-6">
-    <LockKeyhole className="size-7 text-muted-foreground"/><h1 className="text-lg font-medium">{mode==='locked'?'保险库已锁定':'登录密码保险库'}</h1><p className="text-sm text-muted-foreground">使用已保存主密码时，需要重新验证搞钱办登录密码。也可直接使用保险库账号与主密码登录。</p>
-    <label className="flex flex-col gap-2 text-sm">邮箱<WorkspaceInput name="email" type="email" value={email} onChange={e=>setEmail(e.target.value)} autoComplete="username" required/></label>
-    <label className="flex flex-col gap-2 text-sm">主密码<WorkspaceSecretInput id="masterPassword" label="主密码" autoComplete="current-password" value={masterPassword} required disabled={busy} onChange={setMasterPassword}/></label>
-    <Button type="submit" disabled={busy}>{busy?'正在验证…':'登录'}</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>void authenticate()}>使用已保存凭据解锁</Button>
-    {error&&<VaultFeedback title="保险库登录未完成" message={error}/>}<VaultOfficialWebLink origin={origin}/></form></div>;
+  if(mode!=='open')return <div className="flex min-h-0 flex-1 items-center justify-center p-4"><section className="flex w-full max-w-xs flex-col gap-4 rounded-xl border bg-background p-6">
+    <div className="flex flex-col items-center gap-2 text-center"><LockKeyhole className="size-7 text-muted-foreground" aria-hidden="true"/><h1 className="text-lg font-medium">密码保险库</h1></div>
+    <form onSubmit={event=>void authenticate(event)} className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <label htmlFor="vault-unlock-code">输入 6 位解锁码</label>
+        {hasPin&&<Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs" disabled={busy||!config?.hasPassword} onClick={()=>setResetOpen(true)}>找回解锁码</Button>}
+      </div>
+      <VaultUnlockCodeInput id="vault-unlock-code" label="保险库解锁码" value={pin} onChange={setPin} disabled={busy||!hasPin}/>
+      <Button type="submit" disabled={busy||!hasPin||pin.length!==6}>{busy?'正在验证…':'解锁保险库'}</Button>
+    </form>
+    {resetOpen&&config?.revision&&config.origin&&<VaultPinResetDialog title={hasPin?'找回解锁码':'设置解锁码'} initialEmail={config.vaultEmail??''} close={()=>setResetOpen(false)}
+      onReset={async(email,password,newPin,signal)=>{
+        const {resetVaultwardenPin}=await import('@/services/integrations/vaultwarden-session');
+        const result=await resetVaultwardenPin<VaultwardenConfigurationResponse>(owner,origin,config.revision!,email,password,newPin,signal);
+        if(active.current&&!signal.aborted){setConfig(result);setPin('');setError('');}
+      }}/>}
+    {error&&<VaultFeedback title="保险库登录未完成" message={error}/>}</section></div>;
   const filtered=data.items.filter(i=>matches(i,filter)&&[i.name,i.username,i.uri].some(v=>v?.toLowerCase().includes(query.toLowerCase()))).sort((a,b)=>sort==='recent'?(b.revisionDate??'').localeCompare(a.revisionDate??'')||a.name.localeCompare(b.name):a.name.localeCompare(b.name));
   const nav=(rows:{id:string;name:string;icon:WorkspaceNavigationRow['icon']}[]):WorkspaceNavigationRow[]=>rows.map(row=>({...row,compact:true,disabled:busy,trailing:<span className="shrink-0 text-xs tabular-nums text-muted-foreground">{data.items.filter(i=>matches(i,row.id)).length||''}</span>}));
   const folderRows=[{id:'folder:none',name:'无文件夹',icon:Folder},...data.folders.map(f=>({id:'folder:'+f.id,name:f.name,icon:Folder}))];
@@ -227,8 +247,13 @@ export function NativeVaultPage({origin}:{origin:string}){
   const platformRows=[...groups.values()].map(group=>({id:'platform:'+group.id,name:group.label,icon:({className}:{className?:string})=><VaultPlatformIcon brand={group.brand} fallback={KeyRound} className={className}/>}));
   const setCategory=(id:string)=>{if(busyRef.current||draft)return;setFilter(id);setDetail(null);setPane('main');};
   const currentName=[...primary,...types,...library,...folderRows,...platformRows].find(g=>g.id===filter)?.name??'项目';
+  const [sidebarCollapsed,setSidebarCollapsed]=useWorkspaceSidebarCollapsed('getrich.vault.sidebar.collapsed');
   return <><WorkspaceSplit narrow="switch" activePane={pane} sheetEdges="start end">
-    <WorkspaceSplitSidebar className="workspace-split-scroll vault-sidebar" aria-label="密码保险库分类">
+    {!sidebarCollapsed&&<WorkspaceSplitSidebar className="workspace-split-scroll vault-sidebar" aria-label="密码保险库分类">
+      <header className="workspace-split-toolbar workspace-pane-header workspace-sidebar-header">
+        <h2 className="text-sm font-semibold">保险箱</h2>
+        <WorkspaceSidebarToggleButton collapsed={false} onToggle={()=>setSidebarCollapsed(true)}/>
+      </header>
       <div className="vault-sidebar-controls"><NewVaultMenu sidebar busy={busy||pendingReconcile} onCreate={create} onFolder={()=>{setFolderName('');setFolderOpen(true);}}/>
       <WorkspaceSearch appearance="surface" aria-label="搜索保险库" placeholder="搜索项目…" value={query} onChange={e=>{setQuery(e.target.value);setPane('main');setDetail(null);}} disabled={busy}/></div>
       <WorkspaceNavigation label="保险库导航" rows={nav(primary)} current={filter} onSelect={setCategory}/>
@@ -237,11 +262,19 @@ export function NativeVaultPage({origin}:{origin:string}){
       {platformRows.length>0&&<NavGroup title="平台" rows={nav(platformRows)} current={filter} onSelect={setCategory}/>}
       <NavGroup title="资料库" rows={nav(library)} current={filter} onSelect={setCategory}/>
       <div className="mt-auto flex flex-col items-start gap-1 border-t pt-2"><Button variant="ghost" onClick={lock}><LockKeyhole/>锁定保险库</Button><Button variant="ghost" onClick={logout}>退出登录</Button></div>
-    </WorkspaceSplitSidebar>
+    </WorkspaceSplitSidebar>}
     <WorkspaceSplitMain aria-label="密码保险库">
+      <header className="workspace-split-toolbar workspace-pane-header">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {sidebarCollapsed&&<WorkspaceSidebarToggleButton collapsed onToggle={()=>setSidebarCollapsed(false)}/>}
+          <Button variant="ghost" size="icon-sm" data-workspace-back aria-label="返回分类" onClick={()=>setPane('sidebar')}><ArrowLeft/></Button>
+          <h1 className="truncate text-sm font-semibold">{currentName}</h1>
+          <small className="truncate text-xs text-muted-foreground">真实数据 · {filtered.length} 项{data.failures?' · '+data.failures+' 项解密失败':''}</small>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5"><VaultOfficialWebLink origin={origin}/><Button size="xs" variant="outline" disabled={busy} onClick={()=>void perform(g=>fresh(g,detail?.id))}><RefreshCw/>刷新</Button><NewVaultMenu busy={busy||pendingReconcile} onCreate={create} onFolder={()=>{setFolderName('');setFolderOpen(true);}}/></div>
+      </header>
       <div className="workspace-pane-inset workspace-split-scroll workspace-scroll-no-gutter">
         <div className="workspace-content-width" data-content-width="settings">
-        <header className="workspace-split-toolbar flex-wrap justify-between border-b"><div className="flex items-center gap-2"><Button variant="ghost" size="icon-sm" data-workspace-back aria-label="返回分类" onClick={()=>setPane('sidebar')}><ArrowLeft/></Button><div><h1 className="text-(length:--font-size-title) font-medium">{currentName}</h1><small className="text-(length:--font-size-ui) text-muted-foreground">真实数据 · {filtered.length} 项{data.failures?' · '+data.failures+' 项解密失败':''}</small></div></div><div className="flex flex-wrap gap-2"><VaultOfficialWebLink origin={origin}/><Button size="sm" variant="outline" disabled={busy} onClick={()=>void perform(g=>fresh(g,detail?.id))}><RefreshCw/>刷新</Button><NewVaultMenu busy={busy||pendingReconcile} onCreate={create} onFolder={()=>{setFolderName('');setFolderOpen(true);}}/></div></header>
         {pendingReconcile&&<div className="p-2"><VaultFeedback warning title="写入结果待确认" message={'上次写入结果待确认。请先刷新并核对列表，再执行写入操作。'+(error&&!error.includes('结果待确认')?' 刷新未完成：'+error:'')} onRefresh={()=>void perform(g=>fresh(g))} busy={busy}/></div>}
         {!pendingReconcile&&readbackWarning&&!detail&&!draft&&!folderOpen&&<div className="p-2"><VaultFeedback warning title="已写入，等待重新读取" message={readbackWarning} onRefresh={()=>void perform(g=>fresh(g))} busy={busy}/></div>}
         {!pendingReconcile&&error&&!detail&&!draft&&!folderOpen&&<div className="p-2"><VaultFeedback title="操作未完成" message={error}/></div>}

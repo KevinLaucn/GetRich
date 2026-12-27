@@ -13,6 +13,7 @@ export interface MailRowMenuProps {
   row: ReactElement;
   message: MailListRowMessage;
   onAction: (action: string, message: MailListRowMessage, value?: unknown) => void;
+  onOpenChange?: (open: boolean) => void;
   readOnly?: boolean;
   canDone?: boolean;
   canSetUnread?: boolean;
@@ -34,6 +35,7 @@ export function MailRowMenu({
   row,
   message,
   onAction,
+  onOpenChange,
   readOnly = false,
   canDone = false,
   canSetUnread = !readOnly,
@@ -115,7 +117,12 @@ export function MailRowMenu({
 
   return (
     <>
-      <ContextMenu onOpenChange={(open: boolean) => senderMenu.onOpenChange(open, 'context')}>
+      <ContextMenu
+        onOpenChange={(open: boolean) => {
+          onOpenChange?.(open);
+          senderMenu.onOpenChange(open, 'context');
+        }}
+      >
         <ContextMenuTrigger render={row} onKeyDown={handleKey} />
         <WorkspaceMenuContent kind="context" aria-label="邮件操作" className="mx-action-menu">
           <MailActionMenuItems {...menuProps} />

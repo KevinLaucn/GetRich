@@ -883,7 +883,7 @@ regression: try {
       assert.ok(inboxRequests.some((request) => request.view === view));
     }
     assert.ok(!inboxRequests.some(({view}) => view === 'inbox' || view === 'unread'));
-    assert.equal(await evaluate(`[...document.querySelectorAll('.workspace-nav-row')].find(row => row.querySelector('.workspace-nav-label')?.textContent === '重要')?.querySelector('.mx-folder-count')?.textContent`), '7');
+    assert.equal(await evaluate(`[...document.querySelectorAll('.workspace-nav-row')].find(row => row.querySelector('.workspace-nav-label')?.textContent === '重要')?.querySelector('.workspace-nav-count')?.textContent`), '7');
     console.log('Sidebar order, Gmail partition endpoints, Important badge and custom All Mail view verified.');
     break regression;
   }
@@ -903,7 +903,7 @@ regression: try {
     for (let n = 0; n < 100 && !mailTotalRequests; n++) await wait(40);
     assert.ok(mailTotalRequests, 'The sidebar must request the all-mail count');
     const expectedTotalLabel = mailTotalCount === null ? null : String(mailTotalCount);
-    await waitFor(`((${allMailRow})?.querySelector('.mx-folder-count')?.textContent ?? null) === ${JSON.stringify(expectedTotalLabel)}`);
+    await waitFor(`((${allMailRow})?.querySelector('.workspace-nav-count')?.textContent ?? null) === ${JSON.stringify(expectedTotalLabel)}`);
     await waitFor(`document.querySelector(${JSON.stringify(fixtureRow + ' .mx-from')})?.textContent.trim() === 'Customer With A Very Long Name → 我'`);
     await waitFor(`Boolean(document.querySelector('.mx-account-trigger img')?.naturalWidth)`);
     // The list toolbar shows live sync status while syncing and a refresh

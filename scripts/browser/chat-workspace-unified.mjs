@@ -912,6 +912,43 @@ audit: try {
   const layoutMetrics = await evaluate(listLayout);
   assertListGeometry(layoutMetrics, 14);
 
+  assert.deepEqual(await evaluate(`(() => {
+    const row = document.querySelector('.cx-row');
+    const avatar = row.querySelector('[data-slot="avatar"]');
+    const avatarRect = avatar.getBoundingClientRect();
+    return { size: avatar.dataset.size, diameter: Math.round(avatarRect.width), fitsRow: avatarRect.height < row.getBoundingClientRect().height };
+  })()`), { size: 'lg', diameter: 44, fitsRow: true }, 'Conversation list uses the larger shared avatar without expanding row geometry');
+
+  assert.equal(await evaluate(`(() => {
+    const row = document.querySelector('.cx-row');
+    const logo = row.querySelector('img.cx-channel-icon');
+    const title = getComputedStyle(row.querySelector('.cx-row-head strong'));
+    const preview = getComputedStyle(row.querySelector('.cx-row-preview'));
+    const account = row.querySelector('.cx-row-via');
+    const badge = row.querySelector('.cx-channel-badge');
+    return logo && badge.getBoundingClientRect().width === 16 &&
+      logo.getBoundingClientRect().width > 16 && getComputedStyle(badge).overflow === 'hidden' &&
+      logo.complete && logo.naturalWidth > 0 &&
+      title.fontSize === '14px' && preview.fontSize === '14px' &&
+      (!account || (getComputedStyle(account).fontSize === '12px' && getComputedStyle(account).color !== title.color));
+  })()`), true, 'Conversation rows show colored social logos and mail-equivalent text hierarchy');
+
+  assert.equal(await evaluate(`(() => {
+    const count = document.querySelector('nav[aria-label="会话分类"] .workspace-nav-count');
+    return count && getComputedStyle(count).borderStyle === 'solid' && parseFloat(getComputedStyle(count).borderWidth) > 0;
+  })()`), true, 'Conversation unread counter uses the shared outlined navigation badge');
+
+  assert.equal(await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('.cx-row')];
+    const row = rows[1];
+    const style = getComputedStyle(row);
+    const divider = getComputedStyle(row, '::before');
+    const textStart = row.querySelector('.cx-row-body').getBoundingClientRect().left - row.getBoundingClientRect().left;
+    return style.borderBottomWidth === '0px' && parseFloat(style.borderRadius) > 0 &&
+      divider.height === '1px' && divider.borderRadius === '0px' && divider.content !== 'none' &&
+      Math.abs(parseFloat(divider.left) - textStart) < 1;
+  })()`), true, 'Conversation dividers must align with the text column without removing rounded row states');
+
   if (screenshotDir) {
     const shot = await call('Page.captureScreenshot', { format: 'png' });
     await writeFile(join(screenshotDir, 'chat-list-desktop.png'), Buffer.from(shot.data, 'base64'));
@@ -941,6 +978,15 @@ audit: try {
     tick();
   })`);
   assert.equal(messageHistoryRequests.length, 1, 'Opening conversation must fetch its history once');
+
+  assert.equal(await evaluate(`(() => {
+    const day = document.querySelector('.cx-day');
+    return Boolean(day?.textContent?.trim() &&
+      getComputedStyle(day).justifyContent === 'center' &&
+      getComputedStyle(day, '::before').content === 'none' &&
+      getComputedStyle(day, '::after').content === 'none' &&
+      getComputedStyle(day.querySelector('span')).borderTopWidth === '0px');
+  })()`), true, 'Chat date heading must display only a centered date, without lines or a pill outline');
 
   if (screenshotDir) {
     const shot = await call('Page.captureScreenshot', { format: 'png' });

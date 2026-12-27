@@ -10,7 +10,8 @@ import { createMailConfirmation, isRejectedMailAdmission, type MailConfirmationR
 import { mailSendPresentation } from './mail-send-failures';
 import { invalidateOutboxHistory, MailOutboxHistory, useMailOutboxHistory } from './MailOutboxHistory';
 import { projectMailSendFailures, optimisticMailInlineImages, type OptimisticMailReplyStatus } from './mail-send-failures';
-import { WorkspaceSplit, WorkspaceSplitMain, WorkspaceSplitSidebar } from '@/components/common/WorkspaceSplit';
+import { WorkspaceSplit, WorkspaceSplitMain, WorkspaceSplitSidebar, useWorkspaceSidebarCollapsed } from '@/components/common/WorkspaceSplit';
+import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { DateGroupHeader } from '@/components/common/datetime';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -19,7 +20,12 @@ import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
 import { isMailThreadId, workspaceSettingsPath } from '@/config/page-paths';
 import { defaultMailFolder, isClassifiedMailFolder, supportsInboxClassification, enterMailThread, mailFolderRoutes, mailLocation, readMailFolderFromUrl, readMailThreadRoute, writeMailFolderToUrl } from './mail-location';
 import { defaultMailView } from '@/config/mail-views';
-import { MailSidebar } from './MailSidebar';
+import {
+  MailSidebar,
+  MailSidebarToggleButton,
+  MailToolbarComposeButton,
+  MailToolbarSearch,
+} from './MailSidebar';
 import { useMailMutations } from './useOptimisticMailMutations';
 import { LiveMailComposer, type LiveMailComposerSpec, type MailDraftSendSource } from './LiveMailComposer';
 import { MailListRow } from './MailListRow';
@@ -73,6 +79,9 @@ export function LocalInbox({
     setUiViewState('mail:query', query);
   }, [query]);
   const routeId = useSyncExternalStore(subscribeToPath, readMailThreadRoute);
+  const [sidebarCollapsed, toggleSidebarCollapsed] = useWorkspaceSidebarCollapsed(
+    'getrich.mail.sidebar.collapsed',
+  );
   const [openRecord, setOpened] = useState<OpenedThread | null>(null);
   const [routeFailure, setRouteFailure] = useState<{ id: string; error: unknown } | null>(null);
   const [routeAttempt, setRouteAttempt] = useState(0);
@@ -176,7 +185,14 @@ export function LocalInbox({
         if (!controller.signal.aborted && readMailThreadRoute() === routeId) setRouteFailure({ id: routeId, error });
       },
     );
-    return () => controller.abort();
+    const composeToolbarButton = (
+    <MailToolbarComposeButton
+      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      disabled={!account}
+      title={!account ? '暂无可用发件账号' : undefined}
+    />
+  );
+  return () => controller.abort();
   }, [routeId, opened?.id, routeAttempt]);
 
   const mailboxPictures = useLiveMailboxPictures(accountsQuery.accounts);
@@ -282,7 +298,14 @@ export function LocalInbox({
     run();
     window.addEventListener('online', run);
     const timer = setInterval(run, 60_000);
-    return () => {
+    const composeToolbarButton = (
+    <MailToolbarComposeButton
+      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      disabled={!account}
+      title={!account ? '暂无可用发件账号' : undefined}
+    />
+  );
+  return () => {
       controller.abort();
       clearInterval(timer);
       window.removeEventListener('online', run);
@@ -926,7 +949,14 @@ export function LocalInbox({
     const resume = () => { if (navigator.onLine) void recover(); };
     window.addEventListener('online', resume);
     void recover();
-    return () => {
+    const composeToolbarButton = (
+    <MailToolbarComposeButton
+      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      disabled={!account}
+      title={!account ? '暂无可用发件账号' : undefined}
+    />
+  );
+  return () => {
       controller.abort();
       clearTimeout(timer);
       window.removeEventListener('online', resume);
@@ -1038,25 +1068,36 @@ export function LocalInbox({
 
   if (!account) {
     if (accountsQuery.isPending) {
-      return (
+      const composeToolbarButton = (
+    <MailToolbarComposeButton
+      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      disabled={!account}
+      title={!account ? '暂无可用发件账号' : undefined}
+    />
+  );
+  return (
         <WorkspaceSplit className="mx" sheetEdges={routeId ? 'start' : 'start end'}>
-          <WorkspaceSplitSidebar
-            className="mx-nav workspace-split-scroll"
-            aria-label="正在读取邮件侧栏"
-            aria-busy="true"
-          >
-            <div className="grid gap-3">
-              <Skeleton className="h-9 w-full motion-reduce:animate-none" aria-hidden="true" />
-              <Skeleton className="h-8 w-full motion-reduce:animate-none" aria-hidden="true" />
-              <Skeleton className="h-9 w-full motion-reduce:animate-none" aria-hidden="true" />
-            </div>
-          </WorkspaceSplitSidebar>
+          {!sidebarCollapsed && (
+            <WorkspaceSplitSidebar
+              className="mx-nav workspace-split-scroll"
+              aria-label="正在读取邮件侧栏"
+              aria-busy="true"
+            >
+              <header className="mx-toolbar workspace-split-toolbar mx-nav-header" aria-hidden="true">
+                <h2 className="mx-nav-title">邮件</h2>
+                <Skeleton className="size-7 rounded-md motion-reduce:animate-none" />
+              </header>
+              <div className="mt-3 grid gap-3">
+                <Skeleton className="h-9 w-full rounded-full motion-reduce:animate-none" aria-hidden="true" />
+                <Skeleton className="h-9 w-full motion-reduce:animate-none" aria-hidden="true" />
+              </div>
+            </WorkspaceSplitSidebar>
+          )}
           <WorkspaceSplitMain className="mx-main" aria-label={routeId ? '邮件详情' : '邮件列表'}>
-            {!routeId && (
               <header className="mx-toolbar workspace-split-toolbar" aria-hidden="true">
                 <Skeleton className="h-4 w-12 motion-reduce:animate-none" />
+                <div className="mx-toolbar-actions"><Skeleton className="size-7 rounded-md motion-reduce:animate-none" /></div>
               </header>
-            )}
             <div className={`mx-scroll workspace-split-scroll workspace-pane-inset${routeId ? '' : ' mx-message-list workspace-scroll-no-gutter'}`}>
               <MailLoading fillList={!routeId} grouped={!routeId} />
             </div>
@@ -1065,13 +1106,27 @@ export function LocalInbox({
       );
     }
     if (accountsQuery.error != null && getErrorInfo(accountsQuery.error).code !== 'mail_not_connected') {
-      return (
+      const composeToolbarButton = (
+    <MailToolbarComposeButton
+      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      disabled={!account}
+      title={!account ? '暂无可用发件账号' : undefined}
+    />
+  );
+  return (
         <div className="workspace-pane-inset">
           <MailReadError error={accountsQuery.error} retry={() => void accountsQuery.refetch()} />
         </div>
       );
     }
-    return (
+    const composeToolbarButton = (
+    <MailToolbarComposeButton
+      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      disabled={!account}
+      title={!account ? '暂无可用发件账号' : undefined}
+    />
+  );
+  return (
       <>
         {renderEmpty ? renderEmpty('暂无已授权邮箱。') : (
           <MailState
@@ -1087,57 +1142,76 @@ export function LocalInbox({
     );
   }
 
+  const searchLabel = inDrafts ? '搜索草稿' : '搜索邮件';
+  const changeSearch = (value: string) => { setQuery(value); closeThread(); };
+  const searchControl = (
+    <MailToolbarSearch
+      ariaLabel={searchLabel}
+      placeholder={searchLabel}
+      value={query}
+      onChangeValue={changeSearch}
+      onCompositionStart={() => setSearchComposing(true)}
+      onBlur={() => setSearchComposing(false)}
+      onCompositionEnd={(nextValue) => {
+        changeSearch(nextValue);
+        setSearchComposing(false);
+      }}
+    />
+  );
+  const composeToolbarButton = (
+    <MailToolbarComposeButton
+      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      disabled={!account}
+      title={!account ? '暂无可用发件账号' : undefined}
+    />
+  );
   return (
     <WorkspaceSplit className="mx" sheetEdges={opened ? 'start' : 'start end'}>
-      <MailSidebar
-        readOnly
-        hasSendFailure={sendFailures.hasFailure}
-        sendFailureCount={sendFailures.failureCount}
-        onOpenOutbox={() => openOutboxHistory()}
-        canCompose={Boolean(account)}
-        onCompose={() => {
-          setComposer({ kind: 'new', accountId: (preferredSender ?? account).id });
-        }}
-        folder={workflow ? null : folder}
-        workflowView={workflow ? view : undefined}
-        onWorkflowChange={selectView}
-        query={query}
-        searchLabel={inDrafts ? "搜索草稿" : "搜索邮件"}
-        onSearchCompositionChange={setSearchComposing}
-        onSearch={(value) => {
-          setQuery(value);
-          closeThread();
-        }}
-        accounts={accounts}
-        selected={account}
-        onAccountChange={(id) => {
-          setSelectedId(id);
-          setOutboxSelection(null);
-          draftReturn.current = null;
-          setComposer(null);
-          closeThread();
-          setQuery('');
-          setSearchComposing(false);
-          setFolder(defaultMailFolder);
-          writeMailFolderToUrl(defaultMailFolder, { replace: true });
-          selectView?.(defaultMailView);
-        }}
-        onFolderChange={(name) => {
-          if (folder !== name) {
+      {!sidebarCollapsed && (
+        <MailSidebar
+          readOnly
+          hasSendFailure={sendFailures.hasFailure}
+          sendFailureCount={sendFailures.failureCount}
+          onOpenOutbox={() => openOutboxHistory()}
+          canCompose={Boolean(account)}
+          onCollapseSidebar={() => toggleSidebarCollapsed(true)}
+          onCompose={() => {
+            setComposer({ kind: 'new', accountId: (preferredSender ?? account).id });
+          }}
+          folder={workflow ? null : folder}
+          workflowView={workflow ? view : undefined}
+          onWorkflowChange={selectView}
+          accounts={accounts}
+          selected={account}
+          onAccountChange={(id) => {
+            setSelectedId(id);
+            setOutboxSelection(null);
+            draftReturn.current = null;
+            setComposer(null);
+            closeThread();
             setQuery('');
             setSearchComposing(false);
-          }
-          setFolder(name);
-          writeMailFolderToUrl(name);
-          closeThread();
-          selectView?.(defaultMailView);
-        }}
-        onConnect={goSettings}
-        inboxUnreadCount={pendingMutationCounts?.inbox ?? inboxUnread.count}
-        draftCount={currentDrafts?.rows ? formalDraftList.length : null}
-        junkUnreadCount={pendingMutationCounts?.junk ?? sidebarCounts.junkUnreadCount}
-        trashUnreadCount={pendingMutationCounts?.trash ?? sidebarCounts.trashUnreadCount}
-      />
+            setFolder(defaultMailFolder);
+            writeMailFolderToUrl(defaultMailFolder, { replace: true });
+            selectView?.(defaultMailView);
+          }}
+          onFolderChange={(name) => {
+            if (folder !== name) {
+              setQuery('');
+              setSearchComposing(false);
+            }
+            setFolder(name);
+            writeMailFolderToUrl(name);
+            closeThread();
+            selectView?.(defaultMailView);
+          }}
+          onConnect={goSettings}
+          inboxUnreadCount={pendingMutationCounts?.inbox ?? inboxUnread.count}
+          draftCount={currentDrafts?.rows ? formalDraftList.length : null}
+          junkUnreadCount={pendingMutationCounts?.junk ?? sidebarCounts.junkUnreadCount}
+          trashUnreadCount={pendingMutationCounts?.trash ?? sidebarCounts.trashUnreadCount}
+        />
+      )}
       <MailOutboxHistory
         key={JSON.stringify([accountEmail, account.id])}
         owner={accountEmail}
@@ -1152,6 +1226,7 @@ export function LocalInbox({
       />
       {routeId && !opened ? (
         <WorkspaceSplitMain className="mx-main" aria-label="邮件详情">
+          <header className="mx-toolbar workspace-split-toolbar"><div className="mx-heading">{sidebarCollapsed && <MailSidebarToggleButton collapsed onToggle={() => toggleSidebarCollapsed(false)} />}<h1>邮件详情</h1><div className="mx-toolbar-actions">{composeToolbarButton}{searchControl}</div></div></header>
           <div className="mx-scroll workspace-split-scroll workspace-pane-inset">
             {routeFailure?.id === routeId ? (
               <>
@@ -1170,6 +1245,7 @@ export function LocalInbox({
         </WorkspaceSplitMain>
       ) : workflow ? (
         <WorkspaceSplitMain className="mx-main" aria-label={view}>
+          <header className="mx-toolbar workspace-split-toolbar"><div className="mx-heading">{sidebarCollapsed && <MailSidebarToggleButton collapsed onToggle={() => toggleSidebarCollapsed(false)} />}<h1>{view}</h1><div className="mx-toolbar-actions">{composeToolbarButton}{searchControl}</div></div></header>
           <div className="mx-scroll workspace-split-scroll mx-message-list workspace-pane-inset">
             <MailState
               centered
@@ -1183,7 +1259,11 @@ export function LocalInbox({
         <WorkspaceSplitMain className="mx-main" aria-label="草稿">
           <header className="mx-toolbar workspace-split-toolbar">
             <div className="mx-heading">
+              {sidebarCollapsed && (
+                <MailSidebarToggleButton collapsed onToggle={() => toggleSidebarCollapsed(false)} />
+              )}
               <h1>草稿</h1>
+              <div className="mx-toolbar-actions">{composeToolbarButton}{searchControl}</div>
             </div>
           </header>
           <div className={`mx-scroll workspace-split-scroll workspace-row-list mx-message-list workspace-pane-inset${selectingDrafts ? ' mx-selecting' : ''}`}>
@@ -1226,7 +1306,14 @@ export function LocalInbox({
                         };
                     const time = Math.floor(row.updatedAt / 1000);
                     const canSelect = !row.sendIntent && !saving;
-                    return (
+                    const composeToolbarButton = (
+    <MailToolbarComposeButton
+      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      disabled={!account}
+      title={!account ? '暂无可用发件账号' : undefined}
+    />
+  );
+  return (
                       <MailListRow
                         key={row.id}
                         readOnly={!canSelect}
@@ -1284,6 +1371,7 @@ export function LocalInbox({
           aliases={account.aliases ?? undefined}
           folder={folder}
           query={query}
+          searchControl={searchControl}
           searchComposing={searchComposing}
           refreshTotal={async () => {
             await Promise.all([inboxUnread.refresh(), sidebarCounts.refresh()]);
@@ -1319,6 +1407,9 @@ export function LocalInbox({
           activeComposerThreadId={composer && composer.kind !== 'new' ? (composer.thread ?? null) : null}
           onResumeDraft={(draft) => void openMailDraft(draft)}
           onDeleteDraft={(draft) => void removeLocalDraft(account.id, draft.id, draft.updatedAt)}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={() => toggleSidebarCollapsed(false)}
+          onComposeNew={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
         />
       )}
       {composer && composerAccount && (

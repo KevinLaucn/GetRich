@@ -91,7 +91,7 @@ export function WorkspaceSecretInput({
           onChange(event.target.value);
         }}
       />
-      <InputGroupAddon align="inline-end">
+      <InputGroupAddon align="inline-end" className="has-[>button]:mr-0">
         <InputGroupButton
           type="button"
           size="icon-xs"

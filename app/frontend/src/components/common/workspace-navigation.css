@@ -1,6 +1,4 @@
 .workspace-nav {
-  --workspace-nav-badge-min-width: calc(var(--spacing) * 5);
-  --workspace-nav-badge-padding: calc(var(--spacing) * 1.5);
   display: grid;
   gap: calc(var(--spacing) * 0.5);
 }
@@ -29,22 +27,6 @@
 .workspace-nav-row[data-nav-compact] {
   padding-block: calc(var(--spacing) * 1.5);
 }
-.workspace-nav-row > small,
-.workspace-nav-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  min-width: var(--workspace-nav-badge-min-width);
-  height: var(--workspace-nav-badge-min-width);
-  padding-inline: var(--workspace-nav-badge-padding);
-  border-radius: var(--radius-pill);
-  background: var(--surface-unread-badge);
-  color: var(--surface-unread-badge-foreground);
-  font-size: var(--font-size-aux);
-  font-weight: var(--font-weight-emphasis);
-  font-variant-numeric: tabular-nums;
-}
 .workspace-nav-icon {
   flex: none;
 }
@@ -56,4 +38,15 @@
 .workspace-nav-row:disabled,
 .workspace-nav-row[data-disabled] {
   color: var(--color-text-muted);
+}
+
+.workspace-nav-count {
+  border-color: var(--color-workspace-outline);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-normal);
+  font-variant-numeric: tabular-nums;
+}
+.workspace-nav-row[aria-current="page"] .workspace-nav-count {
+  border-color: var(--color-folder-count-active-outline);
 }

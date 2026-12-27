@@ -3,6 +3,7 @@ import type { ComponentPropsWithoutRef, ComponentType } from 'react';
 import { User } from 'lucide-react';
 import './chat-avatar.css';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
+import { IntegrationBrand } from '@/components/common/IntegrationBrand';
 import { Avatar, AvatarBadge, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { chatChannelIcons, type ChatChannel } from './ChatChannelIcons';
 import { chatAvatarGradient, chatAvatarTone, resolveContactAvatar } from './chat-avatar';
@@ -40,6 +41,7 @@ export interface ChatAvatarProps {
   presence?: ChatPresence | string | null;
   initials?: string | null;
   avatarPending?: boolean;
+  coloredChannel?: boolean;
   className?: string;
 }
 
@@ -55,6 +57,7 @@ export function ChatAvatar({
   presence,
   initials,
   avatarPending = false,
+  coloredChannel = false,
   className,
 }: ChatAvatarProps) {
   const [loadedUrls, setLoadedUrls] = useState<Record<string, true>>({});
@@ -131,8 +134,12 @@ export function ChatAvatar({
         />
       ) : (
         Channel && (
-          <TypedAvatarBadge className="cx-channel-badge">
-            <Channel className="size-2.5 cx-channel-icon" />
+          <TypedAvatarBadge className="cx-channel-badge" data-brand-channel={coloredChannel && channel !== 'web' ? channel : undefined}>
+            {coloredChannel && channel && channel !== 'web' ? (
+              <IntegrationBrand id={channel} compact className="cx-channel-icon" />
+            ) : (
+              <Channel className="size-2.5 cx-channel-icon" />
+            )}
           </TypedAvatarBadge>
         )
       )}

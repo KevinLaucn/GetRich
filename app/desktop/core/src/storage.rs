@@ -793,7 +793,19 @@ impl LocalDatabase {
                     [Utc::now().to_rfc3339()],
                 )?;
             }
-            if current < 9 {
+            tx.commit()?;
+        }
+
+        if current < 9 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let migrated: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 9)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !migrated {
                 tx.execute_batch(
                     "CREATE TABLE IF NOT EXISTS attachment_cache_entries (
                         scope TEXT NOT NULL,
@@ -2567,6 +2579,47 @@ mod tests {
         let missing = temp.path().join("missing.db");
         assert!(LocalDatabase::backup_file(&missing, &temp.path().join("bad.db")).is_err());
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn v8_upgrade_creates_attachment_cache_without_resetting_local_state() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("v8.db");
+        let db = LocalDatabase::open(&path).unwrap();
+        db.put_kv("chat", "keep-chat", "{}").unwrap();
+        db.set_sync_cursor("mail_sync", "acc:days90", "keep-checkpoint")
+            .unwrap();
+        db.enqueue_pending_operation("draft-1", "mail_send", "req-1", "{}")
+            .unwrap();
+        db.conn
+            .execute_batch(
+                "DROP TABLE attachment_cache_entries;
+             DELETE FROM schema_migrations WHERE version = 9;",
+            )
+            .unwrap();
+        assert_eq!(db.schema_version().unwrap(), 8);
+        drop(db);
+
+        let mut db = LocalDatabase::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let count: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM attachment_cache_entries", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(db.get_kv("keep-chat").unwrap().as_deref(), Some("{}"));
+        assert_eq!(
+            db.get_sync_cursor("mail_sync", "acc:days90")
+                .unwrap()
+                .unwrap()
+                .cursor,
+            "keep-checkpoint"
+        );
+        assert_eq!(db.list_pending_operations().unwrap().len(), 1);
+        db.migrate().unwrap();
+        db.integrity_check().unwrap();
     }
 
     #[test]

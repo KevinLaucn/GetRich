@@ -5,9 +5,10 @@ import { QuickTaskDialog, type QuickTaskDraft } from '@/components/common/QuickT
 import { createTaskAndRefresh } from '@/services/tasks';
 import { SquareCheckBig } from 'lucide-react';
 import {
-  WorkspaceListHeader,
+  WorkspaceSidebarToggleButton,
   WorkspaceSplit,
   WorkspaceSplitMain,
+  useWorkspaceSidebarCollapsed,
 } from '@/components/common/WorkspaceSplit';
 import { Button } from '@/components/ui/button';
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -234,6 +235,9 @@ export function ChatWorkspace({
   const [composeModes, setComposeModes] = useState<Record<string, ChatComposerMode>>({});
   const [fileNotices, setFileNotices] = useState<Record<string, string>>({});
   const [taskDialogDraft, setTaskDialogDraft] = useState<QuickTaskDraft | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useWorkspaceSidebarCollapsed(
+    'getrich.chat.sidebar.collapsed',
+  );
   const [busy, setBusy] = useState(false);
   const [resolutionCandidate, setResolutionCandidate] = useState<{
     draftKey: string; text: string; intent?: ChatUnresolvedSendIntent;
@@ -1042,26 +1046,29 @@ export function ChatWorkspace({
 
   return (
     <WorkspaceSplit className="cx" sheetEdges={current ? 'start' : 'start end'}>
-      <ChatSidebar
-        example={example}
-        filter={filter}
-        onFilterChange={(next) => {
-          setFilter(next);
-          if (current) closeConversation();
-        }}
-        query={q}
-        onSearchChange={(next) => {
-          setQ(next);
-          if (current) closeConversation();
-        }}
-        accounts={inbox?.data?.accounts ?? []}
-        selectedAccountId={selectedAccountId}
-        onAccountChange={(accountId) => {
-          setSelectedAccountId(accountId);
-          if (current) closeConversation();
-        }}
-        loadedUnreadCount={loadedUnreadCount}
-      />
+      {!sidebarCollapsed && (
+        <ChatSidebar
+          example={example}
+          filter={filter}
+          onFilterChange={(next) => {
+            setFilter(next);
+            if (current) closeConversation();
+          }}
+          query={q}
+          onSearchChange={(next) => {
+            setQ(next);
+            if (current) closeConversation();
+          }}
+          accounts={inbox?.data?.accounts ?? []}
+          selectedAccountId={selectedAccountId}
+          onAccountChange={(accountId) => {
+            setSelectedAccountId(accountId);
+            if (current) closeConversation();
+          }}
+          loadedUnreadCount={loadedUnreadCount}
+          onCollapseSidebar={() => setSidebarCollapsed(true)}
+        />
+      )}
       <WorkspaceSplitMain
         className="cx-detail workspace-pane-inset"
         aria-label={current ? '会话详情' : filterTitle}
@@ -1070,9 +1077,14 @@ export function ChatWorkspace({
         {current ? (
           <>
             <header
-              className="cx-detail-head workspace-split-toolbar workspace-content-width"
-              data-content-width="reading"
+              className="cx-detail-head workspace-split-toolbar workspace-pane-header cx-main-header"
             >
+              {sidebarCollapsed && (
+                <WorkspaceSidebarToggleButton
+                  collapsed
+                  onToggle={() => setSidebarCollapsed(false)}
+                />
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -1340,23 +1352,30 @@ export function ChatWorkspace({
           </>
         ) : (
           <>
-            <WorkspaceListHeader
-              heading="h1"
-              actions={inbox ? (
+            <header className="workspace-split-toolbar workspace-pane-header cx-main-header">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {sidebarCollapsed && (
+                  <WorkspaceSidebarToggleButton
+                    collapsed
+                    onToggle={() => setSidebarCollapsed(false)}
+                  />
+                )}
+                <h1 className="truncate text-sm font-semibold">{filterTitle}</h1>
+              </div>
+              {inbox && (
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-xs"
+                  size="icon-sm"
+                  className="text-(--shell-ink-soft) hover:text-(--shell-ink)"
                   aria-label="刷新会话"
                   disabled={inbox.loading}
                   onClick={() => inbox.refresh(selectedPage?.connectionId)}
                 >
-                  <RefreshCw aria-hidden="true" />
+                  <RefreshCw className="size-4" aria-hidden="true" />
                 </Button>
-              ) : undefined}
-            >
-              {filterTitle}
-            </WorkspaceListHeader>
+              )}
+            </header>
             <div
               ref={listScrollRef}
               className="cx-list-scroll workspace-split-scroll workspace-scroll-no-gutter workspace-row-list"
@@ -1472,6 +1491,8 @@ export function ChatWorkspace({
                           onClick={() => choose(x)}
                         >
                           <ChatAvatar
+                            size="lg"
+                            coloredChannel
                             identity={chatIdentity(x)}
                             channel={x.channel}
                             providerAvatarUrl={avatarUrl}

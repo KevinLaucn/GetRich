@@ -14,25 +14,69 @@
   font-weight: var(--font-weight-medium);
   color: var(--color-text-muted);
 }
-.cx-nav-badge {
-  font-size: var(--font-size-aux);
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-muted);
-}
 .cx-list-scroll {
   min-height: 0;
   flex: 1;
 }
 .cx-row {
+  --cx-list-avatar-size: calc(var(--spacing) * 11);
+  --cx-row-gap: calc(var(--spacing) * 3);
+  --cx-row-padding-inline: calc(var(--spacing) * 3.5);
   width: 100%;
   min-width: 0;
   min-height: 64px;
   display: flex;
   align-items: center;
-  gap: calc(var(--spacing) * 3);
-  padding: calc(var(--spacing) * 2.5) calc(var(--spacing) * 3.5);
-  border-bottom: 1px solid var(--color-line);
+  gap: var(--cx-row-gap);
+  padding: calc(var(--spacing) * 2.5) var(--cx-row-padding-inline);
   text-align: start;
+}
+.cx-row > .cx-avatar {
+  inline-size: var(--cx-list-avatar-size);
+  block-size: var(--cx-list-avatar-size);
+}
+.cx-row .cx-avatar .cx-channel-badge {
+  inline-size: calc(var(--spacing) * 4);
+  block-size: calc(var(--spacing) * 4);
+}
+.cx-row .cx-avatar .cx-channel-icon {
+  inline-size: calc(var(--spacing) * 3);
+  block-size: calc(var(--spacing) * 3);
+}
+.cx-row .cx-avatar .cx-channel-badge[data-brand-channel] {
+  overflow: hidden;
+}
+.cx-row .cx-avatar .cx-channel-badge:is([data-brand-channel='instagram'], [data-brand-channel='facebook']) .cx-channel-icon {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: var(--radius-circle);
+  object-fit: cover;
+  scale: 1.08;
+}
+.cx-row .cx-avatar .cx-channel-badge[data-brand-channel='whatsapp'] {
+  background: var(--color-brand-whatsapp);
+}
+.cx-row .cx-avatar .cx-channel-badge[data-brand-channel='wechat'] {
+  background: var(--color-brand-wechat);
+}
+.cx-row .cx-avatar .cx-channel-badge:is([data-brand-channel='whatsapp'], [data-brand-channel='wechat']) .cx-channel-icon {
+  inline-size: calc(var(--spacing) * 3.25);
+  block-size: calc(var(--spacing) * 3.25);
+  filter: brightness(0) invert(1);
+}
+/* VirtualList wraps each row; align the straight divider to the text column. */
+.cx-list-scroll div + div > .cx-row::before {
+  content: '';
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(var(--cx-row-padding-inline) + var(--cx-list-avatar-size) + var(--cx-row-gap));
+  inset-inline-end: var(--cx-row-padding-inline);
+  height: 1px;
+  pointer-events: none;
+  background: var(--color-divider);
+}
+.cx-list-scroll div:has(> .cx-row:is(:hover, :focus-visible, [aria-current='true'])) + div > .cx-row::before {
+  opacity: 0;
 }
 .cx-row-body {
   flex: 1;
@@ -51,6 +95,7 @@
   flex-shrink: 0;
   max-width: 14rem;
   font-size: var(--font-size-body);
+  color: var(--foreground);
   font-weight: var(--font-weight-label);
   line-height: var(--line-height-body);
   overflow: hidden;
@@ -58,7 +103,7 @@
   white-space: nowrap;
 }
 .cx-unread .cx-row-head strong {
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
 }
 .cx-row-handle,
 .cx-row-via {
@@ -102,8 +147,8 @@
 }
 @container workspace-split (max-width: 40rem) {
   .cx-row {
-    gap: calc(var(--spacing) * 2.5);
-    padding: calc(var(--spacing) * 2.5) calc(var(--spacing) * 2.5);
+    --cx-row-gap: calc(var(--spacing) * 2.5);
+    --cx-row-padding-inline: calc(var(--spacing) * 2.5);
   }
   .cx-row-head strong {
     max-width: 10rem;
@@ -148,9 +193,13 @@
   font-size: var(--font-size-aux);
   color: var(--color-text-muted);
 }
+.cx-detail .cx-main-header {
+  margin-block-start: calc(-1 * var(--workspace-pane-inset));
+  margin-inline: calc(-1 * var(--workspace-pane-inset));
+  margin-block-end: var(--space-workspace-list-inset);
+}
 .cx-detail .cx-detail-head {
-  min-height: 0;
-  padding: 0 0 var(--space-workspace-list-inset);
+  justify-content: flex-start;
 }
 .cx-thread {
   padding-block: var(--space-workspace-list-inset) var(--space-workspace-edge);
@@ -180,21 +229,10 @@
 .cx-day {
   display: flex;
   align-items: center;
-  gap: var(--space-workspace-list-gap);
+  justify-content: center;
   margin-block: var(--space-workspace-edge);
   color: var(--color-text-muted);
   font-size: var(--font-size-aux);
-}
-.cx-day::before,
-.cx-day::after {
-  content: '';
-  flex: 1;
-  border-block-start: 1px solid var(--color-line);
-}
-.cx-day span {
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-pill);
-  padding-inline: var(--space-workspace-list-inset);
 }
 .cx-turn {
   margin-block: var(--space-workspace-edge);

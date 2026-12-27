@@ -4,6 +4,7 @@ pub mod contracts;
 pub mod crm_contracts;
 pub mod crypto;
 pub mod error;
+pub mod label_contracts;
 pub mod mail_conversation_contracts;
 pub mod mail_translation_contracts;
 pub mod navigation;

@@ -8,6 +8,7 @@ pub mod frankfurter;
 pub mod gmail;
 pub mod integration_settings;
 pub mod jobs;
+pub mod labels;
 pub mod mail_archive;
 pub mod mail_conversations;
 pub mod mail_translation;

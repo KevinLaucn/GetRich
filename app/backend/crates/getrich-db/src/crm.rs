@@ -55,6 +55,10 @@ impl CrmStore {
         Self { pool }
     }
 
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     async fn resolve_workspace_id(&self) -> Result<Uuid, CrmError> {
         if let Some(row) =
             sqlx::query("SELECT id FROM facai.workspaces ORDER BY created_at ASC LIMIT 1")

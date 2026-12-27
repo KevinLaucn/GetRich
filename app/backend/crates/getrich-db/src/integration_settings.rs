@@ -64,7 +64,23 @@ pub enum IntegrationSettingsError {
     Unavailable,
 }
 
-type VaultwardenPublicRow = (Uuid, String, bool, Option<String>, Option<String>, bool);
+type VaultwardenPublicRow = (
+    Uuid,
+    String,
+    bool,
+    Option<String>,
+    Option<String>,
+    bool,
+    bool,
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VaultPinResult {
+    Verified,
+    Invalid,
+    Locked,
+    Changed,
+}
 type WorkspaceShippingToolRow = (
     Uuid,
     bool,
@@ -84,6 +100,7 @@ pub struct VaultwardenWrite<'a> {
     pub owner: &'a str,
     pub vault_email: Option<&'a str>,
     pub master_password: Option<&'a str>,
+    pub pin: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -172,11 +189,19 @@ impl IntegrationSettingsStore {
         owner: Option<&str>,
     ) -> Result<VaultwardenConfigurationResponse, IntegrationSettingsError> {
         let row: Option<VaultwardenPublicRow> = sqlx::query_as(
-            "SELECT revision, origin, enabled, verified_version, CASE WHEN credential_owner=$1 THEN vault_email ELSE NULL END, COALESCE(credential_owner=$1 AND encrypted_master_password IS NOT NULL,false) FROM facai.vaultwarden_connection WHERE singleton",
+            "SELECT revision, origin, enabled, verified_version, CASE WHEN credential_owner=$1 THEN vault_email ELSE NULL END, COALESCE(credential_owner=$1 AND encrypted_master_password IS NOT NULL,false), EXISTS (SELECT 1 FROM facai.vaultwarden_unlock_pin p WHERE p.revision=c.revision AND p.owner=$1 AND c.credential_owner=$1 AND c.encrypted_master_password IS NOT NULL) FROM facai.vaultwarden_connection c WHERE c.singleton",
         ).bind(owner).fetch_optional(&self.pool).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
         Ok(row
             .map(
-                |(revision, origin, enabled, verified_version, vault_email, has_password)| {
+                |(
+                    revision,
+                    origin,
+                    enabled,
+                    verified_version,
+                    vault_email,
+                    has_password,
+                    has_pin,
+                )| {
                     VaultwardenConfigurationResponse {
                         revision: Some(revision.to_string()),
                         origin: Some(origin),
@@ -184,10 +209,150 @@ impl IntegrationSettingsStore {
                         verified_version,
                         vault_email,
                         has_password,
+                        has_pin,
                     }
                 },
             )
             .unwrap_or_default())
+    }
+
+    pub async fn vault_pin_generation(
+        &self,
+        revision: Uuid,
+        owner: &str,
+    ) -> Result<Option<Uuid>, IntegrationSettingsError> {
+        sqlx::query_scalar("SELECT generation FROM facai.vaultwarden_unlock_pin WHERE singleton AND revision=$1 AND owner=$2")
+            .bind(revision).bind(owner).fetch_optional(&self.pool).await.map_err(|_| IntegrationSettingsError::Unavailable)
+    }
+
+    async fn write_vault_pin(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        revision: Uuid,
+        owner: &str,
+        pin: &str,
+    ) -> Result<(), IntegrationSettingsError> {
+        let generation = Uuid::new_v4();
+        let verifier = self.crypto.vaultwarden_pin_verifier(
+            owner,
+            &revision.to_string(),
+            &generation.to_string(),
+            pin,
+        );
+        sqlx::query("INSERT INTO facai.vaultwarden_unlock_pin(revision,owner,generation,verifier,failed_attempts) VALUES($1,$2,$3,$4,0) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,owner=excluded.owner,generation=excluded.generation,verifier=excluded.verifier,failed_attempts=0")
+            .bind(revision).bind(owner).bind(generation).bind(verifier).execute(tx).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
+        Ok(())
+    }
+
+    /// A client-side login claim is insufficient. Prove knowledge of the
+    /// precise saved master password and account before writing any new PIN.
+    /// The connection row is locked before the PIN row, including recovery
+    /// rate accounting, for cross-session/restart/concurrent consistency.
+    pub async fn recover_vault_pin(
+        &self,
+        revision: Uuid,
+        owner: &str,
+        origin: &str,
+        email: &str,
+        master_password: &str,
+        pin: &str,
+    ) -> Result<VaultPinResult, IntegrationSettingsError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| IntegrationSettingsError::Unavailable)?;
+        let row: Option<(String,String,i32,bool,bool)> = sqlx::query_as("SELECT vault_email,encrypted_master_password,pin_recovery_attempts,COALESCE(pin_recovery_until > now(),false),pin_recovery_until IS NOT NULL FROM facai.vaultwarden_connection WHERE singleton AND revision=$1 AND credential_owner=$2 AND origin=$3 AND enabled AND encrypted_master_password IS NOT NULL FOR UPDATE")
+            .bind(revision).bind(owner).bind(origin).fetch_optional(&mut *tx).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
+        let Some((saved_email, sealed, attempts, blocked, expired_window)) = row else {
+            return Ok(VaultPinResult::Changed);
+        };
+        if blocked {
+            return Ok(VaultPinResult::Locked);
+        }
+        let stored = zeroize::Zeroizing::new(
+            self.crypto
+                .decrypt(&sealed, &Self::vault_context(&revision.to_string()))
+                .map_err(|_| IntegrationSettingsError::Unavailable)?,
+        );
+        let valid = self
+            .crypto
+            .verify_vaultwarden_master_password(master_password, &stored)
+            && saved_email == email;
+        if !valid {
+            let attempts = if expired_window {
+                1
+            } else {
+                (attempts + 1).min(5)
+            };
+            sqlx::query("UPDATE facai.vaultwarden_connection SET pin_recovery_attempts=$1,pin_recovery_until=CASE WHEN $1>=5 THEN now()+interval '15 minutes' ELSE NULL END WHERE singleton AND revision=$2")
+                .bind(attempts).bind(revision).execute(&mut *tx).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
+            tx.commit()
+                .await
+                .map_err(|_| IntegrationSettingsError::Unavailable)?;
+            return Ok(if attempts >= 5 {
+                VaultPinResult::Locked
+            } else {
+                VaultPinResult::Invalid
+            });
+        }
+        self.write_vault_pin(&mut tx, revision, owner, pin).await?;
+        sqlx::query("UPDATE facai.vaultwarden_connection SET pin_recovery_attempts=0,pin_recovery_until=NULL WHERE singleton AND revision=$1").bind(revision).execute(&mut *tx).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
+        tx.commit()
+            .await
+            .map_err(|_| IntegrationSettingsError::Unavailable)?;
+        Ok(VaultPinResult::Verified)
+    }
+
+    /// Database-backed failure count cannot be reset by a fresh nonce/session
+    /// or a process restart. Five failures require current-password recovery.
+    pub async fn verify_vault_pin(
+        &self,
+        revision: Uuid,
+        owner: &str,
+        generation: Uuid,
+        pin: &str,
+    ) -> Result<VaultPinResult, IntegrationSettingsError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| IntegrationSettingsError::Unavailable)?;
+        // Always acquire the connection row before the PIN row, consistent with
+        // set_vault_pin, so configuration updates cannot race a stale verifier.
+        let current: Option<Uuid> = sqlx::query_scalar("SELECT revision FROM facai.vaultwarden_connection WHERE singleton AND revision=$1 AND credential_owner=$2 AND enabled AND encrypted_master_password IS NOT NULL FOR SHARE")
+            .bind(revision).bind(owner).fetch_optional(&mut *tx).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
+        if current.is_none() {
+            return Ok(VaultPinResult::Changed);
+        }
+        let row: Option<(String,i32)> = sqlx::query_as("SELECT verifier,failed_attempts FROM facai.vaultwarden_unlock_pin WHERE singleton AND revision=$1 AND owner=$2 AND generation=$3 FOR UPDATE")
+            .bind(revision).bind(owner).bind(generation).fetch_optional(&mut *tx).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
+        let Some((verifier, attempts)) = row else {
+            return Ok(VaultPinResult::Changed);
+        };
+        if attempts >= 5 {
+            return Ok(VaultPinResult::Locked);
+        }
+        let valid = self.crypto.verify_vaultwarden_pin(
+            owner,
+            &revision.to_string(),
+            &generation.to_string(),
+            pin,
+            &verifier,
+        );
+        let attempts = if valid { 0 } else { attempts + 1 };
+        sqlx::query("UPDATE facai.vaultwarden_unlock_pin SET failed_attempts=$1 WHERE singleton AND generation=$2")
+            .bind(attempts).bind(generation).execute(&mut *tx).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
+        tx.commit()
+            .await
+            .map_err(|_| IntegrationSettingsError::Unavailable)?;
+        Ok(if valid {
+            VaultPinResult::Verified
+        } else if attempts >= 5 {
+            VaultPinResult::Locked
+        } else {
+            VaultPinResult::Invalid
+        })
     }
 
     fn vault_context(revision: &str) -> EncryptionContext<'_> {
@@ -243,7 +408,16 @@ impl IntegrationSettingsStore {
             owner,
             vault_email,
             master_password,
+            pin,
         } = input;
+        if pin.is_some() && (master_password.is_none() || vault_email.is_none() || !enabled) {
+            return Err(IntegrationSettingsError::Unavailable);
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| IntegrationSettingsError::Unavailable)?;
         let revision = Uuid::new_v4();
         let rev = revision.to_string();
         let mut existing: Option<String> = None;
@@ -252,7 +426,7 @@ impl IntegrationSettingsStore {
         {
             let sealed:Option<String>=sqlx::query_scalar(
                 "SELECT encrypted_master_password FROM facai.vaultwarden_connection WHERE singleton AND revision=$1 AND credential_owner=$2 AND origin=$3 AND vault_email=$4 AND encrypted_master_password IS NOT NULL",
-            ).bind(prior).bind(owner).bind(origin).bind(email).fetch_optional(&self.pool).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
+            ).bind(prior).bind(owner).bind(origin).bind(email).fetch_optional(&mut *tx).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
             if let Some(sealed) = sealed {
                 existing = Some(
                     self.crypto
@@ -277,10 +451,19 @@ impl IntegrationSettingsStore {
                 "INSERT INTO facai.vaultwarden_connection(revision,origin,enabled,verified_version,credential_owner,vault_email,encrypted_master_password) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(singleton) DO NOTHING RETURNING revision",
             ).bind(revision).bind(origin).bind(enabled).bind(verified_version).bind(saved_owner).bind(saved_email).bind(sealed)
         };
-        query
-            .fetch_optional(&self.pool)
+        let saved = query
+            .fetch_optional(&mut *tx)
             .await
-            .map_err(|_| IntegrationSettingsError::Unavailable)
+            .map_err(|_| IntegrationSettingsError::Unavailable)?;
+        if saved.is_some()
+            && let Some(pin) = pin
+        {
+            self.write_vault_pin(&mut tx, revision, owner, pin).await?;
+        }
+        tx.commit()
+            .await
+            .map_err(|_| IntegrationSettingsError::Unavailable)?;
+        Ok(saved)
     }
 
     /// Change only lifecycle state. Preserve the credential owner and email,

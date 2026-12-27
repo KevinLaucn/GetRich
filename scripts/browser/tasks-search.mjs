@@ -112,6 +112,25 @@ try {
 
   await navigateDocument(call, evaluate, origin + '/app/tasks');
   await until(known('Fixture initial not_started'));
+  const counts = () => evaluate(`(() => {
+    const nav = document.querySelector('nav[aria-label="任务分类"]');
+    return [...nav.querySelectorAll('button')].map(row => {
+      const badge = row.querySelector('.workspace-nav-count');
+      if (!badge) return null;
+      const css = getComputedStyle(badge);
+      return { variant: badge.dataset.badgeVariant, border: css.borderTopColor, width: css.borderTopWidth,
+        background: css.backgroundColor, weight: css.fontWeight, active: row.getAttribute('aria-current') === 'page' };
+    });
+  })()`);
+  for (const dark of [false, true]) {
+    await evaluate(`document.documentElement.classList.toggle('dark', ${dark})`);
+    const badges = await counts();
+    assert.equal(badges.length, 2);
+    assert.ok(badges.every(b => b?.variant === 'outline' && b.width === '1px' && b.weight === '400'));
+    assert.notEqual(badges.find(b => b.active).border, badges.find(b => !b.active).border);
+    assert.ok(await evaluate(`[...document.querySelectorAll('nav[aria-label="任务工作区待办筛选"] button')].every(row => row.querySelector('.workspace-nav-count')?.dataset.badgeVariant === 'outline')`));
+  }
+  await evaluate("document.documentElement.classList.remove('dark')");
   await click('看板');
   await until(known('Fixture initial in_progress'));
   for (const word of ['f', 'fo', 'foo', 'food']) {

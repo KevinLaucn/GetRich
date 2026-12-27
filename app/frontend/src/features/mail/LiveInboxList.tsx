@@ -1,5 +1,5 @@
 import { useScrollTopFade } from '@/hooks/useScrollTopFade';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
 import { EmptyTrayIllustration, VirtualList } from '@/components/list';
@@ -16,6 +16,15 @@ import { useMailNavigationKeys } from './useMailNavigationKeys';
 import { useMailSyncStatus } from './MailSyncProvider';
 import { isSyncInProgress, lastSyncTimestamp, syncFreshnessAdvanced, type NormalizedMailSyncStatus } from './mail-sync-status';
 import { MailSyncStatus } from './MailSyncStatus';
+import {
+  DEFAULT_MAIL_VIEW_FILTER,
+  MailSidebarToggleButton,
+  MailToolbarComposeButton,
+  MailToolbarFilter,
+  applyMailViewFilter,
+  hasActiveMailCondition,
+  type MailViewFilter,
+} from './MailSidebar';
 import { projectMailSendFailures, projectOptimisticSentAttempts, type MailSendHistoryEntry } from './mail-send-failures';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { WorkspaceSplitMain } from '@/components/common/WorkspaceSplit';
@@ -49,6 +58,7 @@ interface LiveInboxProps {
   aliases?: string[];
   folder: string;
   query: string;
+  searchControl: ReactNode;
   searchComposing?: boolean;
   opened: OpenedThread | null;
   openThread: (thread: LiveThreadItem) => void;
@@ -76,6 +86,9 @@ interface LiveInboxProps {
   activeComposerThreadId?: string | null;
   onResumeDraft?: (draft: MailDraftIndexRow) => void;
   onDeleteDraft?: (draft: MailDraftIndexRow) => void;
+  sidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
+  onComposeNew?: () => void;
 }
 
 export function LiveInbox({
@@ -85,6 +98,7 @@ export function LiveInbox({
   aliases,
   folder,
   query,
+  searchControl,
   searchComposing = false,
   opened,
   openThread,
@@ -112,6 +126,9 @@ export function LiveInbox({
   activeComposerThreadId = null,
   onResumeDraft,
   onDeleteDraft,
+  sidebarCollapsed = false,
+  onExpandSidebar,
+  onComposeNew,
 }: LiveInboxProps) {
   const readerReplies = useMemo(() => opened
     ? optimisticReplies.filter((item) => item.threadId === opened.id) : [], [optimisticReplies, opened?.id]);
@@ -123,6 +140,8 @@ export function LiveInbox({
   const canBlockSender = typeof onUpdateBlockedSenders === 'function';
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
+  const [mailFilter, setMailFilter] = useState<MailViewFilter>(DEFAULT_MAIL_VIEW_FILTER);
+  const hasFilterCondition = hasActiveMailCondition(mailFilter);
   const { status: syncStatus } = useMailSyncStatus(account);
   const classifiedFolder = isClassifiedMailFolder(folder);
   const syncInProgress = Boolean(syncStatus?.enabled && isSyncInProgress(syncStatus));
@@ -483,31 +502,58 @@ export function LiveInbox({
     { id: string; timestamp: number; sentAttempt: LocalSentAttempt };
   const listEntries = useMemo((): ListItem[] => {
     if (searchBlocked) return [];
-    if (view !== 'sent') return ordered;
+    const filteredOrdered = applyMailViewFilter(ordered, mailFilter, {
+      unread: (item) => item.unread,
+      starred: (item) => item.starred,
+      attachments: (item) => item.hasAttachments,
+      timestampMs: (item) => (item.timestamp ? item.timestamp * 1000 : null),
+    });
+    if (view !== 'sent') return filteredOrdered;
     const localJobs = new Set(sentProjection.visible.map(({ jobId }) => jobId).filter(Boolean));
-    const local = sentProjection.visible
-      .filter((attempt) => !term || [attempt.subject, attempt.recipient, attempt.snippet, '发送中', '待确认', '发送失败']
-        .some((part) => part.toLowerCase().includes(term)))
-      .map((sentAttempt) => ({
-        id: `send-attempt:${sentAttempt.requestKey}`, timestamp: sentAttempt.timestamp, sentAttempt,
-      }));
-    const attempts = sendFailures.failedAttempts
-      .filter(({ jobId }) => !localJobs.has(jobId))
-      .filter(({ jobId }) => !term || ['发送失败', '邮件未发送', jobId.toLowerCase()].some((part) => part.includes(term)))
-      .map((failedAttempt) => {
-        const submitted = Date.parse(failedAttempt.submittedAt);
-        return {
-          id: `send-failed:${failedAttempt.jobId}`,
-          timestamp: Number.isFinite(submitted) ? Math.floor(submitted / 1000) : 0,
-          failedAttempt,
-        };
+    const local =
+      !hasFilterCondition
+        ? sentProjection.visible
+            .filter((attempt) => !term || [attempt.subject, attempt.recipient, attempt.snippet, '发送中', '待确认', '发送失败']
+              .some((part) => part.toLowerCase().includes(term)))
+            .map((sentAttempt) => ({
+              id: `send-attempt:${sentAttempt.requestKey}`, timestamp: sentAttempt.timestamp, sentAttempt,
+            }))
+        : [];
+    const attempts =
+      !hasFilterCondition
+        ? sendFailures.failedAttempts
+            .filter(({ jobId }) => !localJobs.has(jobId))
+            .filter(({ jobId }) => !term || ['发送失败', '邮件未发送', jobId.toLowerCase()].some((part) => part.includes(term)))
+            .map((failedAttempt) => {
+              const submitted = Date.parse(failedAttempt.submittedAt);
+              return {
+                id: `send-failed:${failedAttempt.jobId}`,
+                timestamp: Number.isFinite(submitted) ? Math.floor(submitted / 1000) : 0,
+                failedAttempt,
+              };
+            })
+        : [];
+    const combined = [...filteredOrdered, ...local, ...attempts];
+    if (mailFilter.sort === 'oldest') {
+      return combined.sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+    }
+    if (mailFilter.sort === 'unreadFirst') {
+      return combined.sort((a, b) => {
+        const unreadA = 'unread' in a ? Number(a.unread) : 0;
+        const unreadB = 'unread' in b ? Number(b.unread) : 0;
+        if (unreadB !== unreadA) return unreadB - unreadA;
+        return (b.timestamp ?? 0) - (a.timestamp ?? 0);
       });
-    return [...ordered, ...local, ...attempts].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
-  }, [view, sentProjection.visible, sendFailures.failedAttempts, ordered, term, searchBlocked]);
+    }
+    return combined.sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+  }, [view, sentProjection.visible, sendFailures.failedAttempts, ordered, term, searchBlocked, mailFilter, hasFilterCondition]);
   useEffect(() => {
     setPicked(new Set());
     setBulkMenuOpen(false);
-  }, [account, folder, view, currentSearch]);
+  }, [account, folder, view, currentSearch, mailFilter]);
+  useEffect(() => {
+    setMailFilter(DEFAULT_MAIL_VIEW_FILTER);
+  }, [account, folder, view]);
   const selecting = canWrite && !opened && picked.size > 0;
   const clearSelection = useCallback(() => {
     setPicked(new Set());
@@ -598,6 +644,9 @@ export function LiveInbox({
   }
   const groups = useMemo(
     () => Map.groupBy(listEntries, (item) => {
+      if (mailFilter.sort === 'unreadFirst') {
+        return 'unread' in item && item.unread ? '未读' : '已读';
+      }
       let key = itemDayIndex.get(item);
       if (key === undefined) {
         key = item.timestamp ? dayKey(item.timestamp * 1000) : '';
@@ -605,7 +654,7 @@ export function LiveInbox({
       }
       return group(key);
     }),
-    [group, itemDayIndex, listEntries],
+    [group, itemDayIndex, listEntries, mailFilter.sort],
   );
   const virtualRows = useMemo<VirtualListRow<ListItem>[]>(() => {
     const rows: VirtualListRow<ListItem>[] = [];
@@ -680,6 +729,9 @@ export function LiveInbox({
     >
       <header className="mx-toolbar workspace-split-toolbar">
         <div className="mx-heading">
+          {sidebarCollapsed && onExpandSidebar && (
+            <MailSidebarToggleButton collapsed onToggle={onExpandSidebar} />
+          )}
           {opened ? (
             <>
               <WorkspaceAction
@@ -693,10 +745,9 @@ export function LiveInbox({
               </WorkspaceAction>
               <h1>邮件详情</h1>
             </>
-          ) : (
-            <>
-              <h1>{folder}</h1>
-              {account && (
+          ) : <h1>{folder}</h1>}
+          <div className="mx-toolbar-sync">
+              {!opened && account && (
                 <MailSyncStatus
                   account={{ id: account, email: address }}
                   align="start"
@@ -709,11 +760,21 @@ export function LiveInbox({
                   }}
                 />
               )}
-              {classificationPending && !syncInProgress && (
+              {!opened && classificationPending && !syncInProgress && (
                 <span role="status" className="text-xs text-muted-foreground">分类尚未就绪</span>
               )}
-            </>
-          )}
+          </div>
+          <div className="mx-toolbar-actions">
+            {onComposeNew && (
+              <MailToolbarComposeButton
+                onClick={onComposeNew}
+                disabled={!canWrite}
+                title={!canWrite ? '未启用真实邮箱发信' : undefined}
+              />
+            )}
+            {!opened && <MailToolbarFilter value={mailFilter} onChange={setMailFilter} />}
+            {searchControl}
+          </div>
         </div>
       </header>
       {notice && (
@@ -791,8 +852,18 @@ export function LiveInbox({
             </div>
           )}
           {!searchError && (searchSettling || (page.pending && !page.error && !listEntries.length && !waitingForRows)) && <MailLoading fillList grouped />}
-          {!searchBlocked && !page.pending && !page.error && !waitingForRows && !listEntries.length && !page.cursor && (
-            term ? (
+          {!searchBlocked && !page.pending && !page.error && !waitingForRows && !listEntries.length && (hasFilterCondition || !page.cursor) && (
+            hasFilterCondition ? (
+              <MailState
+                centered
+                title="当前筛选条件下暂无邮件"
+                action={
+                  <Button type="button" variant="outline" size="sm" onClick={() => setMailFilter(DEFAULT_MAIL_VIEW_FILTER)}>
+                    清除筛选
+                  </Button>
+                }
+              />
+            ) : term ? (
               <MailState isSearchResult title="已同步邮件中没有匹配项" />
             ) : (
               <MailState

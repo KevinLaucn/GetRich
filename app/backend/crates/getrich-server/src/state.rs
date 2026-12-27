@@ -9,6 +9,7 @@ use getrich_db::agent::AgentStore;
 use getrich_db::crm::CrmStore;
 use getrich_db::frankfurter::FrankfurterStore;
 use getrich_db::gmail::PostgresGmailStore;
+use getrich_db::labels::WorkspaceLabelStore;
 use getrich_db::mail_archive::MailArchiveStore;
 use getrich_db::mail_translation::MailTranslationStore;
 use getrich_db::notifications::UnifiedNotificationStore;
@@ -590,6 +591,14 @@ pub struct AppState {
     pub agent_runtime: Arc<AgentRuntime>,
     pub agent_store: Option<AgentStore>,
     pub infra: Arc<InfraRuntime>,
+}
+
+impl AppState {
+    pub fn label_store(&self) -> Option<WorkspaceLabelStore> {
+        self.crm_store
+            .as_ref()
+            .map(|crm| WorkspaceLabelStore::new(crm.pool().clone()))
+    }
 }
 
 pub async fn invalidate_mail_scope_with_infra(

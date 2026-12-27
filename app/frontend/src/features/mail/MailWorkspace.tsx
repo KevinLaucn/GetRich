@@ -1,11 +1,20 @@
 import { useScrollTopFade } from '@/hooks/useScrollTopFade';
 import { useMailNavigationKeys } from './useMailNavigationKeys';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
-import { MailSidebar } from './MailSidebar';
+import {
+  DEFAULT_MAIL_VIEW_FILTER,
+  MailSidebar,
+  MailSidebarToggleButton,
+  MailToolbarComposeButton,
+  MailToolbarFilter,
+  MailToolbarSearch,
+  applyMailViewFilter,
+  type MailViewFilter,
+} from './MailSidebar';
 import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
 import { enterMailThread, mailLocation, openMailWindow, readMailFolderFromUrl, readMailThreadRoute, writeMailFolderToUrl } from './mail-location';
-import { WorkspaceInput } from '@/components/common/WorkspaceField';
-import { WorkspaceSplit, WorkspaceSplitMain } from '@/components/common/WorkspaceSplit';
+import { WorkspaceInput, WorkspaceSearch } from '@/components/common/WorkspaceField';
+import { WorkspaceSplit, WorkspaceSplitMain, useWorkspaceSidebarCollapsed } from '@/components/common/WorkspaceSplit';
 import { DateGroupHeader } from '@/components/common/datetime';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
@@ -222,6 +231,10 @@ export function MailWorkspace({
     [draft, setDraft] = useState<DemoMailDraft | null>(null),
     [status, setStatus] = useState<string>('');
   const [threadRouteId, setThreadRouteId] = useState<string | null>(readMailThreadRoute);
+  const [mailFilter, setMailFilter] = useState<MailViewFilter>(DEFAULT_MAIL_VIEW_FILTER);
+  const [sidebarCollapsed, toggleSidebarCollapsed] = useWorkspaceSidebarCollapsed(
+    'getrich.mail.sidebar.collapsed',
+  );
   const [blockedSenders, setBlockedSenders] = useState<BlockedSenderEntry[]>([]);
   useEffect(() => {
     const sync = () => {
@@ -249,6 +262,7 @@ export function MailWorkspace({
       previousView.current = view;
       closeDetail();
       setQ('');
+      setMailFilter(DEFAULT_MAIL_VIEW_FILTER);
       clearSelection();
     }
   }, [view]);
@@ -649,7 +663,7 @@ export function MailWorkspace({
     changeFolder('草稿');
     editDraft(message);
   }
-  const rows = items
+  const filteredRows = items
     .filter(
       (x) =>
         (workflowView
@@ -671,6 +685,15 @@ export function MailWorkspace({
           dateOf(b).localeCompare(dateOf(a))
         : dateOf(b).localeCompare(dateOf(a)),
     );
+  const rows = applyMailViewFilter(filteredRows, mailFilter, {
+    unread: (x) => x.unread,
+    starred: (x) => Boolean(x.star),
+    attachments: (x) => Boolean(x.files?.length),
+    timestampMs: (x) => {
+      const parsed = Date.parse(dateOf(x));
+      return Number.isFinite(parsed) ? parsed : null;
+    },
+  });
   const visibleThreads = groupMailRows(threads, rows);
   const selected = visibleThreads.filter(({ mail }) => picked.has(mail.id));
   const selectedMessageIds = new Set(selected.flatMap(({ ids }) => ids));
@@ -723,11 +746,16 @@ export function MailWorkspace({
   const group = dateGroup(dateViewTime);
   const groups = visibleThreads.reduce<Map<string, typeof visibleThreads>>((m, entry) => {
     const x = entry.mail as DemoMailItem;
-    const key = group(
-      folder === '所有邮件' && x.snoozeUntil && !isSnoozed(x)
-        ? dayKey(new Date(x.snoozeUntil))
-        : dateOf(x),
-    );
+    const key =
+      mailFilter.sort === 'unreadFirst'
+        ? x.unread
+          ? '未读'
+          : '已读'
+        : group(
+            folder === '所有邮件' && x.snoozeUntil && !isSnoozed(x)
+              ? dayKey(new Date(x.snoozeUntil))
+              : dateOf(x),
+          );
     const list = m.get(key) ?? [];
     list.push(entry);
     m.set(key, list);
@@ -747,38 +775,36 @@ export function MailWorkspace({
       ref={workspace}
       sheetEdges={read || attachments ? 'start' : 'start end'}
     >
-      <MailSidebar
-        folder={attachments || workflowView ? null : folder}
-        workflowView={workflowView ? view : undefined}
-        onWorkflowChange={selectView}
-        query={q}
-        searchLabel={attachments ? '搜索附件' : '搜索邮件'}
-        onSearch={(value) => {
-          if (read) closeDetail();
-          setQ(value);
-          setStatus('');
-          clearSelection();
-        }}
-        onCompose={() => {
-          clearSelection();
-          setDraft({ kind: 'new', to: '', cc: '', bcc: '', name: '', body: '', files: [] });
-        }}
-        accounts={example ? inboxMailAccounts : []}
-        selected={example ? defaultMailAccount : null}
-        onAccountChange={() => {}}
-        composeDisabled={!example}
-        onConnect={example ? () => setConnect(true) : onConnectAccount}
-        onFolderChange={changeFolder}
-        note={example ? '当前演示账号 · 未连接邮箱服务' : undefined}
-        status={example ? '演示邮箱 · 未连接 Gmail' : undefined}
-        inboxUnreadCount={items.filter((x) => inInbox(x) && x.unread).length}
-        junkUnreadCount={items.filter((x) => x.folder === '垃圾邮件' && x.unread).length}
-        trashUnreadCount={items.filter((x) => x.folder === '废纸篓' && x.unread).length}
-      />
+      {!sidebarCollapsed && (
+        <MailSidebar
+          folder={attachments || workflowView ? null : folder}
+          workflowView={workflowView ? view : undefined}
+          onWorkflowChange={selectView}
+          onCollapseSidebar={() => toggleSidebarCollapsed(true)}
+          onCompose={() => {
+            clearSelection();
+            setDraft({ kind: 'new', to: '', cc: '', bcc: '', name: '', body: '', files: [] });
+          }}
+          accounts={example ? inboxMailAccounts : []}
+          selected={example ? defaultMailAccount : null}
+          onAccountChange={() => {}}
+          composeDisabled={!example}
+          onConnect={example ? () => setConnect(true) : onConnectAccount}
+          onFolderChange={changeFolder}
+          note={example ? '当前演示账号 · 未连接邮箱服务' : undefined}
+          status={example ? '演示邮箱 · 未连接 Gmail' : undefined}
+          inboxUnreadCount={items.filter((x) => inInbox(x) && x.unread).length}
+          junkUnreadCount={items.filter((x) => x.folder === '垃圾邮件' && x.unread).length}
+          trashUnreadCount={items.filter((x) => x.folder === '废纸篓' && x.unread).length}
+        />
+      )}
       <WorkspaceSplitMain className="mx-main" ref={navigation.detail} aria-label={listTitle}>
-        {read ? (
           <header className="mx-toolbar workspace-split-toolbar">
             <div className="mx-heading">
+              {sidebarCollapsed && (
+                <MailSidebarToggleButton collapsed onToggle={() => toggleSidebarCollapsed(false)} />
+              )}
+              {read ? <>
               <WorkspaceAction
                 className="mx-back"
                 onClick={closeDetail}
@@ -788,11 +814,33 @@ export function MailWorkspace({
                 <ArrowLeft className="size-4.25" />
               </WorkspaceAction>
               <h1>邮件详情</h1>
+              </> : <h1>{listTitle}</h1>}
+              <div className="mx-toolbar-actions">
+                <MailToolbarComposeButton
+                  onClick={() => {
+                    clearSelection();
+                    setDraft({ kind: 'new', to: '', cc: '', bcc: '', name: '', body: '', files: [] });
+                  }}
+                  disabled={!example}
+                  title={!example ? '暂无可用发件账号' : undefined}
+                />
+                {!read && !attachments && (
+                  <MailToolbarFilter value={mailFilter} onChange={setMailFilter} />
+                )}
+                <MailToolbarSearch
+                  ariaLabel={attachments ? '搜索附件' : '搜索邮件'}
+                  placeholder={attachments ? '搜索附件' : '搜索邮件'}
+                  value={q}
+                  onChangeValue={(value) => {
+                    if (read) closeDetail();
+                    setQ(value);
+                    setStatus('');
+                    clearSelection();
+                  }}
+                />
+              </div>
             </div>
           </header>
-        ) : (
-          <h1 className="sr-only">{listTitle}</h1>
-        )}
         {status && (
           <div className="mx-notice" role="status">
             <Check className="size-3.75" />

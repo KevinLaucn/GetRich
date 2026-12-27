@@ -180,6 +180,7 @@
   --space-workspace-pane-inset: calc(var(--spacing) * 3.5);
   --space-workspace-pane-inset-compact: var(--space-workspace-list-inset);
   --size-workspace-toolbar: 3.625rem;
+  --size-workspace-toolbar-compact: calc(var(--spacing) * 10);
   --size-workspace-tab: 220px;
   --size-workspace-tab-height: 44px;
   --size-workspace-tab-height-compact: 36px;
@@ -274,6 +275,8 @@
   --color-chat-avatar-mauve: color-mix(in srgb, var(--wash-right-warm) 65%, var(--color-surface));
   --color-chat-avatar-glow: color-mix(in srgb, var(--color-surface) 72%, transparent);
   --color-chat-accent: var(--palette-mauve-600);
+  --color-brand-whatsapp: #25d366;
+  --color-brand-wechat: #07c160;
   --color-chat-timestamp: color-mix(in srgb, var(--color-text-muted) 86%, transparent);
   --color-chat-own-message: color-mix(in srgb, var(--color-surface) 90%, var(--palette-violet-300));
   --color-star: var(--palette-amber-800);

@@ -904,6 +904,14 @@ export const zIntegrationZernioUpdateRequest = z.object({
     revision: z.string().nullable()
 });
 
+export const zLabelEntityType = z.enum([
+    'mail_thread',
+    'chat_conversation',
+    'customer',
+    'contact',
+    'task'
+]);
+
 export const zLoginRequest = z.object({
     email: z.string(),
     password: z.string()
@@ -2867,10 +2875,18 @@ export const zAgentMessageListResponse = z.object({
 export const zVaultwardenConfigurationResponse = z.object({
     enabled: z.boolean(),
     hasPassword: z.boolean().optional(),
+    hasPin: z.boolean().optional(),
     origin: z.string().nullish(),
     revision: z.string().nullish(),
     vaultEmail: z.string().nullish(),
     verifiedVersion: z.string().nullish()
+});
+
+export const zVaultwardenPinRequest = z.object({
+    challenge: z.string(),
+    origin: z.string(),
+    revision: z.string(),
+    vaultEmail: z.string()
 });
 
 export const zVaultwardenTestRequest = z.object({
@@ -2935,6 +2951,49 @@ export const zWebsiteSessionResponse = z.object({
     conversationId: z.uuid().nullish(),
     displayNumber: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
     visitorToken: z.string()
+});
+
+export const zWorkspaceLabelAssignmentSetRequest = z.object({
+    entityRef: z.string(),
+    entityType: zLabelEntityType,
+    labelIds: z.array(z.string())
+});
+
+export const zWorkspaceLabelAssignmentsItem = z.object({
+    entityRef: z.string(),
+    labelIds: z.array(z.string())
+});
+
+export const zWorkspaceLabelAssignmentsResponse = z.object({
+    items: z.array(zWorkspaceLabelAssignmentsItem)
+});
+
+export const zWorkspaceLabelCreateRequest = z.object({
+    colorToken: z.string().nullish(),
+    name: z.string()
+});
+
+export const zWorkspaceLabelDto = z.object({
+    code: z.string(),
+    colorToken: z.string(),
+    id: z.string(),
+    isPreset: z.boolean(),
+    name: z.string(),
+    sortOrder: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zWorkspaceLabelListResponse = z.object({
+    items: z.array(zWorkspaceLabelDto)
+});
+
+export const zWorkspaceLabelReorderRequest = z.object({
+    ids: z.array(z.string())
+});
+
+export const zWorkspaceLabelUpdateRequest = z.object({
+    colorToken: z.string().nullish(),
+    name: z.string().nullish(),
+    sortOrder: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
 });
 
 export const zWorkspaceNotificationEvent = z.object({
@@ -3141,10 +3200,29 @@ export const zUpsUpdateRequestWritable = z.object({
     revision: z.string().nullish()
 });
 
+export const zVaultwardenPinRequestWritable = z.object({
+    challenge: z.string(),
+    masterPassword: z.string(),
+    origin: z.string(),
+    pin: z.string(),
+    revision: z.string(),
+    vaultEmail: z.string()
+});
+
 export const zVaultwardenUnlockRequestWritable = z.object({
     accountPassword: z.string().nullish(),
     challenge: z.string().nullish(),
-    origin: z.string()
+    origin: z.string(),
+    pin: z.string().nullish()
+});
+
+export const zVaultwardenUpdateRequestWritable = z.object({
+    enabled: z.boolean(),
+    masterPassword: z.string().nullish(),
+    origin: z.string(),
+    pin: z.string().nullish(),
+    revision: z.string().nullish(),
+    vaultEmail: z.string().nullish()
 });
 
 export const zAgentModelsListQuery = z.object({
@@ -3746,9 +3824,13 @@ export const zUpsConfigTestResponse = zShippingTestResponse;
 
 export const zVaultwardenConfigGetResponse = zVaultwardenConfigurationResponse;
 
-export const zVaultwardenConfigUpdateBody = zVaultwardenUpdateRequest;
+export const zVaultwardenConfigUpdateBody = zVaultwardenUpdateRequestWritable;
 
 export const zVaultwardenConfigUpdateResponse = zVaultwardenConfigurationResponse;
+
+export const zVaultwardenPinUpdateBody = zVaultwardenPinRequestWritable;
+
+export const zVaultwardenPinUpdateResponse = zVaultwardenConfigurationResponse;
 
 export const zVaultwardenConfigTestBody = zVaultwardenTestRequest;
 
@@ -3811,6 +3893,41 @@ export const zIntegrationSetEnabledPath = z.object({
  * Integration enabled state persisted
  */
 export const zIntegrationSetEnabledResponse = zIntegrationToggleResponse;
+
+export const zWorkspaceListLabelsResponse = zWorkspaceLabelListResponse;
+
+export const zWorkspaceCreateLabelBody = zWorkspaceLabelCreateRequest;
+
+export const zWorkspaceCreateLabelResponse = zWorkspaceLabelDto;
+
+export const zWorkspaceListLabelAssignmentsQuery = z.object({
+    entityType: z.string(),
+    entityRefs: z.string()
+});
+
+export const zWorkspaceListLabelAssignmentsResponse = zWorkspaceLabelAssignmentsResponse;
+
+export const zWorkspaceSetLabelAssignmentsBody = zWorkspaceLabelAssignmentSetRequest;
+
+export const zWorkspaceSetLabelAssignmentsResponse = zWorkspaceLabelAssignmentsItem;
+
+export const zWorkspaceReorderLabelsBody = zWorkspaceLabelReorderRequest;
+
+export const zWorkspaceReorderLabelsResponse = zEmptyObject;
+
+export const zWorkspaceDeleteLabelPath = z.object({
+    id: z.string()
+});
+
+export const zWorkspaceDeleteLabelResponse = zEmptyObject;
+
+export const zWorkspaceUpdateLabelBody = zWorkspaceLabelUpdateRequest;
+
+export const zWorkspaceUpdateLabelPath = z.object({
+    id: z.string()
+});
+
+export const zWorkspaceUpdateLabelResponse = zWorkspaceLabelDto;
 
 export const zAccountLoginBody = zLoginRequest;
 

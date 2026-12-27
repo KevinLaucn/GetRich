@@ -1,6 +1,12 @@
 import type { ComponentPropsWithoutRef, ComponentType, ReactNode } from 'react';
-import { WorkspaceSplit, WorkspaceSplitSidebar, WorkspaceSplitMain } from './WorkspaceSplit';
-import { WorkspaceNavigation, type WorkspaceNavigationRow } from './WorkspaceNavigation';
+import {
+  WorkspaceSplit,
+  WorkspaceSplitSidebar,
+  WorkspaceSplitMain,
+  WorkspaceSidebarToggleButton,
+  useWorkspaceSidebarCollapsed,
+} from './WorkspaceSplit';
+import { WorkspaceNavigation, WorkspaceNavigationCount, type WorkspaceNavigationRow } from './WorkspaceNavigation';
 import { WorkspaceSearch, type WorkspaceSearchProps } from './WorkspaceField';
 import { Button } from '@/components/ui/button';
 
@@ -48,7 +54,7 @@ const countedRows = <TId extends string>(
   rows: ReadonlyArray<WorkspaceDirectoryCountedItem<TId>>,
   compact = true,
 ): WorkspaceNavigationRow<TId>[] =>
-  rows.map((row) => ({ ...row, compact, trailing: <small>{row.count}</small> }));
+  rows.map((row) => ({ ...row, compact, trailing: <WorkspaceNavigationCount>{row.count}</WorkspaceNavigationCount> }));
 
 // Shared directory chrome; the business page owns the query and filter rules.
 export function WorkspaceDirectory<
@@ -80,57 +86,75 @@ export function WorkspaceDirectory<
   showHeading = true,
   children,
 }: WorkspaceDirectoryProps<TCategory, TChannel>) {
+  const [sidebarCollapsed, setSidebarCollapsed] = useWorkspaceSidebarCollapsed(
+    `getrich.directory.sidebar.collapsed:${sidebarLabel}`,
+  );
   return (
     <WorkspaceSplit sheetEdges="start end">
-      <WorkspaceSplitSidebar className="workspace-split-scroll" aria-label={sidebarLabel}>
-        {sidebarAction && <div className="mb-3">{sidebarAction}</div>}
-        <WorkspaceSearch
-          appearance="surface"
-          className="shrink-0"
-          aria-label={searchLabel}
-          placeholder={searchPlaceholder}
-          value={query}
-          onChange={(event) => onQueryChange(event.target.value)}
-          {...searchComposition}
-        />
-        <p className="workspace-nav-section" data-first="">
-          {categoryLabel}
-        </p>
-        <WorkspaceNavigation
-          label={categoryLabel}
-          rows={countedRows(categories)}
-          current={category}
-          onSelect={onCategoryChange}
-        />
-        <p className="workspace-nav-section">{channelLabel}</p>
-        <WorkspaceNavigation
-          label={`${mainLabel}${channelLabel}`}
-          rows={countedRows(channels, false)}
-          current={channel}
-          onSelect={onChannelChange}
-        />
-        {sidebarFooter}
-        <p className="mt-6 px-2 text-xs text-muted-foreground">{demoNote}</p>
-      </WorkspaceSplitSidebar>
+      {!sidebarCollapsed && (
+        <WorkspaceSplitSidebar className="workspace-split-scroll" aria-label={sidebarLabel}>
+          <header className="workspace-split-toolbar workspace-pane-header workspace-sidebar-header">
+            <h2 className="text-sm font-semibold">{mainLabel}</h2>
+            <WorkspaceSidebarToggleButton
+              collapsed={false}
+              onToggle={() => setSidebarCollapsed(true)}
+            />
+          </header>
+          {sidebarAction && <div className="mb-3">{sidebarAction}</div>}
+          <WorkspaceSearch
+            appearance="surface"
+            className="shrink-0"
+            aria-label={searchLabel}
+            placeholder={searchPlaceholder}
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            {...searchComposition}
+          />
+          <p className="workspace-nav-section" data-first="">
+            {categoryLabel}
+          </p>
+          <WorkspaceNavigation
+            label={categoryLabel}
+            rows={countedRows(categories, true)}
+            current={category}
+            onSelect={onCategoryChange}
+          />
+          <p className="workspace-nav-section">{channelLabel}</p>
+          <WorkspaceNavigation
+            label={`${mainLabel}${channelLabel}`}
+            rows={countedRows(channels, false)}
+            current={channel}
+            onSelect={onChannelChange}
+          />
+          {sidebarFooter}
+          <p className="mt-6 px-2 text-xs text-muted-foreground">{demoNote}</p>
+        </WorkspaceSplitSidebar>
+      )}
       <WorkspaceSplitMain aria-label={mainLabel}>
-        <div className={paneClass}>
-          {(showHeading || filtered) && (
-            <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              {showHeading && (
-                <div className="flex min-w-0 flex-col gap-1">
-                  <h1 className="text-sm font-medium">{title}</h1>
-                  <p className="text-xs text-muted-foreground" role="status">
-                    {resultText}
-                  </p>
-                </div>
-              )}
-              {filtered && (
-                <TypedButton variant="ghost" size="sm" onClick={onClear}>
-                  清除筛选
-                </TypedButton>
-              )}
-            </header>
+        <header className="workspace-split-toolbar workspace-pane-header">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {sidebarCollapsed && (
+              <WorkspaceSidebarToggleButton
+                collapsed
+                onToggle={() => setSidebarCollapsed(false)}
+              />
+            )}
+            {showHeading && (
+              <div className="flex min-w-0 items-baseline gap-2">
+                <h1 className="truncate text-sm font-semibold">{title}</h1>
+                <span className="truncate text-xs text-muted-foreground" role="status">
+                  {resultText}
+                </span>
+              </div>
+            )}
+          </div>
+          {filtered && (
+            <TypedButton variant="ghost" size="xs" onClick={onClear}>
+              清除筛选
+            </TypedButton>
           )}
+        </header>
+        <div className={paneClass}>
           {!showHeading && (
             <span className="sr-only" role="status">
               {resultText}

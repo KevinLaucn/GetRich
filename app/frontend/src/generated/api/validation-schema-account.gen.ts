@@ -18,6 +18,14 @@ export const zForegroundMailEvent = z.object({
     title: z.string()
 });
 
+export const zLabelEntityType = z.enum([
+    'mail_thread',
+    'chat_conversation',
+    'customer',
+    'contact',
+    'task'
+]);
+
 export const zLoginRequest = z.object({
     email: z.string(),
     password: z.string()
@@ -218,7 +226,72 @@ export const zWebsiteSessionResponse = z.object({
     visitorToken: z.string()
 });
 
+export const zWorkspaceLabelAssignmentSetRequest = z.object({
+    entityRef: z.string(),
+    entityType: zLabelEntityType,
+    labelIds: z.array(z.string())
+});
+
+export const zWorkspaceLabelAssignmentsItem = z.object({
+    entityRef: z.string(),
+    labelIds: z.array(z.string())
+});
+
+export const zWorkspaceLabelAssignmentsResponse = z.object({
+    items: z.array(zWorkspaceLabelAssignmentsItem)
+});
+
+export const zWorkspaceLabelCreateRequest = z.object({
+    colorToken: z.string().nullish(),
+    name: z.string()
+});
+
+export const zWorkspaceLabelDto = z.object({
+    code: z.string(),
+    colorToken: z.string(),
+    id: z.string(),
+    isPreset: z.boolean(),
+    name: z.string(),
+    sortOrder: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zWorkspaceLabelListResponse = z.object({
+    items: z.array(zWorkspaceLabelDto)
+});
+
+export const zWorkspaceLabelReorderRequest = z.object({
+    ids: z.array(z.string())
+});
+
+export const zWorkspaceLabelUpdateRequest = z.object({
+    colorToken: z.string().nullish(),
+    name: z.string().nullish(),
+    sortOrder: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
+});
+
 export const zDesktopSessionRefreshResponse = zSessionResponse;
+
+export const zWorkspaceListLabelsResponse = zWorkspaceLabelListResponse;
+
+export const zWorkspaceCreateLabelBody = zWorkspaceLabelCreateRequest;
+
+export const zWorkspaceCreateLabelResponse = zWorkspaceLabelDto;
+
+export const zWorkspaceListLabelAssignmentsResponse = zWorkspaceLabelAssignmentsResponse;
+
+export const zWorkspaceSetLabelAssignmentsBody = zWorkspaceLabelAssignmentSetRequest;
+
+export const zWorkspaceSetLabelAssignmentsResponse = zWorkspaceLabelAssignmentsItem;
+
+export const zWorkspaceReorderLabelsBody = zWorkspaceLabelReorderRequest;
+
+export const zWorkspaceReorderLabelsResponse = zEmptyObject;
+
+export const zWorkspaceDeleteLabelResponse = zEmptyObject;
+
+export const zWorkspaceUpdateLabelBody = zWorkspaceLabelUpdateRequest;
+
+export const zWorkspaceUpdateLabelResponse = zWorkspaceLabelDto;
 
 export const zAccountLoginBody = zLoginRequest;
 

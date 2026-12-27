@@ -15,10 +15,10 @@ use axum::{
 use getrich_core::contracts::{
     ApiErrorResponse, IntegrationCapabilities, IntegrationLifecycleSummary,
     IntegrationToggleRequest, IntegrationToggleResponse, VaultwardenConfigurationResponse,
-    VaultwardenTestRequest, VaultwardenTestResponse, VaultwardenUnlockRequest,
-    VaultwardenUnlockResponse, VaultwardenUpdateRequest,
+    VaultwardenPinRequest, VaultwardenTestRequest, VaultwardenTestResponse,
+    VaultwardenUnlockRequest, VaultwardenUnlockResponse, VaultwardenUpdateRequest,
 };
-use getrich_db::integration_settings::VaultwardenWrite;
+use getrich_db::integration_settings::{VaultPinResult, VaultwardenWrite};
 use getrich_integrations::vaultwarden;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -226,6 +226,15 @@ pub async fn put_config(
     {
         return invalid();
     }
+    // Initial PIN enrollment can only accompany the very password supplied
+    // explicitly in this request, never unlock or inherit an unknown secret.
+    if req
+        .pin
+        .as_deref()
+        .is_some_and(|pin| !valid_pin(pin) || password.is_none())
+    {
+        return invalid();
+    }
     // Never carry an existing secret to a changed endpoint or vault account.
     if req.vault_email.is_some()
         && password.is_none()
@@ -254,6 +263,13 @@ pub async fn put_config(
         None
     };
     let _write_guard = admin.vaultwarden_write.lock().await;
+    let Some(sessions) = state.sessions.as_ref() else {
+        return unavailable();
+    };
+    let _session_guard = sessions.lock_session_mutations().await;
+    if let Err(e) = owner_session(&state, &headers, "PUT", &uri).await {
+        return e;
+    }
     match admin
         .store
         .write_vaultwarden(VaultwardenWrite {
@@ -264,11 +280,12 @@ pub async fn put_config(
             owner: &owner,
             vault_email: vault_email.as_deref(),
             master_password: password,
+            pin: req.pin.as_deref(),
         })
         .await
     {
         Ok(Some(revision)) => {
-            *admin.vaultwarden_unlock.lock().await = None;
+            admin.vaultwarden_unlock.lock().await.clear();
             admin
                 .vaultwarden_origin
                 .send_replace(req.enabled.then(|| origin.clone()));
@@ -285,6 +302,7 @@ pub async fn put_config(
                     verified_version: version,
                     vault_email: if has_password { vault_email } else { None },
                     has_password,
+                    has_pin: req.pin.is_some(),
                 },
             )
         }
@@ -371,7 +389,7 @@ pub(super) async fn toggle_enabled(
         .await
     {
         Ok(Some(revision)) => {
-            *admin.vaultwarden_unlock.lock().await = None;
+            admin.vaultwarden_unlock.lock().await.clear();
             admin
                 .vaultwarden_origin
                 .send_replace(req.enabled.then_some(origin));
@@ -420,6 +438,120 @@ pub async fn test_config(
 
 /// One-use, short-lived nonce binds release to authenticated session, owner and
 /// committed connection revision. The request is POST and never query/URL encoded.
+fn valid_pin(pin: &str) -> bool {
+    pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[utoipa::path(post,path="/api/account/integrations/vaultwarden/pin",operation_id="vaultwardenPinUpdate",
+    request_body=VaultwardenPinRequest, responses((status=200,body=VaultwardenConfigurationResponse),(status=400,body=ApiErrorResponse),(status=401,body=ApiErrorResponse),(status=403,body=ApiErrorResponse),(status=409,body=ApiErrorResponse),(status=429,body=ApiErrorResponse),(status=503,body=ApiErrorResponse)))]
+pub async fn update_pin(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (admin, owner, session_digest) = match owner_session(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    if headers
+        .get("x-getrich-vault-unlock")
+        .and_then(|v| v.to_str().ok())
+        != Some("1")
+    {
+        return json_error(StatusCode::FORBIDDEN, "request_not_allowed");
+    }
+    let Ok(req) = parse_json_body::<VaultwardenPinRequest>(&headers, &body, 16384) else {
+        return invalid();
+    };
+    let (Ok(revision), Ok(nonce), Ok(origin), Some(email)) = (
+        Uuid::parse_str(&req.revision),
+        Uuid::parse_str(&req.challenge),
+        normalize_origin(&state, &req.origin),
+        normalized_email(&req.vault_email),
+    ) else {
+        return invalid();
+    };
+    if !valid_pin(&req.pin)
+        || req.master_password.is_empty()
+        || req.master_password.len() > 4096
+        || !origin.starts_with("https://")
+    {
+        return invalid();
+    }
+    let _guard = admin.vaultwarden_write.lock().await;
+    let mut challenges = admin.vaultwarden_unlock.lock().await;
+    if !challenges.get(&session_digest).is_some_and(|challenge| {
+        challenge.nonce == nonce
+            && challenge.revision == revision
+            && challenge.expires > std::time::Instant::now()
+    }) {
+        return changed();
+    }
+    challenges.remove(&session_digest);
+    drop(challenges);
+    let Some(sessions) = state.sessions.as_ref() else {
+        return unavailable();
+    };
+    let _session_guard = sessions.lock_session_mutations().await;
+    if let Err(e) = owner_session(&state, &headers, "POST", &uri).await {
+        return e;
+    }
+    let result = match admin
+        .store
+        .recover_vault_pin(
+            revision,
+            &owner,
+            &origin,
+            &email,
+            &req.master_password,
+            &req.pin,
+        )
+        .await
+    {
+        Ok(result) => result,
+        Err(_) => return unavailable(),
+    };
+    let outcome = match result {
+        VaultPinResult::Verified => "configuration_authorized",
+        VaultPinResult::Changed => return changed(),
+        VaultPinResult::Invalid => "verification_failed",
+        VaultPinResult::Locked => "rate_limited",
+    };
+    if result == VaultPinResult::Verified {
+        admin.vaultwarden_unlock.lock().await.clear();
+    }
+    if let Err(e) = audit_credential_access(
+        admin,
+        &owner,
+        "vaultwarden",
+        "unlock_pin",
+        revision,
+        outcome,
+    )
+    .await
+    {
+        return e;
+    }
+    match result {
+        VaultPinResult::Verified => {
+            match admin.store.read_vaultwarden_for_owner(Some(&owner)).await {
+                Ok(config) => json_ok(StatusCode::OK, &config),
+                Err(_) => unavailable(),
+            }
+        }
+        VaultPinResult::Invalid => {
+            json_error(StatusCode::FORBIDDEN, "vault_master_password_invalid")
+        }
+        VaultPinResult::Locked => super::json_error_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            "vault_pin_recovery_rate_limited",
+            900,
+        ),
+        VaultPinResult::Changed => changed(),
+    }
+}
+
 #[utoipa::path(post,path="/api/account/integrations/vaultwarden/unlock",operation_id="vaultwardenUnlock",
 request_body=VaultwardenUnlockRequest,responses((status=200,body=VaultwardenUnlockResponse),(status=400,body=ApiErrorResponse),(status=401,body=ApiErrorResponse),(status=403,body=ApiErrorResponse),(status=404,body=ApiErrorResponse),(status=409,body=ApiErrorResponse),(status=429,body=ApiErrorResponse),(status=503,body=ApiErrorResponse)))]
 pub async fn unlock_config(
@@ -468,7 +600,7 @@ pub async fn unlock_config(
         let Ok(nonce) = Uuid::parse_str(raw) else {
             return invalid();
         };
-        let valid = slot.as_ref().is_some_and(|c| {
+        let valid = slot.get(&session_digest).is_some_and(|c| {
             c.nonce == nonce
                 && c.session_digest == session_digest
                 && c.revision == revision
@@ -477,35 +609,96 @@ pub async fn unlock_config(
         if !valid {
             return changed();
         }
-        // Password verification is expensive; release both locks before checking.
-        drop(slot);
-        drop(_guard);
-        let actor = match require_credential_step_up(
-            &state,
-            &headers,
-            &uri,
-            req.account_password.as_deref(),
-            "vaultwarden",
-            "master_password",
-            revision,
-        )
-        .await
-        {
-            Ok(actor) => actor,
-            Err(error) => return error,
-        };
-        let _guard = admin.vaultwarden_write.lock().await;
-        let mut slot = admin.vaultwarden_unlock.lock().await;
-        if !slot.as_ref().is_some_and(|c| {
-            c.nonce == nonce
-                && c.session_digest == session_digest
-                && c.revision == revision
-                && c.expires > std::time::Instant::now()
-        }) {
-            return changed();
+        // Consume every PIN challenge before trying it, including failures.
+        // Existing password fallback retains its established retry semantics.
+        if req.pin.is_some() && req.account_password.is_some() {
+            return invalid();
         }
-        *slot = None;
-        drop(slot);
+        let (actor, _release_guard) = if let Some(pin) = req.pin.as_deref() {
+            let pin_generation = slot.get(&session_digest).and_then(|c| c.pin_generation);
+            slot.remove(&session_digest);
+            drop(slot);
+            let Some(pin_generation) = pin_generation else {
+                return changed();
+            };
+            if !valid_pin(pin) {
+                return invalid();
+            }
+            let result = match admin
+                .store
+                .verify_vault_pin(revision, &owner, pin_generation, pin)
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => return unavailable(),
+            };
+            match result {
+                VaultPinResult::Verified => (owner.clone(), _guard),
+                VaultPinResult::Changed => return changed(),
+                VaultPinResult::Invalid | VaultPinResult::Locked => {
+                    let locked = result == VaultPinResult::Locked;
+                    if let Err(error) = audit_credential_access(
+                        admin,
+                        &owner,
+                        "vaultwarden",
+                        "unlock_pin",
+                        revision,
+                        if locked {
+                            "rate_limited"
+                        } else {
+                            "verification_failed"
+                        },
+                    )
+                    .await
+                    {
+                        return error;
+                    }
+                    return json_error(
+                        if locked {
+                            StatusCode::TOO_MANY_REQUESTS
+                        } else {
+                            StatusCode::FORBIDDEN
+                        },
+                        if locked {
+                            "vault_pin_locked"
+                        } else {
+                            "vault_pin_invalid"
+                        },
+                    );
+                }
+            }
+        } else {
+            // Password verification is expensive; release both locks before checking.
+            drop(slot);
+            drop(_guard);
+            let actor = match require_credential_step_up(
+                &state,
+                &headers,
+                &uri,
+                req.account_password.as_deref(),
+                "vaultwarden",
+                "master_password",
+                revision,
+            )
+            .await
+            {
+                Ok(actor) => actor,
+                Err(error) => return error,
+            };
+            let _guard = admin.vaultwarden_write.lock().await;
+            let mut slot = admin.vaultwarden_unlock.lock().await;
+            if !slot.get(&session_digest).is_some_and(|c| {
+                c.nonce == nonce
+                    && c.session_digest == session_digest
+                    && c.revision == revision
+                    && c.expires > std::time::Instant::now()
+            }) {
+                return changed();
+            }
+            slot.remove(&session_digest);
+            drop(slot);
+            (actor, _guard)
+        };
         match admin
             .store
             .read_vaultwarden_password(revision, &owner, &origin)
@@ -543,13 +736,29 @@ pub async fn unlock_config(
             Err(_) => unavailable(),
         }
     } else {
+        if req.pin.is_some() || req.account_password.is_some() {
+            return invalid();
+        }
+        let pin_generation = match admin.store.vault_pin_generation(revision, &owner).await {
+            Ok(generation) => generation,
+            Err(_) => return unavailable(),
+        };
         let nonce = Uuid::new_v4();
-        *slot = Some(VaultwardenUnlockChallenge {
-            nonce,
+        // Independent device sessions must not invalidate each other's challenge.
+        slot.retain(|_, challenge| challenge.expires > std::time::Instant::now());
+        if slot.len() >= 64 && !slot.contains_key(&session_digest) {
+            return json_error(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts");
+        }
+        slot.insert(
             session_digest,
-            revision,
-            expires: std::time::Instant::now() + std::time::Duration::from_secs(30),
-        });
+            VaultwardenUnlockChallenge {
+                nonce,
+                session_digest,
+                revision,
+                pin_generation,
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            },
+        );
         json_ok(
             StatusCode::OK,
             &VaultwardenUnlockResponse {

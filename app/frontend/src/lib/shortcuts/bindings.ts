@@ -39,6 +39,7 @@ export const mailNavigationBindings = {
   previous: binding('移到上一封', ['K'], { aliases: [['ArrowUp']] }),
   open: binding('打开当前邮件', ['Enter']),
   back: binding('邮件详情返回列表', ['Esc']),
+  search: binding('搜索邮件', ['Ctrl', 'F'], { mod: true }),
 };
 export const composerBindings = {
   submit: binding('发送 / 保存便签', ['Enter']),

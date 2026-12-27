@@ -8,6 +8,7 @@ pub mod gmail;
 pub mod google_translate;
 mod integration_oauth;
 pub mod integration_settings;
+pub mod labels;
 pub mod mail;
 pub mod mail_conversations;
 pub(crate) mod mail_drafts;
@@ -135,6 +136,7 @@ pub fn build_openapi_router(
             .routes(routes!(vaultwarden::get_config, vaultwarden::put_config))
             .routes(routes!(vaultwarden::test_config))
             .routes(routes!(vaultwarden::unlock_config))
+            .routes(routes!(vaultwarden::update_pin))
             .routes(routes!(integration_settings::patch_integration_enabled))
             .routes(routes!(
                 gmail::get_gmail_integration,
@@ -251,6 +253,13 @@ pub fn build_openapi_router(
                 crm::crm_delete_classification
             ))
             .routes(routes!(crm::crm_reorder_classifications))
+            .routes(routes!(labels::list_labels, labels::create_label))
+            .routes(routes!(labels::update_label, labels::delete_label))
+            .routes(routes!(labels::reorder_labels))
+            .routes(routes!(
+                labels::list_label_assignments,
+                labels::set_label_assignments
+            ))
             .routes(routes!(crm::crm_lookup_identity))
             .routes(routes!(crm::crm_add_identity))
             .routes(routes!(crm::crm_remove_identity))

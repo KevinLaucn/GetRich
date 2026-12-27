@@ -979,6 +979,14 @@ export const queryKeys = {
     related: (scope: string, entityType: string, refsKey: string) =>
       ['tasks', 'related', scope, entityType, refsKey] as const,
   },
+  labels: {
+    all: ['labels'] as const,
+    list: (scope: string) => ['labels', 'list', scope] as const,
+    entityAssignments: (scope: string, entityType: string) =>
+      ['labels', 'assignments', scope, entityType] as const,
+    assignments: (scope: string, entityType: string, refsKey: string) =>
+      ['labels', 'assignments', scope, entityType, refsKey] as const,
+  },
   agent: {
     all: ['agent'] as const,
     providers: (scope: string) => ['agent', 'providers', scope] as const,

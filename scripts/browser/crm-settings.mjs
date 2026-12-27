@@ -136,6 +136,10 @@ try {
   assert.ok(await evaluate('!!' + button('编辑资料')));
   await evaluate(button('返回客户列表') + '.click()');
   await check('location.pathname==="/app/contacts"');
+  assert.ok(await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('[aria-label="客户侧栏"] .workspace-nav-row')];
+    return rows.length > 0 && rows.every(row => row.querySelector('.workspace-nav-count')?.dataset.badgeVariant === 'outline');
+  })()`), 'Contact directory uses the shared outlined counters, including zero counts');
   await call('Emulation.setDeviceMetricsOverride', {
     width: 390,
     height: 844,

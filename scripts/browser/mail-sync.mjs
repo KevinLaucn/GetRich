@@ -815,23 +815,84 @@ regression: try {
     for (const route of ['mail', 'chat', 'settings', 'contacts', 'tasks']) {
       await call('Page.navigate', { url: new URL('/app/' + route, previewOrigin).href });
       await check("!!document.querySelector('.workspace-split-sidebar')");
-      assert.equal(await evaluate(sidebarWidth), 260, route + ': default sidebar width');
-      const handle = await evaluate(`(() => {
+      assert.equal(await evaluate(sidebarWidth), route === 'mail' ? 256 : 312, route + ': shared sidebar width');
+      const getHandle = () => evaluate(`(() => {
         const rect = document.querySelector('.workspace-split-handle').getBoundingClientRect();
         return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
       })()`);
-      const drag = async (startX, endX) => {
+      const drag = async (delta) => {
+        const handle = await getHandle();
+        const startX = handle.x, endX = startX + delta;
         await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: startX, y: handle.y });
         await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: handle.y, button: 'left', clickCount: 1 });
         await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: endX, y: handle.y, button: 'left', buttons: 1 });
         await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: handle.y, button: 'left', clickCount: 1 });
       };
-      await drag(handle.x, handle.x + 100);
-      assert.equal(await evaluate(sidebarWidth), 300, route + ': maximum sidebar width');
-      await drag(handle.x + 40, handle.x - 100);
-      assert.equal(await evaluate(sidebarWidth), 260, route + ': minimum sidebar width');
+      await drag(200);
+      await check(`${sidebarWidth} === 360`);
+      const accountGeometry = () => evaluate(`(() => {
+        const card=document.querySelector('.mx-account');
+        const button=card?.querySelector('.mx-account-trigger');
+        if (!button) return null;
+        const caret=button.querySelector('svg:last-child');
+        const email=button.querySelector('strong');
+        const connect=card.querySelector('.mx-connect');
+        const text=connect.lastElementChild.getBoundingClientRect();
+        const plus=connect.querySelector('svg').getBoundingClientRect();
+        return {gap:Math.round(card.getBoundingClientRect().right-caret.getBoundingClientRect().right),caretWidth:caret.getBoundingClientRect().width,
+          emailWidth:email.clientWidth,ellipsis:getComputedStyle(email).textOverflow,overflow:card.scrollWidth-card.clientWidth,
+          font:getComputedStyle(connect).fontSize,align:Math.abs((plus.top+plus.bottom-text.top-text.bottom)/2)};
+      })()`);
+      const wideAccount = route === 'mail' ? await accountGeometry() : null;
+      if (route === 'mail') {
+        const header=await evaluate(`(() => {
+          const left=document.querySelector('.mx-nav-header');
+          const right=document.querySelector('.mx-main > .mx-toolbar');
+          const a=left.getBoundingClientRect(),b=right.getBoundingClientRect();
+          const l=left.querySelector('h2').getBoundingClientRect(),r=right.querySelector('h1').getBoundingClientRect();
+          const search=right.querySelector('.mx-search input');
+          const refresh=right.querySelector('button[aria-label^="刷新"]');
+          return {top:Math.abs(a.top-b.top),height:Math.abs(a.height-b.height),center:Math.abs((l.top+l.bottom-r.top-r.bottom)/2),
+            separators:getComputedStyle(left).borderBottomWidth==='1px'&&getComputedStyle(right).borderBottomWidth==='1px',
+            compact:a.height===48&&search?.getBoundingClientRect().height===28&&left.querySelector('.mx-write').getBoundingClientRect().height===24,
+            searchRight:!!search && !document.querySelector('.mx-nav .mx-search') && (!refresh || search.getBoundingClientRect().left>=refresh.getBoundingClientRect().right)};
+        })()`);
+        assert.ok(header.top<=1&&header.height<=1&&header.center<=1&&header.separators&&header.searchRight&&header.compact,JSON.stringify(header));
+      }
+      await drag(-200);
+      await check(`${sidebarWidth} === 224`);
+      if (route === 'mail') {
+        const narrowAccount=await accountGeometry();
+        assert.equal(narrowAccount.gap,wideAccount.gap,'Caret inset is stable');
+        assert.equal(narrowAccount.caretWidth,wideAccount.caretWidth,'Caret does not shrink');
+        assert.ok(narrowAccount.emailWidth < wideAccount.emailWidth && narrowAccount.ellipsis==='ellipsis' && narrowAccount.overflow<=1,JSON.stringify({wideAccount,narrowAccount}));
+        assert.equal(narrowAccount.font,'12px');
+        assert.ok(narrowAccount.align<=1, 'Account connect icon and text are centered');
+        const triggerPoint=await evaluate(`(() => {
+          const r=document.querySelector('.mx-account-trigger').getBoundingClientRect();
+          return {x:r.left+r.width/2,y:r.top+r.height/2};
+        })()`);
+        const resting=await evaluate("getComputedStyle(document.querySelector('.mx-account-trigger')).backgroundColor");
+        await call('Input.dispatchMouseEvent',{type:'mouseMoved',...triggerPoint});
+        await check(`getComputedStyle(document.querySelector('.mx-account-trigger')).backgroundColor !== ${JSON.stringify(resting)}`);
+      }
+      await drag(88);
+      await check(`${sidebarWidth} === 312`);
+      await check(`localStorage.getItem('getrich.workspace.sidebar.width') === '312'`);
+      await evaluate('window.__sidebarRefreshMarker = true');
+      await call('Page.reload');
+      await check(`!window.__sidebarRefreshMarker && ${sidebarWidth} === 312`);
+      await call('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:false});
+      await check('innerWidth===390');
+      await wait(100);
+      assert.equal(await evaluate(`localStorage.getItem('getrich.workspace.sidebar.width')`),'312',route+': narrow viewport must not overwrite saved width');
+      await call('Emulation.setDeviceMetricsOverride', {width:1440,height:900,deviceScaleFactor:1,mobile:false});
+      await check('innerWidth===1440');
+      await evaluate('window.__sidebarRefreshMarker = true');
+      await call('Page.reload');
+      await check(`!window.__sidebarRefreshMarker && ${sidebarWidth} === 312`);
     }
-    console.log('Verified 260px default and 260–300px drag limits on Mail, Chat, Settings, Contacts, Quotes, and Tasks.');
+    console.log('Verified 256px default, 224–360px drag limits and global width shared across Mail, Chat, Settings, Contacts and Tasks, including account caret inset and connect alignment.');
     break regression;
   }
   if (process.argv.includes('--partial-classified-only')) {
@@ -870,12 +931,12 @@ regression: try {
     await call('Page.navigate', { url: new URL('/app/mail', previewOrigin).href });
     const junkMail = "[...document.querySelectorAll('button.mx-folder')].find(button=>button.textContent.trim().startsWith('垃圾邮件'))";
     await check(`!!(${junkMail}) && window.sidebarCountReads > 0`);
-    assert.equal(await evaluate(`(${junkMail}).querySelector('.mx-folder-count')`), null);
+    assert.equal(await evaluate(`(${junkMail}).querySelector('.workspace-nav-count')`), null);
     await evaluate(`window.mailboxJunkFixture = 7;
       changeSync('mailbox-a',{state:'complete',syncedCount:970,totalCount:null,lastCompletedAt:'2026-12-16T02:50:00Z'});`);
-    await check(`(${junkMail}).querySelector('.mx-folder-count')?.textContent.trim() === '7'`);
+    await check(`(${junkMail}).querySelector('.workspace-nav-count')?.textContent.trim() === '7'`);
     const folderBadge = () => evaluate(`(() => {
-        const element = (${junkMail}).querySelector('.mx-folder-count');
+        const element = (${junkMail}).querySelector('.workspace-nav-count');
         const style = getComputedStyle(element);
         const rect = element.getBoundingClientRect();
         return {slot:element.dataset.slot, variant:element.dataset.badgeVariant,border:style.borderTopWidth,
@@ -903,8 +964,8 @@ regression: try {
       console.log(JSON.stringify({dark,...badge,activeColor:active.color}));
     }
     await evaluate(`window.mailboxJunkFixture = 298; changeSync('mailbox-a',{state:'complete',syncedCount:971,totalCount:null,dataRevision:'971',lastCompletedAt:'2026-12-16T02:51:00Z'});`);
-    await check(`(${junkMail}).querySelector('.mx-folder-count')?.textContent.trim() === '298'`);
-    assert.ok(await evaluate(`(${junkMail}).querySelector('.mx-folder-count').getBoundingClientRect().width > 18`));
+    await check(`(${junkMail}).querySelector('.workspace-nav-count')?.textContent.trim() === '298'`);
+    assert.ok(await evaluate(`(${junkMail}).querySelector('.workspace-nav-count').getBoundingClientRect().width > 18`));
     console.log('Verified sidebar hides unknown unread count and refreshes when initial mail sync completes.');
     break regression;
   }

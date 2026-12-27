@@ -64,6 +64,36 @@ integrationAudit: try {
       window.zernioStatus={state:'not_configured'};
       window.integrationRequests=[];
       window.revealCalls=[];
+      if (${process.argv.some(arg=>['--vault-unlock-only','--vault-pin-only'].includes(arg))}) {
+        const OriginalWorker=window.Worker;
+        window.vaultLoginCalls=[];
+        window.Worker=class {
+          constructor(url,options) {
+            if(!String(url).includes('native-worker')) return new OriginalWorker(url,options);
+          }
+          postMessage(message) {
+            let result={items:[],folders:[],failures:0},ok=true,error;
+            if(['login','loginVerified','autoLogin'].includes(message.kind)){
+              const [,email,password,withPin]=message.args;
+              const credentialsValid=message.kind==='autoLogin'?email===''&&withPin===true&&password===window.fixturePin:email==='vault@example.test'&&password==='fixture-master-password';
+              window.vaultLoginCalls.push({kind:message.kind,credentialsValid});
+              if(!credentialsValid){ok=false;error='保险库账号验证失败。';}
+              else if(message.kind==='loginVerified'){this.verified=true;result=true;}
+            }
+            if(['resetPin','saveVerified'].includes(message.kind)){
+              const config=message.args[0];
+              if(!this.verified||!['804291','721459'].includes(config.pin)){ok=false;error='保险库账号未验证。';}
+              else{
+                window.fixturePin=config.pin;window.vaultPinConfigured=true;
+                sessionStorage.setItem('fixture-vault-pin','1');sessionStorage.setItem('fixture-pin-code',config.pin);
+                window.vaultLoginCalls.push({kind:message.kind,credentialsValid:true});result=vaultConfig();
+              }
+            }
+            queueMicrotask(()=>this.onmessage?.({data:{id:message.id,ok,result,error}}));
+          }
+          terminate(){}
+        };
+      }
       window.inboxBound=false;
       window.inboxToken='fixture:0';
       window.replyRequests=[];
@@ -115,7 +145,10 @@ integrationAudit: try {
       };
       window.zernio={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookUrl:'https://test.example.test/webhooks/zernio'};
       window.googleTranslate={configured:false,enabled:true,revision:null,health:'not_connected',defaultTargetLanguage:'zh-CN'};
-      window.vaultwarden={configured:${process.argv.includes('--vault-switch-only')},enabled:${process.argv.includes('--vault-switch-only')}&&sessionStorage.getItem('fixture-vault-disabled')!=='1',revision:sessionStorage.getItem('fixture-vault-rev')||'vault-rev1',health:sessionStorage.getItem('fixture-vault-disabled')==='1'?'disabled':'healthy'};
+      window.vaultwarden={configured:${process.argv.some(arg=>['--vault-switch-only','--vault-unlock-only','--vault-pin-only'].includes(arg))},enabled:${process.argv.some(arg=>['--vault-switch-only','--vault-unlock-only','--vault-pin-only'].includes(arg))}&&sessionStorage.getItem('fixture-vault-disabled')!=='1',revision:sessionStorage.getItem('fixture-vault-rev')||'vault-rev1',health:sessionStorage.getItem('fixture-vault-disabled')==='1'?'disabled':'healthy'};
+      window.vaultPinConfigured=sessionStorage.getItem('fixture-vault-pin')==='1';
+      window.fixturePin=sessionStorage.getItem('fixture-pin-code')||'804291';
+      const vaultConfig=()=>({revision:window.vaultwarden.revision,origin:'https://vault.example.test/vault',enabled:window.vaultwarden.enabled,verifiedVersion:'1.38.0',vaultEmail:'vault@example.test',hasPassword:true,hasPin:window.vaultPinConfigured});
       window.aiTranslation={configured:false,enabled:false,revision:null,verified:false,model:'gpt-5-mini'};
       window.etsy={configured:false,enabled:true,authorized:false,hasSharedSecret:false,health:'not_connected',revision:null,scopes:['shops_r'],shops:[],callbackUrl:'https://test.example.test/api/integrations/etsy/callback'};
       window.etsyWrites=[];
@@ -137,6 +170,8 @@ integrationAudit: try {
         const readBody=async () => JSON.parse(await req.clone().text());
         if(pathname==='/api/account/session') return Promise.resolve(sessionStorage.getItem('fixture-session-expired')
           ? Response.json({error:'login_required'},{status:401}) : Response.json({email,isSuperAdmin:true,vaultwardenOrigin:window.vaultwarden.enabled?'https://vault.example.test/vault':undefined}));
+        if(pathname==='/api/account/integrations/vaultwarden'&&method==='GET') return Response.json(vaultConfig());
+        if(pathname==='/api/account/integrations/vaultwarden/test'&&method==='POST') return Response.json({origin:'https://vault.example.test/vault',version:'1.38.0'});
         if(pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({}));
         if(pathname==='/api/account/chat/connections') return Response.json({error:'not_found'},{status:404});
         if(pathname==='/api/account/chat/inbox/configuration'){
@@ -338,7 +373,8 @@ integrationAudit: try {
   const confirmCredentialPassword = async (password='fixture-account-password') => {
     await check(credentialPrompt + "?.type==='password'");
     await enter('#credential-step-up-password', password);
-    await evaluate(credentialPrompt + ".closest('form').requestSubmit()");
+    await check(credentialPrompt + ".closest('[role=dialog]').querySelector('[data-slot=dialog-footer] button[type=submit]')?.form === " + credentialPrompt + ".closest('form')");
+    await evaluate(credentialPrompt + ".closest('[role=dialog]').querySelector('[data-slot=dialog-footer] button[type=submit]').click()");
     await check('!'+credentialPrompt);
   };
   const revealSaved = async (label, id, expectedValue, hideWhenBackgrounded = false) => {
@@ -359,6 +395,78 @@ integrationAudit: try {
     await check(input + "?.type==='password' && " + input + ".value===''");
   };
   const connectionHeading = "[...document.querySelectorAll('[role=dialog] [data-slot=frame-panel-title]')].some(title => title.textContent === '连接配置')";
+  if (process.argv.some(arg=>['--vault-pin-only','--vault-unlock-only'].includes(arg))) {
+    await call('Page.navigate', {url:base+'/app/settings/connections?category=tools'});
+    await open('Vaultwarden');
+    await check("!!document.querySelector('#vault-setup-code')");
+    assert.equal(await evaluate("document.querySelector('#vault-setup-code').type"),'password');
+    await enter('#vaultMasterPassword','fixture-master-password');
+    await enter('#vault-setup-code','804291');
+    await evaluate(buttonByText('验证并启用')+'.click()');
+    await check("window.vaultPinConfigured && !document.querySelector('[role=dialog][data-open]')");
+    assert.equal(await evaluate("!!document.getElementById('credential-step-up-password')"),false);
+    await call('Page.navigate',{url:base+'/app/settings/connections?category=tools'});
+    await open('Vaultwarden');
+    await check("!!"+buttonByText('重置解锁码')+" && !document.querySelector('#vault-setup-code')");
+    await evaluate(buttonByText('重置解锁码')+'.click()');
+    const recoveryPassword="[role=dialog] input[type=password]:not([inputmode=numeric]):not(#vaultMasterPassword)";
+    const recoveryPin="[role=dialog] input[inputmode=numeric]";
+    await check("!!"+buttonByText('确认重置'));
+    for (const width of [1440, 390, 320]) {
+      await call('Emulation.setDeviceMetricsOverride', {width,height:900,deviceScaleFactor:1,mobile:false});
+      await wait(100);
+      const geometry=await evaluate(`(() => {
+        const dialog=[...document.querySelectorAll('[role=dialog]')].find(d=>d.textContent.includes('确认重置'));
+        const body=dialog.querySelector('.business-dialog');
+        const code=body.querySelector('input[inputmode=numeric]').parentElement;
+        const bodyRight=body.getBoundingClientRect().right;
+        return {dialog:dialog.clientWidth,body:body.clientWidth,scroll:body.scrollWidth,code:code.getBoundingClientRect().width,
+          form:body.querySelector('form').getBoundingClientRect().width,viewport:innerWidth,
+          overflow:[...body.querySelectorAll('*')].filter(e=>e.getBoundingClientRect().right>bodyRight+0.5||e.dataset?.slot?.startsWith('input-group')).map(e=>({tag:e.tagName,slot:e.dataset?.slot,excess:Math.round((e.getBoundingClientRect().right-bodyRight)*10)/10,width:e.getBoundingClientRect().width,flex:getComputedStyle(e).flex,min:getComputedStyle(e).minWidth}))};
+      })()`);
+      assert.ok(geometry.scroll<=geometry.body+1 && geometry.code<=geometry.body+1 && geometry.dialog<=width-30, JSON.stringify(geometry));
+    }
+    await call('Emulation.setDeviceMetricsOverride', {width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await enter(recoveryPassword,'fixture-master-password');
+    await enter(recoveryPin,'721459');
+    await evaluate(buttonByText('确认重置')+'.click()');
+    await check("window.fixturePin==='721459' && !"+buttonByText('确认重置'));
+    await call('Page.navigate',{url:base+'/app/vault'});
+    const pageButton=label=>`[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(label)})`;
+    await check("!!document.querySelector('#vault-unlock-code') && !!"+pageButton('找回解锁码'));
+    assert.equal(await evaluate(`(() => {
+      const form=document.getElementById('vault-unlock-code').closest('form');
+      const section=form.closest('section');
+      const code=document.getElementById('vault-unlock-code').parentElement.getBoundingClientRect();
+      const submit=form.querySelector('button[type=submit]').getBoundingClientRect();
+      return !section.textContent.includes('设置解锁码')&&!section.textContent.includes('官方 Web')&&
+        Math.abs(code.width-submit.width)<1&&section.scrollWidth<=section.clientWidth+1;
+    })()`),true,'Locked vault keeps only aligned unlock controls and recovery');
+    assert.equal(await evaluate("document.querySelector('#vault-unlock-code').getAttribute('autocomplete')"),'off');
+    assert.equal(await evaluate("!!"+pageButton('使用搞钱办登录密码')),false);
+    await enter('#vault-unlock-code','721459');
+    await evaluate(pageButton('解锁保险库')+'.click()');
+    await check('!!'+pageButton('锁定保险库'));
+    await evaluate(pageButton('锁定保险库')+'.click()');
+    await check("document.querySelector('#vault-unlock-code')?.value==='' && !!"+pageButton('找回解锁码'));
+    await evaluate(pageButton('找回解锁码')+'.click()');
+    await check("!!"+buttonByText('确认重置'));
+    await enter(recoveryPassword,'wrong-master-password');
+    await enter(recoveryPin,'804291');
+    await evaluate(buttonByText('确认重置')+'.click()');
+    await check("window.fixturePin==='721459' && document.body.textContent.includes('保险库账号验证失败')");
+    assert.equal(await evaluate("window.vaultLoginCalls.some(call=>call.kind==='resetPin')"),false);
+    await enter(recoveryPassword,'fixture-master-password');
+    await enter(recoveryPin,'804291');
+    await evaluate(buttonByText('确认重置')+'.click()');
+    await check("window.fixturePin==='804291' && !"+buttonByText('确认重置'));
+    await enter('#vault-unlock-code','804291');
+    await evaluate(pageButton('解锁保险库')+'.click()');
+    await check('!!'+pageButton('锁定保险库'));
+    assert.equal(await evaluate("!!document.getElementById('credential-step-up-password')"),false);
+    console.log('Vault PIN initial setup, hidden configured PIN, verified recovery, failed SDK login rejection, PIN-only unlock PASS (synthetic worker)');
+    break integrationAudit;
+  }
   if (process.argv.includes('--vault-switch-only')) {
     await call('Page.navigate', { url: base + '/app/settings/connections?category=tools' });
     const vaultSwitch="document.querySelector('[role=switch][aria-label=\"启用 Vaultwarden\"]')";
@@ -452,7 +560,7 @@ integrationAudit: try {
   await check("!!document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]')");
   await evaluate("document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]').click()");
   await check(credentialPrompt + "?.type==='password'");
-  await evaluate("[..."+credentialPrompt + ".closest('form').querySelectorAll('button')].find(button=>button.textContent.trim()==='取消').click()");
+  await evaluate("[..."+credentialPrompt + ".closest('[role=dialog]').querySelectorAll('[data-slot=dialog-footer] button')].find(button=>button.textContent.trim()==='取消').click()");
   await check('!'+credentialPrompt);
   assert.deepEqual(await evaluate('window.revealCalls'), []);
   await evaluate("document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]').click()");

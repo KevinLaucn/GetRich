@@ -61,7 +61,7 @@ export class VaultClient {
       if(!Number.isSafeInteger(transportId))return;
       const server=this.ensureDesktopScope();
       if(kind==='account'){
-        if(!(request.method==='POST'&&request.url==='/api/account/integrations/vaultwarden/unlock'||request.method==='PUT'&&request.url==='/api/account/integrations/vaultwarden'))throw Error('invalid vault account path');
+        if(!(request.method==='POST'&&['/api/account/integrations/vaultwarden/unlock','/api/account/integrations/vaultwarden/pin'].includes(request.url)||request.method==='PUT'&&request.url==='/api/account/integrations/vaultwarden'))throw Error('invalid vault account path');
         const body=JSON.parse(request.body??'null');
         if(!body||typeof body.origin!=='string'||body.origin.replace(/\/$/,'')!==this.desktopVaultOrigin)throw Error('invalid vault account origin');
         response=await desktopPlatform.httpRequest(server,{method:request.method,path:request.url,headers:{'content-type':'application/json','x-getrich-vault-unlock':'1'},body:request.body});
@@ -114,3 +114,24 @@ export function claimVaultHandoff(owner:string,origin:string){
 }
 window.addEventListener(VAULTWARDEN_SESSION_CLEAR,discardVaultHandoff);
 window.addEventListener('pagehide',discardVaultHandoff);
+
+
+/** Verify against the real vault in the Worker before attempting server-side
+ * proof of the exact saved secret. Never send a client-asserted success flag. */
+export async function resetVaultwardenPin<T>(owner: string, origin: string, revision: string, email: string, password: string, pin: string, signal: AbortSignal): Promise<T> {
+  if(signal.aborted)throw new Error('保险库验证已取消。');
+  const client=new VaultClient();
+  client.bindLifecycle(origin,owner);
+  const abort=()=>client.close('保险库验证已取消。');
+  signal.addEventListener('abort',abort,{once:true});
+  try {
+    await client.rpc('loginVerified',origin,email,password);
+    password='';
+    if(signal.aborted)throw new Error('保险库验证已取消。');
+    return await client.rpc<T>('resetPin',{origin,revision,pin});
+  } finally {
+    password='';pin='';
+    signal.removeEventListener('abort',abort);
+    client.close();
+  }
+}

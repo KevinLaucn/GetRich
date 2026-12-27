@@ -1238,6 +1238,8 @@ export type IntegrationZernioUpdateRequest = {
     revision: string | null;
 };
 
+export type LabelEntityType = 'mail_thread' | 'chat_conversation' | 'customer' | 'contact' | 'task';
+
 export type LinkedTaskSummaryItem = {
     entityRef: string;
     openCount: number;
@@ -2710,10 +2712,18 @@ export type UsageInfo = {
 export type VaultwardenConfigurationResponse = {
     enabled: boolean;
     hasPassword?: boolean;
+    hasPin?: boolean;
     origin?: string | null;
     revision?: string | null;
     vaultEmail?: string | null;
     verifiedVersion?: string | null;
+};
+
+export type VaultwardenPinRequest = {
+    challenge: string;
+    origin: string;
+    revision: string;
+    vaultEmail: string;
 };
 
 export type VaultwardenTestRequest = {
@@ -2781,6 +2791,49 @@ export type WebsiteSessionResponse = {
     conversationId?: string | null;
     displayNumber?: number | null;
     visitorToken: string;
+};
+
+export type WorkspaceLabelAssignmentSetRequest = {
+    entityRef: string;
+    entityType: LabelEntityType;
+    labelIds: Array<string>;
+};
+
+export type WorkspaceLabelAssignmentsItem = {
+    entityRef: string;
+    labelIds: Array<string>;
+};
+
+export type WorkspaceLabelAssignmentsResponse = {
+    items: Array<WorkspaceLabelAssignmentsItem>;
+};
+
+export type WorkspaceLabelCreateRequest = {
+    colorToken?: string | null;
+    name: string;
+};
+
+export type WorkspaceLabelDto = {
+    code: string;
+    colorToken: string;
+    id: string;
+    isPreset: boolean;
+    name: string;
+    sortOrder: number;
+};
+
+export type WorkspaceLabelListResponse = {
+    items: Array<WorkspaceLabelDto>;
+};
+
+export type WorkspaceLabelReorderRequest = {
+    ids: Array<string>;
+};
+
+export type WorkspaceLabelUpdateRequest = {
+    colorToken?: string | null;
+    name?: string | null;
+    sortOrder?: number | null;
 };
 
 export type WorkspaceNotificationEvent = {
@@ -2980,10 +3033,29 @@ export type UpsUpdateRequestWritable = {
     revision?: string | null;
 };
 
+export type VaultwardenPinRequestWritable = {
+    challenge: string;
+    masterPassword: string;
+    origin: string;
+    pin: string;
+    revision: string;
+    vaultEmail: string;
+};
+
 export type VaultwardenUnlockRequestWritable = {
     accountPassword?: string | null;
     challenge?: string | null;
     origin: string;
+    pin?: string | null;
+};
+
+export type VaultwardenUpdateRequestWritable = {
+    enabled: boolean;
+    masterPassword?: string | null;
+    origin: string;
+    pin?: string | null;
+    revision?: string | null;
+    vaultEmail?: string | null;
 };
 
 export type AgentModelsListData = {
@@ -5524,7 +5596,7 @@ export type VaultwardenConfigGetResponses = {
 export type VaultwardenConfigGetResponse = VaultwardenConfigGetResponses[keyof VaultwardenConfigGetResponses];
 
 export type VaultwardenConfigUpdateData = {
-    body: VaultwardenUpdateRequest;
+    body: VaultwardenUpdateRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/vaultwarden';
@@ -5546,6 +5618,30 @@ export type VaultwardenConfigUpdateResponses = {
 };
 
 export type VaultwardenConfigUpdateResponse = VaultwardenConfigUpdateResponses[keyof VaultwardenConfigUpdateResponses];
+
+export type VaultwardenPinUpdateData = {
+    body: VaultwardenPinRequestWritable;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/vaultwarden/pin';
+};
+
+export type VaultwardenPinUpdateErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    429: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type VaultwardenPinUpdateError = VaultwardenPinUpdateErrors[keyof VaultwardenPinUpdateErrors];
+
+export type VaultwardenPinUpdateResponses = {
+    200: VaultwardenConfigurationResponse;
+};
+
+export type VaultwardenPinUpdateResponse = VaultwardenPinUpdateResponses[keyof VaultwardenPinUpdateResponses];
 
 export type VaultwardenConfigTestData = {
     body: VaultwardenTestRequest;
@@ -5845,6 +5941,130 @@ export type IntegrationSetEnabledResponses = {
 };
 
 export type IntegrationSetEnabledResponse = IntegrationSetEnabledResponses[keyof IntegrationSetEnabledResponses];
+
+export type WorkspaceListLabelsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/labels';
+};
+
+export type WorkspaceListLabelsResponses = {
+    200: WorkspaceLabelListResponse;
+};
+
+export type WorkspaceListLabelsResponse = WorkspaceListLabelsResponses[keyof WorkspaceListLabelsResponses];
+
+export type WorkspaceCreateLabelData = {
+    body: WorkspaceLabelCreateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/labels';
+};
+
+export type WorkspaceCreateLabelErrors = {
+    409: ApiErrorResponse;
+};
+
+export type WorkspaceCreateLabelError = WorkspaceCreateLabelErrors[keyof WorkspaceCreateLabelErrors];
+
+export type WorkspaceCreateLabelResponses = {
+    201: WorkspaceLabelDto;
+};
+
+export type WorkspaceCreateLabelResponse = WorkspaceCreateLabelResponses[keyof WorkspaceCreateLabelResponses];
+
+export type WorkspaceListLabelAssignmentsData = {
+    body?: never;
+    path?: never;
+    query: {
+        entityType: string;
+        entityRefs: string;
+    };
+    url: '/api/account/labels/assignments';
+};
+
+export type WorkspaceListLabelAssignmentsResponses = {
+    200: WorkspaceLabelAssignmentsResponse;
+};
+
+export type WorkspaceListLabelAssignmentsResponse = WorkspaceListLabelAssignmentsResponses[keyof WorkspaceListLabelAssignmentsResponses];
+
+export type WorkspaceSetLabelAssignmentsData = {
+    body: WorkspaceLabelAssignmentSetRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/labels/assignments';
+};
+
+export type WorkspaceSetLabelAssignmentsResponses = {
+    200: WorkspaceLabelAssignmentsItem;
+};
+
+export type WorkspaceSetLabelAssignmentsResponse = WorkspaceSetLabelAssignmentsResponses[keyof WorkspaceSetLabelAssignmentsResponses];
+
+export type WorkspaceReorderLabelsData = {
+    body: WorkspaceLabelReorderRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/labels/reorder';
+};
+
+export type WorkspaceReorderLabelsResponses = {
+    200: EmptyObject;
+};
+
+export type WorkspaceReorderLabelsResponse = WorkspaceReorderLabelsResponses[keyof WorkspaceReorderLabelsResponses];
+
+export type WorkspaceDeleteLabelData = {
+    body?: never;
+    path: {
+        /**
+         * Label ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/labels/{id}';
+};
+
+export type WorkspaceDeleteLabelErrors = {
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+};
+
+export type WorkspaceDeleteLabelError = WorkspaceDeleteLabelErrors[keyof WorkspaceDeleteLabelErrors];
+
+export type WorkspaceDeleteLabelResponses = {
+    200: EmptyObject;
+};
+
+export type WorkspaceDeleteLabelResponse = WorkspaceDeleteLabelResponses[keyof WorkspaceDeleteLabelResponses];
+
+export type WorkspaceUpdateLabelData = {
+    body: WorkspaceLabelUpdateRequest;
+    path: {
+        /**
+         * Label ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/labels/{id}';
+};
+
+export type WorkspaceUpdateLabelErrors = {
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+};
+
+export type WorkspaceUpdateLabelError = WorkspaceUpdateLabelErrors[keyof WorkspaceUpdateLabelErrors];
+
+export type WorkspaceUpdateLabelResponses = {
+    200: WorkspaceLabelDto;
+};
+
+export type WorkspaceUpdateLabelResponse = WorkspaceUpdateLabelResponses[keyof WorkspaceUpdateLabelResponses];
 
 export type AccountLoginData = {
     body: LoginRequest;

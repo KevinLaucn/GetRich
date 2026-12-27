@@ -50,32 +50,32 @@ export function RightContextToolbar() {
         aria-label="上下文工具栏"
         className="relative z-20 flex min-h-0 w-(--size-context-toolbar) shrink-0 flex-col border-s border-(--color-workspace-outline) bg-(--shell-sheet)"
       >
-        <div className="relative flex min-h-0 flex-1 flex-col items-center gap-1.5 py-2">
-          <ActionTooltip
-            side="left"
-            label={open ? '收起面板' : '展开面板'}
-            trigger={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-expanded={open}
-                aria-label={open ? '收起上下文面板' : '展开上下文面板'}
-                onClick={toggleOpen}
-                className="size-8.5 rounded-lg text-(--shell-ink-soft) hover:text-(--shell-ink)"
-              >
-                {open ? (
-                  <PanelRightClose className="size-4.5" aria-hidden="true" />
-                ) : (
-                  <PanelRightOpen className="size-4.5" aria-hidden="true" />
-                )}
-              </Button>
-            }
-          />
+        <div className="relative flex min-h-0 flex-1 flex-col items-center pb-2">
+          <div className="flex h-(--size-workspace-toolbar-compact) w-full shrink-0 items-center justify-center border-b border-(--color-divider)">
+            <ActionTooltip
+              side="left"
+              label={open ? '收起面板' : '展开面板'}
+              trigger={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-expanded={open}
+                  aria-label={open ? '收起上下文面板' : '展开上下文面板'}
+                  onClick={toggleOpen}
+                  className="size-8.5 rounded-lg text-(--shell-ink-soft) hover:text-(--shell-ink) aria-expanded:bg-transparent aria-expanded:text-(--shell-ink-soft) hover:aria-expanded:bg-muted hover:aria-expanded:text-(--shell-ink)"
+                >
+                  {open ? (
+                    <PanelRightClose className="size-4.5" aria-hidden="true" />
+                  ) : (
+                    <PanelRightOpen className="size-4.5" aria-hidden="true" />
+                  )}
+                </Button>
+              }
+            />
+          </div>
 
-          <span aria-hidden="true" className="my-0.5 h-px w-5 bg-(--color-workspace-outline)" />
-
-          <div className="flex flex-col items-center gap-1">
+          <div className="flex flex-col items-center gap-1 pt-1.5">
             {topTools.map(renderToolButton)}
             {moduleTools.map(renderToolButton)}
           </div>

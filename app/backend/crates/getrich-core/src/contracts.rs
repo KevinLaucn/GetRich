@@ -70,6 +70,8 @@ pub struct VaultwardenConfigurationResponse {
     pub vault_email: Option<String>,
     #[serde(default)]
     pub has_password: bool,
+    #[serde(default)]
+    pub has_pin: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -82,6 +84,15 @@ pub struct VaultwardenUpdateRequest {
     pub vault_email: Option<String>,
     #[serde(default)]
     pub master_password: Option<String>,
+    #[schema(write_only = true)]
+    pub pin: Option<String>,
+}
+impl Drop for VaultwardenUpdateRequest {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.master_password.zeroize();
+        self.pin.zeroize();
+    }
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -91,11 +102,34 @@ pub struct VaultwardenUnlockRequest {
     pub challenge: Option<String>,
     #[schema(write_only = true)]
     pub account_password: Option<String>,
+    #[schema(write_only = true)]
+    pub pin: Option<String>,
 }
 impl Drop for VaultwardenUnlockRequest {
     fn drop(&mut self) {
         use zeroize::Zeroize;
         self.account_password.zeroize();
+        self.pin.zeroize();
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VaultwardenPinRequest {
+    pub revision: String,
+    pub origin: String,
+    pub challenge: String,
+    pub vault_email: String,
+    #[schema(write_only = true)]
+    pub master_password: String,
+    #[schema(write_only = true)]
+    pub pin: String,
+}
+impl Drop for VaultwardenPinRequest {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.master_password.zeroize();
+        self.pin.zeroize();
     }
 }
 

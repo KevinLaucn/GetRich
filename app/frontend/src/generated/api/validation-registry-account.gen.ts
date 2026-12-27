@@ -1,5 +1,5 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
-import { zAccountLoginBody, zAccountLoginResponse, zAccountLogoutBody, zAccountLogoutResponse, zAccountSessionResponse, zDesktopSessionRefreshResponse, zGetWebsiteMessagesResponse, zPostWebsiteHeartbeatBody, zPostWebsiteHeartbeatResponse, zPostWebsiteMessageBody, zPostWebsiteMessageResponse, zPostWebsiteSessionBody, zPostWebsiteSessionResponse, zPreferencesReadResponse, zPreferencesUpdateBody, zPreferencesUpdateResponse, zPushAckBody, zPushAckResponse2, zPushDeleteResponse, zPushForegroundResponse, zPushStatusResponse2, zPushSubscribeBody, zPushSubscribeResponse, zPushTestBody, zPushTestResponse2, zShippingToolQuoteRatesBody, zShippingToolQuoteRatesResponse, zSystemCapabilitiesResponse2, zToolsSettingsGetResponse, zToolsSettingsUpdateBody, zToolsSettingsUpdateResponse, zTranslationTextRunBody, zTranslationTextRunResponse } from './validation-schema-account.gen.ts';
+import { zAccountLoginBody, zAccountLoginResponse, zAccountLogoutBody, zAccountLogoutResponse, zAccountSessionResponse, zDesktopSessionRefreshResponse, zGetWebsiteMessagesResponse, zPostWebsiteHeartbeatBody, zPostWebsiteHeartbeatResponse, zPostWebsiteMessageBody, zPostWebsiteMessageResponse, zPostWebsiteSessionBody, zPostWebsiteSessionResponse, zPreferencesReadResponse, zPreferencesUpdateBody, zPreferencesUpdateResponse, zPushAckBody, zPushAckResponse2, zPushDeleteResponse, zPushForegroundResponse, zPushStatusResponse2, zPushSubscribeBody, zPushSubscribeResponse, zPushTestBody, zPushTestResponse2, zShippingToolQuoteRatesBody, zShippingToolQuoteRatesResponse, zSystemCapabilitiesResponse2, zToolsSettingsGetResponse, zToolsSettingsUpdateBody, zToolsSettingsUpdateResponse, zTranslationTextRunBody, zTranslationTextRunResponse, zWorkspaceCreateLabelBody, zWorkspaceCreateLabelResponse, zWorkspaceDeleteLabelResponse, zWorkspaceListLabelAssignmentsResponse, zWorkspaceListLabelsResponse, zWorkspaceReorderLabelsBody, zWorkspaceReorderLabelsResponse, zWorkspaceSetLabelAssignmentsBody, zWorkspaceSetLabelAssignmentsResponse, zWorkspaceUpdateLabelBody, zWorkspaceUpdateLabelResponse } from './validation-schema-account.gen.ts';
 
 export default {
   "accountLogin": { response: zAccountLoginResponse, body: zAccountLoginBody },
@@ -23,4 +23,11 @@ export default {
   "toolsSettingsGet": { response: zToolsSettingsGetResponse },
   "toolsSettingsUpdate": { response: zToolsSettingsUpdateResponse, body: zToolsSettingsUpdateBody },
   "translationTextRun": { response: zTranslationTextRunResponse, body: zTranslationTextRunBody },
+  "workspaceCreateLabel": { response: zWorkspaceCreateLabelResponse, body: zWorkspaceCreateLabelBody },
+  "workspaceDeleteLabel": { response: zWorkspaceDeleteLabelResponse },
+  "workspaceListLabelAssignments": { response: zWorkspaceListLabelAssignmentsResponse },
+  "workspaceListLabels": { response: zWorkspaceListLabelsResponse },
+  "workspaceReorderLabels": { response: zWorkspaceReorderLabelsResponse, body: zWorkspaceReorderLabelsBody },
+  "workspaceSetLabelAssignments": { response: zWorkspaceSetLabelAssignmentsResponse, body: zWorkspaceSetLabelAssignmentsBody },
+  "workspaceUpdateLabel": { response: zWorkspaceUpdateLabelResponse, body: zWorkspaceUpdateLabelBody },
 };

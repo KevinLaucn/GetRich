@@ -230,6 +230,43 @@ impl CredentialCrypto {
         hex::encode(stable_id_digest(&self.stable_id_key, purpose, parts))
     }
 
+    /// Compare a freshly supplied vault master password with the saved secret,
+    /// without timing-dependent comparison of its contents or length.
+    pub fn verify_vaultwarden_master_password(&self, supplied: &str, stored: &str) -> bool {
+        bool::from(Sha256::digest(supplied.as_bytes()).ct_eq(&Sha256::digest(stored.as_bytes())))
+    }
+
+    /// A dedicated HMAC domain makes a six-digit vault PIN verifier safe from
+    /// offline enumeration by a database-only attacker. The random generation
+    /// and configuration revision bind it to this particular setup.
+    pub fn vaultwarden_pin_verifier(
+        &self,
+        owner: &str,
+        revision: &str,
+        generation: &str,
+        pin: &str,
+    ) -> String {
+        self.stable_id(
+            "vaultwarden-unlock-pin",
+            &[owner, revision, generation, pin],
+        )
+    }
+
+    pub fn verify_vaultwarden_pin(
+        &self,
+        owner: &str,
+        revision: &str,
+        generation: &str,
+        pin: &str,
+        verifier: &str,
+    ) -> bool {
+        bool::from(
+            self.vaultwarden_pin_verifier(owner, revision, generation, pin)
+                .as_bytes()
+                .ct_eq(verifier.as_bytes()),
+        )
+    }
+
     /// Existing visitor signatures used the digest's ASCII hex string as HMAC
     /// key. Keep that byte-level encoding for migration without invalidating
     /// issued visitor credentials; independent key material owns this purpose.

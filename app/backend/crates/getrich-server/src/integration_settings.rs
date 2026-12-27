@@ -446,6 +446,7 @@ pub struct VaultwardenUnlockChallenge {
     pub nonce: Uuid,
     pub session_digest: [u8; 32],
     pub revision: Uuid,
+    pub pin_generation: Option<Uuid>,
     pub expires: std::time::Instant,
 }
 
@@ -455,7 +456,7 @@ pub struct IntegrationAdministration {
     pub store: IntegrationSettingsStore,
     pub vaultwarden_origin: watch::Sender<Option<String>>,
     pub vaultwarden_write: Mutex<()>,
-    pub vaultwarden_unlock: Mutex<Option<VaultwardenUnlockChallenge>>,
+    pub vaultwarden_unlock: Mutex<HashMap<[u8; 32], VaultwardenUnlockChallenge>>,
     pub gmail: watch::Sender<Option<SavedGmailSettings>>,
     pub gmail_write: Arc<Mutex<()>>,
     pub zernio_write: Mutex<()>,
@@ -528,7 +529,7 @@ impl IntegrationAdministration {
             store,
             vaultwarden_origin: watch::channel(vaultwarden_origin).0,
             vaultwarden_write: Mutex::new(()),
-            vaultwarden_unlock: Mutex::new(None),
+            vaultwarden_unlock: Mutex::new(HashMap::new()),
             gmail: watch::channel(gmail).0,
             gmail_write: Arc::new(Mutex::new(())),
             zernio_write: Mutex::new(()),

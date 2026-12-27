@@ -641,6 +641,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             owner: email,
             vault_email: Some(fixture_email),
             master_password: Some(fixture_password),
+            pin: None,
         })
         .await
         .unwrap()
@@ -798,6 +799,398 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         unlock(&app, cookie, ORIGIN, true, redemption).await.0,
         StatusCode::CONFLICT
     );
+    // A logged-in GetRich session alone must never create a PIN for an
+    // unknown stored credential. Recovery proves the exact saved vault password.
+    use getrich_db::integration_settings::VaultPinResult;
+    async fn recover(
+        app: &Router,
+        cookie: Option<&str>,
+        origin: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/account/integrations/vaultwarden/pin")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-getrich-vault-unlock", "1");
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        (status, body)
+    }
+    let other_cookie = Some(other_session_cookie.as_str());
+    let pin = "804291";
+    let make_recovery = |challenge: &Value, email: &str, secret: &str, code: &str| {
+        json!({
+            "origin":fixture_url,"revision":rev.to_string(),"challenge":challenge["challenge"],
+            "vaultEmail":email,"masterPassword":secret,"pin":code
+        })
+    };
+    let (_, _, pending) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    let payload = make_recovery(&pending, fixture_email, fixture_password, pin);
+    assert_eq!(
+        recover(&app, None, ORIGIN, payload.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        recover(&app, cookie, "https://evil.example.test", payload.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        recover(&app, other_cookie, ORIGIN, payload.clone()).await.0,
+        StatusCode::CONFLICT
+    );
+    let wrong = make_recovery(&pending, fixture_email, "not-the-master-password", pin);
+    assert_eq!(
+        recover(&app, cookie, ORIGIN, wrong).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        recover(&app, cookie, ORIGIN, payload).await.0,
+        StatusCode::CONFLICT
+    );
+    // The legacy GetRich account password does not authorize an unknown vault PIN.
+    let (_, _, pending) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    assert_eq!(
+        recover(
+            &app,
+            cookie,
+            ORIGIN,
+            make_recovery(&pending, fixture_email, password, pin)
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, _, pending) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    assert_eq!(
+        recover(
+            &app,
+            cookie,
+            ORIGIN,
+            make_recovery(&pending, "wrong@example.test", fixture_password, pin)
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, _, pending) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    let setup = make_recovery(&pending, fixture_email, fixture_password, pin);
+    let (status, configured) = recover(&app, cookie, ORIGIN, setup.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(configured["hasPin"], true);
+    assert!(!configured.to_string().contains(pin));
+    assert!(!configured.to_string().contains(fixture_password));
+    assert_eq!(
+        recover(&app, cookie, ORIGIN, setup).await.0,
+        StatusCode::CONFLICT
+    );
+    let verifier: String = sqlx::query_scalar("SELECT verifier FROM facai.vaultwarden_unlock_pin")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(verifier.len(), 64);
+    assert_ne!(verifier, pin);
+    // Independent device nonces; no replay.
+    let (_, _, first) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    let (_, _, second) = unlock(
+        &app,
+        other_cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    let redeem = json!({"origin":fixture_url,"challenge":first["challenge"],"pin":pin});
+    assert_eq!(
+        unlock(&app, other_cookie, ORIGIN, true, redeem.clone())
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let (status, headers, secret) = unlock(&app, cookie, ORIGIN, true, redeem.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(secret["masterPassword"], fixture_password);
+    assert_eq!(
+        unlock(&app, cookie, ORIGIN, true, redeem).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        unlock(
+            &app,
+            other_cookie,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":second["challenge"],"pin":pin})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    // Five failed PIN attempts persist across sessions and state reconstruction.
+    for attempt in 0..5 {
+        let session = if attempt % 2 == 0 {
+            cookie
+        } else {
+            other_cookie
+        };
+        let (_, _, pending) = unlock(
+            &app,
+            session,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":null}),
+        )
+        .await;
+        let (status, _, result) = unlock(
+            &app,
+            session,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":pending["challenge"],"pin":"000000"}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            if attempt == 4 {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        assert!(result.get("masterPassword").is_none());
+    }
+    let generation = admin
+        .store
+        .vault_pin_generation(rev, email)
+        .await
+        .unwrap()
+        .unwrap();
+    let restarted = IntegrationSettingsStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    assert!(matches!(
+        restarted
+            .verify_vault_pin(rev, email, generation, pin)
+            .await
+            .unwrap(),
+        VaultPinResult::Locked
+    ));
+    // Recovery uses known saved master even while PIN locked; old challenge is invalidated.
+    let (_, _, stale) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    let (_, _, pending) = unlock(
+        &app,
+        other_cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    let new_pin = "721459";
+    assert_eq!(
+        recover(
+            &app,
+            other_cookie,
+            ORIGIN,
+            make_recovery(&pending, fixture_email, fixture_password, new_pin)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        unlock(
+            &app,
+            cookie,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":stale["challenge"],"pin":pin})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert!(matches!(
+        restarted
+            .verify_vault_pin(rev, email, generation, pin)
+            .await
+            .unwrap(),
+        VaultPinResult::Changed
+    ));
+    let generation = admin
+        .store
+        .vault_pin_generation(rev, email)
+        .await
+        .unwrap()
+        .unwrap();
+    // Recovery-specific limit cannot lock or modify the valid regular PIN.
+    for attempt in 0..5 {
+        let session = if attempt % 2 == 0 {
+            cookie
+        } else {
+            other_cookie
+        };
+        let (_, _, pending) = unlock(
+            &app,
+            session,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":null}),
+        )
+        .await;
+        let (status, response) = recover(
+            &app,
+            session,
+            ORIGIN,
+            make_recovery(&pending, fixture_email, "wrong-password", pin),
+        )
+        .await;
+        assert_eq!(
+            status,
+            if attempt == 4 {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        assert!(response.get("masterPassword").is_none());
+    }
+    assert!(matches!(
+        restarted
+            .recover_vault_pin(
+                rev,
+                email,
+                fixture_url,
+                fixture_email,
+                fixture_password,
+                pin
+            )
+            .await
+            .unwrap(),
+        VaultPinResult::Locked
+    ));
+    assert!(matches!(
+        restarted
+            .verify_vault_pin(rev, email, generation, new_pin)
+            .await
+            .unwrap(),
+        VaultPinResult::Verified
+    ));
+    // Simulate expiry of the recovery-only cooldown without sleeping.
+    sqlx::query("UPDATE facai.vaultwarden_connection SET pin_recovery_until=now()-interval '1 second' WHERE singleton").execute(&pool).await.unwrap();
+    let (_, _, pending) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    assert_eq!(
+        recover(
+            &app,
+            cookie,
+            ORIGIN,
+            make_recovery(&pending, fixture_email, fixture_password, pin)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let old_generation = admin
+        .store
+        .vault_pin_generation(rev, email)
+        .await
+        .unwrap()
+        .unwrap();
+    // Concurrency across independent DB clients does not pass the five-guess bound.
+    let mut guesses = Vec::new();
+    for _ in 0..6 {
+        let clone = IntegrationSettingsStore::new(
+            pool.clone(),
+            CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+        );
+        guesses.push(tokio::spawn(async move {
+            clone
+                .verify_vault_pin(rev, email, old_generation, "000000")
+                .await
+                .unwrap()
+        }));
+    }
+    let (mut invalid, mut locked) = (0, 0);
+    for guess in guesses {
+        match guess.await.unwrap() {
+            VaultPinResult::Invalid => invalid += 1,
+            VaultPinResult::Locked => locked += 1,
+            _ => panic!("unexpected PIN result"),
+        }
+    }
+    assert_eq!((invalid, locked), (4, 2));
+    let (_, _, stale_pin) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
     let newrev = admin
         .store
         .write_vaultwarden(VaultwardenWrite {
@@ -808,10 +1201,33 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             owner: email,
             vault_email: Some(fixture_email),
             master_password: None,
+            pin: None,
         })
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(
+        unlock(
+            &app,
+            cookie,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":stale_pin["challenge"],"pin":pin})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert!(matches!(
+        admin
+            .store
+            .verify_vault_pin(rev, email, old_generation, pin)
+            .await
+            .unwrap(),
+        VaultPinResult::Changed
+    ));
+    let (_, _, public) = req_json(&app, "GET", vault_path, cookie, None).await;
+    assert_eq!(public["hasPin"], false);
     assert!(
         admin
             .store
@@ -922,9 +1338,62 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             .1,
         fixture_password
     );
+    // Initial code setup must accompany an explicitly supplied master password,
+    // not reuse the old encrypted secret merely because a session is logged in.
+    assert!(
+        admin
+            .store
+            .write_vaultwarden(VaultwardenWrite {
+                expected: Some(restored),
+                origin: fixture_url,
+                enabled: true,
+                verified_version: Some("1.38.0"),
+                owner: email,
+                vault_email: Some(fixture_email),
+                master_password: None,
+                pin: Some(pin),
+            })
+            .await
+            .is_err()
+    );
+    let enrolled = admin
+        .store
+        .write_vaultwarden(VaultwardenWrite {
+            expected: Some(restored),
+            origin: fixture_url,
+            enabled: true,
+            verified_version: Some("1.38.0"),
+            owner: email,
+            vault_email: Some(fixture_email),
+            master_password: Some(fixture_password),
+            pin: Some(pin),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let initial = admin
+        .store
+        .read_vaultwarden_for_owner(Some(email))
+        .await
+        .unwrap();
+    assert!(initial.has_pin && initial.has_password);
+    let generation = admin
+        .store
+        .vault_pin_generation(enrolled, email)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        admin
+            .store
+            .verify_vault_pin(enrolled, email, generation, pin)
+            .await
+            .unwrap(),
+        VaultPinResult::Verified
+    ));
     admin
         .store
-        .set_vaultwarden_enabled(restored, false, Some("1.38.0"))
+        .set_vaultwarden_enabled(enrolled, false, Some("1.38.0"))
         .await
         .unwrap()
         .unwrap();
@@ -1687,6 +2156,13 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(origin_saved["originStateProvince"], "GD");
 
     // 5. Shipping (FedEx, UPS, YunTu)
+    for provider in ["fedex", "ups", "yuntu"] {
+        let path = format!("/api/account/integrations/{provider}");
+        let (status, _, config) = req_json(&app, "GET", &path, cookie, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(config["configured"], false);
+        assert_eq!(config["environment"], "production");
+    }
     let (st, _, _) = req_json(
         &app,
         "PUT",
@@ -1714,6 +2190,44 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+
+    // Legacy sandbox credentials must not be used to authenticate against production.
+    for (provider, edit) in [
+        (
+            "fedex",
+            json!({"environment":"production","accountNumber":"123456789"}),
+        ),
+        (
+            "ups",
+            json!({"environment":"production","accountNumber":"987654","clientId":"ups-cid"}),
+        ),
+        (
+            "yuntu",
+            json!({"environment":"production","appId":"yt-app"}),
+        ),
+    ] {
+        let path = format!("/api/account/integrations/{provider}");
+        let (status, _, test) = req_json(
+            &app,
+            "POST",
+            &format!("{path}/test"),
+            cookie,
+            Some(edit.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(test["state"], "not_configured");
+        let (_, _, config) = req_json(&app, "GET", &path, cookie, None).await;
+        let mut update = edit;
+        update["revision"] = config["revision"].clone();
+        assert_eq!(
+            req_json(&app, "PUT", &path, cookie, Some(update)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let (_, _, unchanged) = req_json(&app, "GET", &path, cookie, None).await;
+        assert_eq!(unchanged["environment"], "sandbox");
+        assert_eq!(unchanged["revision"], config["revision"]);
+    }
 
     let (st, _, tools) = req_json(&app, "GET", settings_path, cookie, None).await;
     assert_eq!(st, StatusCode::OK);

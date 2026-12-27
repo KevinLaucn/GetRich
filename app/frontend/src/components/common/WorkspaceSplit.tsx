@@ -9,7 +9,10 @@ import {
   type ReactNode,
   type Ref,
 } from 'react';
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { cn } from 'cn';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
+import { Button } from '@/components/ui/button';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import './workspace-split.css';
 
@@ -20,6 +23,7 @@ const TypedResizablePanelGroup = ResizablePanelGroup as ComponentType<{
   className?: string;
   'data-narrow'?: string;
   'data-pane'?: string;
+  onLayoutChanged?: (layout: Record<string, number>, meta: { isUserInteraction: boolean }) => void;
   children?: ReactNode;
 }>;
 const TypedResizablePanel = ResizablePanel as ComponentType<{
@@ -36,8 +40,22 @@ const TypedResizableHandle = ResizableHandle as ComponentType<{
   'aria-label'?: string;
 }>;
 
-const sidebarWidth = '260px';
-const sidebarSize = { minSize: sidebarWidth, defaultSize: sidebarWidth, maxSize: '300px' };
+const sidebarDefaultWidth = 256;
+const sidebarMinWidth = 224;
+const sidebarMaxWidth = 360;
+const sidebarWidthPreferenceKey = 'getrich.workspace.sidebar.width';
+const clampSidebarWidth = (width: number) => Math.min(sidebarMaxWidth, Math.max(sidebarMinWidth, Math.round(width)));
+
+function readSidebarWidth() {
+  try {
+    const raw = globalThis.localStorage?.getItem(sidebarWidthPreferenceKey) ?? globalThis.localStorage?.getItem(`${sidebarWidthPreferenceKey}:mail`);
+    if (raw !== null && raw !== undefined) {
+      const width = JSON.parse(raw);
+      if (typeof width === 'number' && Number.isFinite(width)) return clampSidebarWidth(width);
+    }
+  } catch { /* unavailable or invalid device preferences */ }
+  return sidebarDefaultWidth;
+}
 const mainMinSize = '21rem';
 const paneStyle: CSSProperties = {
   display: 'flex',
@@ -77,6 +95,14 @@ export function WorkspaceSplit({
   const container = useRef<HTMLDivElement | null>(null);
   const group = useRef<HTMLDivElement | null>(null);
   const [compact, setCompact] = useState(false);
+  const onLayoutChanged = useCallback((_layout: Record<string, number>, meta: { isUserInteraction: boolean }) => {
+    // Only explicit drag/keyboard changes count. A narrow viewport or a panel
+    // temporarily constrained by its neighbor must not overwrite the preference.
+    if (!meta.isUserInteraction || !group.current || getComputedStyle(group.current).getPropertyValue('--split-compact').trim() === '1') return;
+    const width = group.current.querySelector('[data-split-pane="sidebar"]')?.getBoundingClientRect().width;
+    if (width === undefined || !Number.isFinite(width) || width < sidebarMinWidth - 1 || width > sidebarMaxWidth + 1) return;
+    try { globalThis.localStorage?.setItem(sidebarWidthPreferenceKey, JSON.stringify(clampSidebarWidth(width))); } catch { /* UI still works without storage */ }
+  }, []);
   const setGroupElement = useCallback(
     (element: HTMLDivElement | null) => {
       group.current = element;
@@ -111,6 +137,7 @@ export function WorkspaceSplit({
       className={cn('workspace-split-grid', className)}
       data-narrow={narrow}
       data-pane={activePane}
+      onLayoutChanged={onLayoutChanged}
     >
       {children}
     </TypedResizablePanelGroup>
@@ -142,13 +169,16 @@ export function WorkspaceSplitSidebar({
   children,
   ...props
 }: WorkspaceSplitSidebarProps) {
+  const [preferredWidth] = useState(readSidebarWidth);
   return (
     <>
       <TypedResizablePanel
         data-split-pane="sidebar"
         groupResizeBehavior="preserve-pixel-size"
         style={paneStyle}
-        {...sidebarSize}
+        minSize={`${sidebarMinWidth}px`}
+        defaultSize={`${preferredWidth}px`}
+        maxSize={`${sidebarMaxWidth}px`}
       >
         <aside
           className={cn(
@@ -199,5 +229,61 @@ export function WorkspaceListHeader({
       <Heading className="workspace-list-title">{children}</Heading>
       {actions && <div className="workspace-list-actions">{actions}</div>}
     </header>
+  );
+}
+
+export function useWorkspaceSidebarCollapsed(storageKey: string): [boolean, (collapsed: boolean) => void] {
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return globalThis.localStorage?.getItem(storageKey) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleCollapsed = useCallback(
+    (next: boolean) => {
+      setCollapsed(next);
+      try {
+        if (next) globalThis.localStorage?.setItem(storageKey, '1');
+        else globalThis.localStorage?.removeItem(storageKey);
+      } catch {
+        /* UI still works without storage */
+      }
+    },
+    [storageKey],
+  );
+  return [collapsed, toggleCollapsed];
+}
+
+export function WorkspaceSidebarToggleButton({
+  collapsed,
+  onToggle,
+}: {
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const label = collapsed ? '展开侧栏' : '收起侧栏';
+  return (
+    <ActionTooltip
+      side="bottom"
+      label={label}
+      trigger={
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="text-(--shell-ink-soft) hover:text-(--shell-ink) aria-expanded:bg-transparent aria-expanded:text-(--shell-ink-soft) hover:aria-expanded:bg-muted hover:aria-expanded:text-(--shell-ink)"
+          aria-label={label}
+          aria-expanded={!collapsed}
+          onClick={onToggle}
+        >
+          {collapsed ? (
+            <PanelLeftOpen className="size-4.5" aria-hidden="true" />
+          ) : (
+            <PanelLeftClose className="size-4.5" aria-hidden="true" />
+          )}
+        </Button>
+      }
+    />
   );
 }

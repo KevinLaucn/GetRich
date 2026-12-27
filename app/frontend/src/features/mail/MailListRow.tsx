@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Check, CircleAlert, Link2, Mail, MailOpen, Paperclip, Star } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
@@ -94,6 +94,7 @@ export function MailListRow({
   onUnblockSender,
   readSource,
 }: MailListRowProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const Icon = unread ? Mail : MailOpen;
   const row = (
     <WorkspaceAction
@@ -131,16 +132,18 @@ export function MailListRow({
               {direction.kind === 'incoming' && <span className="mx-from-direction">→ <span className="mx-from-self">我</span></span>}
               {direction.extra && <span className="mx-from-direction">{direction.extra}</span>}
             </>
-          ) : message.from}
-        </span>
-        <span className="mx-msg">
-          {draftCount > 0 && <span className="mx-list-draft-badge">草稿</span>}
-          <strong>{message.name}</strong>
+          ) : (
+            <span className="mx-from-name">{message.from}</span>
+          )}
           {count > 1 && (
             <span className="mx-thread-count" aria-hidden="true">
               {count}
             </span>
           )}
+        </span>
+        <span className="mx-msg">
+          {draftCount > 0 && <span className="mx-list-draft-badge">草稿</span>}
+          <strong>{message.name}</strong>
           <span>{draftCount > 0 && draftSnippet ? draftSnippet : message.body}</span>
         </span>
         <span className="mx-end">
@@ -162,7 +165,7 @@ export function MailListRow({
   );
   return (
     <div
-      className="mx-row-entry"
+      className={menuOpen ? 'mx-row-entry highlight' : 'mx-row-entry'}
       data-workspace-row={message.id}
       data-selected={Boolean(selecting && picked)}
     >
@@ -186,6 +189,7 @@ export function MailListRow({
         <MailRowMenu
           message={message}
           onAction={onAction}
+          onOpenChange={setMenuOpen}
           readOnly={readOnly}
           canDone={canDone}
           canSetUnread={canSetUnread}

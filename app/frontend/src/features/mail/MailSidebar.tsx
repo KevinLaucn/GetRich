@@ -1,29 +1,60 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  ArrowUpToLine,
   Bell,
+  Calendar,
+  CalendarDays,
+  CalendarRange,
   CircleAlert,
   Clock,
   FileText,
   Inbox,
   Flag,
+  ListFilter,
   Mail,
+  Paperclip,
   Plus,
+  RotateCcw,
+  Search,
   Send,
   ShieldBan,
   Star,
   Trash2,
   type LucideIcon,
 } from 'lucide-react';
-import { WorkspaceSplitSidebar } from '@/components/common/WorkspaceSplit';
-import { WorkspaceNavigation } from '@/components/common/WorkspaceNavigation';
-import { WorkspaceSearch } from '@/components/common/WorkspaceField';
+import {
+  WorkspaceSplitSidebar,
+  WorkspaceSidebarToggleButton,
+} from '@/components/common/WorkspaceSplit';
+import { WorkspaceNavigation, WorkspaceNavigationCount } from '@/components/common/WorkspaceNavigation';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
+import { WorkspaceSearch } from '@/components/common/WorkspaceField';
+import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/reui/badge';
+import {
+  DropdownMenu,
+  DropdownMenuGroup,
+  DropdownMenuRadioGroup,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { MailAccountMenu, type MailAccountMenuOption } from './MailAccountMenu';
-import { isClassifiedMailFolder, isPlannedMailFolder, mailFolderRoutes } from './mail-location';
 import { mailWorkflowLabels } from '@/config/mail-views';
+import { isClassifiedMailFolder, isPlannedMailFolder, mailFolderRoutes } from './mail-location';
+import {
+  ariaShortcut,
+  mailNavigationBindings,
+  shortcutHint,
+} from '@/lib/shortcuts/bindings';
+import { hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
+import {
+  listenForShortcuts,
+  matchShortcut,
+} from '@/lib/shortcuts/events';
 
 const folderIcons: Record<string, LucideIcon> = {
   inbox: Inbox,
@@ -40,13 +71,375 @@ const folderIcons: Record<string, LucideIcon> = {
   trash: Trash2,
 };
 
+export const MailSidebarToggleButton = WorkspaceSidebarToggleButton;
+
+export interface MailToolbarSearchProps {
+  value: string;
+  placeholder: string;
+  ariaLabel: string;
+  onChangeValue: (value: string) => void;
+  onCompositionStart?: () => void;
+  onCompositionEnd?: (value: string) => void;
+  onBlur?: () => void;
+}
+
+export function MailToolbarSearch({
+  value,
+  placeholder,
+  ariaLabel,
+  onChangeValue,
+  onCompositionStart,
+  onCompositionEnd,
+  onBlur,
+}: MailToolbarSearchProps) {
+  const [expanded, setExpanded] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const shouldFocus = useRef(false);
+  const isOpen = expanded || value.length > 0;
+
+  useEffect(() => {
+    if (isOpen && shouldFocus.current) {
+      shouldFocus.current = false;
+      inputRef.current?.focus();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (hasOpenKeyboardLayer()) return;
+      if (
+        matchShortcut(event, { search: mailNavigationBindings.search }, { allowEditable: true }) !==
+        'search'
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (isOpen) {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      } else {
+        shouldFocus.current = true;
+        setExpanded(true);
+      }
+    }
+    return listenForShortcuts(document, onKeyDown, { capture: true });
+  }, [isOpen]);
+
+  if (!isOpen) {
+    return (
+      <ActionTooltip
+        side="bottom"
+        label={ariaLabel}
+        shortcut={shortcutHint(mailNavigationBindings.search)}
+        trigger={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="text-(--shell-ink-soft) hover:text-(--shell-ink)"
+            aria-label={ariaLabel}
+            aria-keyshortcuts={ariaShortcut(mailNavigationBindings.search)}
+            onClick={() => {
+              shouldFocus.current = true;
+              setExpanded(true);
+            }}
+          >
+            <Search className="size-4" aria-hidden="true" />
+          </Button>
+        }
+      />
+    );
+  }
+
+  return (
+    <WorkspaceSearch
+      ref={inputRef}
+      appearance="surface"
+      className="mx-search"
+      aria-label={ariaLabel}
+      aria-keyshortcuts={ariaShortcut(mailNavigationBindings.search)}
+      placeholder={placeholder}
+      value={value}
+      onChange={(event) => onChangeValue(event.target.value)}
+      onCompositionStart={onCompositionStart}
+      onCompositionEnd={(event) => onCompositionEnd?.(event.currentTarget.value)}
+      onBlur={() => {
+        onBlur?.();
+        if (!value) setExpanded(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.key !== 'Escape') return;
+        if (value) onChangeValue('');
+        setExpanded(false);
+      }}
+    />
+  );
+}
+
+export type MailDateRangeFilter = 'all' | 'today' | 'week' | 'month';
+export type MailSortOrder = 'newest' | 'oldest' | 'unreadFirst';
+
+export interface MailViewFilter {
+  unread: boolean;
+  starred: boolean;
+  attachments: boolean;
+  dateRange: MailDateRangeFilter;
+  sort: MailSortOrder;
+}
+
+export const DEFAULT_MAIL_VIEW_FILTER: MailViewFilter = {
+  unread: false,
+  starred: false,
+  attachments: false,
+  dateRange: 'all',
+  sort: 'newest',
+};
+
+export function hasActiveMailCondition(filter: MailViewFilter): boolean {
+  return filter.unread || filter.starred || filter.attachments || filter.dateRange !== 'all';
+}
+
+export function isModifiedMailViewFilter(filter: MailViewFilter): boolean {
+  return hasActiveMailCondition(filter) || filter.sort !== 'newest';
+}
+
+export function matchesMailDateRange(
+  timestampMs: number | null | undefined,
+  range: MailDateRangeFilter,
+  nowMs: number,
+): boolean {
+  if (range === 'all') return true;
+  if (timestampMs == null || !Number.isFinite(timestampMs)) return false;
+  if (range === 'today') {
+    const start = new Date(nowMs);
+    start.setHours(0, 0, 0, 0);
+    return timestampMs >= start.getTime();
+  }
+  const days = range === 'week' ? 7 : 30;
+  return timestampMs >= nowMs - days * 86_400_000;
+}
+
+export function applyMailViewFilter<T>(
+  items: readonly T[],
+  filter: MailViewFilter,
+  accessors: {
+    unread: (item: T) => boolean;
+    starred: (item: T) => boolean;
+    attachments: (item: T) => boolean;
+    timestampMs: (item: T) => number | null | undefined;
+  },
+): T[] {
+  const nowMs = Date.now();
+  const filtered = hasActiveMailCondition(filter)
+    ? items.filter((item) => {
+        if (filter.unread && !accessors.unread(item)) return false;
+        if (filter.starred && !accessors.starred(item)) return false;
+        if (filter.attachments && !accessors.attachments(item)) return false;
+        if (!matchesMailDateRange(accessors.timestampMs(item), filter.dateRange, nowMs)) return false;
+        return true;
+      })
+    : [...items];
+
+  if (filter.sort === 'newest') return filtered;
+  return [...filtered].sort((a, b) => {
+    if (filter.sort === 'unreadFirst') {
+      const unreadDiff = Number(accessors.unread(b)) - Number(accessors.unread(a));
+      if (unreadDiff !== 0) return unreadDiff;
+      return (accessors.timestampMs(b) ?? 0) - (accessors.timestampMs(a) ?? 0);
+    }
+    return (accessors.timestampMs(a) ?? 0) - (accessors.timestampMs(b) ?? 0);
+  });
+}
+
+const dateRangeOptions: ReadonlyArray<{
+  id: MailDateRangeFilter;
+  label: string;
+  icon: LucideIcon;
+}> = [
+  { id: 'all', label: '全部时间', icon: Calendar },
+  { id: 'today', label: '今天', icon: Clock },
+  { id: 'week', label: '最近 7 天', icon: CalendarDays },
+  { id: 'month', label: '最近 30 天', icon: CalendarRange },
+];
+
+const sortOrderOptions: ReadonlyArray<{
+  id: MailSortOrder;
+  label: string;
+  icon: LucideIcon;
+}> = [
+  { id: 'newest', label: '最新优先', icon: ArrowDownWideNarrow },
+  { id: 'oldest', label: '最早优先', icon: ArrowUpNarrowWide },
+  { id: 'unreadFirst', label: '未读优先', icon: ArrowUpToLine },
+];
+
+function describeMailViewFilter(filter: MailViewFilter): string {
+  const parts: string[] = [];
+  if (filter.unread) parts.push('未读');
+  if (filter.starred) parts.push('已星标');
+  if (filter.attachments) parts.push('含附件');
+  if (filter.dateRange !== 'all') {
+    const found = dateRangeOptions.find((opt) => opt.id === filter.dateRange);
+    if (found) parts.push(found.label);
+  }
+  if (filter.sort !== 'newest') {
+    const found = sortOrderOptions.find((opt) => opt.id === filter.sort);
+    if (found) parts.push(found.label);
+  }
+  return parts.length ? `筛选与排序（${parts.join(' · ')}）` : '筛选与排序';
+}
+
+export function MailToolbarFilter({
+  value,
+  onChange,
+}: {
+  value: MailViewFilter;
+  onChange: (next: MailViewFilter) => void;
+}) {
+  const active = isModifiedMailViewFilter(value);
+  const label = describeMailViewFilter(value);
+  return (
+    <DropdownMenu>
+      <ActionTooltip
+        side="bottom"
+        label={label}
+        trigger={
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className={
+                  active
+                    ? 'relative text-primary hover:text-primary'
+                    : 'relative text-(--shell-ink-soft) hover:text-(--shell-ink)'
+                }
+                aria-label={label}
+              />
+            }
+          >
+            <ListFilter className="size-4" aria-hidden="true" />
+            {active && (
+              <span
+                aria-hidden="true"
+                className="absolute top-1 right-1 size-1.5 rounded-full bg-primary"
+              />
+            )}
+          </DropdownMenuTrigger>
+        }
+      />
+      <WorkspaceMenuContent align="end" aria-label="筛选与排序" className="w-44 min-w-44">
+        <DropdownMenuGroup>
+          <WorkspaceMenuItem
+            kind="checkbox"
+            icon={Mail}
+            label="仅未读"
+            checked={value.unread}
+            onCheckedChange={(checked) => onChange({ ...value, unread: Boolean(checked) })}
+          />
+          <WorkspaceMenuItem
+            kind="checkbox"
+            icon={Star}
+            label="已星标"
+            checked={value.starred}
+            onCheckedChange={(checked) => onChange({ ...value, starred: Boolean(checked) })}
+          />
+          <WorkspaceMenuItem
+            kind="checkbox"
+            icon={Paperclip}
+            label="含附件"
+            checked={value.attachments}
+            onCheckedChange={(checked) => onChange({ ...value, attachments: Boolean(checked) })}
+          />
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuRadioGroup
+            value={value.dateRange}
+            onValueChange={(next: string) =>
+              onChange({ ...value, dateRange: next as MailDateRangeFilter })
+            }
+          >
+            {dateRangeOptions.map((option) => (
+              <WorkspaceMenuItem
+                key={option.id}
+                kind="radio"
+                icon={option.icon}
+                value={option.id}
+                label={option.label}
+              />
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuRadioGroup
+            value={value.sort}
+            onValueChange={(next: string) =>
+              onChange({ ...value, sort: next as MailSortOrder })
+            }
+          >
+            {sortOrderOptions.map((option) => (
+              <WorkspaceMenuItem
+                key={option.id}
+                kind="radio"
+                icon={option.icon}
+                value={option.id}
+                label={option.label}
+              />
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        {active && (
+          <>
+            <DropdownMenuSeparator />
+            <WorkspaceMenuItem
+              icon={RotateCcw}
+              label="重置筛选与排序"
+              onClick={() => onChange(DEFAULT_MAIL_VIEW_FILTER)}
+            />
+          </>
+        )}
+      </WorkspaceMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function MailToolbarComposeButton({
+  onClick,
+  disabled = false,
+  title,
+}: {
+  onClick?: () => void;
+  disabled?: boolean;
+  title?: string;
+}) {
+  return (
+    <ActionTooltip
+      side="bottom"
+      label={title ?? '写邮件'}
+      disabled={disabled}
+      trigger={
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="text-(--shell-ink-soft) hover:text-(--shell-ink)"
+          aria-label="写邮件"
+          disabled={disabled}
+          onClick={onClick}
+        >
+          <Plus className="size-4" aria-hidden="true" />
+        </Button>
+      }
+    />
+  );
+}
+
 export interface MailSidebarProps {
   folder: string | null;
-  query: string;
-  onSearch: (value: string) => void;
-  onSearchCompositionChange?: (composing: boolean) => void;
-  searchLabel?: string;
   onCompose?: () => void;
+  onCollapseSidebar?: () => void;
   hasSendFailure?: boolean;
   sendFailureCount?: number;
   onOpenOutbox?: () => void;
@@ -74,11 +467,8 @@ export interface MailSidebarProps {
 
 export function MailSidebar({
   folder,
-  query,
-  onSearch,
-  onSearchCompositionChange,
-  searchLabel = '搜索邮件',
   onCompose,
+  onCollapseSidebar,
   hasSendFailure = false,
   sendFailureCount = 0,
   onOpenOutbox,
@@ -107,18 +497,24 @@ export function MailSidebar({
     if (count === null) return null;
     const label = String(count);
     return (
-      <Badge variant="outline" size="sm" className="mx-folder-count" title={description}>
+      <WorkspaceNavigationCount title={description}>
         {label}
-      </Badge>
+      </WorkspaceNavigationCount>
     );
   };
   return (
     <WorkspaceSplitSidebar className="mx-nav workspace-split-scroll" aria-label="邮件文件夹">
+      <header className="mx-toolbar workspace-split-toolbar mx-nav-header">
+        <h2 className="mx-nav-title">邮件</h2>
+        {onCollapseSidebar && (
+          <MailSidebarToggleButton collapsed={false} onToggle={onCollapseSidebar} />
+        )}
+      </header>
       <Button
         type="button"
         variant="outline"
         size="lg"
-        className="mx-write justify-start px-3"
+        className="mx-write justify-start gap-2 rounded-full px-3.5 font-normal"
         onClick={onCompose}
         disabled={!canCompose || composeDisabled}
         title={
@@ -129,22 +525,11 @@ export function MailSidebar({
               : undefined
         }
       >
-        <Plus aria-hidden="true" /> 写邮件
+        <span className="inline-flex size-4.5 shrink-0 items-center justify-center">
+          <Plus className="size-3.75" aria-hidden="true" />
+        </span>
+        <span className="min-w-0 truncate">写邮件</span>
       </Button>
-      <WorkspaceSearch
-        appearance="surface"
-        className="mx-search"
-        aria-label={searchLabel}
-        placeholder={searchLabel}
-        value={query}
-        onChange={(event) => onSearch(event.target.value)}
-        onCompositionStart={() => onSearchCompositionChange?.(true)}
-        onBlur={() => onSearchCompositionChange?.(false)}
-        onCompositionEnd={(event) => {
-          onSearch(event.currentTarget.value);
-          onSearchCompositionChange?.(false);
-        }}
-      />
       <div className="mx-account">
         <small>账号</small>
         <MailAccountMenu
@@ -160,8 +545,8 @@ export function MailSidebar({
           onClick={onConnect}
           disabled={!onConnect}
         >
-          <Plus className="size-3.75" aria-hidden="true" />
-          连接其他账号
+          <span className="inline-flex size-4.5 shrink-0 items-center justify-center"><Plus className="size-3.75" aria-hidden="true" /></span>
+          <span className="min-w-0 truncate">连接其他账号</span>
         </WorkspaceAction>
       </div>
       <WorkspaceNavigation

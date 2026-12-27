@@ -1,6 +1,11 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
+import { Badge } from '@/components/reui/badge';
 import React, { type ComponentType, type ReactNode } from 'react';
 import './workspace-navigation.css';
+
+export function WorkspaceNavigationCount({ children, title }: { children: ReactNode; title?: string }) {
+  return <Badge variant="outline" size="sm" className="workspace-nav-count" title={title}>{children}</Badge>;
+}
 
 export interface WorkspaceNavigationRow<TId extends string = string> {
   id: TId;

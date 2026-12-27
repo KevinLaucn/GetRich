@@ -10,17 +10,19 @@ const accountFetch=globalThis.fetch.bind(globalThis);
 installVaultFetch();
 async function accountRequest(path,method,body){
  const r=await accountTransport(path,method,body,accountFetch);
- if(!r.ok)throw Object.assign(new Error(r.status===404?'保险库未保存主密码。':r.status===401||r.status===403?'保险库解锁需要正确的搞钱办管理员登录密码。':r.status===429?'验证次数过多，请稍后重试。':r.status===409?'保险库配置已变化，请重新验证。':'保险库保存或解锁失败，请重新验证。'),{status:r.status});
+ if(!r.ok)throw Object.assign(new Error(r.status===404?'保险库未保存主密码。':r.status===401||r.status===403?'保险库验证失败。':r.status===429?'验证次数过多，请稍后重试。':r.status===409?'保险库配置已变化，请重新验证。':'保险库保存或解锁失败，请重新验证。'),{status:r.status});
  return r.json();
 }
 let verifiedCredential=null;let verifyTimer;let verifiedOrigin=null;
 function forgetCredential(){clearTimeout(verifyTimer);verifiedCredential=null;}
-async function readSaved(origin,accountPassword){
+async function readSaved(origin,accountPassword,withPin=false){
  if(typeof accountPassword!=='string'||!accountPassword)throw new Error('保险库解锁需要重新验证搞钱办登录密码。');
  const path='/api/account/integrations/vaultwarden/unlock';
  const challenge=await accountRequest(path,'POST',{origin,challenge:null});
  if(typeof challenge.challenge!=='string')throw new Error('保险库解锁挑战无效。');
- const saved=await accountRequest(path,'POST',{origin,challenge:challenge.challenge,accountPassword});
+ let saved;
+ try{saved=await accountRequest(path,'POST',{origin,challenge:challenge.challenge,...(withPin?{pin:accountPassword}:{accountPassword})});}
+ catch(error){if(withPin&&error.status===403)throw new Error('保险库解锁码不正确。');if(withPin&&error.status===429)throw new Error('保险库解锁码已锁定，请在集成设置中使用搞钱办登录密码重新设置。');throw error;}
  if(typeof saved.email!=='string'||typeof saved.masterPassword!=='string'||!saved.masterPassword)throw new Error('保险库未保存主密码。');
  return saved;
 }
@@ -120,10 +122,22 @@ self.onmessage=e=>{
      }
    else if(kind==='autoLogin'){
      verifiedOrigin=null;forgetCredential();clear();session?.destroy();session=new VaultSession(args[0]);
-     const saved=await readSaved(args[0],args[2]);args[2]='';
+     let saved;try{saved=await readSaved(args[0],args[2],args[3]===true);}finally{args[2]='';}
      try{if(args[1]&&saved.email.toLowerCase()!==args[1].toLowerCase())throw new Error('保险库账号已变化，请重新验证。');
        await session.signIn(saved.email,saved.masterPassword);const data=await refresh();verifiedOrigin=args[0];result=args[1]?true:data;
      }finally{saved.masterPassword='';}
+   }
+   else if(kind==='resetPin'){
+     assertSession();
+     const config=args[0];
+     const credential=verifiedCredential;
+     if(!credential||!verifiedOrigin||verifiedOrigin.replace(/\/$/,'')!==config.origin.replace(/\/$/,''))throw Error('保险库账号验证已过期，请重新验证。');
+     try{
+       const challenge=await accountRequest('/api/account/integrations/vaultwarden/unlock','POST',{origin:config.origin,challenge:null});
+       if(typeof challenge.challenge!=='string')throw Error('保险库验证挑战无效。');
+       try{result=await accountRequest('/api/account/integrations/vaultwarden/pin','POST',{origin:config.origin,revision:config.revision,challenge:challenge.challenge,vaultEmail:credential.email,masterPassword:credential.masterPassword,pin:config.pin});}
+       catch(error){if(error.status===403)throw Error('保险库账号或主密码与已保存配置不一致。请在集成设置重新连接。');if(error.status===429)throw Error('验证次数过多，请 15 分钟后再试。');throw error;}
+     }finally{config.pin='';verifiedOrigin=null;forgetCredential();}
    }
    else if(kind==='saveVerified'){
      assertSession();

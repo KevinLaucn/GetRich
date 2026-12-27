@@ -1,5 +1,6 @@
 use getrich_core::agent::*;
 use getrich_core::contracts::*;
+use getrich_core::label_contracts::*;
 use getrich_core::mail_translation_contracts::*;
 use getrich_core::task_contracts::*;
 use utoipa::OpenApi;
@@ -21,6 +22,7 @@ use utoipa::OpenApi;
         VaultwardenTestRequest,
         VaultwardenTestResponse,
         VaultwardenUnlockRequest,
+        VaultwardenPinRequest,
         VaultwardenUnlockResponse,
         LoginRequest,
         RemoteImagesMode,
@@ -221,6 +223,15 @@ use utoipa::OpenApi;
         CrmImportRecordItem,
         CrmImportSnapshotRequest,
         CrmImportSnapshotResponse,
+        LabelEntityType,
+        WorkspaceLabelDto,
+        WorkspaceLabelListResponse,
+        WorkspaceLabelCreateRequest,
+        WorkspaceLabelUpdateRequest,
+        WorkspaceLabelReorderRequest,
+        WorkspaceLabelAssignmentsItem,
+        WorkspaceLabelAssignmentsResponse,
+        WorkspaceLabelAssignmentSetRequest,
         TaskStatus,
         TaskPriority,
         TaskActionType,

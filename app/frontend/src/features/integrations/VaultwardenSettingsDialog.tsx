@@ -1,5 +1,6 @@
+import { VaultUnlockCodeInput } from '@/components/common/VaultUnlockCodeInput';
 import { useEffect, useRef, useState } from 'react';
-import { requestCredentialPassword } from '@/components/common/CredentialStepUpDialog';
+import { VaultPinResetDialog } from '@/components/common/VaultPinResetDialog';
 import { Modal } from '@/components/common/Modal';
 import { Input } from '@/components/ui/input';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
@@ -40,15 +41,17 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
   const [accountVerified,setAccountVerified]=useState(false);
   const [vaultEmail,setVaultEmail]=useState('');
   const [masterPassword,setMasterPassword]=useState('');
+  const [pin,setPin]=useState('');
+  const [resetOpen,setResetOpen]=useState(false);
   const candidate=useRef<VaultClient|null>(null);
   const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const alive=useRef(true);
-  const stepUp=useRef<AbortController|null>(null);
-  const discard=()=>{stepUp.current?.abort();stepUp.current=null;clearTimeout(timer.current);candidate.current?.close();candidate.current=null;if(alive.current)setAccountVerified(false);};
+  const discard=()=>{clearTimeout(timer.current);candidate.current?.close();candidate.current=null;if(alive.current)setAccountVerified(false);};
   useEffect(()=>{
     alive.current=true;
-    window.addEventListener(VAULTWARDEN_SESSION_CLEAR,discard);
-    return()=>{alive.current=false;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,discard);discard();};
+    const onClear=()=>{discard();setPin('');setMasterPassword('');setResetOpen(false);};
+    window.addEventListener(VAULTWARDEN_SESSION_CLEAR,onClear);
+    return()=>{alive.current=false;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,onClear);discard();};
   },[owner]);
   const takeCredentials=()=>{
     const email=vaultEmail.trim(),secret=masterPassword;
@@ -57,21 +60,13 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
   };
   const verifyAccount=async(address:string,credentials:{email:string;secret:string})=>{
     if(candidate.current&&accountVerified)return candidate.current;
-    const reuse=!!config?.hasPassword&&config.vaultEmail?.toLowerCase()===credentials.email.toLowerCase()&&config.origin?.replace(/\/$/,'')===address.replace(/\/$/,'');
-    if(!credentials.email||!credentials.secret&&!reuse)throw new Error('请填写保险库邮箱与主密码。');
+    if(!credentials.email||!credentials.secret)throw new Error('请填写 Vaultwarden 邮箱与主密码。');
     discard();
     const {VaultClient}=await import('@/services/integrations/vaultwarden-session');
     if(!alive.current)throw new Error('保险库验证已取消。');
     const c=new VaultClient();candidate.current=c;
     try{
-      let accountPassword: string|null=null;
-      if(!credentials.secret){
-        const controller=new AbortController();stepUp.current=controller;
-        accountPassword=await requestCredentialPassword(controller.signal);
-        if(!accountPassword||!alive.current||candidate.current!==c)throw new Error('保险库验证已取消。');
-        stepUp.current=null;
-      }
-      const login=credentials.secret?c.rpc('loginVerified',address,credentials.email,credentials.secret):c.rpc('autoLogin',address,credentials.email,accountPassword);credentials.secret='';accountPassword=null;
+      const login=c.rpc('loginVerified',address,credentials.email,credentials.secret);credentials.secret='';
       await login;
       if(!alive.current||candidate.current!==c)throw new Error('保险库验证已取消。');
       setAccountVerified(true);
@@ -100,26 +95,30 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
       const result = await testVaultwardenConfig(origin.trim());
       if(!alive.current)return;
       setTestedVersion(result.version);
-      if(native&&enabled){
+      if(native&&enabled&&(credentials.secret||accountVerified)){
         try{await verifyAccount(result.origin,credentials);}catch(error){setError(loginError(error));}
       }
     } catch (error) { setError(errorText(error)); }
     finally { credentials.secret='';setBusy(null); }
   };
+  const sameIdentity=Boolean(config?.hasPassword&&config.origin?.replace(/\/$/,'')===origin.trim().replace(/\/$/,'')&&config.vaultEmail?.toLowerCase()===vaultEmail.trim().toLowerCase());
+  const needsPin=Boolean(!config?.hasPin||!sameIdentity||masterPassword||accountVerified);
   const save = async () => {
     if (!config) return;
     setBusy('save'); setTestedVersion(''); setError('');
-    const credentials=takeCredentials();
+    const credentials=takeCredentials();const code=pin;setPin('');
     try {
       let client:VaultClient|null=null;
-      if(native&&enabled){
+      if(native&&enabled&&needsPin){
+        if(code.length!==6){setError('请设置 6 位保险库解锁码。');return;}
         const tested=await testVaultwardenConfig(origin.trim());
         if(!alive.current)return;
         try{client=await verifyAccount(tested.origin,credentials);}catch(error){setError(loginError(error));return;}
       }
       if(!alive.current)return;
       if(client)clearTimeout(timer.current);
-      const body={revision:config.revision??null,origin:origin.trim(),enabled};
+      if(native&&enabled&&!needsPin&&config.enabled&&sameIdentity){close();return;}
+      const body={revision:config.revision??null,origin:origin.trim(),enabled,...(client?{pin:code}:{})};
       const result=client?await client.rpc<VaultwardenConfigurationResponse>('saveVerified',body):await saveVaultwardenConfig(body);
       if(!alive.current)return;
       setConfig(result);
@@ -141,7 +140,7 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
     finally { credentials.secret='';setBusy(null); }
   };
   return (
-    <Modal title="配置 Vaultwarden" close={close} dismissDisabled={Boolean(busy)} bodyLayout="flush" width="wide"
+    <><Modal title="配置 Vaultwarden" close={close} dismissDisabled={Boolean(busy)} bodyLayout="flush" width="wide"
       footer={<div className={integrationDialogFooter}>
         <Button type="button" size="sm" variant="outline" onClick={() => void test()} disabled={!config || !origin.trim() || Boolean(busy)}>{busy === 'test' && <Spinner />}测试连接</Button>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -186,13 +185,22 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
               <Input id="vaultwarden-email" name="vaultEmail" type="email" autoComplete="username" value={vaultEmail} disabled={Boolean(busy)} onChange={e=>{discard();setVaultEmail(e.target.value);}}/>
             </div>
             <div className="grid gap-1.5">
-              <label htmlFor="vaultMasterPassword" className="text-sm font-medium">主密码</label>
+              <label htmlFor="vaultMasterPassword" className="text-sm font-medium">Vaultwarden 主密码</label>
               <form autoComplete="off" className="contents" onSubmit={e=>e.preventDefault()}>
-                <IntegrationSecretInput id="vaultMasterPassword" label="主密码" autoComplete="current-password" value={masterPassword} placeholder={config.hasPassword?'已加密保存，留空保留原密码':''} disabled={Boolean(busy)} onChange={value=>{discard();setMasterPassword(value);}}/>
+                <IntegrationSecretInput id="vaultMasterPassword" label="Vaultwarden 主密码" autoComplete="current-password" value={masterPassword} placeholder={config.hasPassword?'已加密保存':''} disabled={Boolean(busy)} onChange={value=>{discard();setMasterPassword(value);}}/>
               </form>
-              <small className="text-muted-foreground">提交后清空输入框；验证成功的主密码经搞钱办现有密钥加密保存在服务器，以便自动解锁。服务器管理员具备解密能力，不会在页面回显。</small>
+              <small className="text-muted-foreground">主密码加密保存在服务器，用于解锁保险库；不会回显。</small>
             </div>
-            {accountVerified&&<Alert variant="success" role="status"><CircleCheck className="size-4"/><AlertDescription>账号已验证 · 当前会话已解锁</AlertDescription></Alert>}
+            <div className="grid gap-2 border-t pt-4">
+              <label htmlFor={needsPin?'vault-setup-code':undefined} className="text-sm font-medium">保险库解锁码</label>
+              {needsPin?<><small className="text-muted-foreground">设置 6 位数字，用于快速解锁。</small>
+                <VaultUnlockCodeInput id="vault-setup-code" label="保险库解锁码" value={pin} onChange={setPin} disabled={Boolean(busy)}/>
+                {config.hasPassword&&!masterPassword&&!accountVerified&&<small className="text-muted-foreground">首次设置请同时输入 Vaultwarden 主密码。</small>}
+              </>:<div className="flex items-center justify-between gap-2"><small className="text-muted-foreground">已设置</small>
+                <Button type="button" size="sm" variant="outline" disabled={Boolean(busy)} onClick={()=>setResetOpen(true)}>重置解锁码</Button>
+              </div>}
+            </div>
+            {accountVerified&&<Alert variant="success" role="status"><CircleCheck className="size-4"/><AlertDescription>账号已验证</AlertDescription></Alert>}
           </FramePanel>
         </Frame>}
         {config&&<Frame>
@@ -201,5 +209,12 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
         </Frame>}
       </div>
     </Modal>
+    {resetOpen&&config?.revision&&config.origin&&<VaultPinResetDialog title="重置解锁码" initialEmail={config.vaultEmail??''} close={()=>setResetOpen(false)}
+      onReset={async(email,password,newPin,signal)=>{
+        const {resetVaultwardenPin}=await import('@/services/integrations/vaultwarden-session');
+        const result=await resetVaultwardenPin<VaultwardenConfigurationResponse>(owner,config.origin!,config.revision!,email,password,newPin,signal);
+        if(alive.current&&!signal.aborted){setConfig(result);setPin('');notify.success({title:'保险库解锁码已重置'});}
+      }}/>}
+    </>
   );
 }

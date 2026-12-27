@@ -4506,6 +4506,93 @@
         }
       }
     },
+    "/api/account/integrations/vaultwarden/pin": {
+      "post": {
+        "operationId": "vaultwardenPinUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VaultwardenPinRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultwardenConfigurationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/integrations/vaultwarden/test": {
       "post": {
         "operationId": "vaultwardenConfigTest",
@@ -4585,7 +4672,6 @@
     },
     "/api/account/integrations/vaultwarden/unlock": {
       "post": {
-        "summary": "One-use, short-lived nonce binds release to authenticated session, owner and\ncommitted connection revision. The request is POST and never query/URL encoded.",
         "operationId": "vaultwardenUnlock",
         "requestBody": {
           "content": {
@@ -5083,6 +5169,249 @@
           },
           "503": {
             "description": "Storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/labels": {
+      "get": {
+        "operationId": "workspaceListLabels",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceLabelListResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "workspaceCreateLabel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceLabelCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceLabelDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/labels/assignments": {
+      "get": {
+        "operationId": "workspaceListLabelAssignments",
+        "parameters": [
+          {
+            "name": "entityType",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entityRefs",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceLabelAssignmentsResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "workspaceSetLabelAssignments",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceLabelAssignmentSetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceLabelAssignmentsItem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/labels/reorder": {
+      "post": {
+        "operationId": "workspaceReorderLabels",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceLabelReorderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptyObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/labels/{id}": {
+      "delete": {
+        "operationId": "workspaceDeleteLabel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Label ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptyObject"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "workspaceUpdateLabel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Label ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceLabelUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceLabelDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
             "content": {
               "application/json": {
                 "schema": {
@@ -14852,6 +15181,16 @@
         },
         "additionalProperties": false
       },
+      "LabelEntityType": {
+        "type": "string",
+        "enum": [
+          "mail_thread",
+          "chat_conversation",
+          "customer",
+          "contact",
+          "task"
+        ]
+      },
       "LinkedTaskSummaryItem": {
         "type": "object",
         "required": [
@@ -20957,6 +21296,9 @@
           "hasPassword": {
             "type": "boolean"
           },
+          "hasPin": {
+            "type": "boolean"
+          },
           "origin": {
             "type": [
               "string",
@@ -20982,6 +21324,40 @@
             ]
           }
         }
+      },
+      "VaultwardenPinRequest": {
+        "type": "object",
+        "required": [
+          "revision",
+          "origin",
+          "challenge",
+          "vaultEmail",
+          "masterPassword",
+          "pin"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "masterPassword": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "origin": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "revision": {
+            "type": "string"
+          },
+          "vaultEmail": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "VaultwardenTestRequest": {
         "type": "object",
@@ -21031,6 +21407,13 @@
           },
           "origin": {
             "type": "string"
+          },
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
           }
         },
         "additionalProperties": false
@@ -21076,6 +21459,13 @@
           },
           "origin": {
             "type": "string"
+          },
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
           },
           "revision": {
             "type": [
@@ -21227,6 +21617,169 @@
             "type": "string"
           }
         }
+      },
+      "WorkspaceLabelAssignmentSetRequest": {
+        "type": "object",
+        "required": [
+          "entityType",
+          "entityRef",
+          "labelIds"
+        ],
+        "properties": {
+          "entityRef": {
+            "type": "string"
+          },
+          "entityType": {
+            "$ref": "#/components/schemas/LabelEntityType"
+          },
+          "labelIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceLabelAssignmentsItem": {
+        "type": "object",
+        "required": [
+          "entityRef",
+          "labelIds"
+        ],
+        "properties": {
+          "entityRef": {
+            "type": "string"
+          },
+          "labelIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceLabelAssignmentsResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceLabelAssignmentsItem"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceLabelCreateRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "colorToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceLabelDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "name",
+          "colorToken",
+          "isPreset",
+          "sortOrder"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "colorToken": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "isPreset": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceLabelListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceLabelDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceLabelReorderRequest": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceLabelUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "colorToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sortOrder": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
       },
       "WorkspaceNotificationEvent": {
         "type": "object",

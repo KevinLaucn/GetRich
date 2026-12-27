@@ -475,6 +475,7 @@ export const zUpsConfigurationResponse = z.object({
 export const zVaultwardenConfigurationResponse = z.object({
     enabled: z.boolean(),
     hasPassword: z.boolean().optional(),
+    hasPin: z.boolean().optional(),
     origin: z.string().nullish(),
     revision: z.string().nullish(),
     vaultEmail: z.string().nullish(),
@@ -494,14 +495,6 @@ export const zVaultwardenUnlockResponse = z.object({
     challenge: z.string().nullish(),
     email: z.string().nullish(),
     masterPassword: z.string().nullish()
-});
-
-export const zVaultwardenUpdateRequest = z.object({
-    enabled: z.boolean(),
-    masterPassword: z.string().nullish(),
-    origin: z.string(),
-    revision: z.string().nullish(),
-    vaultEmail: z.string().nullish()
 });
 
 export const zYunTuConfigurationResponse = z.object({
@@ -691,10 +684,29 @@ export const zUpsUpdateRequestWritable = z.object({
     revision: z.string().nullish()
 });
 
+export const zVaultwardenPinRequestWritable = z.object({
+    challenge: z.string(),
+    masterPassword: z.string(),
+    origin: z.string(),
+    pin: z.string(),
+    revision: z.string(),
+    vaultEmail: z.string()
+});
+
 export const zVaultwardenUnlockRequestWritable = z.object({
     accountPassword: z.string().nullish(),
     challenge: z.string().nullish(),
-    origin: z.string()
+    origin: z.string(),
+    pin: z.string().nullish()
+});
+
+export const zVaultwardenUpdateRequestWritable = z.object({
+    enabled: z.boolean(),
+    masterPassword: z.string().nullish(),
+    origin: z.string(),
+    pin: z.string().nullish(),
+    revision: z.string().nullish(),
+    vaultEmail: z.string().nullish()
 });
 
 export const zAmazonAdsConfigGetResponse = zAmazonAdsConfigurationResponse;
@@ -831,9 +843,13 @@ export const zUpsConfigTestResponse = zShippingTestResponse;
 
 export const zVaultwardenConfigGetResponse = zVaultwardenConfigurationResponse;
 
-export const zVaultwardenConfigUpdateBody = zVaultwardenUpdateRequest;
+export const zVaultwardenConfigUpdateBody = zVaultwardenUpdateRequestWritable;
 
 export const zVaultwardenConfigUpdateResponse = zVaultwardenConfigurationResponse;
+
+export const zVaultwardenPinUpdateBody = zVaultwardenPinRequestWritable;
+
+export const zVaultwardenPinUpdateResponse = zVaultwardenConfigurationResponse;
 
 export const zVaultwardenConfigTestBody = zVaultwardenTestRequest;
 

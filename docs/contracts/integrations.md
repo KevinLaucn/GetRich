@@ -48,11 +48,15 @@ Vaultwarden 是兼容 Bitwarden 客户端协议的 Rust 服务端。它独立部
 - 会话接口需要客户端主动发送 `x-getrich-vaultwarden: 1` 才返回已启用且已验证的可选 `vaultwardenOrigin`。普通旧客户端不会收到该新字段；关闭或未配置时不返回。Web 与桌面均按会话能力控制导航，按需加载页面。
 - 保险库入口固定为 GetRich 原生 /app/vault，不跳转到容器的 Web Vault、不使用 iframe。正式 Web 与桌面构建使用固定版本官方开源 @bitwarden/sdk-internal 0.2.0-main.1277 Worker，启用时按需加载；发布需保留对应源码、许可证与声明，禁止通过私有 SDK 替换，浏览器直接访问配置后的 HTTPS Vaultwarden API；Token、数据密钥和保险库完整明文不经过 GetRich 后端，也不持久化在浏览器存储；已明确开启服务器加密保存时，主密码通过独立 Worker 同源请求存储及经显式登录密码验证后的保存凭据解锁；重新打开页面不会静默释放主密码。详见 [原生开发验收](../integrations/vaultwarden-client.md)。
 
+- 「保险库解锁码」仅用于 GetRich 原生保险库。初次设置可与明确输入且已通过 Worker 实际 Vaultwarden 登录验证的主密码一起原子保存；不能只用已登录 GetRich 会话或既有配置的修订号设码。重置时 Worker 先用用户输入的 Vaultwarden 邮箱及主密码真实登录，再由服务器在 `POST /api/account/integrations/vaultwarden/pin` 独立比对同一已保存主密码、账号、服务地址、配置修订号及当前会话的短时一次性挑战；不信任客户端声明，不返回任何主密码。若上游主密码已更换，须先重新连接。服务器仅保存专用 HMAC 验证值，不保存或回显六位数字。普通解锁也使用当前会话绑定的 30 秒一次性挑战，独立设备各自解锁，最多 64 个待兑换挑战。五次连续 PIN 错误持久锁定，只有证明 Vaultwarden 主密码后才可恢复；恢复另有独立的五次/十五分钟数据库限流，不影响普通 PIN 解锁。Web 与桌面共享 API，其他集成的 GetRich 登录密码二次验证不变；历史客户端的原显式 GetRich 密码解锁 API 保留兼容，不作为新保险库 UI 入口。解锁码不能用于其他凭据回显，不写入客户端持久存储。
+
 本机隔离测试仅在显式构建参数 `--build-arg GETRICH_LOCAL_VAULTWARDEN_TEST=1` 的独立开发镜像、Docker 4178 回环入口及运行时 `FACAI_VAULTWARDEN_DEV_ORIGIN=http://127.0.0.1:8222` 同时存在时允许这一精确的测试地址。服务应仅监听回环 8222 端口，使用固定的开发网络别名 `getrich-vaultwarden-dev`，且公开 DOMAIN 一致；除此之外任何 HTTP、内网地址均拒绝。HTTP 仅供探活（Vaultwarden 1.38.0 的 Web Vault 注册/登录要求受信任的 HTTPS）；不应使用该 HTTP 测试入口录入真实主密码。正式镜像不启用该编译特性。账户会话读取仅使用单应用启动时载入并在配置成功提交后立即更新的非敏感内存能力快照，不查询数据库、不访问保险库。
 
 同域路径及原生 React 保险库共享 GetRich 浏览器安全上下文，并不提供独立安全边界。Worker 可限制密钥/Token 的可见性，但不能抵御同源 XSS：表单及已显示的明文仍处于页面内存和 DOM。GetRich 会话 cookie 限定在 /api 或 /api/account，通知 service worker 限定在 /app/ 且无 fetch/cache handler。正式启用必须完成独立安全和许可证审查，不能把密码管理原型当作已审计的生产客户端。详见 [可选部署说明](../production-https.md#可选-vaultwarden-独立服务)。
 
 ## 运费查询工具（可选工作区功能）
+
+- FedEx、UPS、云途的配置界面不再提供环境选择；未配置时返回 production，界面的测试、保存固定使用正式环境。已有沙盒配置不自动迁移、不复用其凭据尝试正式认证；重新配置时须填写正式账号及密钥。历史沙盒配置的报价仍明确标记。
 
 - 管理员在「设置 → 功能」独立维护运费查询启用意图、发货国家/地区和可选邮编、城市、州/省。默认无配置且关闭；不从发货业务、语言或浏览器位置推断默认国家。配置修订号通过 PostgreSQL CAS 更新；不保存厂商凭据的副本，不增加后台任务。
 - 已登录工作区成员通过 `GET /api/account/tools/settings` 读取非敏感状态；仅同源管理员通过 `PATCH /api/account/tools/settings` 修改。启用必须存在至少一个已经配置并启用的 FedEx、UPS 或云途连接，且明确保存有效国家代码及至少一个连接需要的始发地址字段。连接健康状态不是实际报价成功的保证。

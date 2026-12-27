@@ -25,7 +25,6 @@ import {
   type FedExConfigurationResponse,
   type ShippingCarrierQuoteOutcome,
   type ShippingDimensionUnit,
-  type ShippingEnvironment,
   type ShippingTestResponse,
   type ShippingWeightUnit,
   type UpsConfigurationResponse,
@@ -41,11 +40,6 @@ import {
 } from './integration-dialog-chrome';
 
 import { useCredentialReveal } from './useCredentialReveal';
-
-const shippingEnvOptions: { value: ShippingEnvironment; label: string }[] = [
-  { value: 'sandbox', label: '沙盒测试环境 (Sandbox)' },
-  { value: 'production', label: '生产环境 (Production)' },
-];
 
 const rateKindLabels: Record<string, string> = {
   negotiated: '协议价',
@@ -570,7 +564,8 @@ export function FedExSettingsDialog({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<FedExConfigurationResponse | null>(null);
-  const [environment, setEnvironment] = useState<ShippingEnvironment>('sandbox');
+  const hasProductionConfig = config?.configured === true && config.environment === 'production';
+  const needsProductionCredentials = config?.configured === true && !hasProductionConfig;
   const [accountNumber, setAccountNumber] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [secretKey, setSecretKey] = useState('');
@@ -579,8 +574,8 @@ export function FedExSettingsDialog({
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const apiReveal = useCredentialReveal('fedex_api_key', config?.revision, open && canManage && !loading);
-  const secretReveal = useCredentialReveal('fedex_secret_key', config?.revision, open && canManage && !loading);
+  const apiReveal = useCredentialReveal('fedex_api_key', config?.revision, open && canManage && !loading && hasProductionConfig);
+  const secretReveal = useCredentialReveal('fedex_secret_key', config?.revision, open && canManage && !loading && hasProductionConfig);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -599,8 +594,7 @@ export function FedExSettingsDialog({
       .then((data) => {
         if (controller.signal.aborted) return;
         setConfig(data);
-        setEnvironment(data.environment);
-        setAccountNumber(data.accountNumber ?? '');
+        setAccountNumber(data.environment === 'production' ? data.accountNumber ?? '' : '');
       })
       .catch(() => {
         if (!controller.signal.aborted) setLoadError('暂时无法读取 FedEx 配置。');
@@ -618,7 +612,7 @@ export function FedExSettingsDialog({
     setTestResult(null);
     try {
       const res = await shippingIntegrationsApi.testFedEx({
-        environment,
+        environment: 'production',
         accountNumber: accountNumber.trim() || undefined,
         apiKey: apiKey.trim() || undefined,
         secretKey: secretKey.trim() || undefined,
@@ -636,8 +630,8 @@ export function FedExSettingsDialog({
       setError('请填写 FedEx 账号编号 (Account Number)。');
       return;
     }
-    if (!config?.configured && (!apiKey.trim() || !secretKey.trim())) {
-      setError('首次配置请填写 FedEx API Key 与 Secret Key。');
+    if (!hasProductionConfig && (!apiKey.trim() || !secretKey.trim())) {
+      setError('请填写 FedEx API Key 与 Secret Key。');
       return;
     }
     setBusy('save');
@@ -645,7 +639,7 @@ export function FedExSettingsDialog({
     setSavedNotice(false);
     try {
       const updated = await shippingIntegrationsApi.saveFedEx({
-        environment,
+        environment: 'production',
         accountNumber: accountNumber.trim(),
         apiKey: apiKey.trim() || undefined,
         secretKey: secretKey.trim() || undefined,
@@ -687,7 +681,7 @@ export function FedExSettingsDialog({
                   {busy === 'test' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   测试认证
                 </Button>
-                {config?.configured && config.enabled ? (
+                {hasProductionConfig && config?.enabled ? (
                   <ShippingRateTrialButton providerId="fedex" providerName="FedEx" />
                 ) : null}
               </div>
@@ -708,7 +702,7 @@ export function FedExSettingsDialog({
               id={app.id}
               name={app.name ?? 'FedEx'}
               purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
+              badge={statusBadge(hasProductionConfig, config?.enabled, config?.health)}
             />
             <Frame>
               <FrameHeader>
@@ -727,23 +721,12 @@ export function FedExSettingsDialog({
                   </Alert>
                 ) : (
                   <>
-                    <div className="grid gap-1.5">
-                      <label htmlFor="fedex-env" className="text-sm font-medium">
-                      运行环境
-                    </label>
-                    <Select value={environment} onValueChange={(v: string | null) => v && setEnvironment(v as ShippingEnvironment)}>
-                      <SelectTrigger id="fedex-env">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {shippingEnvOptions.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                    {needsProductionCredentials ? (
+                      <Alert variant="error">
+                        <CircleAlert className="size-4" />
+                        <AlertDescription>原配置使用测试凭据，请重新填写正式账号凭据。</AlertDescription>
+                      </Alert>
+                    ) : null}
 
                   <div className="grid gap-1.5">
                     <label htmlFor="fedex-account" className="text-sm font-medium">
@@ -769,10 +752,10 @@ export function FedExSettingsDialog({
                       id="fedex-api-key"
                       label="API Key"
                       value={apiKey}
-                      saved={Boolean(config?.configured)}
+                      saved={hasProductionConfig}
                       revealed={apiReveal.revealed}
                       revealBusy={apiReveal.busy}
-                      placeholder={config?.configured ? `已保存 (${config.apiKeyMasked ?? '••••'})，留空保留旧值` : '输入 FedEx API Key'}
+                      placeholder={hasProductionConfig ? `已保存 (${config.apiKeyMasked ?? '••••'})，留空保留旧值` : '输入 FedEx API Key'}
                       onToggleReveal={apiReveal.toggle}
                       onClearReveal={apiReveal.clear}
                       onChange={setApiKey}
@@ -787,10 +770,10 @@ export function FedExSettingsDialog({
                       id="fedex-secret-key"
                       label="Secret Key"
                       value={secretKey}
-                      saved={Boolean(config?.hasSecretKey)}
+                      saved={Boolean(hasProductionConfig && config?.hasSecretKey)}
                       revealed={secretReveal.revealed}
                       revealBusy={secretReveal.busy}
-                      placeholder={config?.hasSecretKey ? '已保存，留空保留旧值' : '输入 FedEx Secret Key'}
+                      placeholder={hasProductionConfig && config?.hasSecretKey ? '已保存，留空保留旧值' : '输入 FedEx Secret Key'}
                       onToggleReveal={secretReveal.toggle}
                       onClearReveal={secretReveal.clear}
                       onChange={setSecretKey}
@@ -843,7 +826,8 @@ export function UpsSettingsDialog({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<UpsConfigurationResponse | null>(null);
-  const [environment, setEnvironment] = useState<ShippingEnvironment>('sandbox');
+  const hasProductionConfig = config?.configured === true && config.environment === 'production';
+  const needsProductionCredentials = config?.configured === true && !hasProductionConfig;
   const [accountNumber, setAccountNumber] = useState('');
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
@@ -852,7 +836,7 @@ export function UpsSettingsDialog({
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const secretReveal = useCredentialReveal('ups_client_secret', config?.revision, open && canManage && !loading);
+  const secretReveal = useCredentialReveal('ups_client_secret', config?.revision, open && canManage && !loading && hasProductionConfig);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -869,9 +853,8 @@ export function UpsSettingsDialog({
       .then((data) => {
         if (controller.signal.aborted) return;
         setConfig(data);
-        setEnvironment(data.environment);
-        setAccountNumber(data.accountNumber ?? '');
-        setClientId(data.clientId ?? '');
+        setAccountNumber(data.environment === 'production' ? data.accountNumber ?? '' : '');
+        setClientId(data.environment === 'production' ? data.clientId ?? '' : '');
       })
       .catch(() => {
         if (!controller.signal.aborted) setLoadError('暂时无法读取 UPS 配置。');
@@ -889,7 +872,7 @@ export function UpsSettingsDialog({
     setTestResult(null);
     try {
       const res = await shippingIntegrationsApi.testUps({
-        environment,
+        environment: 'production',
         accountNumber: accountNumber.trim() || undefined,
         clientId: clientId.trim() || undefined,
         clientSecret: clientSecret.trim() || undefined,
@@ -907,8 +890,8 @@ export function UpsSettingsDialog({
       setError('请填写 UPS Shipper 账号编号与 Client ID。');
       return;
     }
-    if (!config?.configured && !clientSecret.trim()) {
-      setError('首次配置请填写 UPS Client Secret。');
+    if (!hasProductionConfig && !clientSecret.trim()) {
+      setError('请填写 UPS Client Secret。');
       return;
     }
     setBusy('save');
@@ -916,7 +899,7 @@ export function UpsSettingsDialog({
     setSavedNotice(false);
     try {
       const updated = await shippingIntegrationsApi.saveUps({
-        environment,
+        environment: 'production',
         accountNumber: accountNumber.trim(),
         clientId: clientId.trim(),
         clientSecret: clientSecret.trim() || undefined,
@@ -955,7 +938,7 @@ export function UpsSettingsDialog({
                   {busy === 'test' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   测试认证
                 </Button>
-                {config?.configured && config.enabled ? (
+                {hasProductionConfig && config?.enabled ? (
                   <ShippingRateTrialButton providerId="ups" providerName="UPS" />
                 ) : null}
               </div>
@@ -976,7 +959,7 @@ export function UpsSettingsDialog({
               id={app.id}
               name={app.name ?? 'UPS'}
               purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
+              badge={statusBadge(hasProductionConfig, config?.enabled, config?.health)}
             />
             <Frame>
               <FrameHeader>
@@ -995,23 +978,12 @@ export function UpsSettingsDialog({
                   </Alert>
                 ) : (
                   <>
-                    <div className="grid gap-1.5">
-                      <label htmlFor="ups-env" className="text-sm font-medium">
-                      运行环境
-                    </label>
-                    <Select value={environment} onValueChange={(v: string | null) => v && setEnvironment(v as ShippingEnvironment)}>
-                      <SelectTrigger id="ups-env">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {shippingEnvOptions.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                    {needsProductionCredentials ? (
+                      <Alert variant="error">
+                        <CircleAlert className="size-4" />
+                        <AlertDescription>原配置使用测试凭据，请重新填写正式账号凭据。</AlertDescription>
+                      </Alert>
+                    ) : null}
 
                   <div className="grid gap-1.5">
                     <label htmlFor="ups-account" className="text-sm font-medium">
@@ -1053,10 +1025,10 @@ export function UpsSettingsDialog({
                       id="ups-client-secret"
                       label="Client Secret"
                       value={clientSecret}
-                      saved={Boolean(config?.hasClientSecret)}
+                      saved={Boolean(hasProductionConfig && config?.hasClientSecret)}
                       revealed={secretReveal.revealed}
                       revealBusy={secretReveal.busy}
-                      placeholder={config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 UPS Client Secret'}
+                      placeholder={hasProductionConfig && config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 UPS Client Secret'}
                       onToggleReveal={secretReveal.toggle}
                       onClearReveal={secretReveal.clear}
                       onChange={setClientSecret}
@@ -1109,7 +1081,8 @@ export function YunTuSettingsDialog({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<YunTuConfigurationResponse | null>(null);
-  const [environment, setEnvironment] = useState<ShippingEnvironment>('sandbox');
+  const hasProductionConfig = config?.configured === true && config.environment === 'production';
+  const needsProductionCredentials = config?.configured === true && !hasProductionConfig;
   const [appId, setAppId] = useState('');
   const [appSecret, setAppSecret] = useState('');
   const [sourceKey, setSourceKey] = useState('');
@@ -1119,7 +1092,7 @@ export function YunTuSettingsDialog({
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const secretReveal = useCredentialReveal('yuntu_app_secret', config?.revision, open && canManage && !loading);
+  const secretReveal = useCredentialReveal('yuntu_app_secret', config?.revision, open && canManage && !loading && hasProductionConfig);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -1136,10 +1109,9 @@ export function YunTuSettingsDialog({
       .then((data) => {
         if (controller.signal.aborted) return;
         setConfig(data);
-        setEnvironment(data.environment);
-        setAppId(data.appId ?? '');
-        setSourceKey(data.sourceKey ?? '');
-        setOriginCode(data.originCode ?? '');
+        setAppId(data.environment === 'production' ? data.appId ?? '' : '');
+        setSourceKey(data.environment === 'production' ? data.sourceKey ?? '' : '');
+        setOriginCode(data.environment === 'production' ? data.originCode ?? '' : '');
       })
       .catch(() => {
         if (!controller.signal.aborted) setLoadError('暂时无法读取云途配置。');
@@ -1157,7 +1129,7 @@ export function YunTuSettingsDialog({
     setTestResult(null);
     try {
       const res = await shippingIntegrationsApi.testYunTu({
-        environment,
+        environment: 'production',
         appId: appId.trim() || undefined,
         appSecret: appSecret.trim() || undefined,
         sourceKey: sourceKey.trim() || undefined,
@@ -1175,8 +1147,8 @@ export function YunTuSettingsDialog({
       setError('请填写云途 App ID。');
       return;
     }
-    if (!config?.configured && !appSecret.trim()) {
-      setError('首次配置请填写云途 App Secret。');
+    if (!hasProductionConfig && !appSecret.trim()) {
+      setError('请填写云途 App Secret。');
       return;
     }
     setBusy('save');
@@ -1184,7 +1156,7 @@ export function YunTuSettingsDialog({
     setSavedNotice(false);
     try {
       const updated = await shippingIntegrationsApi.saveYunTu({
-        environment,
+        environment: 'production',
         appId: appId.trim(),
         appSecret: appSecret.trim() || undefined,
         sourceKey: sourceKey.trim() || null,
@@ -1224,7 +1196,7 @@ export function YunTuSettingsDialog({
                   {busy === 'test' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   测试认证
                 </Button>
-                {config?.configured && config.enabled ? (
+                {hasProductionConfig && config?.enabled ? (
                   <ShippingRateTrialButton providerId="yuntu" providerName="云途 (YunTu)" />
                 ) : null}
               </div>
@@ -1245,7 +1217,7 @@ export function YunTuSettingsDialog({
               id={app.id}
               name={app.name ?? '云途 (YunTu)'}
               purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
+              badge={statusBadge(hasProductionConfig, config?.enabled, config?.health)}
             />
             <Frame>
               <FrameHeader>
@@ -1264,23 +1236,12 @@ export function YunTuSettingsDialog({
                   </Alert>
                 ) : (
                   <>
-                    <div className="grid gap-1.5">
-                      <label htmlFor="yuntu-env" className="text-sm font-medium">
-                      运行环境
-                    </label>
-                    <Select value={environment} onValueChange={(v: string | null) => v && setEnvironment(v as ShippingEnvironment)}>
-                      <SelectTrigger id="yuntu-env">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {shippingEnvOptions.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                    {needsProductionCredentials ? (
+                      <Alert variant="error">
+                        <CircleAlert className="size-4" />
+                        <AlertDescription>原配置使用测试凭据，请重新填写正式账号凭据。</AlertDescription>
+                      </Alert>
+                    ) : null}
 
                   <div className="grid gap-1.5">
                     <label htmlFor="yuntu-appid" className="text-sm font-medium">
@@ -1306,10 +1267,10 @@ export function YunTuSettingsDialog({
                       id="yuntu-secret"
                       label="App Secret"
                       value={appSecret}
-                      saved={Boolean(config?.hasAppSecret)}
+                      saved={Boolean(hasProductionConfig && config?.hasAppSecret)}
                       revealed={secretReveal.revealed}
                       revealBusy={secretReveal.busy}
-                      placeholder={config?.hasAppSecret ? '已保存，留空保留旧值' : '输入云途 App Secret'}
+                      placeholder={hasProductionConfig && config?.hasAppSecret ? '已保存，留空保留旧值' : '输入云途 App Secret'}
                       onToggleReveal={secretReveal.toggle}
                       onClearReveal={secretReveal.clear}
                       onChange={setAppSecret}
