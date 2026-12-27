@@ -2,14 +2,15 @@
 use getrich_desktop_core::InMemoryCredentialStore as PlatformCredentialStore;
 #[cfg(not(all(debug_assertions, target_os = "macos")))]
 use getrich_desktop_core::KeyringCredentialStore as PlatformCredentialStore;
+use getrich_desktop_core::sync::{decode_mail_account_ids, decode_mail_sync_page};
 use getrich_desktop_core::{
     AccountHistoryEntry, CapabilityCheckResult, DesktopAuthManager, DesktopHttpClient,
-    DesktopHttpRequest, DesktopHttpResponse, DesktopMailSyncItemPayload,
-    DesktopNotificationDecision, DesktopNotificationDeduper, DesktopPaths, DesktopSettings,
-    DesktopSettingsStore, LocalDatabase, LocalSearchHit, LocalSearchItem, MailSyncCheckpoint,
-    ServerHistoryEntry, StorageStats, SyncController, SyncHistoryRange, SyncMode,
-    SyncStatusSnapshot, WindowState, account_scope_hash, normalize_server_url,
-    rebuild_database_if_corrupt, search_local, upsert_search_item, upsert_search_items_batch,
+    DesktopHttpRequest, DesktopHttpResponse, DesktopNotificationDecision,
+    DesktopNotificationDeduper, DesktopPaths, DesktopSettings, DesktopSettingsStore, LocalDatabase,
+    LocalSearchHit, LocalSearchItem, MailSyncCheckpoint, ServerHistoryEntry, StorageStats,
+    SyncController, SyncHistoryRange, SyncMode, SyncStatusSnapshot, WindowState,
+    account_scope_hash, normalize_server_url, rebuild_database_if_corrupt, search_local,
+    upsert_search_item, upsert_search_items_batch,
 };
 use getrich_desktop_updates::{UpdateChannel, UpdateCoordinator, UpdateInfo, UpdateStatusSnapshot};
 use serde::{Deserialize, Serialize};
@@ -198,17 +199,6 @@ impl DesktopRuntime {
         .await
         .map_err(|e| e.to_string())?
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DesktopSyncApiResponse {
-    archive_ready: bool,
-    server_time: String,
-    has_more: bool,
-    next_cursor_ts: Option<String>,
-    next_cursor_id: Option<String>,
-    items: Vec<DesktopMailSyncItemPayload>,
 }
 
 // None denotes no queued work; Some(None) denotes every mailbox. A second
@@ -535,21 +525,7 @@ async fn run_mail_sync_loop(
         if resp.status < 200 || resp.status >= 300 {
             return Err(format!("读取邮箱账号失败 ({})", resp.status));
         }
-        let parsed: serde_json::Value =
-            serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
-        parsed
-            .get("accounts")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        item.get("id")
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        decode_mail_account_ids(&resp.body)?
     };
 
     if account_ids.is_empty() {
@@ -671,8 +647,11 @@ async fn run_single_mailbox_sync(
                 return Err(format!("同步历史邮件失败 ({})", resp.status));
             }
 
-            let batch: DesktopSyncApiResponse =
-                serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
+            let batch = decode_mail_sync_page(
+                &resp.body,
+                checkpoint.cursor_ts.as_deref(),
+                checkpoint.cursor_id.as_deref(),
+            )?;
 
             if !is_still_current() {
                 return Ok(false);
@@ -791,8 +770,7 @@ async fn run_single_mailbox_sync(
                 return Err(format!("增量同步失败 ({})", resp.status));
             }
 
-            let batch: DesktopSyncApiResponse =
-                serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
+            let batch = decode_mail_sync_page(&resp.body, inc_ts.as_deref(), inc_id.as_deref())?;
             if !is_still_current() {
                 return Ok(false);
             }

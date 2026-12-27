@@ -32,7 +32,7 @@ window.fetch = async (input, init) => {
   if (url.pathname.endsWith('/sync-status-batch')) {
     reads++;
     return Response.json({ items: url.searchParams.get('accounts').split(',').map(id => ({
-      account: id, outcome: 'ok', status: { enabled: true, state: 'running', syncedCount: counts[id], totalCount: 100, dataRevision: revisions[id] },
+      account: id, outcome: 'ok', status: { enabled: true, state: 'running', syncedCount: counts[id], totalCount: 100, lastCompletedAt: null, dataRevision: revisions[id] },
     })) });
   }
   if (url.pathname.endsWith('/mail/accounts')) {

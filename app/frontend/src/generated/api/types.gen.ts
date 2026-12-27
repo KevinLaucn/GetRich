@@ -261,7 +261,7 @@ export type AmazonSpApiUpdateRequest = {
 
 export type ApiErrorResponse = {
     error: string;
-    retryAfter?: number | null;
+    retryAfter?: number;
 };
 
 /**
@@ -287,9 +287,9 @@ export type BatchTaskLinksLookupResponse = {
 };
 
 export type BlockedSender = {
-    blockedAt?: string | null;
+    blockedAt?: string;
     email: string;
-    name?: string | null;
+    name?: string;
 };
 
 export type CancelAgentRunResponse = {
@@ -1029,6 +1029,8 @@ export type ForegroundMailEvent = {
     title: string;
 };
 
+export type ForegroundNotificationItem = ForegroundMailEvent | WorkspaceNotificationEvent;
+
 export type FrankfurterLastStatus = 'healthy' | 'error' | 'unverified';
 
 export type FrankfurterSampleRate = {
@@ -1037,11 +1039,11 @@ export type FrankfurterSampleRate = {
 };
 
 export type FrankfurterSettings = {
-    apiUrl: string;
+    apiUrl?: string;
     baseCurrency: string;
     enabled: boolean;
     enabledAssets: Array<string>;
-    lastCheckedAt?: string | null;
+    lastCheckedAt: string | null;
     lastStatus: FrankfurterLastStatus;
     syncFrequency: FrankfurterSyncFrequency;
 };
@@ -1251,7 +1253,6 @@ export type LinkedTaskSummaryItem = {
 
 export type LoginRequest = {
     email: string;
-    password: string;
 };
 
 export type MailAccountHealthSummary = {
@@ -1277,7 +1278,7 @@ export type MailAccountsResponse = {
 
 export type MailAliasesResponse = {
     aliases: Array<string>;
-    providerSenderName?: string | null;
+    providerSenderName: string | null;
     sendAsProfiles?: Array<MailSendAsProfile>;
 };
 
@@ -1288,7 +1289,7 @@ export type MailArchivedResponse = {
 export type MailAttachmentMeta = {
     assetRef?: string | null;
     authGeneration?: number | null;
-    byteSize?: number | null;
+    byteSize: number | null;
     contentType: string;
     filename: string;
     id: string;
@@ -1335,7 +1336,7 @@ export type MailContactPictureQuery = {
 
 export type MailContactPictureResponse = {
     source?: string | null;
-    url?: string | null;
+    url: string | null;
 };
 
 export type MailConversationLinkSource = 'automatic_reply' | 'manual' | 'message_reference';
@@ -1441,7 +1442,7 @@ export type MailDraftAttachmentDeleteResponse = {
 
 export type MailDraftAttachmentFromMessageRequest = {
     account: string;
-    clientUploadKey?: string | null;
+    clientUploadKey?: string;
     draftLocalId: string;
     message: string;
     partId: string;
@@ -1505,10 +1506,10 @@ export type MailHealthSummaryResponse = {
     sendSucceeded7d: number;
     sendUnconfirmed: number;
     webhookErrors7d: number;
-    webhookExhausted7d: number;
+    webhookExhausted7d?: number;
     webhookPending: number;
-    webhookRecentFailures: Array<MailWebhookFailureSummary>;
-    webhookRetrying: number;
+    webhookRecentFailures?: Array<MailWebhookFailureSummary>;
+    webhookRetrying?: number;
     windowDescription: string;
 };
 
@@ -1520,8 +1521,8 @@ export type MailInboxQuery = {
 };
 
 export type MailInboxResponse = {
-    nextCursor?: string | null;
-    source?: string | null;
+    nextCursor: string | null;
+    source?: string;
     threads: Array<MailThread>;
 };
 
@@ -1551,13 +1552,13 @@ export type MailMessageDetail = {
     body: string;
     bodyMissing: boolean;
     cc: Array<MailContact>;
-    conversationId?: string | null;
+    conversationId?: string;
     files: Array<string>;
     from: Array<MailContact>;
     id: string;
     inlineAssetRefs?: Array<MailInlineAssetRef> | null;
     inlineIds: Array<string>;
-    originalThreadId?: string | null;
+    originalThreadId?: string;
     replyTo: Array<MailContact>;
     /**
      * Confirmed membership in this mailbox's Sent folder, not inferred from From.
@@ -1565,7 +1566,7 @@ export type MailMessageDetail = {
     sent?: boolean | null;
     snippet: string;
     subject: string;
-    timestamp?: number | null;
+    timestamp: number | null;
     to: Array<MailContact>;
     tracking?: null | MailTrackingState;
     trackingOpenedAt?: string | null;
@@ -1596,7 +1597,7 @@ export type MailMutationStatusResponse = {
 };
 
 export type MailNotificationHealthSummary = {
-    activeSubscriptions: number;
+    activeSubscriptions?: number;
     failedJobs7d: number;
     foregroundAcknowledged7d: number;
     oldestDueAt?: string | null;
@@ -1632,25 +1633,25 @@ export type MailPreferences = {
 };
 
 export type MailPreferencesPatch = {
-    browserNotificationsEnabled?: boolean | null;
-    chatNotificationsEnabled?: boolean | null;
-    mailAutoArchiveOnSend?: boolean | null;
-    mailBlockTrackersEnabled?: boolean | null;
-    mailBlockedSenders?: Array<BlockedSender> | null;
-    mailDefaultReplyMode?: null | ReplyMode;
-    mailDefaultSendAccount?: string | null;
-    mailNotificationPreview?: boolean | null;
-    mailNotificationScope?: string | null;
-    mailNotificationSound?: boolean | null;
-    mailNotificationsEnabled?: boolean | null;
-    mailOpenTrackingEnabled?: boolean | null;
-    mailRemoteImagesEnabled?: boolean | null;
-    mailRemoteImagesMode?: null | RemoteImagesMode;
-    mailUndoSendSeconds?: number | null;
-    quietHoursEnabled?: boolean | null;
-    quietHoursEnd?: string | null;
-    quietHoursStart?: string | null;
-    taskNotificationsEnabled?: boolean | null;
+    browserNotificationsEnabled?: boolean;
+    chatNotificationsEnabled?: boolean;
+    mailAutoArchiveOnSend?: boolean;
+    mailBlockTrackersEnabled?: boolean;
+    mailBlockedSenders?: Array<BlockedSender>;
+    mailDefaultReplyMode?: ReplyMode;
+    mailDefaultSendAccount?: string;
+    mailNotificationPreview?: boolean;
+    mailNotificationScope?: string;
+    mailNotificationSound?: boolean;
+    mailNotificationsEnabled?: boolean;
+    mailOpenTrackingEnabled?: boolean;
+    mailRemoteImagesEnabled?: boolean;
+    mailRemoteImagesMode?: RemoteImagesMode;
+    mailUndoSendSeconds?: number;
+    quietHoursEnabled?: boolean;
+    quietHoursEnd?: string;
+    quietHoursStart?: string;
+    taskNotificationsEnabled?: boolean;
 };
 
 export type MailPreviewItem = {
@@ -1659,7 +1660,7 @@ export type MailPreviewItem = {
     senderEmail: string;
     snippet: string;
     subject: string;
-    threadId?: string | null;
+    threadId?: string;
     timestamp: number;
 };
 
@@ -1688,16 +1689,16 @@ export type MailSendDeliveryFailure = {
 };
 
 export type MailSendDraftSource = {
-    id?: string | null;
+    id?: string;
     localId: string;
     mailbox: string;
-    revision?: string | null;
+    revision?: string;
 };
 
 export type MailSendFile = {
     content: string;
     content_id?: string | null;
-    content_type?: string | null;
+    content_type?: string;
     filename: string;
 };
 
@@ -1733,22 +1734,22 @@ export type MailSendReleaseResponse = {
 };
 
 export type MailSendRequest = {
-    archiveAfterSend?: boolean | null;
+    archiveAfterSend?: boolean;
     bcc?: Array<MailSendRecipient> | null;
     body: string;
     cc?: Array<MailSendRecipient> | null;
-    delaySeconds?: number | null;
-    draft?: null | MailSendDraftSource;
-    files?: Array<MailSendFile> | null;
-    fromEmail?: string | null;
+    delaySeconds?: number;
+    draft?: MailSendDraftSource;
+    files?: Array<MailSendFile>;
+    fromEmail?: string;
     kind: MailSendKind;
-    message?: string | null;
+    message?: string;
     requestKey: string;
-    stagedAttachments?: Array<MailStagedAttachmentRef> | null;
+    stagedAttachments?: Array<MailStagedAttachmentRef>;
     subject: string;
-    thread?: string | null;
+    thread?: string;
     to: Array<MailSendRecipient>;
-    tracking?: boolean | null;
+    tracking?: boolean;
 };
 
 export type MailSendState = 'pending' | 'running' | 'sent' | 'cancelled' | 'failed' | 'unconfirmed';
@@ -1774,11 +1775,11 @@ export type MailSenderDefaults = {
 };
 
 export type MailSenderDefaultsPatch = {
-    aliases?: Array<string> | null;
-    defaultNewSignature?: boolean | null;
-    defaultReplySignature?: boolean | null;
-    replyTo?: string | null;
-    senderName?: string | null;
+    aliases?: Array<string>;
+    defaultNewSignature?: boolean;
+    defaultReplySignature?: boolean;
+    replyTo?: string;
+    senderName?: string;
 };
 
 export type MailSenderNameRequest = {
@@ -1804,10 +1805,10 @@ export type MailSentResponse = {
 };
 
 export type MailSidebarCountsResponse = {
-    allCount?: number | null;
-    importantCount?: number | null;
-    junkUnreadCount?: number | null;
-    trashUnreadCount?: number | null;
+    allCount: number | null;
+    importantCount: number | null;
+    junkUnreadCount: number | null;
+    trashUnreadCount: number | null;
 };
 
 export type MailSignatureRequest = {
@@ -1883,7 +1884,7 @@ export type MailSyncStatus = {
     enabled: boolean;
     error?: string | null;
     finishedAt?: string | null;
-    lastCompletedAt?: string | null;
+    lastCompletedAt: string | null;
     lastManualCompletedAt?: string | null;
     lastObservedAt?: string | null;
     /**
@@ -1897,25 +1898,25 @@ export type MailSyncStatus = {
     requested?: boolean | null;
     state: string;
     syncedCount: number;
-    totalCount?: number | null;
+    totalCount: number | null;
     unresolvedBadMessages?: number | null;
 };
 
 export type MailThread = {
     conversationId?: string | null;
-    count?: number | null;
+    count: number | null;
     customSubject?: string | null;
     hasAttachments: boolean;
     id: string;
     isMerged?: boolean | null;
     participants: Array<MailContact>;
     providerThreadCount?: number | null;
-    representativeFrom?: Array<MailContact> | null;
-    representativeTo?: Array<MailContact> | null;
+    representativeFrom?: Array<MailContact>;
+    representativeTo?: Array<MailContact>;
     snippet: string;
     starred: boolean;
     subject: string;
-    timestamp?: number | null;
+    timestamp: number | null;
     tracking?: null | MailTrackingState;
     trackingOpenedAt?: string | null;
     unread: boolean;
@@ -1938,9 +1939,9 @@ export type MailThreadQuery = {
 export type MailThreadResponse = {
     conversation?: null | MailConversationMeta;
     messages: Array<MailMessageDetail>;
-    nextCursor?: string | null;
+    nextCursor: string | null;
     refreshing?: boolean | null;
-    source?: string | null;
+    source?: string;
 };
 
 export type MailThreadRouteQuery = {
@@ -1955,7 +1956,7 @@ export type MailThreadRouteResponse = {
 export type MailThreadScopeMode = 'conversation' | 'original_thread';
 
 export type MailTotalCountResponse = {
-    totalCount?: number | null;
+    totalCount: number | null;
 };
 
 export type MailTrackingState = 'opened' | 'pending';
@@ -1989,7 +1990,7 @@ export type MailTranslationProvider = 'google' | 'ai';
 export type MailTranslationStatus = 'missing' | 'pending' | 'ready' | 'failed';
 
 export type MailTrashRequest = {
-    restore?: boolean | null;
+    restore?: boolean;
     thread: string;
 };
 
@@ -2002,11 +2003,11 @@ export type MailTrashResponse = {
 };
 
 export type MailUnreadCountResponse = {
-    unreadCount?: number | null;
+    unreadCount: number | null;
 };
 
 export type MailUnreadRequest = {
-    message?: string | null;
+    message?: string;
     thread: string;
     unread: boolean;
 };
@@ -2252,13 +2253,13 @@ export type PushAckResponse = {
 };
 
 export type PushStatusResponse = {
-    endpointHash?: string | null;
+    endpointHash: string | null;
     publicKey: string;
 };
 
 export type PushSubscribeRequest = {
     subscription: PushSubscription;
-    timeZone?: string | null;
+    timeZone?: string;
 };
 
 export type PushSubscription = {
@@ -2905,8 +2906,8 @@ export type ZernioIntegrationConfigurationResponse = {
 
 export type ZernioStatusResponse = {
     accountCount: number;
-    authorizedAccounts: Array<ZernioAuthorizedAccount>;
-    channels: {
+    authorizedAccounts?: Array<ZernioAuthorizedAccount>;
+    channels?: {
         [key: string]: ZernioChannelAuthorization;
     };
     connectedCount: number;
@@ -3016,6 +3017,11 @@ export type IntegrationZernioUpdateRequestWritable = {
     apiKey?: string | null;
     revision: string | null;
     webhookSecret?: string | null;
+};
+
+export type LoginRequestWritable = {
+    email: string;
+    password: string;
 };
 
 export type UpsTestRequestWritable = {
@@ -3855,6 +3861,39 @@ export type CrmDeleteFileResponses = {
 };
 
 export type CrmDeleteFileResponse = CrmDeleteFileResponses[keyof CrmDeleteFileResponses];
+
+export type CrmDownloadFileData = {
+    body?: never;
+    path: {
+        /**
+         * CRM file ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/files/{id}/content';
+};
+
+export type CrmDownloadFileErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+    500: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type CrmDownloadFileError = CrmDownloadFileErrors[keyof CrmDownloadFileErrors];
+
+export type CrmDownloadFileResponses = {
+    /**
+     * Authenticated CRM file bytes with the stored media type
+     */
+    200: Blob | File;
+};
+
+export type CrmDownloadFileResponse = CrmDownloadFileResponses[keyof CrmDownloadFileResponses];
 
 export type CrmLookupIdentityData = {
     body?: never;
@@ -6067,7 +6106,7 @@ export type WorkspaceUpdateLabelResponses = {
 export type WorkspaceUpdateLabelResponse = WorkspaceUpdateLabelResponses[keyof WorkspaceUpdateLabelResponses];
 
 export type AccountLoginData = {
-    body: LoginRequest;
+    body: LoginRequestWritable;
     headers?: {
         /**
          * Set to 1 to remember a native desktop device
@@ -6102,7 +6141,7 @@ export type AccountLoginResponses = {
 export type AccountLoginResponse = AccountLoginResponses[keyof AccountLoginResponses];
 
 export type AccountLogoutData = {
-    body: EmptyObject;
+    body?: null | EmptyObject;
     path?: never;
     query?: never;
     url: '/api/account/logout';
@@ -6215,9 +6254,9 @@ export type PushForegroundData = {
 
 export type PushForegroundResponses = {
     /**
-     * pushForeground
+     * Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; ready/ping are comments
      */
-    200: ForegroundMailEvent;
+    200: ForegroundNotificationItem;
 };
 
 export type PushForegroundResponse = PushForegroundResponses[keyof PushForegroundResponses];
@@ -7440,7 +7479,7 @@ export type MailDraftAttachmentListResponses = {
 export type MailDraftAttachmentListResponse = MailDraftAttachmentListResponses[keyof MailDraftAttachmentListResponses];
 
 export type MailDraftAttachmentUploadData = {
-    body: Array<number>;
+    body: Blob | File;
     path?: never;
     query: {
         account: string;
@@ -7722,7 +7761,7 @@ export type MailRawMessageResponses = {
 };
 
 export type MailResyncData = {
-    body: EmptyObject;
+    body?: null | EmptyObject;
     path?: never;
     query: {
         account: string;
@@ -7953,7 +7992,7 @@ export type MailStarResponses = {
 export type MailStarResponse2 = MailStarResponses[keyof MailStarResponses];
 
 export type MailSyncRetryData = {
-    body: EmptyObject;
+    body?: null | EmptyObject;
     path?: never;
     query: {
         account: string;
@@ -8221,11 +8260,11 @@ export type GetWebsiteMessagesData = {
          */
         'X-Visitor-Token': string;
     };
-    path: {
-        cursor: string | null;
-        limit: number | null;
+    path?: never;
+    query?: {
+        cursor?: string;
+        limit?: number;
     };
-    query?: never;
     url: '/api/public/website-chat/messages';
 };
 

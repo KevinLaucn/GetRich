@@ -5,7 +5,7 @@ export const zCodexRateLimitWindow = z.object({
     resetsAt: z.iso.datetime().nullish(),
     usedPercent: z.number(),
     windowLabel: z.string(),
-    windowMinutes: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
+    windowMinutes: z.int().nullish()
 });
 
 export const zCodexUsageResponse = z.object({
@@ -17,28 +17,28 @@ export const zCodexUsageResponse = z.object({
 
 export const zEmptyObject = z.record(z.string(), z.never());
 
-export const zMailContact = z.object({
+export const zMailContact = z.strictObject({
     email: z.string(),
     name: z.string()
 });
 
 export const zMailTrackingState = z.enum(['opened', 'pending']);
 
-export const zMailThread = z.object({
+export const zMailThread = z.strictObject({
     conversationId: z.string().nullish(),
-    count: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    count: z.int().gte(0).nullable(),
     customSubject: z.string().nullish(),
     hasAttachments: z.boolean(),
-    id: z.string(),
+    id: z.string().regex(/^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$/),
     isMerged: z.boolean().nullish(),
-    participants: z.array(zMailContact),
+    participants: z.array(zMailContact).max(8),
     providerThreadCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
-    representativeFrom: z.array(zMailContact).nullish(),
-    representativeTo: z.array(zMailContact).nullish(),
+    representativeFrom: z.array(zMailContact).max(8).optional(),
+    representativeTo: z.array(zMailContact).max(8).optional(),
     snippet: z.string(),
     starred: z.boolean(),
     subject: z.string(),
-    timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    timestamp: z.int().gte(0).nullable(),
     tracking: zMailTrackingState.nullish(),
     trackingOpenedAt: z.string().nullish(),
     unread: z.boolean()
@@ -75,7 +75,7 @@ export const zAgentPreferences = z.object({
 });
 
 export const zModelCapabilities = z.object({
-    maxContextTokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    maxContextTokens: z.int().gte(0).nullish(),
     nativeSessions: z.boolean(),
     reasoning: z.boolean(),
     streaming: z.boolean(),
@@ -104,7 +104,7 @@ export const zShippingDimensionUnit = z.enum(['cm', 'in']);
 
 export const zShippingDutiesPayer = z.enum(['sender', 'recipient']);
 
-export const zShippingCustomsDeclaration = z.object({
+export const zShippingCustomsDeclaration = z.strictObject({
     countryOfManufacture: z.string(),
     declaredCurrency: z.string(),
     declaredValue: z.number(),
@@ -140,7 +140,7 @@ export const zShippingQuoteOption = z.object({
 
 export const zShippingCarrierQuoteOutcome = z.object({
     carrierName: z.string(),
-    durationMs: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    durationMs: z.int().gte(0),
     error: z.string().nullish(),
     providerId: z.string(),
     quotes: z.array(zShippingQuoteOption),

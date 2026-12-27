@@ -4,14 +4,15 @@
 import {VaultSession} from './sdk.js';
 import {installVaultFetch} from './auth-diagnostics.js';
 import {accountTransport,receiveDesktopTransport} from './desktop-transport.js';
-// Only these two fixed GetRich account endpoints may use the same-origin
+import {parseVaultAccountBody,readVaultAccountResponse} from '../../../services/integrations/vaultwarden-account-contract.ts';
+// Only these three fixed GetRich account endpoints may use the same-origin
 // session cookie. Vaultwarden/network fetch continues to omit credentials.
 const accountFetch=globalThis.fetch.bind(globalThis);
 installVaultFetch();
 async function accountRequest(path,method,body){
- const r=await accountTransport(path,method,body,accountFetch);
+ const r=await accountTransport(path,method,parseVaultAccountBody(path,method,body),accountFetch);
  if(!r.ok)throw Object.assign(new Error(r.status===404?'保险库未保存主密码。':r.status===401||r.status===403?'保险库验证失败。':r.status===429?'验证次数过多，请稍后重试。':r.status===409?'保险库配置已变化，请重新验证。':'保险库保存或解锁失败，请重新验证。'),{status:r.status});
- return r.json();
+ return readVaultAccountResponse(path,method,r);
 }
 let verifiedCredential=null;let verifyTimer;let verifiedOrigin=null;
 function forgetCredential(){clearTimeout(verifyTimer);verifiedCredential=null;}

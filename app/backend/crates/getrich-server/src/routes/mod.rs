@@ -93,6 +93,9 @@ pub fn build_openapi_router(
 ) -> OpenApiRouter<Arc<AppState>> {
     let mut router = OpenApiRouter::with_openapi(GetRichApiDoc::openapi())
         .routes(routes!(account::get_system_capabilities))
+        // Keep the existing authenticated download's unavailable-account
+        // response (503) even when account APIs are otherwise disabled.
+        .routes(routes!(crm::crm_download_file))
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(website_chat::post_website_session))
@@ -408,10 +411,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             meta_auth::META_IG_CALLBACK_PATH,
             axum::routing::get(meta_auth::meta_instagram_oauth_callback),
-        )
-        .route(
-            "/api/account/crm/files/{id}/content",
-            axum::routing::get(crm::crm_download_file),
         )
         .merge(social_webhook::router())
         .merge(meta_webhook::router())

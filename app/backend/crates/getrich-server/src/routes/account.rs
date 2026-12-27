@@ -375,7 +375,7 @@ pub async fn post_desktop_session_refresh(
     post,
     path = "/api/account/logout",
     operation_id = "accountLogout",
-    request_body = EmptyObject,
+    request_body = Option<EmptyObject>,
     responses(
         (status = 200, description = "accountLogout", body = EmptyObject),
         (status = 503, description = "Session service temporarily unavailable", body = ApiErrorResponse)
@@ -1061,7 +1061,7 @@ pub async fn post_push_ack(
     get,
     path = "/api/account/mail-push/foreground",
     operation_id = "pushForeground",
-    responses((status = 200, description = "pushForeground", body = getrich_core::contracts::ForegroundMailEvent, content_type = "text/event-stream"))
+    responses((status = 200, description = "Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; ready/ping are comments", body = ForegroundNotificationItem, content_type = "text/event-stream"))
 )]
 pub async fn get_push_foreground(
     State(state): State<Arc<AppState>>,

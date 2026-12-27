@@ -1,6 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
-import { zChatChannel, zSocialInboxAccount, zSocialInboxChannel, zSocialInboxConfiguration } from './validation-schema-core.gen.ts';
+import { zChatChannel, zSocialInboxAccount, zSocialInboxChannel } from './validation-schema-core.gen.ts';
 
 export const zAuthorizationState = z.enum([
     'authorized',
@@ -12,7 +12,7 @@ export const zAuthorizationState = z.enum([
 ]);
 
 export const zChatAttachmentMeta = z.object({
-    byteSize: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    byteSize: z.int().gte(0).nullish(),
     filename: z.string(),
     height: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     id: z.string(),
@@ -161,7 +161,7 @@ export const zNativeWebsiteMarkReadRequest = z.object({
 });
 
 export const zNativeWebsiteMarkReadResponse = z.object({
-    unreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    unreadCount: z.int().gte(0)
 });
 
 export const zPresenceStatus = z.enum(['online', 'offline']);
@@ -172,7 +172,7 @@ export const zChatConversation = z.object({
     channel: zChatChannel,
     connectionId: z.uuid(),
     conversationId: z.uuid().nullish(),
-    displayNumber: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    displayNumber: z.int().gte(0).nullish(),
     externalAccountId: z.string(),
     externalThreadKey: z.string(),
     lastMessagePreview: z.string().nullish(),
@@ -181,7 +181,7 @@ export const zChatConversation = z.object({
     participantUsername: z.string().nullish(),
     presence: zPresenceStatus.nullish(),
     provider: zChatProviderKind,
-    unreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    unreadCount: z.int().gte(0),
     updatedAt: z.string()
 });
 
@@ -237,14 +237,14 @@ export const zChatConnectionsResponse = z.object({
     unavailableProviders: z.array(zChatProviderKind).optional()
 });
 
-export const zSocialInboxChannelUpdateRequest = z.object({
+export const zSocialInboxChannelUpdateRequest = z.strictObject({
     accountIds: z.array(z.string()).nullish(),
     channel: zSocialInboxChannel,
     enabled: z.boolean().nullish(),
     revision: z.string()
 });
 
-export const zSocialInboxConfigurationUpdate = z.object({
+export const zSocialInboxConfigurationUpdate = z.strictObject({
     accountIds: z.array(z.string()),
     revision: z.string()
 });
@@ -280,7 +280,7 @@ export const zSocialInboxMessage = z.object({
     text: z.string()
 });
 
-export const zSocialInboxMessageQuery = z.object({
+export const zSocialInboxMessageQuery = z.strictObject({
     accountId: z.string(),
     conversationId: z.string(),
     cursor: z.string().nullish()
@@ -297,7 +297,7 @@ export const zSocialInboxPageQuery = z.object({
     cursor: z.string().nullish()
 });
 
-export const zSocialInboxReplyRequest = z.object({
+export const zSocialInboxReplyRequest = z.strictObject({
     accountId: z.string(),
     conversationId: z.string(),
     idempotencyKey: z.string(),
@@ -316,60 +316,30 @@ export const zSocialInboxWebhookStatus = z.object({
     lastTestAt: z.string().nullish()
 });
 
-export const zGetConnectionsResponse = zChatConnectionsResponse;
-
 export const zPostConnectionConversationsBody = zChatConnectionConversationsRequest;
-
-export const zPostConnectionConversationsResponse = zChatConnectionConversationsResponse;
 
 export const zPostConnectionMessagesBody = zChatConnectionMessagesRequest;
 
-export const zPostConnectionMessagesResponse = zChatConnectionMessagesResponse;
-
 export const zPutNativeWebsiteConnectionBody = zNativeWebsiteConnectionUpdateRequest;
-
-export const zPutNativeWebsiteConnectionResponse = zChannelConnection;
 
 export const zPostNativeWebsiteMarkReadBody = zNativeWebsiteMarkReadRequest;
 
-export const zPostNativeWebsiteMarkReadResponse = zNativeWebsiteMarkReadResponse;
-
 export const zPostConnectionSendBody = zChatConnectionSendRequest;
-
-export const zPostConnectionSendResponse = zChatConnectionSendResponse;
 
 export const zPostConnectionSendIntentBody = zChatSendIntentQuery;
 
-export const zPostConnectionSendIntentResponse = zChatSendIntentStatusResponse;
-
 export const zPostConnectionResolveSendIntentBody = zChatResolveSendIntentRequest;
 
-export const zPostConnectionResolveSendIntentResponse = zChatResolveSendIntentResponse;
-
-export const zGetConnectionCapabilitiesResponse = zProviderCapabilities;
-
-export const zSocialInboxReadResponse = zSocialInboxList;
-
-export const zSocialInboxConfigurationReadResponse = zSocialInboxConfiguration;
+export const zGetConnectionCapabilitiesPath = z.object({
+    connection_id: z.uuid()
+});
 
 export const zSocialInboxConfigurationUpdateBody = zSocialInboxConfigurationUpdate;
 
-export const zSocialInboxConfigurationUpdateResponse = zSocialInboxConfiguration;
-
 export const zSocialInboxChannelUpdateBody = zSocialInboxChannelUpdateRequest;
-
-export const zSocialInboxChannelUpdateResponse = zSocialInboxConfiguration;
 
 export const zSocialInboxMessagesReadBody = zSocialInboxMessageQuery;
 
-export const zSocialInboxMessagesReadResponse = zSocialInboxMessages;
-
 export const zSocialInboxPageReadBody = zSocialInboxPageQuery;
 
-export const zSocialInboxPageReadResponse = zSocialInboxList;
-
 export const zSocialInboxReplyBody = zSocialInboxReplyRequest;
-
-export const zSocialInboxReplyResponse2 = zSocialInboxReplyResponse;
-
-export const zSocialInboxWebhookStatusReadResponse = zSocialInboxWebhookStatus;

@@ -132,11 +132,11 @@ export const zTaskStatus = z.enum([
 
 export const zLinkedTaskSummaryItem = z.object({
     entityRef: z.string(),
-    openCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    openCount: z.int(),
     primaryTaskId: z.uuid().nullish(),
     primaryTaskStatus: zTaskStatus.nullish(),
     primaryTaskTitle: z.string().nullish(),
-    totalCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    totalCount: z.int()
 });
 
 export const zBatchTaskLinksLookupResponse = z.object({
@@ -174,16 +174,16 @@ export const zTaskListResponse = z.object({
 });
 
 export const zTaskSummaryResponse = z.object({
-    cancelledCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    completedCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    dueTodayCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    cancelledCount: z.int(),
+    completedCount: z.int(),
+    dueTodayCount: z.int(),
     homeTasks: z.array(zTaskRecord),
-    inProgressCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    notStartedCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    openCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    overdueCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    total: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    waitingCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    inProgressCount: z.int(),
+    notStartedCount: z.int(),
+    openCount: z.int(),
+    overdueCount: z.int(),
+    total: z.int(),
+    waitingCount: z.int()
 });
 
 export const zUpdateTaskStatusRequest = z.object({
@@ -230,42 +230,79 @@ export const zUpdateTaskRequest = z.object({
     title: z.string().nullish()
 });
 
-export const zTasksListResponse = zTaskListResponse;
+export const zTasksListQuery = z.object({
+    search: z.string().nullish(),
+    status: zTaskStatus.nullish(),
+    openOnly: z.boolean().nullish(),
+    dueToday: z.boolean().nullish(),
+    overdue: z.boolean().nullish(),
+    assignee: z.string().nullish(),
+    priority: zTaskPriority.nullish(),
+    originType: zTaskOriginType.nullish(),
+    customerRef: z.string().nullish(),
+    mailThreadRef: z.string().nullish(),
+    chatConversationRef: z.string().nullish(),
+    cursor: z.string().nullish(),
+    limit: z.int().nullish(),
+    tzOffsetMinutes: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
+});
 
 export const zTasksCreateBody = zCreateTaskRequest;
 
-export const zTasksCreateResponse = zTaskRecord;
-
 export const zTasksBatchLookupLinksBody = zBatchTaskLinksLookupRequest;
 
-export const zTasksBatchLookupLinksResponse = zBatchTaskLinksLookupResponse;
+export const zTasksSummaryQuery = z.object({
+    tzOffsetMinutes: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
+});
 
-export const zTasksSummaryResponse = zTaskSummaryResponse;
-
-export const zTasksGetResponse = zTaskRecord;
+export const zTasksGetPath = z.object({
+    taskId: z.string()
+});
 
 export const zTasksUpdateBody = zUpdateTaskRequest;
 
-export const zTasksUpdateResponse = zTaskRecord;
+export const zTasksUpdatePath = z.object({
+    taskId: z.string()
+});
 
-export const zTasksListActivitiesResponse = zTaskActivityListResponse;
+export const zTasksListActivitiesPath = z.object({
+    taskId: z.string()
+});
+
+export const zTasksListActivitiesQuery = z.object({
+    cursor: z.string().nullish(),
+    limit: z.int().nullish()
+});
 
 export const zTasksAddLinkBody = zCreateTaskLinkInput;
 
-export const zTasksAddLinkResponse = zTaskRecord;
+export const zTasksAddLinkPath = z.object({
+    taskId: z.string()
+});
 
-export const zTasksRemoveLinkResponse = zTaskRecord;
+export const zTasksRemoveLinkPath = z.object({
+    taskId: z.string(),
+    linkId: z.string()
+});
 
 export const zTasksAddNoteBody = zAddTaskNoteRequest;
 
-export const zTasksAddNoteResponse = zTaskActivityRecord;
+export const zTasksAddNotePath = z.object({
+    taskId: z.string()
+});
 
-export const zTasksDeleteReminderResponse = zTaskRecord;
+export const zTasksDeleteReminderPath = z.object({
+    taskId: z.string()
+});
 
 export const zTasksUpsertReminderBody = zUpsertTaskReminderInput;
 
-export const zTasksUpsertReminderResponse = zTaskRecord;
+export const zTasksUpsertReminderPath = z.object({
+    taskId: z.string()
+});
 
 export const zTasksUpdateStatusBody = zUpdateTaskStatusRequest;
 
-export const zTasksUpdateStatusResponse = zTaskRecord;
+export const zTasksUpdateStatusPath = z.object({
+    taskId: z.string()
+});

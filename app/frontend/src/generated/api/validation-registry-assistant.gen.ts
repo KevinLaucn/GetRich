@@ -1,17 +1,19 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
-import { zAgentMessagesListResponse, zAgentModelsListResponse, zAgentPreferencesReadResponse, zAgentPreferencesUpdateBody, zAgentPreferencesUpdateResponse, zAgentProvidersListResponse, zAgentRunsCancelResponse, zAgentRunsStreamBody, zAgentRunsStreamResponse, zAgentSessionsCreateBody, zAgentSessionsCreateResponse, zAgentSessionsDeleteResponse, zAgentSessionsGetResponse, zAgentSessionsListResponse, zAgentUsageReadResponse } from './validation-schema-assistant.gen.ts';
+import { zAgentEvent, zAgentMessageListResponse, zAgentMessagesListPath, zAgentMessagesListQuery, zAgentModelsListQuery, zAgentPreferencesUpdateBody, zAgentProvidersResponse, zAgentRunsCancelPath, zAgentRunsStreamBody, zAgentSessionListResponse, zAgentSessionRecord, zAgentSessionsCreateBody, zAgentSessionsDeletePath, zAgentSessionsGetPath, zAgentSessionsListQuery, zAgentUsageSummaryResponse, zCancelAgentRunResponse } from './validation-schema-assistant.gen.ts';
+import { zAgentModelsResponse, zAgentPreferences } from './validation-schema-common.gen.ts';
+import { zApiErrorResponse } from './validation-schema-core.gen.ts';
 
 export default {
-  "agentMessagesList": { response: zAgentMessagesListResponse },
-  "agentModelsList": { response: zAgentModelsListResponse },
-  "agentPreferencesRead": { response: zAgentPreferencesReadResponse },
-  "agentPreferencesUpdate": { response: zAgentPreferencesUpdateResponse, body: zAgentPreferencesUpdateBody },
-  "agentProvidersList": { response: zAgentProvidersListResponse },
-  "agentRunsCancel": { response: zAgentRunsCancelResponse },
-  "agentRunsStream": { response: zAgentRunsStreamResponse, body: zAgentRunsStreamBody },
-  "agentSessionsCreate": { response: zAgentSessionsCreateResponse, body: zAgentSessionsCreateBody },
-  "agentSessionsDelete": { response: zAgentSessionsDeleteResponse },
-  "agentSessionsGet": { response: zAgentSessionsGetResponse },
-  "agentSessionsList": { response: zAgentSessionsListResponse },
-  "agentUsageRead": { response: zAgentUsageReadResponse },
-};
+  "agentMessagesList": { bodyRequired: false, bodyContentTypes: [], query: zAgentMessagesListQuery, queryTypes: {"cursor":"string","limit":"integer"}, path: zAgentMessagesListPath, pathTypes: {"sessionId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zAgentMessageListResponse } } },
+  "agentModelsList": { bodyRequired: false, bodyContentTypes: [], query: zAgentModelsListQuery, queryTypes: {"providerId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zAgentModelsResponse } } },
+  "agentPreferencesRead": { bodyRequired: false, bodyContentTypes: [], responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zAgentPreferences } } },
+  "agentPreferencesUpdate": { body: zAgentPreferencesUpdateBody, bodyRequired: true, bodyContentTypes: ["application/json"], responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zAgentPreferences } } },
+  "agentProvidersList": { bodyRequired: false, bodyContentTypes: [], responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zAgentProvidersResponse } } },
+  "agentRunsCancel": { bodyRequired: false, bodyContentTypes: [], path: zAgentRunsCancelPath, pathTypes: {"runId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zCancelAgentRunResponse } } },
+  "agentRunsStream": { body: zAgentRunsStreamBody, bodyRequired: true, bodyContentTypes: ["application/json"], responses: { "200": { transport: "sse", contentTypes: ["text/event-stream"], schema: zAgentEvent }, "400": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse }, "409": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse } } },
+  "agentSessionsCreate": { body: zAgentSessionsCreateBody, bodyRequired: true, bodyContentTypes: ["application/json"], responses: { "201": { transport: "json", contentTypes: ["application/json"], schema: zAgentSessionRecord } } },
+  "agentSessionsDelete": { bodyRequired: false, bodyContentTypes: [], path: zAgentSessionsDeletePath, pathTypes: {"sessionId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zCancelAgentRunResponse } } },
+  "agentSessionsGet": { bodyRequired: false, bodyContentTypes: [], path: zAgentSessionsGetPath, pathTypes: {"sessionId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zAgentSessionRecord }, "404": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse } } },
+  "agentSessionsList": { bodyRequired: false, bodyContentTypes: [], query: zAgentSessionsListQuery, queryTypes: {"cursor":"string","limit":"integer"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zAgentSessionListResponse } } },
+  "agentUsageRead": { bodyRequired: false, bodyContentTypes: [], responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zAgentUsageSummaryResponse } } },
+} as const;

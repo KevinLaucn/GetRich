@@ -207,6 +207,67 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
 }
 
 #[test]
+fn crm_download_and_website_messages_match_the_registered_transport() {
+    let doc = serde_json::to_value(build_openapi()).unwrap();
+    let download = &doc["paths"]["/api/account/crm/files/{id}/content"]["get"];
+    assert_eq!(download["operationId"], "crmDownloadFile");
+    assert_eq!(download["parameters"][0]["name"], "id");
+    assert_eq!(download["parameters"][0]["in"], "path");
+    assert_eq!(download["parameters"][0]["required"], true);
+    assert!(download["responses"]["200"]["content"]["application/octet-stream"].is_object());
+    assert!(download["responses"]["200"]["headers"]["Content-Disposition"].is_object());
+    for status in ["400", "401", "403", "404", "409", "500", "503"] {
+        assert!(
+            download["responses"][status]["content"]["application/json"].is_object(),
+            "CRM download must document its JSON error body for {status}"
+        );
+    }
+    let messages = &doc["paths"]["/api/public/website-chat/messages"]["get"];
+    for name in ["cursor", "limit"] {
+        let parameter = messages["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|parameter| parameter["name"] == name)
+            .expect("website messages pagination parameter");
+        assert_eq!(parameter["in"], "query", "{name} is not a path placeholder");
+        assert_ne!(parameter["required"], true, "{name} is optional");
+    }
+    let upload = &doc["paths"]["/api/mail/drafts/attachments"]["post"]["requestBody"]["content"]["application/octet-stream"]
+        ["schema"];
+    assert_eq!(upload["type"], "string");
+    assert_eq!(upload["format"], "binary");
+    for path in [
+        "/api/account/logout",
+        "/api/mail/sync-retry",
+        "/api/mail/resync",
+    ] {
+        assert_ne!(
+            doc["paths"][path]["post"]["requestBody"]["required"], true,
+            "{path} accepts an omitted body"
+        );
+    }
+    let sse = &doc["paths"]["/api/account/mail-push/foreground"]["get"]["responses"]["200"]["content"]
+        ["text/event-stream"]["schema"];
+    assert_eq!(
+        sse["$ref"],
+        "#/components/schemas/ForegroundNotificationItem"
+    );
+    let events = &doc["components"]["schemas"]["ForegroundNotificationItem"]["oneOf"];
+    let events = events
+        .as_array()
+        .expect("untagged foreground payload union");
+    for name in ["ForegroundMailEvent", "WorkspaceNotificationEvent"] {
+        assert!(
+            events
+                .iter()
+                .any(|event| event["$ref"] == format!("#/components/schemas/{name}")),
+            "foreground stream must declare {name}"
+        );
+    }
+}
+
+#[test]
 fn dto_deserialization_rejects_unknown_fields_and_invalid_values() {
     // Unknown field must be rejected
     let bad_login = serde_json::from_str::<LoginRequest>(
@@ -1031,6 +1092,165 @@ async fn crm_search_returns_json_for_invalid_query_over_http() {
         assert_eq!(
             response.json::<serde_json::Value>().await.unwrap(),
             serde_json::json!({ "error": error })
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn crm_file_download_preserves_auth_and_unavailable_account_transport() {
+    let path = "/api/account/crm/files/9f8001be-6eaf-44a9-9993-84889fc8486a/content";
+    for account_configured in [true, false] {
+        let mut state = test_state(std::env::temp_dir());
+        if !account_configured {
+            Arc::get_mut(&mut state).unwrap().sessions = None;
+        }
+        let response = build_router(state)
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:4180")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, error) = if account_configured {
+            (StatusCode::UNAUTHORIZED, "login_required")
+        } else {
+            (StatusCode::SERVICE_UNAVAILABLE, "account_api_unavailable")
+        };
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(
+                &to_bytes(response.into_body(), 4096).await.unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({"error": error})
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture via app/backend/tests/run-rust-postgres.sh"]
+async fn crm_file_download_returns_exact_bytes_and_rejects_cross_account_files_over_http() {
+    use getrich_core::contracts::{CrmFileUploadRequest, CrmRecordCreateRequest};
+    use getrich_db::{crm::CrmStore, pool::open_url_pool};
+
+    let pool = open_url_pool(
+        &std::env::var("GETRICH_CRM_TEST_DB_URL").expect("isolated CRM fixture URL"),
+        5,
+    )
+    .await
+    .unwrap();
+    let store = CrmStore::new(pool);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let email = "admin@example.test";
+    const VERIFIER: &str = "0123456789abcdef0123456789abcdef:770e00ae1f540f94632e16a6c17f302c90a9ea9e8f09c783d9469d6b306ef036";
+    let sessions = Arc::new(AccountSessionStore::new(
+        Some(VERIFIER.into()),
+        Some(email.into()),
+        false,
+        address.port(),
+    ));
+    let (token, _) = sessions
+        .authenticate(email, "correct-horse-battery-staple", None)
+        .await
+        .unwrap();
+    let cookie = format!("getrich_session_{}={token}", address.port());
+    let mut ids = Vec::new();
+    for subject in [email, "crm-download-other@example.test"] {
+        let company = store
+            .create_record(
+                subject,
+                &CrmRecordCreateRequest {
+                    record_type: "company".to_owned(),
+                    name: format!("Download fixture {}", uuid::Uuid::new_v4()),
+                    contact: None,
+                    company_id: None,
+                    source_id: None,
+                    level_id: None,
+                    status: None,
+                    owner: None,
+                    note: None,
+                    region_label: None,
+                    starred: None,
+                    identities: None,
+                },
+            )
+            .await
+            .unwrap();
+        let file = store
+            .upload_file(
+                subject,
+                &CrmFileUploadRequest {
+                    contact_id: None,
+                    company_id: Some(company.id),
+                    filename: "fixture.bin".to_owned(),
+                    mime_type: "application/octet-stream".to_owned(),
+                    content_base64: "AAEC/w==".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        ids.push(file.id);
+    }
+
+    let mut shared = test_state(std::env::temp_dir());
+    let state = Arc::get_mut(&mut shared).unwrap();
+    state.config.port = address.port();
+    state.config.public_port = address.port();
+    state.config.public_origin = origin.clone();
+    state.config.allowed_hosts = vec![address.to_string()];
+    state.sessions = Some(sessions);
+    state.crm_store = Some(store);
+    let server = tokio::spawn(axum::serve(listener, build_router(shared)).into_future());
+    let client = getrich_integrations::http_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("{origin}/api/account/crm/files/{}/content", ids[0]))
+        .header(header::ORIGIN, &origin)
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert_eq!(
+        response.headers()[header::CONTENT_DISPOSITION],
+        "inline; filename=\"fixture.bin\""
+    );
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    assert_eq!(response.bytes().await.unwrap().as_ref(), &[0, 1, 2, 255]);
+
+    for (id, expected_status, expected_error) in [
+        (ids[1].as_str(), StatusCode::NOT_FOUND, "not_found"),
+        ("not-a-uuid", StatusCode::BAD_REQUEST, "invalid_file_id"),
+    ] {
+        let response = client
+            .get(format!("{origin}/api/account/crm/files/{id}/content"))
+            .header(header::ORIGIN, &origin)
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected_status);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({"error": expected_error})
         );
     }
     server.abort();

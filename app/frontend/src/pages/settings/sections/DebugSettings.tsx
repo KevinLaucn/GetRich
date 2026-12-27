@@ -151,6 +151,7 @@ export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
   }, [canInspectServer, loadHealthSummary, refreshCacheSnapshot]);
 
   const notifications = healthSummary?.notifications;
+  const webhookRecentFailures = healthSummary?.webhookRecentFailures ?? [];
   const missingPushSubscription = Boolean(
     notifications &&
       notifications.processedWithoutDelivery7d > 0 &&
@@ -217,14 +218,16 @@ export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
               description={`最近接收：${formatHealthTime(healthSummary.latestWebhookReceivedAt)} · 最近完成：${formatHealthTime(healthSummary.latestWebhookFinishedAt)}`}
             >
               <span className="text-sm text-muted-foreground tabular-nums">
-                积压 {healthSummary.webhookPending} · 重试中 {healthSummary.webhookRetrying} ·
-                终止失败 {healthSummary.webhookExhausted7d} · 7 天异常 {healthSummary.webhookErrors7d}
+                积压 {healthSummary.webhookPending}
+                {healthSummary.webhookRetrying !== undefined && ` · 重试中 ${healthSummary.webhookRetrying}`}
+                {healthSummary.webhookExhausted7d !== undefined && ` · 终止失败 ${healthSummary.webhookExhausted7d}`}
+                {' · 7 天异常 '}{healthSummary.webhookErrors7d}
               </span>
             </SettingsRow>
 
-            {healthSummary.webhookRecentFailures.length > 0 && (
+            {webhookRecentFailures.length > 0 && (
               <ItemGroup className="gap-2 px-4 py-2">
-                {healthSummary.webhookRecentFailures.map((item, idx) => (
+                {webhookRecentFailures.map((item, idx) => (
                   <Item
                     key={`${item.address}:${item.errorCode}:${item.lastAttemptAt}:${idx}`}
                     variant="outline"
@@ -262,7 +265,7 @@ export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
             {notifications && (
               <SettingsRow
                 title="通知投递"
-                description={`最早到期：${formatHealthTime(notifications.oldestDueAt)} · 有效订阅 ${notifications.activeSubscriptions} 个 · 近 7 天前台已确认 ${notifications.foregroundAcknowledged7d} 次 · 推送服务已受理 ${notifications.pushServiceAccepted7d} 次`}
+                description={`最早到期：${formatHealthTime(notifications.oldestDueAt)}${notifications.activeSubscriptions !== undefined ? ` · 有效订阅 ${notifications.activeSubscriptions} 个` : ''} · 近 7 天前台已确认 ${notifications.foregroundAcknowledged7d} 次 · 推送服务已受理 ${notifications.pushServiceAccepted7d} 次`}
               >
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <span className="text-sm text-muted-foreground tabular-nums">

@@ -20,8 +20,10 @@ pub struct EmptyObject {}
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApiErrorResponse {
+    #[schema(min_length = 1)]
     pub error: String,
     #[serde(rename = "retryAfter", skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub retry_after: Option<u64>,
 }
 
@@ -160,7 +162,9 @@ pub struct VaultwardenTestResponse {
 #[derive(Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoginRequest {
+    #[schema(max_length = 254, pattern = r"^[^@\s]+@[^@\s]+$")]
     pub email: String,
+    #[schema(min_length = 1, max_length = 128, write_only = true)]
     pub password: String,
 }
 
@@ -212,10 +216,13 @@ pub enum ReplyMode {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BlockedSender {
+    #[schema(max_length = 254, pattern = "@")]
     pub email: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 128, nullable = false)]
     pub name: Option<String>,
     #[serde(rename = "blockedAt", skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 64, nullable = false)]
     pub blocked_at: Option<String>,
 }
 
@@ -256,6 +263,7 @@ pub struct MailPreferences {
     #[serde(rename = "taskNotificationsEnabled", default = "default_true_pref")]
     pub task_notifications_enabled: bool,
     #[serde(rename = "mailNotificationScope")]
+    #[schema(max_length = 128, pattern = r"\S")]
     pub mail_notification_scope: String,
     #[serde(rename = "mailNotificationPreview")]
     pub mail_notification_preview: bool,
@@ -264,20 +272,25 @@ pub struct MailPreferences {
     #[serde(rename = "quietHoursEnabled")]
     pub quiet_hours_enabled: bool,
     #[serde(rename = "quietHoursStart")]
+    #[schema(pattern = r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
     pub quiet_hours_start: String,
     #[serde(rename = "quietHoursEnd")]
+    #[schema(pattern = r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
     pub quiet_hours_end: String,
     #[serde(rename = "browserNotificationsEnabled")]
     pub browser_notifications_enabled: bool,
     #[serde(rename = "mailDefaultSendAccount")]
+    #[schema(max_length = 128, pattern = r"\S")]
     pub mail_default_send_account: String,
     #[serde(rename = "mailDefaultReplyMode")]
     pub mail_default_reply_mode: ReplyMode,
     #[serde(rename = "mailUndoSendSeconds")]
+    #[schema(minimum = 0, maximum = 10)]
     pub mail_undo_send_seconds: i32,
     #[serde(rename = "mailAutoArchiveOnSend")]
     pub mail_auto_archive_on_send: bool,
     #[serde(rename = "mailBlockedSenders")]
+    #[schema(max_items = 500)]
     pub mail_blocked_senders: Vec<BlockedSender>,
 }
 
@@ -301,114 +314,133 @@ pub struct MailPreferencesPatch {
         deserialize_with = "deserialize_non_null_option",
         rename = "mailRemoteImagesEnabled"
     )]
+    #[schema(nullable = false)]
     pub mail_remote_images_enabled: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailRemoteImagesMode"
     )]
+    #[schema(nullable = false)]
     pub mail_remote_images_mode: Option<RemoteImagesMode>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailOpenTrackingEnabled"
     )]
+    #[schema(nullable = false)]
     pub mail_open_tracking_enabled: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailBlockTrackersEnabled"
     )]
+    #[schema(nullable = false)]
     pub mail_block_trackers_enabled: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailNotificationsEnabled"
     )]
+    #[schema(nullable = false)]
     pub mail_notifications_enabled: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailNotificationScope"
     )]
+    #[schema(max_length = 128, pattern = r"\S", nullable = false)]
     pub mail_notification_scope: Option<String>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailNotificationPreview"
     )]
+    #[schema(nullable = false)]
     pub mail_notification_preview: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailNotificationSound"
     )]
+    #[schema(nullable = false)]
     pub mail_notification_sound: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "quietHoursEnabled"
     )]
+    #[schema(nullable = false)]
     pub quiet_hours_enabled: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "quietHoursStart"
     )]
+    #[schema(pattern = r"^(?:[01]\d|2[0-3]):[0-5]\d$", nullable = false)]
     pub quiet_hours_start: Option<String>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "quietHoursEnd"
     )]
+    #[schema(pattern = r"^(?:[01]\d|2[0-3]):[0-5]\d$", nullable = false)]
     pub quiet_hours_end: Option<String>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "browserNotificationsEnabled"
     )]
+    #[schema(nullable = false)]
     pub browser_notifications_enabled: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailDefaultSendAccount"
     )]
+    #[schema(max_length = 128, pattern = r"\S", nullable = false)]
     pub mail_default_send_account: Option<String>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailDefaultReplyMode"
     )]
+    #[schema(nullable = false)]
     pub mail_default_reply_mode: Option<ReplyMode>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailUndoSendSeconds"
     )]
+    #[schema(minimum = 0, maximum = 10, nullable = false)]
     pub mail_undo_send_seconds: Option<i32>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailAutoArchiveOnSend"
     )]
+    #[schema(nullable = false)]
     pub mail_auto_archive_on_send: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "mailBlockedSenders"
     )]
+    #[schema(max_items = 500, nullable = false)]
     pub mail_blocked_senders: Option<Vec<BlockedSender>>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "chatNotificationsEnabled"
     )]
+    #[schema(nullable = false)]
     pub chat_notifications_enabled: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_option",
         rename = "taskNotificationsEnabled"
     )]
+    #[schema(nullable = false)]
     pub task_notifications_enabled: Option<bool>,
 }
 
@@ -1463,8 +1495,10 @@ pub enum ZernioStatusResponse {
         reconnect_count: u64,
         #[serde(rename = "parkedCount")]
         parked_count: u64,
+        #[schema(required = false)]
         channels: std::collections::BTreeMap<String, ZernioChannelAuthorization>,
         #[serde(rename = "authorizedAccounts")]
+        #[schema(required = false)]
         authorized_accounts: Vec<ZernioAuthorizedAccount>,
     },
     NotConfigured,
@@ -1502,17 +1536,21 @@ pub const FRANKFURTER_PUBLIC_API: &str = "https://api.frankfurter.dev/v2";
 #[serde(deny_unknown_fields)]
 pub struct FrankfurterSettings {
     #[serde(rename = "apiUrl")]
+    #[schema(required = false)]
     pub api_url: String,
     pub enabled: bool,
     #[serde(rename = "baseCurrency")]
+    #[schema(pattern = r"^[A-Z0-9]{2,10}$")]
     pub base_currency: String,
     #[serde(rename = "enabledAssets")]
+    #[schema(max_items = 32)]
     pub enabled_assets: Vec<String>,
     #[serde(rename = "syncFrequency")]
     pub sync_frequency: FrankfurterSyncFrequency,
     #[serde(rename = "lastStatus")]
     pub last_status: FrankfurterLastStatus,
     #[serde(rename = "lastCheckedAt")]
+    #[schema(required = true)]
     pub last_checked_at: Option<String>,
 }
 
@@ -1523,8 +1561,10 @@ pub struct FrankfurterUpdateRequest {
     pub api_url: Option<String>,
     pub enabled: Option<bool>,
     #[serde(rename = "baseCurrency")]
+    #[schema(pattern = r"^[A-Z0-9]{2,10}$")]
     pub base_currency: Option<String>,
     #[serde(rename = "enabledAssets")]
+    #[schema(max_items = 32)]
     pub enabled_assets: Option<Vec<String>>,
     #[serde(rename = "syncFrequency")]
     pub sync_frequency: Option<FrankfurterSyncFrequency>,
@@ -1552,8 +1592,10 @@ pub struct FrankfurterTestRequest {
     #[serde(rename = "apiUrl")]
     pub api_url: Option<String>,
     #[serde(rename = "baseCurrency")]
+    #[schema(pattern = r"^[A-Z0-9]{2,10}$")]
     pub base_currency: Option<String>,
     #[serde(rename = "enabledAssets")]
+    #[schema(max_items = 32)]
     pub enabled_assets: Option<Vec<String>>,
 }
 
@@ -1576,6 +1618,7 @@ impl FrankfurterTestRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FrankfurterSampleRate {
+    #[schema(pattern = r"^[A-Z0-9]{2,10}$")]
     pub quote: String,
     pub rate: f64,
 }
@@ -1596,6 +1639,7 @@ pub struct FrankfurterTestResponse {
     #[serde(rename = "sampleDate")]
     pub sample_date: String,
     #[serde(rename = "sampleRates")]
+    #[schema(max_items = 10)]
     pub sample_rates: Vec<FrankfurterSampleRate>,
     pub message: String,
 }
@@ -1610,6 +1654,7 @@ pub struct PushStatusResponse {
     #[serde(rename = "publicKey")]
     pub public_key: String,
     #[serde(rename = "endpointHash")]
+    #[schema(required = true)]
     pub endpoint_hash: Option<String>,
 }
 
@@ -1623,6 +1668,7 @@ pub struct PushSubscriptionKeys {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PushSubscription {
+    #[schema(max_length = 2048)]
     pub endpoint: String,
     #[serde(rename = "expirationTime")]
     pub expiration_time: Option<f64>,
@@ -1634,6 +1680,7 @@ pub struct PushSubscription {
 pub struct PushSubscribeRequest {
     pub subscription: PushSubscription,
     #[serde(rename = "timeZone")]
+    #[schema(max_length = 128, nullable = false)]
     pub time_zone: Option<String>,
 }
 
@@ -1655,6 +1702,7 @@ impl PushSubscribeRequest {
 #[serde(deny_unknown_fields)]
 pub struct PushTestRequest {
     #[serde(rename = "testId")]
+    #[schema(pattern = r"^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$")]
     pub test_id: String,
 }
 
@@ -1673,6 +1721,7 @@ pub struct PushTestResponse {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PushAckRequest {
+    #[schema(pattern = r"^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$")]
     pub receipt: String,
 }
 
@@ -1691,12 +1740,14 @@ pub struct PushAckResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForegroundMailEvent {
+    #[schema(pattern = r"^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$")]
     pub receipt: String,
     pub id: String,
     pub title: String,
     pub subtitle: String,
     pub description: String,
     pub account: String,
+    #[schema(pattern = r"^/app/mail(?:[?/#]|$)")]
     pub path: String,
 }
 
@@ -1816,6 +1867,7 @@ pub struct SystemCapabilitiesResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Mailbox {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
     pub id: String,
     pub email: String,
     pub provider: String,
@@ -1881,6 +1933,7 @@ pub enum MailTrackingState {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BaseThread {
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub id: String,
     pub subject: String,
     pub unread: bool,
@@ -1890,19 +1943,25 @@ pub struct BaseThread {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailThread {
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub id: String,
     pub subject: String,
     pub unread: bool,
     pub starred: bool,
     pub snippet: String,
+    #[schema(max_items = 8)]
     pub participants: Vec<MailContact>,
     #[serde(rename = "representativeFrom", skip_serializing_if = "Option::is_none")]
+    #[schema(max_items = 8, nullable = false)]
     pub representative_from: Option<Vec<MailContact>>,
     #[serde(rename = "representativeTo", skip_serializing_if = "Option::is_none")]
+    #[schema(max_items = 8, nullable = false)]
     pub representative_to: Option<Vec<MailContact>>,
     #[serde(rename = "hasAttachments")]
     pub has_attachments: bool,
+    #[schema(required = true)]
     pub timestamp: Option<u64>,
+    #[schema(required = true)]
     pub count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<MailTrackingState>,
@@ -1939,8 +1998,10 @@ pub struct MailThread {
 pub struct MailInboxResponse {
     pub threads: Vec<MailThread>,
     #[serde(rename = "nextCursor")]
+    #[schema(required = true)]
     pub next_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(pattern = "^archive$", nullable = false)]
     pub source: Option<String>,
 }
 
@@ -1963,11 +2024,13 @@ pub struct MailInlineAssetRef {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailAttachmentMeta {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
     pub id: String,
     pub filename: String,
     #[serde(rename = "contentType")]
     pub content_type: String,
     #[serde(rename = "byteSize")]
+    #[schema(required = true)]
     pub byte_size: Option<u64>,
     #[serde(rename = "assetRef", default, skip_serializing_if = "Option::is_none")]
     pub asset_ref: Option<String>,
@@ -1988,6 +2051,7 @@ pub struct MailAttachmentMeta {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailMessageDetail {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
     pub id: String,
     pub from: Vec<MailContact>,
     pub to: Vec<MailContact>,
@@ -1995,6 +2059,7 @@ pub struct MailMessageDetail {
     #[serde(rename = "replyTo")]
     pub reply_to: Vec<MailContact>,
     pub subject: String,
+    #[schema(required = true)]
     pub timestamp: Option<u64>,
     pub snippet: String,
     pub body: String,
@@ -2030,11 +2095,19 @@ pub struct MailMessageDetail {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    #[schema(
+        pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$",
+        nullable = false
+    )]
     pub original_thread_id: Option<String>,
     #[serde(
         rename = "conversationId",
         default,
         skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(
+        pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$",
+        nullable = false
     )]
     pub conversation_id: Option<String>,
 }
@@ -2044,8 +2117,10 @@ pub struct MailMessageDetail {
 pub struct MailThreadResponse {
     pub messages: Vec<MailMessageDetail>,
     #[serde(rename = "nextCursor")]
+    #[schema(required = true)]
     pub next_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(pattern = "^archive$", nullable = false)]
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refreshing: Option<bool>,
@@ -2056,6 +2131,7 @@ pub struct MailThreadResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailThreadRouteResponse {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
     pub thread: BaseThread,
 }
@@ -2141,6 +2217,7 @@ pub struct DesktopMailSyncResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailContactPictureResponse {
+    #[schema(required = true)]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
@@ -2156,6 +2233,7 @@ pub struct MailInlineImageResponse {
 #[serde(deny_unknown_fields)]
 pub struct MailUnreadCountResponse {
     #[serde(rename = "unreadCount")]
+    #[schema(required = true)]
     pub unread_count: Option<u64>,
 }
 
@@ -2163,18 +2241,23 @@ pub struct MailUnreadCountResponse {
 #[serde(deny_unknown_fields)]
 pub struct MailTotalCountResponse {
     #[serde(rename = "totalCount")]
+    #[schema(required = true)]
     pub total_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailSidebarCountsResponse {
+    #[schema(required = true)]
     pub all_count: Option<u64>,
     #[serde(rename = "importantCount")]
+    #[schema(required = true)]
     pub important_count: Option<u64>,
     #[serde(rename = "junkUnreadCount")]
+    #[schema(required = true)]
     pub junk_unread_count: Option<u64>,
     #[serde(rename = "trashUnreadCount")]
+    #[schema(required = true)]
     pub trash_unread_count: Option<u64>,
 }
 
@@ -2189,6 +2272,10 @@ pub struct MailPreviewItem {
     pub subject: String,
     pub snippet: String,
     #[serde(rename = "threadId", skip_serializing_if = "Option::is_none")]
+    #[schema(
+        pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$",
+        nullable = false
+    )]
     pub thread_id: Option<String>,
 }
 
@@ -2206,8 +2293,10 @@ pub struct MailSyncStatus {
     #[serde(rename = "syncedCount")]
     pub synced_count: u64,
     #[serde(rename = "totalCount")]
+    #[schema(required = true)]
     pub total_count: Option<u64>,
     #[serde(rename = "lastCompletedAt")]
+    #[schema(required = true)]
     pub last_completed_at: Option<String>,
     #[serde(
         rename = "lastManualCompletedAt",
@@ -2344,7 +2433,9 @@ pub struct MailAccountHealthSummary {
     pub disconnected_at: Option<String>,
     pub sync_state: String,
     pub sync_error: Option<String>,
+    #[schema(minimum = 0)]
     pub sync_attempts: i64,
+    #[schema(minimum = 0)]
     pub local_message_count: i64,
     pub last_synced_at: Option<String>,
     pub last_full_at: Option<String>,
@@ -2369,15 +2460,23 @@ pub struct MailWebhookFailureSummary {
 pub struct MailHealthSummaryResponse {
     pub overall_status: String,
     pub window_description: String,
+    #[schema(minimum = 0)]
     pub webhook_pending: i64,
+    #[schema(minimum = 0, required = false)]
     pub webhook_retrying: i64,
+    #[schema(minimum = 0, required = false)]
     pub webhook_exhausted_7d: i64,
+    #[schema(minimum = 0)]
     pub webhook_errors_7d: i64,
+    #[schema(required = false)]
     pub webhook_recent_failures: Vec<MailWebhookFailureSummary>,
     pub latest_webhook_received_at: Option<String>,
     pub latest_webhook_finished_at: Option<String>,
+    #[schema(minimum = 0)]
     pub send_succeeded_7d: i64,
+    #[schema(minimum = 0)]
     pub send_unconfirmed: i64,
+    #[schema(minimum = 0)]
     pub send_failed_7d: i64,
     pub accounts: Vec<MailAccountHealthSummary>,
     /// Added only when the client opts in to mail health response version 2.
@@ -2388,12 +2487,18 @@ pub struct MailHealthSummaryResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailNotificationHealthSummary {
+    #[schema(minimum = 0)]
     pub queued: i64,
     pub oldest_due_at: Option<String>,
+    #[schema(minimum = 0)]
     pub failed_jobs_7d: i64,
+    #[schema(minimum = 0)]
     pub processed_without_delivery_7d: i64,
+    #[schema(minimum = 0)]
     pub foreground_acknowledged_7d: i64,
+    #[schema(minimum = 0)]
     pub push_service_accepted_7d: i64,
+    #[schema(minimum = 0, required = false)]
     pub active_subscriptions: i64,
 }
 
@@ -2418,6 +2523,7 @@ pub struct MailSendAsProfile {
 pub struct MailAliasesResponse {
     pub aliases: Vec<String>,
     #[serde(rename = "providerSenderName")]
+    #[schema(required = true)]
     pub provider_sender_name: Option<String>,
     #[serde(default, rename = "sendAsProfiles")]
     pub send_as_profiles: Vec<MailSendAsProfile>,
@@ -2426,9 +2532,11 @@ pub struct MailAliasesResponse {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailUnreadRequest {
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub thread: String,
     pub unread: bool,
     #[serde(default)]
+    #[schema(pattern = r"^[a-f0-9]{64}$", nullable = false)]
     pub message: Option<String>,
 }
 
@@ -2484,6 +2592,7 @@ pub struct MailStarResponse {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailThreadActionRequest {
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub thread: String,
 }
 
@@ -2496,7 +2605,9 @@ impl MailThreadActionRequest {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailTrashRequest {
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub thread: String,
+    #[schema(nullable = false)]
     pub restore: Option<bool>,
 }
 
@@ -2551,7 +2662,9 @@ pub enum MailTrashResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSendRecipient {
+    #[schema(max_length = 320)]
     pub email: String,
+    #[schema(max_length = 400)]
     pub name: Option<String>,
 }
 
@@ -2596,9 +2709,11 @@ impl MailSendRecipient {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSendFile {
+    #[schema(max_length = 255)]
     pub filename: String,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub content_type: Option<String>,
     pub content_id: Option<String>,
 }
@@ -2624,7 +2739,9 @@ pub const MAIL_SEND_MAX_GMAIL_RAW_B64_BYTES: usize = 34_500_000;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailStagedAttachmentRef {
     pub id: uuid::Uuid,
+    #[schema(pattern = r"^[a-fA-F0-9]{64}$")]
     pub sha256: String,
+    #[schema(maximum = 18000000)]
     pub byte_size: u64,
 }
 
@@ -2643,13 +2760,15 @@ pub struct MailStagedAttachmentMeta {
     pub filename: String,
     pub content_type: String,
     pub content_id: Option<String>,
+    #[schema(required = true)]
     pub byte_size: u64,
     pub sha256: String,
+    #[schema(minimum = 0)]
     pub auth_generation: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailStagedAttachmentListResponse {
     pub attachments: Vec<MailStagedAttachmentMeta>,
 }
@@ -2664,12 +2783,17 @@ pub enum MailStageSourcePartType {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailDraftAttachmentFromMessageRequest {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
     pub draft_local_id: uuid::Uuid,
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub thread: String,
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
     pub message: String,
     pub part_type: MailStageSourcePartType,
+    #[schema(min_length = 1, max_length = 512)]
     pub part_id: String,
+    #[schema(max_length = 128, nullable = false)]
     pub client_upload_key: Option<String>,
 }
 
@@ -2684,9 +2808,13 @@ pub enum MailSendKind {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailSendDraftSource {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
     pub mailbox: String,
+    #[schema(value_type = uuid::Uuid)]
     pub local_id: String,
+    #[schema(min_length = 1, max_length = 1024, nullable = false)]
     pub id: Option<String>,
+    #[schema(pattern = r"^[a-fA-F0-9]{64}$", nullable = false)]
     pub revision: Option<String>,
 }
 
@@ -2715,29 +2843,46 @@ impl MailSendDraftSource {
 #[serde(deny_unknown_fields)]
 pub struct MailSendRequest {
     pub kind: MailSendKind,
+    #[schema(max_length = 998)]
     pub subject: String,
+    #[schema(min_length = 1)]
     pub body: String,
     #[serde(rename = "requestKey")]
     pub request_key: String,
+    #[schema(min_items = 1, max_items = 50)]
     pub to: Vec<MailSendRecipient>,
+    #[schema(max_items = 50)]
     pub cc: Option<Vec<MailSendRecipient>>,
+    #[schema(max_items = 50)]
     pub bcc: Option<Vec<MailSendRecipient>>,
     #[serde(rename = "fromEmail")]
+    #[schema(max_length = 320, nullable = false)]
     pub from_email: Option<String>,
+    #[schema(
+        pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$",
+        nullable = false
+    )]
     pub thread: Option<String>,
+    #[schema(pattern = r"^[a-f0-9]{64}$", nullable = false)]
     pub message: Option<String>,
+    #[schema(nullable = false)]
     pub tracking: Option<bool>,
     #[serde(rename = "delaySeconds")]
+    #[schema(minimum = 0, maximum = 30, nullable = false)]
     pub delay_seconds: Option<u8>,
     #[serde(rename = "archiveAfterSend")]
+    #[schema(nullable = false)]
     pub archive_after_send: Option<bool>,
+    #[schema(max_items = 40, nullable = false)]
     pub files: Option<Vec<MailSendFile>>,
     #[serde(
         rename = "stagedAttachments",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    #[schema(max_items = 40, nullable = false)]
     pub staged_attachments: Option<Vec<MailStagedAttachmentRef>>,
+    #[schema(nullable = false)]
     pub draft: Option<MailSendDraftSource>,
 }
 
@@ -2899,12 +3044,14 @@ pub struct MailSendDeliveryFailure {
     pub reported_at: String,
     /// Local folder-list identities. Never exposes an upstream grant or thread ID.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[schema(max_items = 2)]
     pub thread_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSendHistoryResponse {
+    #[schema(max_items = 40)]
     pub items: Vec<MailSendHistoryEntry>,
     pub truncated: bool,
 }
@@ -2927,6 +3074,7 @@ pub struct MailSendReleaseResponse {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSendReleaseRequest {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
 }
 
@@ -2964,6 +3112,7 @@ pub struct MailSenderDefaults {
     pub sender_name: Option<String>,
     #[serde(rename = "replyTo")]
     pub reply_to: String,
+    #[schema(max_items = 10)]
     pub aliases: Vec<String>,
     #[serde(rename = "defaultNewSignature")]
     pub default_new_signature: bool,
@@ -2975,13 +3124,18 @@ pub struct MailSenderDefaults {
 #[serde(deny_unknown_fields)]
 pub struct MailSenderDefaultsPatch {
     #[serde(rename = "senderName")]
+    #[schema(nullable = false)]
     pub sender_name: Option<String>,
     #[serde(rename = "replyTo")]
+    #[schema(nullable = false)]
     pub reply_to: Option<String>,
+    #[schema(max_items = 10, nullable = false)]
     pub aliases: Option<Vec<String>>,
     #[serde(rename = "defaultNewSignature")]
+    #[schema(nullable = false)]
     pub default_new_signature: Option<bool>,
     #[serde(rename = "defaultReplySignature")]
+    #[schema(nullable = false)]
     pub default_reply_signature: Option<bool>,
 }
 
@@ -3016,6 +3170,8 @@ pub struct MailDisconnectedResponse {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct AccountQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
 }
 
@@ -3029,6 +3185,8 @@ impl AccountQuery {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailMutationQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
     #[serde(default, rename = "async")]
     pub async_mode: Option<bool>,
@@ -3069,6 +3227,8 @@ pub struct MailMutationStatusResponse {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailSendHistoryQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
     /// Legacy desktop clients reject unknown response fields.
     pub include_thread_refs: Option<bool>,
@@ -3115,10 +3275,16 @@ impl MailView {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailInboxQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub cursor: Option<String>,
     pub view: Option<MailView>,
     #[serde(default)]
+    #[schema(max_length = 200)]
+    #[param(max_length = 200)]
     pub search: Option<String>,
 }
 
@@ -3144,8 +3310,14 @@ impl MailInboxQuery {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailThreadQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
+    #[param(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub thread: String,
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub cursor: Option<String>,
     /// Only read the local archive; never fall back to an external provider.
     pub cache: Option<MailThreadCacheMode>,
@@ -3213,6 +3385,8 @@ impl MailThreadQuery {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailThreadRouteQuery {
+    #[schema(pattern = r"^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$")]
+    #[param(pattern = r"^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$")]
     pub thread: String,
 }
 
@@ -3225,8 +3399,14 @@ impl MailThreadRouteQuery {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailMessageQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
+    #[param(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub thread: String,
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub message: String,
 }
 
@@ -3246,8 +3426,14 @@ pub enum MailMessagePurpose {
 #[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
 pub struct MailMessageReadQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
+    #[param(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub thread: String,
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub message: String,
     pub purpose: Option<MailMessagePurpose>,
 }
@@ -3261,7 +3447,11 @@ impl MailMessageReadQuery {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailContactPictureQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
+    #[schema(max_length = 320, pattern = r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
+    #[param(max_length = 320, pattern = r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
     pub email: String,
 }
 
@@ -3282,9 +3472,17 @@ pub enum MailInlineImagePurpose {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailInlineImageQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
+    #[param(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub thread: String,
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub message: String,
+    #[schema(pattern = r"^[\w.@+-]{1,256}$")]
+    #[param(pattern = r"^[\w.@+-]{1,256}$")]
     pub cid: String,
     pub purpose: Option<MailInlineImagePurpose>,
 }
@@ -3301,12 +3499,24 @@ impl MailInlineImageQuery {
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailAttachmentQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub account: String,
+    #[schema(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
+    #[param(pattern = r"^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$")]
     pub thread: String,
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub message: String,
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
     pub attachment: String,
+    #[schema(pattern = "^(?:pdf|thumb)$")]
+    #[param(pattern = "^(?:pdf|thumb)$")]
     pub preview: Option<String>,
     #[serde(rename = "maxBytes")]
+    #[schema(minimum = 1, maximum = 33554432)]
+    #[param(minimum = 1, maximum = 33554432)]
     pub max_bytes: Option<u32>,
 }
 

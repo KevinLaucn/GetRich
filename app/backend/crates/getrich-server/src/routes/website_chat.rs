@@ -65,6 +65,7 @@ pub struct WebsitePublicMessage {
 }
 
 #[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(rename_all = "camelCase")]
 pub struct WebsiteMessagesQuery {
     pub cursor: Option<String>,

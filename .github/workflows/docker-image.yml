@@ -47,7 +47,7 @@ jobs:
       - run: npm ci
       - run: npm run api:generate
       - name: Verify generated OpenAPI and TypeScript client are up to date
-        run: git diff --exit-code app/contracts/openapi.json app/frontend/src/generated/api
+        run: git diff --exit-code app/contracts/openapi.json app/contracts/http/api-operation-metadata.gen.mjs app/contracts/http/api-operation-metadata.gen.d.mts app/frontend/src/generated/api
       - run: ./node_modules/.bin/tsc -p app/frontend/tsconfig.json --noEmit
       - run: npm run check
       - run: npm test

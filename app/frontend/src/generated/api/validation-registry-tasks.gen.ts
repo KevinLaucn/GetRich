@@ -1,18 +1,19 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
-import { zTasksAddLinkBody, zTasksAddLinkResponse, zTasksAddNoteBody, zTasksAddNoteResponse, zTasksBatchLookupLinksBody, zTasksBatchLookupLinksResponse, zTasksCreateBody, zTasksCreateResponse, zTasksDeleteReminderResponse, zTasksGetResponse, zTasksListActivitiesResponse, zTasksListResponse, zTasksRemoveLinkResponse, zTasksSummaryResponse, zTasksUpdateBody, zTasksUpdateResponse, zTasksUpdateStatusBody, zTasksUpdateStatusResponse, zTasksUpsertReminderBody, zTasksUpsertReminderResponse } from './validation-schema-tasks.gen.ts';
+import { zApiErrorResponse } from './validation-schema-core.gen.ts';
+import { zBatchTaskLinksLookupResponse, zTaskActivityListResponse, zTaskActivityRecord, zTaskListResponse, zTaskRecord, zTaskSummaryResponse, zTasksAddLinkBody, zTasksAddLinkPath, zTasksAddNoteBody, zTasksAddNotePath, zTasksBatchLookupLinksBody, zTasksCreateBody, zTasksDeleteReminderPath, zTasksGetPath, zTasksListActivitiesPath, zTasksListActivitiesQuery, zTasksListQuery, zTasksRemoveLinkPath, zTasksSummaryQuery, zTasksUpdateBody, zTasksUpdatePath, zTasksUpdateStatusBody, zTasksUpdateStatusPath, zTasksUpsertReminderBody, zTasksUpsertReminderPath } from './validation-schema-tasks.gen.ts';
 
 export default {
-  "tasksAddLink": { response: zTasksAddLinkResponse, body: zTasksAddLinkBody },
-  "tasksAddNote": { response: zTasksAddNoteResponse, body: zTasksAddNoteBody },
-  "tasksBatchLookupLinks": { response: zTasksBatchLookupLinksResponse, body: zTasksBatchLookupLinksBody },
-  "tasksCreate": { response: zTasksCreateResponse, body: zTasksCreateBody },
-  "tasksDeleteReminder": { response: zTasksDeleteReminderResponse },
-  "tasksGet": { response: zTasksGetResponse },
-  "tasksList": { response: zTasksListResponse },
-  "tasksListActivities": { response: zTasksListActivitiesResponse },
-  "tasksRemoveLink": { response: zTasksRemoveLinkResponse },
-  "tasksSummary": { response: zTasksSummaryResponse },
-  "tasksUpdate": { response: zTasksUpdateResponse, body: zTasksUpdateBody },
-  "tasksUpdateStatus": { response: zTasksUpdateStatusResponse, body: zTasksUpdateStatusBody },
-  "tasksUpsertReminder": { response: zTasksUpsertReminderResponse, body: zTasksUpsertReminderBody },
-};
+  "tasksAddLink": { body: zTasksAddLinkBody, bodyRequired: true, bodyContentTypes: ["application/json"], path: zTasksAddLinkPath, pathTypes: {"taskId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskRecord } } },
+  "tasksAddNote": { body: zTasksAddNoteBody, bodyRequired: true, bodyContentTypes: ["application/json"], path: zTasksAddNotePath, pathTypes: {"taskId":"string"}, responses: { "201": { transport: "json", contentTypes: ["application/json"], schema: zTaskActivityRecord } } },
+  "tasksBatchLookupLinks": { body: zTasksBatchLookupLinksBody, bodyRequired: true, bodyContentTypes: ["application/json"], responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zBatchTaskLinksLookupResponse } } },
+  "tasksCreate": { body: zTasksCreateBody, bodyRequired: true, bodyContentTypes: ["application/json"], responses: { "201": { transport: "json", contentTypes: ["application/json"], schema: zTaskRecord }, "400": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse } } },
+  "tasksDeleteReminder": { bodyRequired: false, bodyContentTypes: [], path: zTasksDeleteReminderPath, pathTypes: {"taskId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskRecord } } },
+  "tasksGet": { bodyRequired: false, bodyContentTypes: [], path: zTasksGetPath, pathTypes: {"taskId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskRecord }, "404": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse } } },
+  "tasksList": { bodyRequired: false, bodyContentTypes: [], query: zTasksListQuery, queryTypes: {"search":"string","status":"string","openOnly":"boolean","dueToday":"boolean","overdue":"boolean","assignee":"string","priority":"string","originType":"string","customerRef":"string","mailThreadRef":"string","chatConversationRef":"string","cursor":"string","limit":"integer","tzOffsetMinutes":"integer"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskListResponse }, "401": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse }, "503": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse } } },
+  "tasksListActivities": { bodyRequired: false, bodyContentTypes: [], query: zTasksListActivitiesQuery, queryTypes: {"cursor":"string","limit":"integer"}, path: zTasksListActivitiesPath, pathTypes: {"taskId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskActivityListResponse } } },
+  "tasksRemoveLink": { bodyRequired: false, bodyContentTypes: [], path: zTasksRemoveLinkPath, pathTypes: {"taskId":"string","linkId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskRecord } } },
+  "tasksSummary": { bodyRequired: false, bodyContentTypes: [], query: zTasksSummaryQuery, queryTypes: {"tzOffsetMinutes":"integer"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskSummaryResponse }, "401": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse } } },
+  "tasksUpdate": { body: zTasksUpdateBody, bodyRequired: true, bodyContentTypes: ["application/json"], path: zTasksUpdatePath, pathTypes: {"taskId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskRecord }, "409": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse } } },
+  "tasksUpdateStatus": { body: zTasksUpdateStatusBody, bodyRequired: true, bodyContentTypes: ["application/json"], path: zTasksUpdateStatusPath, pathTypes: {"taskId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskRecord }, "409": { transport: "json", contentTypes: ["application/json"], schema: zApiErrorResponse } } },
+  "tasksUpsertReminder": { body: zTasksUpsertReminderBody, bodyRequired: true, bodyContentTypes: ["application/json"], path: zTasksUpsertReminderPath, pathTypes: {"taskId":"string"}, responses: { "200": { transport: "json", contentTypes: ["application/json"], schema: zTaskRecord } } },
+} as const;

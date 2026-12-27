@@ -474,17 +474,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
               baselines.delete(id);
               return;
             }
-            const { messages } = (await readMailNotificationPreview(id, signal)) as {
-              messages: Array<{
-                id: string;
-                timestamp: number;
-                sender: string;
-                senderEmail: string;
-                subject: string;
-                snippet: string;
-                threadId?: string | null;
-              }>;
-            };
+            const { messages } = await readMailNotificationPreview(id, signal);
             if (!current()) return;
             const { watermark, fresh } = advanceNotificationPreview(baselines.get(id), messages);
             baselines.set(id, watermark);

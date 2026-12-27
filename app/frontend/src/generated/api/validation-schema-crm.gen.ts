@@ -1,6 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
-import { zEmptyObject, zMailThread } from './validation-schema-common.gen.ts';
+import { zMailThread } from './validation-schema-common.gen.ts';
 
 export const zCrmBulkPatchRequest = z.object({
     ids: z.array(z.string()),
@@ -11,7 +11,7 @@ export const zCrmBulkPatchRequest = z.object({
 });
 
 export const zCrmBulkPatchResponse = z.object({
-    updatedCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    updatedCount: z.int()
 });
 
 export const zCrmChannelIdentityDto = z.object({
@@ -65,7 +65,7 @@ export const zCrmCommunicationItemDto = z.object({
 
 export const zCrmFileDto = z.object({
     accountId: z.string().nullish(),
-    byteSize: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    byteSize: z.int(),
     companyId: z.string().nullish(),
     contactId: z.string().nullish(),
     createdAt: z.string(),
@@ -82,7 +82,7 @@ export const zCrmFileDto = z.object({
 
 export const zCrmFileListResponse = z.object({
     files: z.array(zCrmFileDto),
-    totalCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    totalCount: z.int()
 });
 
 export const zCrmFileUploadRequest = z.object({
@@ -147,10 +147,10 @@ export const zCrmImportSnapshotRequest = z.object({
 });
 
 export const zCrmImportSnapshotResponse = z.object({
-    importedCompanies: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    importedContacts: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    importedLevels: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    importedSources: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    importedCompanies: z.int(),
+    importedContacts: z.int(),
+    importedLevels: z.int(),
+    importedSources: z.int()
 });
 
 export const zCrmRecordCreateRequest = z.object({
@@ -254,9 +254,9 @@ export const zCrmTaskDto = z.object({
 
 export const zCrmContactDetailResponse = z.object({
     companyContacts: z.array(zCrmRecordDto),
-    fileCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    mailCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    pendingTaskCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    fileCount: z.int(),
+    mailCount: z.int(),
+    pendingTaskCount: z.int(),
     recentCommunications: z.array(zCrmCommunicationItemDto),
     recentTasks: z.array(zCrmTaskDto),
     record: zCrmRecordDto
@@ -264,9 +264,9 @@ export const zCrmContactDetailResponse = z.object({
 
 export const zCrmTaskListResponse = z.object({
     nextCursor: z.string().nullish(),
-    pendingCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    pendingCount: z.int(),
     tasks: z.array(zCrmTaskDto),
-    totalCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    totalCount: z.int()
 });
 
 export const zCrmTaskPatchRequest = z.object({
@@ -285,75 +285,122 @@ export const zCrmMailThreadItem = z.object({
 export const zCrmMailListResponse = z.object({
     nextCursor: z.string().nullish(),
     threads: z.array(zCrmMailThreadItem),
-    totalCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    totalCount: z.int()
 });
 
 export const zCrmCreateClassificationBody = zCrmClassificationCreateRequest;
 
-export const zCrmCreateClassificationResponse = zCrmClassificationDto;
-
 export const zCrmReorderClassificationsBody = zCrmClassificationReorderRequest;
 
-export const zCrmReorderClassificationsResponse = zEmptyObject;
-
-export const zCrmDeleteClassificationResponse = zEmptyObject;
+export const zCrmDeleteClassificationPath = z.object({
+    kind: z.string(),
+    id: z.string()
+});
 
 export const zCrmUpdateClassificationBody = zCrmClassificationUpdateRequest;
 
-export const zCrmUpdateClassificationResponse = zCrmClassificationDto;
+export const zCrmUpdateClassificationPath = z.object({
+    kind: z.string(),
+    id: z.string()
+});
 
 export const zCrmAddIdentityBody = zCrmIdentityInput;
 
-export const zCrmAddIdentityResponse = zCrmIdentityAddResponse;
+export const zCrmAddIdentityPath = z.object({
+    id: z.string()
+});
 
-export const zCrmRemoveIdentityResponse = zEmptyObject;
+export const zCrmRemoveIdentityPath = z.object({
+    id: z.string(),
+    identityId: z.string()
+});
 
-export const zCrmSetPrimaryIdentityResponse = zEmptyObject;
+export const zCrmSetPrimaryIdentityPath = z.object({
+    id: z.string(),
+    identityId: z.string()
+});
 
 export const zCrmUploadFileBody = zCrmFileUploadRequest;
 
-export const zCrmUploadFileResponse = zCrmFileDto;
+export const zCrmDeleteFilePath = z.object({
+    id: z.string()
+});
 
-export const zCrmDeleteFileResponse = zEmptyObject;
+export const zCrmDownloadFilePath = z.object({
+    id: z.string()
+});
 
-export const zCrmLookupIdentityResponse = zCrmIdentityLookupResponse;
+export const zCrmLookupIdentityQuery = z.object({
+    channel: z.string(),
+    value: z.string()
+});
 
 export const zCrmImportSnapshotBody = zCrmImportSnapshotRequest;
 
-export const zCrmImportSnapshotResponse2 = zCrmImportSnapshotResponse;
-
 export const zCrmCreateRecordBody = zCrmRecordCreateRequest;
-
-export const zCrmCreateRecordResponse = zCrmRecordDto;
 
 export const zCrmBulkPatchBody = zCrmBulkPatchRequest;
 
-export const zCrmBulkPatchResponse2 = zCrmBulkPatchResponse;
+export const zCrmDeleteRecordPath = z.object({
+    kind: z.string(),
+    id: z.string()
+});
 
-export const zCrmDeleteRecordResponse = zEmptyObject;
-
-export const zCrmGetDetailResponse = zCrmContactDetailResponse;
+export const zCrmGetDetailPath = z.object({
+    kind: z.string(),
+    id: z.string()
+});
 
 export const zCrmPatchRecordBody = zCrmRecordPatchRequest;
 
-export const zCrmPatchRecordResponse = zCrmRecordDto;
+export const zCrmPatchRecordPath = z.object({
+    kind: z.string(),
+    id: z.string()
+});
 
-export const zCrmListFilesResponse = zCrmFileListResponse;
+export const zCrmListFilesPath = z.object({
+    kind: z.string(),
+    id: z.string()
+});
 
-export const zCrmListContactMailResponse = zCrmMailListResponse;
+export const zCrmListFilesQuery = z.object({
+    search: z.string().nullish(),
+    channel: z.string().nullish(),
+    fileType: z.string().nullish()
+});
 
-export const zCrmSearchRecordsResponse = zCrmSearchResponse;
+export const zCrmListContactMailPath = z.object({
+    kind: z.string(),
+    id: z.string()
+});
 
-export const zCrmGetSnapshotResponse = zCrmSnapshotResponse;
+export const zCrmListContactMailQuery = z.object({
+    accountId: z.string().nullish(),
+    search: z.string().nullish(),
+    cursor: z.string().nullish(),
+    limit: z.int().nullish()
+});
 
-export const zCrmListTasksResponse = zCrmTaskListResponse;
+export const zCrmSearchRecordsQuery = z.object({
+    q: z.string()
+});
+
+export const zCrmListTasksQuery = z.object({
+    contactId: z.string().nullish(),
+    companyId: z.string().nullish(),
+    status: z.string().nullish(),
+    cursor: z.string().nullish(),
+    limit: z.int().nullish()
+});
 
 export const zCrmCreateTaskBody = zCrmTaskCreateRequest;
 
-export const zCrmCreateTaskResponse = zCrmTaskDto;
-
-export const zCrmDeleteTaskResponse = zEmptyObject;
+export const zCrmDeleteTaskPath = z.object({
+    id: z.string()
+});
 
 export const zCrmPatchTaskBody = zCrmTaskPatchRequest;
 
-export const zCrmPatchTaskResponse = zCrmTaskDto;
+export const zCrmPatchTaskPath = z.object({
+    id: z.string()
+});
