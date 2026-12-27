@@ -256,7 +256,7 @@ fn rasterize(svg: &[u8]) -> Option<String> {
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    if !pixmap.data().chunks_exact(4).any(|pixel| pixel[3] != 0) {
+    if !pixmap.data().as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0) {
         return None;
     }
     encode_data_url(&pixmap.encode_png().ok()?)

@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.77] - 2026-12-27
+
+### 修复
+
+- 修复品牌头像透明像素校验在服务端镜像构建阶段触发 Rust Clippy 严格告警导致构建失败的问题。
+
 ## [0.1.76] - 2026-12-27
 
 ### 新增
