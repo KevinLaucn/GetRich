@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.86] - 2026-12-28
+
+### 修复
+
+- 同步更新聊天工作台浏览器回归测试对 40px 统一顶栏与刷新图标尺寸的几何断言。
+
 ## [0.1.85] - 2026-12-28
 
 ### 修复

@@ -881,11 +881,11 @@ audit: try {
   const domRowCount1000 = await evaluate(`document.querySelectorAll('[data-index]').length`);
   assert.ok(domRowCount1000 > 0 && domRowCount1000 < 100, 'Expected bounded DOM rows for 1,000 chats, got ' + domRowCount1000);
 
-  // 3. Conversation heading must match the first mail date group geometry.
+  // 3. Conversation header must match the 40px workspace toolbar geometry.
   const listLayout = `(() => {
     const sidebar = document.querySelector('.workspace-split-sidebar');
     const pane = document.querySelector('.cx-detail').getBoundingClientRect();
-    const heading = document.querySelector('[data-slot="workspace-list-header"]').getBoundingClientRect();
+    const heading = document.querySelector('.cx-main-header').getBoundingClientRect();
     const row = document.querySelector('.cx-row').getBoundingClientRect();
     const refresh = document.querySelector('[aria-label="刷新会话"]').getBoundingClientRect();
     return {
@@ -901,11 +901,11 @@ audit: try {
   const assertListGeometry = ({ sidebarWidth, ...metrics }, headingInset) => {
     assert.ok(sidebarWidth >= 240 && sidebarWidth <= 420 || headingInset === 8, 'Sidebar width out of bounds: ' + sidebarWidth);
     assert.deepEqual(metrics, {
-      headingInset,
-      headingHeight: 24,
+      headingInset: 0,
+      headingHeight: 40,
       rowGap: 8,
-      firstRowStart: headingInset + 24 + 8,
-      refreshHeight: 24,
+      firstRowStart: 48,
+      refreshHeight: 28,
       overflowX: false,
     });
   };
