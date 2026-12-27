@@ -1,11 +1,15 @@
 import {
-  apiFailureMatches,
-  foregroundMail,
-  parseQuery,
+  legacyRequestFallback,
+  legacyResponseFallback,
+  legacyFailureMatches,
   routes,
 } from '../../../contracts/http/routes.mjs';
 import * as sdk from '../generated/api/sdk.gen.ts';
 import {
+  zApiErrorResponse,
+  zForegroundMailEvent,
+  zMailAttachmentQuery2,
+  zMailRawMessageQuery,
   zMailAccountsResponse,
   zSocialInboxConfiguration,
   zWorkspaceNotificationEvent,
@@ -59,8 +63,11 @@ function captureRequestContext(signal?: AbortSignal) {
   const desktopServer = isDesktopRuntime() ? getActiveDesktopServer() : null;
   const ensureCurrent = () => {
     signal?.throwIfAborted();
-    if (baseUrl !== resolveBaseUrl() || scope !== getMemoryCacheScope() ||
-        desktopServer !== (isDesktopRuntime() ? getActiveDesktopServer() : null)) {
+    if (
+      baseUrl !== resolveBaseUrl() ||
+      scope !== getMemoryCacheScope() ||
+      desktopServer !== (isDesktopRuntime() ? getActiveDesktopServer() : null)
+    ) {
       throw new DOMException('Account context changed', 'AbortError');
     }
   };
@@ -86,7 +93,8 @@ async function desktopAwareFetch(
       throw error;
     }
   }
-  const req = input instanceof Request ? input : new Request(new URL(String(input), serverUrl), init);
+  const req =
+    input instanceof Request ? input : new Request(new URL(String(input), serverUrl), init);
   const parsedUrl = new URL(req.url, serverUrl);
   if (parsedUrl.origin !== new URL(serverUrl).origin) throw invalid(400, 'invalid_request');
   const path = parsedUrl.pathname + parsedUrl.search;
@@ -94,8 +102,7 @@ async function desktopAwareFetch(
   req.headers.forEach((value, key) => {
     headers[key] = value;
   });
-  const body =
-    req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.text();
+  const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.text();
   // Native IPC cannot be cancelled. Recheck after serializing the body, pin the
   // original server, and reject its result after a scope change or abort.
   context.ensureCurrent();
@@ -182,43 +189,61 @@ function guardStreamingResponse(response: Response, context: RequestContext): Re
       void reader.cancel(error).catch(() => {});
     }
   }
-  const body = new ReadableStream<Uint8Array>({
-    start(target) {
-      controller = target;
-      unsubscribe = subscribeCacheScope(check);
-      context.signal?.addEventListener('abort', check, { once: true });
-      check();
-    },
-    async pull(target) {
-      if (finished) return;
-      try {
-        context.ensureCurrent();
-        const { done, value } = await reader.read();
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start(target) {
+        controller = target;
+        unsubscribe = subscribeCacheScope(check);
+        context.signal?.addEventListener('abort', check, { once: true });
+        check();
+      },
+      async pull(target) {
         if (finished) return;
-        context.ensureCurrent();
-        if (done) { cleanup(); target.close(); }
-        else target.enqueue(value);
-      } catch (error) {
-        if (finished) return;
+        try {
+          context.ensureCurrent();
+          const { done, value } = await reader.read();
+          if (finished) return;
+          context.ensureCurrent();
+          if (done) {
+            cleanup();
+            target.close();
+          } else target.enqueue(value);
+        } catch (error) {
+          if (finished) return;
+          cleanup();
+          target.error(error);
+          void reader.cancel(error).catch(() => {});
+        }
+      },
+      cancel(reason) {
         cleanup();
-        target.error(error);
-        void reader.cancel(error).catch(() => {});
-      }
+        return reader.cancel(reason);
+      },
     },
-    cancel(reason) {
-      cleanup();
-      return reader.cancel(reason);
-    },
-  }, { highWaterMark: 0 });
-  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    { highWaterMark: 0 },
+  );
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }
 
 export function binaryApiHref(id: ApiRouteId, query: Record<string, string>): string {
-  const route = routes[id];
-  const entries = new URLSearchParams(query);
-  if (route.transport !== 'binary' || !parseQuery(route, entries).success) {
+  const route = Object.hasOwn(routes, id) ? routes[id] : undefined;
+  // Only these two URLs are rendered synchronously (the actual transfer also
+  // validates at its own boundary). Other binary operations use the SDK.
+  const schema =
+    id === 'mailAttachment'
+      ? zMailAttachmentQuery2
+      : id === 'mailRawMessage'
+        ? zMailRawMessageQuery
+        : undefined;
+  const typed = legacyParameters(query, route?.queryTypes);
+  if (!route || route.transport !== 'binary' || !schema?.safeParse(typed).success) {
     throw invalid(400, 'invalid_request');
   }
+  const entries = new URLSearchParams(query);
   return route.path + (entries.size ? '?' + entries.toString() : '');
 }
 
@@ -237,8 +262,9 @@ function operationHeaders(id: string): Record<string, string> | undefined {
 const accountSessionRejected = new EventTarget();
 
 function isAccountLoginRequired(data: unknown): boolean {
-  return typeof data === 'object' && data !== null && 'error' in data &&
-    data.error === 'login_required';
+  return (
+    typeof data === 'object' && data !== null && 'error' in data && data.error === 'login_required'
+  );
 }
 
 export function subscribeAccountSessionRejected(listener: EventListener): () => void {
@@ -246,120 +272,278 @@ export function subscribeAccountSessionRejected(listener: EventListener): () => 
   return () => accountSessionRejected.removeEventListener('rejected', listener);
 }
 
+type OperationSchemaLoader = NonNullable<ReturnType<typeof operationSchemaLoader>>;
+type OperationSchemas = Awaited<ReturnType<OperationSchemaLoader['load']>>;
+type RequestValues = { body?: unknown; path?: unknown; query?: unknown };
+type AccountOperationResponse<K extends keyof typeof sdk> = NonNullable<
+  Extract<Awaited<ReturnType<(typeof sdk)[K]>>, { data: unknown }>['data']
+>;
+type AccountOperationOptions<K extends keyof typeof sdk> = NonNullable<
+  Parameters<(typeof sdk)[K]>[0]
+>;
+
+function strictInteger(value: string): number {
+  if (!/^-?\d+$/.test(value)) throw invalid(400, 'invalid_request');
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) throw invalid(400, 'invalid_request');
+  return parsed;
+}
+
+/** Only the pre-existing string-query compatibility API needs wire conversion.
+ * Generated typed callers are checked without coercion; no body/response is
+ * converted into the TypeScript type asserted at a call site.
+ */
+function legacyParameters(
+  values: Record<string, string> | undefined,
+  types: Readonly<Record<string, string>> | undefined,
+): Record<string, unknown> | undefined {
+  if (!values) return undefined;
+  return Object.fromEntries(
+    Object.entries(values).map(([key, value]) => {
+      if (!types || !Object.hasOwn(types, key)) throw invalid(400, 'invalid_request');
+      let typed: unknown = value;
+      switch (types[key]) {
+        case 'integer':
+          typed = strictInteger(value);
+          break;
+        case 'number':
+          if (
+            !/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) ||
+            !Number.isFinite(Number(value))
+          )
+            throw invalid(400, 'invalid_request');
+          typed = Number(value);
+          break;
+        case 'boolean':
+          if (value !== 'true' && value !== 'false') throw invalid(400, 'invalid_request');
+          typed = value === 'true';
+          break;
+      }
+      return [key, typed];
+    }),
+  );
+}
+
+function validateInput(
+  id: string,
+  schemas: OperationSchemas,
+  values: RequestValues,
+  bodyError = 'invalid_request',
+): RequestValues {
+  const adjusted = legacyRequestFallback(id, values.body);
+  if (!adjusted.success) throw invalid(400, bodyError);
+  const body = adjusted.data;
+  if (schemas.body) {
+    if ((schemas.bodyRequired || body !== undefined) && !schemas.body.safeParse(body).success)
+      throw invalid(400, bodyError);
+  } else if (body !== undefined) throw invalid(400, bodyError);
+  for (const [name, schema] of [
+    ['query', schemas.query],
+    ['path', schemas.path],
+  ] as const) {
+    const value = values[name];
+    const known = name === 'query' ? schemas.queryTypes : schemas.pathTypes;
+    if (
+      value !== undefined &&
+      (typeof value !== 'object' ||
+        value === null ||
+        Array.isArray(value) ||
+        Object.keys(value).some((key) => !known || !Object.hasOwn(known, key)))
+    )
+      throw invalid(400, 'invalid_request');
+    if (
+      schema
+        ? !schema.safeParse(value === undefined ? {} : value).success
+        : value != null && (typeof value !== 'object' || Object.keys(value).length > 0)
+    )
+      throw invalid(400, 'invalid_request');
+  }
+  return { ...values, body };
+}
+
+function responseContract(schemas: OperationSchemas, status: number) {
+  return (
+    schemas.responses[String(status)] ??
+    schemas.responses[String(Math.floor(status / 100)) + 'XX'] ??
+    schemas.responses.default
+  );
+}
+function specificError(loader: OperationSchemaLoader, status: number) {
+  return loader.specificErrorStatuses?.some(
+    (key) =>
+      key === String(status) ||
+      key === String(Math.floor(status / 100)) + 'XX' ||
+      key === 'default',
+  );
+}
+function validErrorData(id: string, status: number, data: unknown, schemas?: OperationSchemas) {
+  if (data == null || typeof data === 'string') return null;
+  // The shared infrastructure may return a standard auth/network error even
+  // for operations with a more specific business failure representation.
+  if (zApiErrorResponse.safeParse(data).success) return data;
+  const declared = schemas && responseContract(schemas, status);
+  if (declared?.transport === 'json' && declared.schema) {
+    if (
+      !declared.schema.safeParse(data).success ||
+      (['pushAck', 'pushTest'].includes(id) && !legacyFailureMatches(id, data))
+    )
+      throw invalid(502);
+  } else if (!legacyFailureMatches(id, data)) throw invalid(502);
+  return data;
+}
+
+function emitSessionRejected(
+  id: string,
+  status: number,
+  data: unknown,
+  context: RequestContext,
+  legacy: boolean,
+) {
+  if (
+    status === 401 &&
+    !context.signal?.aborted &&
+    (!legacy || !['accountLogin', 'accountSession', 'accountLogout'].includes(id)) &&
+    (isDesktopRuntime()
+      ? isAccountLoginRequired(data)
+      : !legacy || routes[id]?.path.startsWith('/api/account/'))
+  )
+    accountSessionRejected.dispatchEvent(new Event('rejected'));
+}
+
+async function readJsonResponse(
+  id: string,
+  response: Response,
+  schemas: OperationSchemas,
+  context: RequestContext,
+  allowBinary: boolean,
+): Promise<RequestApiResult> {
+  const contract = responseContract(schemas, response.status);
+  if (!contract) throw invalid(502, 'missing_response_schema');
+  if (contract.transport === 'empty') return { response };
+  if (contract.transport === 'binary') {
+    if (!allowBinary) throw invalid(502, 'invalid_response');
+    return { response: guardStreamingResponse(response, context) };
+  }
+  if (contract.transport !== 'json' || !contract.schema) throw invalid(502, 'invalid_response');
+  const media = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (media && !contract.contentTypes.includes(media)) {
+    void response.body?.cancel().catch(() => {});
+    throw invalid(502);
+  }
+  const data: unknown = await response.json().catch(() => {
+    context.ensureCurrent();
+    throw invalid(502);
+  });
+  context.ensureCurrent();
+  if (!contract.schema.safeParse(data).success || !legacyResponseFallback(id, data))
+    throw invalid(502);
+  return { response, data };
+}
+
+async function dispatchOperation(
+  id: string,
+  context: RequestContext,
+  values: RequestValues,
+  options: { keepalive?: boolean; signal?: AbortSignal },
+) {
+  const operation = Object.hasOwn(sdk, id)
+    ? (sdk[id as keyof typeof sdk] as unknown as (
+        options: RequestValues & {
+          baseUrl: string;
+          signal?: AbortSignal;
+          keepalive?: boolean;
+          headers?: HeadersInit;
+          credentials: 'same-origin';
+          cache: 'no-store';
+          redirect: 'error';
+          parseAs: 'stream';
+          responseStyle: 'fields';
+          throwOnError: false;
+          fetch: typeof fetch;
+        },
+      ) => Promise<{ response?: Response; error?: unknown }>)
+    : undefined;
+  if (typeof operation !== 'function') throw invalid(400, 'invalid_request');
+  const result = await operation({
+    ...values,
+    ...options,
+    baseUrl: context.baseUrl,
+    headers: operationHeaders(id),
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    parseAs: 'stream',
+    responseStyle: 'fields',
+    throwOnError: false,
+    fetch: (input, init) => desktopAwareFetch(context, input, init),
+  });
+  context.ensureCurrent();
+  if (!result.response) throw result.error ?? invalid(502);
+  return { response: result.response, error: result.error };
+}
+
 export async function requestApi<T = unknown>(
   id: ApiRouteId | string,
   { query, payload, signal, keepalive }: RequestApiOptions = {},
 ): Promise<RequestApiResult<T>> {
   const context = captureRequestContext(signal);
-  const { ensureCurrent, baseUrl } = context;
-  ensureCurrent();
+  context.ensureCurrent();
   const route = Object.hasOwn(routes, id) ? routes[id as ApiRouteId] : undefined;
-  const hasPathParams = Boolean(route && 'params' in route && route.params);
-  const entries = new URLSearchParams(hasPathParams ? undefined : query);
-  const paramsValid = hasPathParams
-    ? (
-        route as unknown as { params: { safeParse: (v: unknown) => { success: boolean } } }
-      ).params.safeParse(query ?? {}).success
-    : true;
-  if (
-    !route ||
-    !['json', 'binary'].includes(route.transport) ||
-    !paramsValid ||
-    (!hasPathParams && !parseQuery(route, entries).success)
-  ) {
+  const loader = operationSchemaLoader(id);
+  if (!route || !loader || !['json', 'binary'].includes(route.transport))
     throw invalid(400, 'invalid_request');
+  const validated =
+    !loader.parallelRead || query !== undefined || payload !== undefined
+      ? await loader.load()
+      : null;
+  context.ensureCurrent();
+  const pending =
+    validated === null
+      ? loader.load().then(
+          (schemas) => ({ ok: true as const, schemas }),
+          (error: unknown) => ({ ok: false as const, error }),
+        )
+      : null;
+  const values = validated
+    ? validateInput(
+        id,
+        validated,
+        {
+          body: payload,
+          ...(validated.path
+            ? { path: legacyParameters(query, validated.pathTypes) }
+            : { query: legacyParameters(query, validated.queryTypes) }),
+        },
+        route.bodyError,
+      )
+    : {};
+  const { response, error } = await dispatchOperation(id, context, values, { signal, keepalive });
+  if (!response.ok) {
+    let schemas = validated;
+    if (!schemas && specificError(loader, response.status)) {
+      const result = await pending;
+      if (result?.ok) schemas = result.schemas;
+      else if (result) throw result.error;
+    }
+    context.ensureCurrent();
+    const data = validErrorData(id, response.status, error, schemas ?? undefined);
+    emitSessionRejected(id, response.status, data, context, true);
+    return { response, data: data as T };
   }
-  const bodySchema = 'body' in route ? route.body : undefined;
-  const input = bodySchema?.safeParse(payload);
-  if (input ? !input.success : payload !== undefined) {
-    const bodyError = typeof route.bodyError === 'string' ? route.bodyError : undefined;
-    throw invalid(400, bodyError ?? 'invalid_request');
-  }
-  const transport = {
-    signal,
-    keepalive,
-    headers: operationHeaders(id),
-    credentials: 'same-origin',
-    cache: 'no-store',
-    redirect: 'error',
-  } satisfies RequestInit;
-  let response: Response;
-  let sdkError: unknown;
-  if (route.transport === 'json') {
-    // One adapter for the dynamic route-ID API: the compatibility schemas above
-    // validate the heterogeneous input before dispatch to the matching operation.
-    // The operation itself owns the URL, method and request serialization.
-    const operation = sdk[id as keyof typeof sdk] as unknown as (
-      options: typeof transport & {
-        baseUrl: string;
-        path?: Record<string, string>;
-        query: Record<string, string>;
-        body: unknown;
-        parseAs: 'stream';
-        responseStyle: 'fields';
-        throwOnError: false;
-        fetch?: typeof fetch;
-      },
-    ) => Promise<{ response?: Response; error?: unknown }>;
-    if (typeof operation !== 'function') throw invalid(400, 'invalid_request');
-    const result = await operation({
-      ...transport,
-      baseUrl,
-      path: hasPathParams ? query : undefined,
-      query: Object.fromEntries(entries),
-      body: input?.data,
-      parseAs: 'stream',
-      responseStyle: 'fields',
-      throwOnError: false,
-      fetch: (input, init) => desktopAwareFetch(context, input, init),
-    });
-    ensureCurrent();
-    if (!result.response) throw result.error ?? invalid(502);
-    response = result.response;
-    sdkError = result.error;
-  } else {
-    // Binary responses must remain unread for downstream download callers.
-    const url = route.path + (entries.size ? '?' + entries.toString() : '');
-    response = await desktopAwareFetch(context, new URL(url, baseUrl), { ...transport, method: route.method });
-  }
-  ensureCurrent();
-  if (response.ok && route.transport === 'binary') return { response: guardStreamingResponse(response, context) };
-  const data: unknown =
-    route.transport === 'binary' || response.ok
-      ? await response.json().catch(() => null)
-      : typeof sdkError === 'string' || sdkError === undefined
-        ? null
-        : sdkError;
-  ensureCurrent();
-  if (
-    response.status === 401 &&
-    !signal?.aborted &&
-    id !== 'accountLogin' &&
-    id !== 'accountSession' &&
-    id !== 'accountLogout' &&
-    (isDesktopRuntime() ? isAccountLoginRequired(data) : route.path.startsWith('/api/account/'))
-  ) {
-    accountSessionRejected.dispatchEvent(new Event('rejected'));
-  }
-  if (response.ok) {
-    const responseSchema = 'response' in route ? route.response : undefined;
-    if (!responseSchema?.safeParse(data).success) throw invalid(502);
-  } else if (data !== null && !apiFailureMatches(route, data)) {
-    throw invalid(502);
-  }
-  ensureCurrent();
-  return { response, data: data as T };
+  const result = pending ? await pending : null;
+  context.ensureCurrent();
+  if (result && !result.ok) throw result.error;
+  const schemas = validated ?? result?.schemas;
+  if (!schemas) throw invalid(502, 'missing_response_schema');
+  return (await readJsonResponse(
+    id,
+    response,
+    schemas,
+    context,
+    route.transport === 'binary',
+  )) as RequestApiResult<T>;
 }
 
-type AccountOperationResponse<K extends keyof typeof sdk> = NonNullable<
-  Extract<Awaited<ReturnType<(typeof sdk)[K]>>, { data: unknown }>['data']
->;
-
-type AccountOperationOptions<K extends keyof typeof sdk> =
-  NonNullable<Parameters<(typeof sdk)[K]>[0]>;
-
-// Rust-native operations have no legacy Node/Zod contract. The generated SDK
-// owns their request/response types and OpenAPI-generated Zod schemas validate at the boundary.
 export async function requestAccountOperation<K extends keyof typeof sdk>(
   id: K,
   options: {
@@ -369,88 +553,67 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
     query?: AccountOperationOptions<K> extends { query?: infer Q } ? Q : never;
   } = {},
 ): Promise<AccountOperationResponse<K>> {
-  const schemaLoader = operationSchemaLoader(String(id));
-  if (!schemaLoader) throw invalid(502, 'missing_response_schema');
-  const context = captureRequestContext(options.signal);
-  const { baseUrl, ensureCurrent } = context;
-  ensureCurrent();
-  // GET can start while its validators download. Mutations retain their
-  // validation before dispatch and never run when their chunk fails to load.
-  const validated = !schemaLoader.parallelRead || options.body !== undefined
-    ? await schemaLoader.load()
-    : null;
-  ensureCurrent();
-  if (options.body !== undefined && validated?.body && !validated.body.safeParse(options.body).success) {
+  const operationId = String(id);
+  const loader = operationSchemaLoader(operationId);
+  if (!loader) throw invalid(502, 'missing_response_schema');
+  if (!['json', 'empty'].includes(routes[operationId]?.transport ?? ''))
     throw invalid(400, 'invalid_request');
-  }
-  // A read's transport error must win even if its lazy chunk is slow or has
-  // disappeared after an app update. Observe rejection immediately without
-  // letting it mask session expiry, rate limits, or other HTTP errors.
-  const pendingSchemas = validated === null
-    ? schemaLoader.load().then(
-        (schemas) => ({ ok: true as const, schemas }),
-        (error: unknown) => ({ ok: false as const, error }),
-      )
-    : null;
-  const request = sdk[id] as unknown as (options: {
-    signal?: AbortSignal;
-    body?: unknown;
-    path?: unknown;
-    query?: unknown;
-    baseUrl: string;
-    headers?: HeadersInit;
-    credentials: 'same-origin';
-    cache: 'no-store';
-    redirect: 'error';
-    responseStyle: 'fields';
-    throwOnError: false;
-    fetch?: typeof fetch;
-  }) => Promise<{ response?: Response; data?: unknown; error?: unknown }>;
-  const { response, data, error } = await request({
-    ...options,
-    baseUrl,
-    headers: operationHeaders(String(id)),
-    credentials: 'same-origin',
-    cache: 'no-store',
-    redirect: 'error',
-    responseStyle: 'fields',
-    throwOnError: false,
-    fetch: (input, init) => {
-      // The SDK awaits request preparation before invoking fetch. Recheck
-      // here as well, before an old operation can use the next account.
-      ensureCurrent();
-      return desktopAwareFetch(context, input, init);
-    },
+  const context = captureRequestContext(options.signal);
+  context.ensureCurrent();
+  // Parameter-free reads may overlap the network with cold validator loading.
+  // No required or supplied parameter is sent without prior validation.
+  const validated =
+    !loader.parallelRead ||
+    options.body !== undefined ||
+    options.path !== undefined ||
+    options.query !== undefined
+      ? await loader.load()
+      : null;
+  context.ensureCurrent();
+  const pending =
+    validated === null
+      ? loader.load().then(
+          (schemas) => ({ ok: true as const, schemas }),
+          (error: unknown) => ({ ok: false as const, error }),
+        )
+      : null;
+  const values = validated ? validateInput(operationId, validated, options) : options;
+  const { response, error } = await dispatchOperation(operationId, context, values, {
+    signal: options.signal,
+  }).catch((failure: unknown) => {
+    context.ensureCurrent();
+    if (failure instanceof DOMException && failure.name === 'AbortError') throw failure;
+    if (typeof failure === 'object' && failure !== null && 'code' in failure && 'status' in failure)
+      throw failure;
+    throw invalid(502, 'connection_request_failed');
   });
-  ensureCurrent();
-  if (response?.status === 401 && !options.signal?.aborted &&
-      (!isDesktopRuntime() || isAccountLoginRequired(error))) {
-    accountSessionRejected.dispatchEvent(new Event('rejected'));
-  }
-  if (!response?.ok || data == null) {
-    const errorCode =
-      error &&
-      typeof error === 'object' &&
-      'error' in error &&
-      typeof (error as { error?: unknown }).error === 'string'
-        ? (error as { error: string }).error
-        : 'connection_request_failed';
-    const err = invalid(response?.status ?? 502, errorCode) as ApiContractError & { retryAfter?: number };
-    const retryHeader = response?.headers.get('Retry-After');
-    if (retryHeader && /^\d+$/.test(retryHeader.trim())) {
-      err.retryAfter = Number(retryHeader.trim());
+  if (!response.ok) {
+    let schemas = validated;
+    if (!schemas && specificError(loader, response.status)) {
+      const result = await pending;
+      if (result?.ok) schemas = result.schemas;
+      else if (result) throw result.error;
     }
+    context.ensureCurrent();
+    const data = validErrorData(operationId, response.status, error, schemas ?? undefined);
+    emitSessionRejected(operationId, response.status, data, context, false);
+    const errorCode =
+      typeof data === 'object' && data !== null && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : 'connection_request_failed';
+    const err = invalid(response.status, errorCode) as ApiContractError & { retryAfter?: number };
+    const retry = response.headers.get('Retry-After');
+    if (retry && /^\d+$/.test(retry.trim())) err.retryAfter = Number(retry.trim());
     throw err;
   }
-  const result = pendingSchemas ? await pendingSchemas : null;
-  ensureCurrent();
+  const result = pending ? await pending : null;
+  context.ensureCurrent();
   if (result && !result.ok) throw result.error;
   const schemas = validated ?? result?.schemas;
   if (!schemas) throw invalid(502, 'missing_response_schema');
-  if (!schemas.response.safeParse(data).success) {
-    throw invalid(502, 'invalid_response');
-  }
-  return data as AccountOperationResponse<K>;
+  const parsed = await readJsonResponse(operationId, response, schemas, context, false);
+  context.ensureCurrent();
+  return parsed.data as AccountOperationResponse<K>;
 }
 
 export const requestGeneratedOperation = requestAccountOperation;
@@ -468,6 +631,11 @@ export async function requestAgentRunStream(
   const context = captureRequestContext(signal);
   const { baseUrl, ensureCurrent } = context;
   ensureCurrent();
+  const loader = operationSchemaLoader('agentRunsStream');
+  if (!loader) throw invalid(502, 'missing_response_schema');
+  const schemas = await loader.load();
+  const validated = validateInput('agentRunsStream', schemas, { body });
+  ensureCurrent();
   const target = baseUrl ? `${baseUrl}/api/account/agent/runs` : '/api/account/agent/runs';
   const response = await desktopAwareFetch(context, target, {
     method: 'POST',
@@ -478,7 +646,7 @@ export async function requestAgentRunStream(
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(validated.body),
     signal,
   });
   ensureCurrent();
@@ -486,18 +654,25 @@ export async function requestAgentRunStream(
     accountSessionRejected.dispatchEvent(new Event('rejected'));
   }
   if (!response.ok) {
-    let errorCode = 'agent_stream_failed';
-    try {
-      const payload = (await response.json()) as { error?: unknown };
-      if (typeof payload?.error === 'string' && payload.error) {
-        errorCode = payload.error;
-      }
-    } catch {
-      // ignore non-json error body
-    }
+    const payload: unknown = await response.json().catch(() => null);
     ensureCurrent();
-    throw invalid(response.status, errorCode);
+    const data = validErrorData('agentRunsStream', response.status, payload, schemas);
+    throw invalid(
+      response.status,
+      typeof data === 'object' && data !== null && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : 'agent_stream_failed',
+    );
   }
+  const media = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (
+    responseContract(schemas, response.status)?.transport !== 'sse' ||
+    media !== 'text/event-stream'
+  ) {
+    void response.body?.cancel().catch(() => {});
+    throw invalid(502);
+  }
+
   ensureCurrent();
   return guardStreamingResponse(response, context);
 }
@@ -513,30 +688,64 @@ export async function uploadBinaryApi<T>(
   },
 ): Promise<T> {
   const context = captureRequestContext(options?.signal);
-  const route = routes[id];
+  const route = Object.hasOwn(routes, id) ? routes[id] : undefined;
+  const loader = operationSchemaLoader(id);
+  if (!route || !loader || route.transport !== 'upload') throw invalid(400, 'invalid_request');
+  const schemas = await loader.load();
+  context.ensureCurrent();
+  validateInput(id, schemas, { query: legacyParameters(query, schemas.queryTypes) });
   const searchParams = new URLSearchParams(query);
-  const parsedQuery = parseQuery(route, searchParams);
-  if (!parsedQuery.success) {
-    throw invalid(400, 'invalid_request');
-  }
   const qs = searchParams.toString();
   const targetUrl = new URL(qs ? `${route.path}?${qs}` : route.path, context.baseUrl);
-  if (targetUrl.origin !== new URL(context.baseUrl).origin) {
-    throw invalid(400, 'invalid_request');
+  if (targetUrl.origin !== new URL(context.baseUrl).origin) throw invalid(400, 'invalid_request');
+
+  function parseUploadResult(status: number, text: string, contentType?: string | null): T {
+    context.ensureCurrent();
+    let data: unknown = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      /* Non-JSON failure retains HTTP status. */
+    }
+    if (status < 200 || status >= 300) {
+      const error = validErrorData(id, status, data, schemas);
+      emitSessionRejected(id, status, error, context, true);
+      throw invalid(
+        status,
+        typeof error === 'object' &&
+          error !== null &&
+          'error' in error &&
+          typeof error.error === 'string'
+          ? error.error
+          : 'upload_failed',
+      );
+    }
+    const contract = responseContract(schemas, status);
+    const media = contentType?.split(';')[0].trim().toLowerCase();
+    if (
+      contract?.transport !== 'json' ||
+      (media && !contract.contentTypes.includes(media)) ||
+      !contract.schema?.safeParse(data).success ||
+      !legacyResponseFallback(id, data)
+    )
+      throw invalid(502);
+    return data as T;
   }
   const contentType =
     options?.contentType ||
     (file instanceof Blob && file.type ? file.type : 'application/octet-stream');
 
   if (context.desktopServer) {
-    const rawBytes =
-      file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
+    const rawBytes = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
     context.ensureCurrent();
     options?.onProgress?.(0, rawBytes.byteLength);
     const transfer = new AbortController();
     const checkContext = () => {
-      try { context.ensureCurrent(); }
-      catch (error) { transfer.abort(error); }
+      try {
+        context.ensureCurrent();
+      } catch (error) {
+        transfer.abort(error);
+      }
     };
     const unsubscribe = subscribeCacheScope(checkContext);
     options?.signal?.addEventListener('abort', checkContext, { once: true });
@@ -557,23 +766,19 @@ export async function uploadBinaryApi<T>(
       options?.signal?.removeEventListener('abort', checkContext);
     }
     options?.onProgress?.(rawBytes.byteLength, rawBytes.byteLength);
-    if (res.status < 200 || res.status >= 300) {
-      let code = 'upload_failed';
-      try {
-        const parsed = JSON.parse(res.body) as { error?: string };
-        if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
-      } catch {
-        // ignore non-json error
-      }
-      throw invalid(res.status, code);
-    }
-    return JSON.parse(res.body) as T;
+    return parseUploadResult(res.status, res.body, new Headers(res.headers).get('Content-Type'));
   }
 
   if (typeof XMLHttpRequest !== 'undefined' && file instanceof Blob) {
     return new Promise<T>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      let unsubscribe: (() => void) | undefined;
+      const cleanup = () => {
+        unsubscribe?.();
+        options?.signal?.removeEventListener('abort', onAbort);
+      };
       const onAbort = () => {
+        cleanup();
         xhr.abort();
         reject(new DOMException('Upload aborted', 'AbortError'));
       };
@@ -582,6 +787,15 @@ export async function uploadBinaryApi<T>(
         return;
       }
       options?.signal?.addEventListener('abort', onAbort, { once: true });
+      unsubscribe = subscribeCacheScope(() => {
+        try {
+          context.ensureCurrent();
+        } catch (failure) {
+          cleanup();
+          xhr.abort();
+          reject(failure);
+        }
+      });
       xhr.open('POST', targetUrl.href, true);
       xhr.withCredentials = true;
       xhr.setRequestHeader('Content-Type', contentType);
@@ -591,40 +805,32 @@ export async function uploadBinaryApi<T>(
         }
       };
       xhr.onload = () => {
-        options?.signal?.removeEventListener('abort', onAbort);
+        cleanup();
         try {
-          context.ensureCurrent();
-        } catch (err) {
-          reject(err);
-          return;
-        }
-        if (xhr.status >= 200 && xhr.status < 300) {
-          try {
-            resolve(JSON.parse(xhr.responseText) as T);
-          } catch {
-            reject(invalid(xhr.status, 'invalid_response'));
-          }
-        } else {
-          let code = 'upload_failed';
-          try {
-            const parsed = JSON.parse(xhr.responseText) as { error?: string };
-            if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
-          } catch {
-            // ignore
-          }
-          reject(invalid(xhr.status, code));
+          resolve(
+            parseUploadResult(xhr.status, xhr.responseText, xhr.getResponseHeader('Content-Type')),
+          );
+        } catch (error) {
+          reject(error);
         }
       };
       xhr.onerror = () => {
-        options?.signal?.removeEventListener('abort', onAbort);
+        cleanup();
+        try {
+          context.ensureCurrent();
+        } catch (error) {
+          reject(error);
+          return;
+        }
         reject(invalid(0, 'network_error'));
       };
+      context.ensureCurrent();
       xhr.send(file);
     });
   }
 
   const body = file instanceof Uint8Array ? (file as unknown as BodyInit) : file;
-  const response = await fetch(targetUrl.href, {
+  const response = await desktopAwareFetch(context, targetUrl.href, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': contentType },
@@ -632,17 +838,8 @@ export async function uploadBinaryApi<T>(
     signal: options?.signal,
   });
   context.ensureCurrent();
-  if (!response.ok) {
-    let code = 'upload_failed';
-    try {
-      const parsed = (await response.json()) as { error?: string };
-      if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
-    } catch {
-      // ignore
-    }
-    throw invalid(response.status, code);
-  }
-  return (await response.json()) as T;
+  const text = await response.text();
+  return parseUploadResult(response.status, text, response.headers.get('Content-Type'));
 }
 
 export type ForegroundMailPayload = ForegroundMailEvent;
@@ -685,13 +882,18 @@ export function watchNotificationStream(
   };
   unsubscribe = subscribeCacheScope(current);
   signal?.addEventListener('abort', close, { once: true });
-  source.addEventListener('open', () => { if (current()) onTransportChange?.(true); });
-  source.addEventListener('error', () => { if (current()) onTransportChange?.(false); });
+  source.addEventListener('open', () => {
+    if (current()) onTransportChange?.(true);
+  });
+  source.addEventListener('error', () => {
+    if (current()) onTransportChange?.(false);
+  });
   source.addEventListener('mail', (event: MessageEvent<string>) => {
     if (!current()) return;
     try {
-      const parsed = foregroundMail.safeParse(JSON.parse(event.data));
-      if (parsed.success) void Promise.resolve(onMail(parsed.data as ForegroundMailPayload)).catch(() => {});
+      const parsed = zForegroundMailEvent.safeParse(JSON.parse(event.data));
+      if (parsed.success)
+        void Promise.resolve(onMail(parsed.data as ForegroundMailPayload)).catch(() => {});
     } catch {
       /* Ignore malformed events. */
     }
@@ -700,7 +902,10 @@ export function watchNotificationStream(
     if (!onNotification || !current()) return;
     try {
       const parsed = zWorkspaceNotificationEvent.safeParse(JSON.parse(event.data));
-      if (parsed.success) void Promise.resolve(onNotification(parsed.data as WorkspaceNotificationPayload)).catch(() => {});
+      if (parsed.success)
+        void Promise.resolve(onNotification(parsed.data as WorkspaceNotificationPayload)).catch(
+          () => {},
+        );
     } catch {
       /* Ignore malformed events. */
     }
@@ -725,7 +930,7 @@ export function isValidMailAccounts(accounts: unknown): boolean {
   return zMailAccountsResponse.safeParse({ accounts }).success;
 }
 
-export async function uploadWebDavBinary<T>(
+export function uploadWebDavBinary<T>(
   query: { directory: string; filename: string; overwrite?: boolean },
   file: Blob | Uint8Array,
   options?: {
@@ -734,169 +939,30 @@ export async function uploadWebDavBinary<T>(
     onProgress?: (loaded: number, total: number) => void;
   },
 ): Promise<T> {
-  const context = captureRequestContext(options?.signal);
-  const searchParams = new URLSearchParams({
-    directory: query.directory,
-    filename: query.filename,
-  });
-  if (query.overwrite !== undefined) {
-    searchParams.set('overwrite', String(query.overwrite));
-  }
-  const targetUrl = new URL(`/api/account/webdav/files/upload?${searchParams.toString()}`, context.baseUrl);
-  if (targetUrl.origin !== new URL(context.baseUrl).origin) {
-    throw invalid(400, 'invalid_request');
-  }
-  const contentType =
-    options?.contentType ||
-    (file instanceof Blob && file.type ? file.type : 'application/octet-stream');
-
-  if (context.desktopServer) {
-    const rawBytes = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
-    context.ensureCurrent();
-    options?.onProgress?.(0, rawBytes.byteLength);
-    const transfer = new AbortController();
-    const checkContext = () => {
-      try {
-        context.ensureCurrent();
-      } catch (error) {
-        transfer.abort(error);
-      }
-    };
-    const unsubscribe = subscribeCacheScope(checkContext);
-    options?.signal?.addEventListener('abort', checkContext, { once: true });
-    checkContext();
-    let res;
-    try {
-      res = await desktopPlatform.httpUploadBinary(context.desktopServer, {
-        method: 'POST',
-        path: targetUrl.pathname + targetUrl.search,
-        contentType,
-        bytes: rawBytes,
-        signal: transfer.signal,
-        onProgress: options?.onProgress,
-      });
-      context.ensureCurrent();
-    } finally {
-      unsubscribe();
-      options?.signal?.removeEventListener('abort', checkContext);
-    }
-    options?.onProgress?.(rawBytes.byteLength, rawBytes.byteLength);
-    if (res.status < 200 || res.status >= 300) {
-      let code = 'upload_failed';
-      try {
-        const parsed = JSON.parse(res.body) as { error?: string };
-        if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
-      } catch {
-        // ignore
-      }
-      throw invalid(res.status, code);
-    }
-    return JSON.parse(res.body) as T;
-  }
-
-  if (typeof XMLHttpRequest !== 'undefined' && file instanceof Blob) {
-    return new Promise<T>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      const onAbort = () => {
-        xhr.abort();
-        reject(new DOMException('Upload aborted', 'AbortError'));
-      };
-      if (options?.signal?.aborted) {
-        onAbort();
-        return;
-      }
-      options?.signal?.addEventListener('abort', onAbort, { once: true });
-      xhr.open('POST', targetUrl.href, true);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader('Content-Type', contentType);
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable) {
-          options?.onProgress?.(event.loaded, event.total);
-        }
-      };
-      xhr.onload = () => {
-        options?.signal?.removeEventListener('abort', onAbort);
-        try {
-          context.ensureCurrent();
-        } catch (err) {
-          reject(err);
-          return;
-        }
-        if (xhr.status >= 200 && xhr.status < 300) {
-          try {
-            resolve(JSON.parse(xhr.responseText) as T);
-          } catch {
-            reject(invalid(xhr.status, 'invalid_response'));
-          }
-        } else {
-          let code = 'upload_failed';
-          try {
-            const parsed = JSON.parse(xhr.responseText) as { error?: string };
-            if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
-          } catch {
-            // ignore
-          }
-          reject(invalid(xhr.status, code));
-        }
-      };
-      xhr.onerror = () => {
-        options?.signal?.removeEventListener('abort', onAbort);
-        reject(invalid(0, 'network_error'));
-      };
-      xhr.send(file);
-    });
-  }
-
-  const body = file instanceof Uint8Array ? (file as unknown as BodyInit) : file;
-  const response = await fetch(targetUrl.href, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': contentType },
-    body,
-    signal: options?.signal,
-  });
-  context.ensureCurrent();
-  if (!response.ok) {
-    let code = 'upload_failed';
-    try {
-      const parsed = (await response.json()) as { error?: string };
-      if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
-    } catch {
-      // ignore
-    }
-    throw invalid(response.status, code);
-  }
-  return (await response.json()) as T;
+  return uploadBinaryApi<T>(
+    'webdavUpload',
+    {
+      directory: query.directory,
+      filename: query.filename,
+      ...(query.overwrite === undefined ? {} : { overwrite: String(query.overwrite) }),
+    },
+    file,
+    options,
+  );
 }
 
-export async function downloadWebDavBinary(
-  path: string,
-  signal?: AbortSignal,
-): Promise<Response> {
-  const context = captureRequestContext(signal);
-  context.ensureCurrent();
-  const params = new URLSearchParams({ path });
-  const targetUrl = new URL(`/api/account/webdav/files/download?${params.toString()}`, context.baseUrl);
-  if (targetUrl.origin !== new URL(context.baseUrl).origin) {
-    throw invalid(400, 'invalid_request');
-  }
-  const response = await desktopAwareFetch(context, targetUrl, {
-    method: 'GET',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    redirect: 'error',
+export async function downloadWebDavBinary(path: string, signal?: AbortSignal): Promise<Response> {
+  const { response, data } = await requestApi<{ error?: string }>('webdavDownload', {
+    query: { path },
     signal,
   });
-  context.ensureCurrent();
-  if (!response.ok) {
-    let code = 'download_failed';
-    try {
-      const parsed = (await response.json()) as { error?: string };
-      if (typeof parsed?.error === 'string' && parsed.error) code = parsed.error;
-    } catch {
-      // ignore
-    }
-    throw invalid(response.status, code);
+  if (!response.ok) throw invalid(response.status, data?.error ?? 'download_failed');
+  if (
+    response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !==
+    'application/octet-stream'
+  ) {
+    void response.body?.cancel().catch(() => {});
+    throw invalid(502);
   }
-  return guardStreamingResponse(response, context);
+  return response;
 }

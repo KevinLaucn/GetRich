@@ -61,6 +61,7 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 ## Windows 安装器与在线更新界面验收
 
 - **账户 API 与客户端构建契约**：Web 的账户 API 构建标记不决定桌面能力；共享 `usesAccountApi` 同时识别正式 Web 与 Tauri 原生 HTTP 桥接。账户设置、首页、渠道、集成等仍遵循服务端身份、权限及配置状态；Web Push、浏览器 EventSource 和尚未实现原生流式传输的 Agent SSE 独立使用 `usesWebAccountApi`，不因为普通 HTTP 可用而错误开启。
+- **原生同步响应边界**：桌面 Rust 只读取同步需要的账户 ID 和分页载荷，兼容服务端新增字段及既有本地缓存。账户列表缺失或包含非字符串/空 ID 时返回同步错误，不当作空邮箱；分页载荷的服务端时间必须是 RFC 3339，`hasMore` 为真时必须携带有效且未重复的游标对，验证失败不推进 SQLite 同步检查点。
 - Windows 签名与无签名 Tauri 构建均通过 `beforeBuildCommand` 执行 `npm run build:desktop --workspace @getrich/frontend`（Vite desktop mode，默认真实数据且不嵌入演示验证器）。CI 在 Tauri 最后一次生成 `dist` 后运行 `node scripts/browser/settings-sections.mjs --desktop-account-only`，模拟原生桥接验收服务端偏好回显、一次写入、重载后的持久化、管理员/普通成员权限、读取失败禁用及无错误 Web SSE；该测试不能替代安装后的真实 WebView 验收。 隔离 Chromium 启动由共享测试工具负责，使用独立临时配置、回环 DevTools 页面与 WebSocket 握手确认就绪；启动失败保留可执行文件、进程状态、耗时及 stderr，不能跳过验收。 页面导航和刷新必须确认新文档及 DOM 就绪后再执行断言，避免读取旧页面或未生成的正文。签名产物先保存到 GitHub 草稿 Release，完成最终浏览器及校验和验收后才公开发布。
 
 - 安装器外层和安装进度使用 `installer/brand-ui.rc` 的 NSIS 原生窗口资源，保留 NSIS 的原生控制 ID、系统窗口管理和真实安装进度；不再依赖 MUI 的旧向导内容区。

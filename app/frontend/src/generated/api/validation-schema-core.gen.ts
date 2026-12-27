@@ -1,6 +1,11 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
 
+export const zApiErrorResponse = z.strictObject({
+    error: z.string().min(1),
+    retryAfter: z.int().gte(0).optional()
+});
+
 export const zChatChannel = z.enum([
     'website',
     'facebook',
@@ -8,7 +13,17 @@ export const zChatChannel = z.enum([
     'whatsapp'
 ]);
 
-export const zMailbox = z.object({
+export const zForegroundMailEvent = z.strictObject({
+    account: z.string(),
+    description: z.string(),
+    id: z.string(),
+    path: z.string().regex(/^\/app\/mail(?:[?\/#]|$)/),
+    receipt: z.string().regex(/^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$/),
+    subtitle: z.string(),
+    title: z.string()
+});
+
+export const zMailbox = z.strictObject({
     aliases: z.array(z.string()).nullish(),
     authStatus: z.string().nullish(),
     canDisconnect: z.boolean().nullish(),
@@ -20,7 +35,7 @@ export const zMailbox = z.object({
     defaultNewSignature: z.boolean().nullish(),
     defaultReplySignature: z.boolean().nullish(),
     email: z.string(),
-    id: z.string(),
+    id: z.string().regex(/^[a-f0-9]{64}$/),
     provider: z.string(),
     reauthReason: z.string().nullish(),
     replyTo: z.string().nullish(),
@@ -28,7 +43,7 @@ export const zMailbox = z.object({
     signatureHtml: z.string().nullish()
 });
 
-export const zMailAccountsResponse = z.object({
+export const zMailAccountsResponse = z.strictObject({
     accounts: z.array(zMailbox)
 });
 
@@ -94,7 +109,7 @@ export const zSocialInboxConfiguration = z.object({
     serviceEnabled: z.boolean()
 });
 
-export const zWorkspaceNotificationEvent = z.object({
+export const zWorkspaceNotificationEvent = z.strictObject({
     channel: zChatChannel.nullish(),
     createdAt: z.string(),
     description: z.string(),
@@ -109,4 +124,19 @@ export const zWorkspaceNotificationEvent = z.object({
     target: zNotificationTarget,
     title: z.string(),
     workspaceScope: z.string()
+});
+
+export const zMailAttachmentQuery2 = z.object({
+    account: z.string().regex(/^[a-f0-9]{64}$/),
+    thread: z.string().regex(/^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$/),
+    message: z.string().regex(/^[a-f0-9]{64}$/),
+    attachment: z.string().regex(/^[a-f0-9]{64}$/),
+    preview: z.string().regex(/^(?:pdf|thumb)$/).nullish(),
+    maxBytes: z.int().gte(1).lte(33554432).nullish()
+});
+
+export const zMailRawMessageQuery = z.object({
+    account: z.string().regex(/^[a-f0-9]{64}$/),
+    thread: z.string().regex(/^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$/),
+    message: z.string().regex(/^[a-f0-9]{64}$/)
 });

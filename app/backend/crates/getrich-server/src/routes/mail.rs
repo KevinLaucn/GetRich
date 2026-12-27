@@ -3170,7 +3170,7 @@ async fn sync_status_response(
     post,
     path = "/api/mail/sync-retry",
     operation_id = "mailSyncRetry",
-    request_body = getrich_core::contracts::EmptyObject,
+    request_body = Option<getrich_core::contracts::EmptyObject>,
     params(AccountQuery),
     responses((status = 200, description = "mailSyncRetry", body = MailSyncStatus))
 )]
@@ -3257,7 +3257,7 @@ pub async fn post_sync_retry(
     post,
     path = "/api/mail/resync",
     operation_id = "mailResync",
-    request_body = getrich_core::contracts::EmptyObject,
+    request_body = Option<getrich_core::contracts::EmptyObject>,
     params(AccountQuery),
     responses((status = 200, description = "mailResync", body = MailSyncStatus))
 )]
@@ -4231,34 +4231,48 @@ pub async fn get_mutation_status(
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase")]
 pub struct MailDraftAttachmentUploadQuery {
+    #[param(pattern = "^[a-f0-9]{64}$")]
     pub account: String,
+    #[param(value_type = uuid::Uuid)]
     pub draft_local_id: String,
+    #[param(min_length = 1, max_length = 255)]
     pub filename: String,
+    #[param(max_length = 255)]
     pub content_type: Option<String>,
+    #[param(max_length = 255)]
     pub content_id: Option<String>,
+    #[param(pattern = "^[a-fA-F0-9]{64}$")]
     pub sha256: Option<String>,
+    #[param(max_length = 128)]
     pub client_upload_key: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase")]
 pub struct MailDraftAttachmentListQuery {
+    #[param(pattern = "^[a-f0-9]{64}$")]
     pub account: String,
+    #[param(value_type = uuid::Uuid)]
     pub draft_local_id: String,
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase")]
 pub struct MailDraftAttachmentDeleteQuery {
+    #[param(pattern = "^[a-f0-9]{64}$")]
     pub account: String,
+    #[param(value_type = uuid::Uuid)]
     pub draft_local_id: String,
+    #[param(value_type = Option<uuid::Uuid>)]
     pub attachment_id: Option<String>,
+    #[param(min_length = 1, max_length = 128)]
     pub client_upload_key: Option<String>,
     pub prepare_key: Option<uuid::Uuid>,
     pub finish_preparation: Option<bool>,
 }
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MailDraftAttachmentDeleteResponse {
     pub deleted: bool,
 }
@@ -4268,7 +4282,7 @@ pub struct MailDraftAttachmentDeleteResponse {
     path = "/api/mail/drafts/attachments",
     operation_id = "mailDraftAttachmentUpload",
     params(MailDraftAttachmentUploadQuery),
-    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    request_body(content = inline(super::RawUploadBody), content_type = "application/octet-stream"),
     responses((status = 200, description = "mailDraftAttachmentUpload", body = getrich_core::contracts::MailStagedAttachmentMeta))
 )]
 pub async fn post_stage_draft_attachment(

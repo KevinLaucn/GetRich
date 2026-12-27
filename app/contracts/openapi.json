@@ -1371,6 +1371,108 @@
         }
       }
     },
+    "/api/account/crm/files/{id}/content": {
+      "get": {
+        "operationId": "crmDownloadFile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "CRM file ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authenticated CRM file bytes with the stored media type",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Inline filename when representable as an HTTP header"
+              }
+            },
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/crm/identities/lookup": {
       "get": {
         "operationId": "crmLookupIdentity",
@@ -5491,11 +5593,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmptyObject"
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EmptyObject"
+                  }
+                ]
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -5625,11 +5733,11 @@
         "operationId": "pushForeground",
         "responses": {
           "200": {
-            "description": "pushForeground",
+            "description": "Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; ready/ping are comments",
             "content": {
               "text/event-stream": {
                 "schema": {
-                  "$ref": "#/components/schemas/ForegroundMailEvent"
+                  "$ref": "#/components/schemas/ForegroundNotificationItem"
                 }
               }
             }
@@ -7480,6 +7588,79 @@
         }
       }
     },
+    "/api/account/webdav/files/download": {
+      "get": {
+        "operationId": "webdavDownload",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File bytes",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/webdav/files/move": {
       "post": {
         "operationId": "webdavEntryMove",
@@ -7603,6 +7784,120 @@
           },
           "409": {
             "description": "Destination already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/webdav/files/upload": {
+      "post": {
+        "operationId": "webdavUpload",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "overwrite",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebDavFileItemDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
             "content": {
               "application/json": {
                 "schema": {
@@ -7997,7 +8292,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -8024,7 +8320,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -8061,7 +8358,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -8069,7 +8367,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
             }
           },
           {
@@ -8077,7 +8376,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -8085,7 +8385,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -8096,7 +8397,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "pattern": "^(?:pdf|thumb)$"
             }
           },
           {
@@ -8109,7 +8411,8 @@
                 "null"
               ],
               "format": "int32",
-              "minimum": 0
+              "maximum": 33554432,
+              "minimum": 1
             }
           }
         ],
@@ -8133,7 +8436,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -8160,7 +8464,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -8187,7 +8492,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -8214,7 +8520,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -8222,7 +8529,9 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 320,
+              "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
             }
           }
         ],
@@ -8550,7 +8859,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -8657,7 +8967,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -8665,7 +8976,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -8690,7 +9002,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -8698,7 +9011,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -8706,7 +9020,9 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 255,
+              "minLength": 1
             }
           },
           {
@@ -8717,7 +9033,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "maxLength": 255
             }
           },
           {
@@ -8728,7 +9045,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "maxLength": 255
             }
           },
           {
@@ -8739,7 +9057,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "pattern": "^[a-fA-F0-9]{64}$"
             }
           },
           {
@@ -8750,7 +9069,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "maxLength": 128
             }
           }
         ],
@@ -8758,12 +9078,8 @@
           "content": {
             "application/octet-stream": {
               "schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "int32",
-                  "minimum": 0
-                }
+                "type": "string",
+                "format": "binary"
               }
             }
           },
@@ -8790,7 +9106,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -8798,7 +9115,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -8809,7 +9127,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "format": "uuid"
             }
           },
           {
@@ -8820,7 +9139,9 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "maxLength": 128,
+              "minLength": 1
             }
           },
           {
@@ -8952,7 +9273,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9009,7 +9331,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9138,7 +9461,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9149,7 +9473,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9175,7 +9500,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "maxLength": 200
             }
           }
         ],
@@ -9202,7 +9528,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9210,7 +9537,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
             }
           },
           {
@@ -9218,7 +9546,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9226,7 +9555,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[\\w.@+-]{1,256}$"
             }
           },
           {
@@ -9268,7 +9598,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9276,7 +9607,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
             }
           },
           {
@@ -9284,7 +9616,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9398,7 +9731,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9425,7 +9759,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9433,7 +9768,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
             }
           },
           {
@@ -9441,7 +9777,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9464,7 +9801,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9472,11 +9810,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmptyObject"
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EmptyObject"
+                  }
+                ]
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -9501,7 +9845,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9538,7 +9883,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9671,7 +10017,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9708,7 +10055,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9745,7 +10093,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9772,7 +10121,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9809,7 +10159,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9857,7 +10208,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -9905,7 +10257,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -9913,11 +10266,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmptyObject"
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EmptyObject"
+                  }
+                ]
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -9942,7 +10301,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -10009,7 +10369,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -10017,7 +10378,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
             }
           },
           {
@@ -10028,7 +10390,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -10113,7 +10476,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
             }
           }
         ],
@@ -10140,7 +10504,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -10167,7 +10532,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -10215,7 +10581,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           {
@@ -10263,7 +10630,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -10290,7 +10658,8 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
@@ -10404,24 +10773,18 @@
         "parameters": [
           {
             "name": "cursor",
-            "in": "path",
-            "required": true,
+            "in": "query",
+            "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
           {
             "name": "limit",
-            "in": "path",
-            "required": true,
+            "in": "query",
+            "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "minimum": 0
             }
           },
@@ -10711,7 +11074,8 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           }
         },
         "additionalProperties": false
@@ -11902,13 +12266,11 @@
         ],
         "properties": {
           "error": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "retryAfter": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int64",
             "minimum": 0
           }
@@ -11937,7 +12299,8 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           },
           "starred": {
             "type": "boolean"
@@ -11996,19 +12359,17 @@
         ],
         "properties": {
           "blockedAt": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "maxLength": 64
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 254,
+            "pattern": "@"
           },
           "name": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "maxLength": 128
           }
         },
         "additionalProperties": false
@@ -15041,10 +15402,12 @@
             "type": "string"
           },
           "path": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^/app/mail(?:[?/#]|$)"
           },
           "receipt": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
           },
           "subtitle": {
             "type": "string"
@@ -15054,6 +15417,16 @@
           }
         },
         "additionalProperties": false
+      },
+      "ForegroundNotificationItem": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ForegroundMailEvent"
+          },
+          {
+            "$ref": "#/components/schemas/WorkspaceNotificationEvent"
+          }
+        ]
       },
       "FrankfurterLastStatus": {
         "type": "string",
@@ -15071,7 +15444,8 @@
         ],
         "properties": {
           "quote": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[A-Z0-9]{2,10}$"
           },
           "rate": {
             "type": "number",
@@ -15083,19 +15457,20 @@
       "FrankfurterSettings": {
         "type": "object",
         "required": [
-          "apiUrl",
           "enabled",
           "baseCurrency",
           "enabledAssets",
           "syncFrequency",
-          "lastStatus"
+          "lastStatus",
+          "lastCheckedAt"
         ],
         "properties": {
           "apiUrl": {
             "type": "string"
           },
           "baseCurrency": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[A-Z0-9]{2,10}$"
           },
           "enabled": {
             "type": "boolean"
@@ -15104,7 +15479,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "maxItems": 32
           },
           "lastCheckedAt": {
             "type": [
@@ -15143,7 +15519,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[A-Z0-9]{2,10}$"
           },
           "enabledAssets": {
             "type": [
@@ -15152,7 +15529,8 @@
             ],
             "items": {
               "type": "string"
-            }
+            },
+            "maxItems": 32
           }
         },
         "additionalProperties": false
@@ -15180,7 +15558,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/FrankfurterSampleRate"
-            }
+            },
+            "maxItems": 10
           },
           "state": {
             "$ref": "#/components/schemas/FrankfurterTestState"
@@ -15208,7 +15587,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[A-Z0-9]{2,10}$"
           },
           "enabled": {
             "type": [
@@ -15223,7 +15603,8 @@
             ],
             "items": {
               "type": "string"
-            }
+            },
+            "maxItems": 32
           },
           "syncFrequency": {
             "oneOf": [
@@ -16022,10 +16403,15 @@
         ],
         "properties": {
           "email": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 254,
+            "pattern": "^[^@\\s]+@[^@\\s]+$"
           },
           "password": {
-            "type": "string"
+            "type": "string",
+            "writeOnly": true,
+            "maxLength": 128,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -16083,7 +16469,8 @@
           },
           "localMessageCount": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "nextAt": {
             "type": [
@@ -16096,7 +16483,8 @@
           },
           "syncAttempts": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "syncError": {
             "type": [
@@ -16128,7 +16516,8 @@
       "MailAliasesResponse": {
         "type": "object",
         "required": [
-          "aliases"
+          "aliases",
+          "providerSenderName"
         ],
         "properties": {
           "aliases": {
@@ -16169,7 +16558,8 @@
         "required": [
           "id",
           "filename",
-          "contentType"
+          "contentType",
+          "byteSize"
         ],
         "properties": {
           "assetRef": {
@@ -16200,7 +16590,8 @@
             "type": "string"
           },
           "id": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "sourceRevision": {
             "type": [
@@ -16221,10 +16612,12 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "attachment": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "maxBytes": {
             "type": [
@@ -16232,19 +16625,23 @@
               "null"
             ],
             "format": "int32",
-            "minimum": 0
+            "maximum": 33554432,
+            "minimum": 1
           },
           "message": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "preview": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^(?:pdf|thumb)$"
           },
           "thread": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           }
         },
         "additionalProperties": false
@@ -16346,16 +16743,22 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 320,
+            "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
           }
         },
         "additionalProperties": false
       },
       "MailContactPictureResponse": {
         "type": "object",
+        "required": [
+          "url"
+        ],
         "properties": {
           "source": {
             "type": [
@@ -16776,7 +17179,8 @@
           "deleted": {
             "type": "boolean"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "MailDraftAttachmentFromMessageRequest": {
         "type": "object",
@@ -16790,29 +17194,32 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "clientUploadKey": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "maxLength": 128
           },
           "draftLocalId": {
             "type": "string",
             "format": "uuid"
           },
           "message": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "partId": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
           },
           "partType": {
             "$ref": "#/components/schemas/MailStageSourcePartType"
           },
           "thread": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           }
         },
         "additionalProperties": false
@@ -16998,10 +17405,7 @@
           "overallStatus",
           "windowDescription",
           "webhookPending",
-          "webhookRetrying",
-          "webhookExhausted7d",
           "webhookErrors7d",
-          "webhookRecentFailures",
           "sendSucceeded7d",
           "sendUnconfirmed",
           "sendFailed7d",
@@ -17042,27 +17446,33 @@
           },
           "sendFailed7d": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "sendSucceeded7d": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "sendUnconfirmed": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "webhookErrors7d": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "webhookExhausted7d": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "webhookPending": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "webhookRecentFailures": {
             "type": "array",
@@ -17072,7 +17482,8 @@
           },
           "webhookRetrying": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "windowDescription": {
             "type": "string"
@@ -17087,19 +17498,22 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "cursor": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[a-f0-9]{64}$"
           },
           "search": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "maxLength": 200
           },
           "view": {
             "oneOf": [
@@ -17117,7 +17531,8 @@
       "MailInboxResponse": {
         "type": "object",
         "required": [
-          "threads"
+          "threads",
+          "nextCursor"
         ],
         "properties": {
           "nextCursor": {
@@ -17127,10 +17542,8 @@
             ]
           },
           "source": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^archive$"
           },
           "threads": {
             "type": "array",
@@ -17184,13 +17597,16 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "cid": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[\\w.@+-]{1,256}$"
           },
           "message": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "purpose": {
             "oneOf": [
@@ -17203,7 +17619,8 @@
             ]
           },
           "thread": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           }
         },
         "additionalProperties": false
@@ -17229,6 +17646,7 @@
           "cc",
           "replyTo",
           "subject",
+          "timestamp",
           "snippet",
           "body",
           "bodyMissing",
@@ -17257,10 +17675,8 @@
             }
           },
           "conversationId": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           },
           "files": {
             "type": "array",
@@ -17275,7 +17691,8 @@
             }
           },
           "id": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "inlineAssetRefs": {
             "type": [
@@ -17293,10 +17710,8 @@
             }
           },
           "originalThreadId": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           },
           "replyTo": {
             "type": "array",
@@ -17375,13 +17790,16 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "message": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "thread": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           }
         },
         "additionalProperties": false
@@ -17431,21 +17849,23 @@
           "failedJobs7d",
           "processedWithoutDelivery7d",
           "foregroundAcknowledged7d",
-          "pushServiceAccepted7d",
-          "activeSubscriptions"
+          "pushServiceAccepted7d"
         ],
         "properties": {
           "activeSubscriptions": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "failedJobs7d": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "foregroundAcknowledged7d": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "oldestDueAt": {
             "type": [
@@ -17455,15 +17875,18 @@
           },
           "processedWithoutDelivery7d": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "pushServiceAccepted7d": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "queued": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -17521,19 +17944,24 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BlockedSender"
-            }
+            },
+            "maxItems": 500
           },
           "mailDefaultReplyMode": {
             "$ref": "#/components/schemas/ReplyMode"
           },
           "mailDefaultSendAccount": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "\\S"
           },
           "mailNotificationPreview": {
             "type": "boolean"
           },
           "mailNotificationScope": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "\\S"
           },
           "mailNotificationSound": {
             "type": "boolean"
@@ -17552,16 +17980,20 @@
           },
           "mailUndoSendSeconds": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "maximum": 10,
+            "minimum": 0
           },
           "quietHoursEnabled": {
             "type": "boolean"
           },
           "quietHoursEnd": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
           },
           "quietHoursStart": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
           },
           "taskNotificationsEnabled": {
             "type": "boolean"
@@ -17573,130 +18005,74 @@
         "type": "object",
         "properties": {
           "browserNotificationsEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "chatNotificationsEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "mailAutoArchiveOnSend": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "mailBlockTrackersEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "mailBlockedSenders": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/BlockedSender"
-            }
+            },
+            "maxItems": 500
           },
           "mailDefaultReplyMode": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ReplyMode"
-              }
-            ]
+            "$ref": "#/components/schemas/ReplyMode"
           },
           "mailDefaultSendAccount": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "\\S"
           },
           "mailNotificationPreview": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "mailNotificationScope": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "\\S"
           },
           "mailNotificationSound": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "mailNotificationsEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "mailOpenTrackingEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "mailRemoteImagesEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "mailRemoteImagesMode": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/RemoteImagesMode"
-              }
-            ]
+            "$ref": "#/components/schemas/RemoteImagesMode"
           },
           "mailUndoSendSeconds": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int32"
+            "type": "integer",
+            "format": "int32",
+            "maximum": 10,
+            "minimum": 0
           },
           "quietHoursEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "quietHoursEnd": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
           },
           "quietHoursStart": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
           },
           "taskNotificationsEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -17728,10 +18104,8 @@
             "type": "string"
           },
           "threadId": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           },
           "timestamp": {
             "type": "integer",
@@ -17816,7 +18190,8 @@
             "items": {
               "type": "string"
             },
-            "description": "Local folder-list identities. Never exposes an upstream grant or thread ID."
+            "description": "Local folder-list identities. Never exposes an upstream grant or thread ID.",
+            "maxItems": 2
           }
         },
         "additionalProperties": false
@@ -17829,22 +18204,21 @@
         ],
         "properties": {
           "id": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1
           },
           "localId": {
-            "type": "string"
+            "type": "string",
+            "format": "uuid"
           },
           "mailbox": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "revision": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{64}$"
           }
         },
         "additionalProperties": false
@@ -17866,13 +18240,11 @@
             ]
           },
           "content_type": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "filename": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 255
           }
         },
         "additionalProperties": false
@@ -17940,7 +18312,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MailSendHistoryEntry"
-            }
+            },
+            "maxItems": 40
           },
           "truncated": {
             "type": "boolean"
@@ -17963,13 +18336,15 @@
         ],
         "properties": {
           "email": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 320
           },
           "name": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "maxLength": 400
           }
         },
         "additionalProperties": false
@@ -17981,7 +18356,8 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           }
         },
         "additionalProperties": false
@@ -18009,10 +18385,7 @@
         ],
         "properties": {
           "archiveAfterSend": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "bcc": {
             "type": [
@@ -18021,10 +18394,12 @@
             ],
             "items": {
               "$ref": "#/components/schemas/MailSendRecipient"
-            }
+            },
+            "maxItems": 50
           },
           "body": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "cc": {
             "type": [
@@ -18033,82 +18408,64 @@
             ],
             "items": {
               "$ref": "#/components/schemas/MailSendRecipient"
-            }
+            },
+            "maxItems": 50
           },
           "delaySeconds": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int32",
+            "maximum": 30,
             "minimum": 0
           },
           "draft": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/MailSendDraftSource"
-              }
-            ]
+            "$ref": "#/components/schemas/MailSendDraftSource"
           },
           "files": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/MailSendFile"
-            }
+            },
+            "maxItems": 40
           },
           "fromEmail": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "maxLength": 320
           },
           "kind": {
             "$ref": "#/components/schemas/MailSendKind"
           },
           "message": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "requestKey": {
             "type": "string"
           },
           "stagedAttachments": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/MailStagedAttachmentRef"
-            }
+            },
+            "maxItems": 40
           },
           "subject": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 998
           },
           "thread": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           },
           "to": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MailSendRecipient"
-            }
+            },
+            "maxItems": 50,
+            "minItems": 1
           },
           "tracking": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -18178,7 +18535,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "maxItems": 10
           },
           "defaultNewSignature": {
             "type": "boolean"
@@ -18202,37 +18560,23 @@
         "type": "object",
         "properties": {
           "aliases": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "maxItems": 10
           },
           "defaultNewSignature": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "defaultReplySignature": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "replyTo": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "senderName": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -18316,6 +18660,12 @@
       },
       "MailSidebarCountsResponse": {
         "type": "object",
+        "required": [
+          "allCount",
+          "importantCount",
+          "junkUnreadCount",
+          "trashUnreadCount"
+        ],
         "properties": {
           "allCount": {
             "type": [
@@ -18414,7 +18764,8 @@
               "$ref": "#/components/schemas/MailStagedAttachmentMeta"
             }
           }
-        }
+        },
+        "additionalProperties": false
       },
       "MailStagedAttachmentMeta": {
         "type": "object",
@@ -18429,7 +18780,8 @@
         "properties": {
           "authGeneration": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "byteSize": {
             "type": "integer",
@@ -18469,6 +18821,7 @@
           "byteSize": {
             "type": "integer",
             "format": "int64",
+            "maximum": 18000000,
             "minimum": 0
           },
           "id": {
@@ -18476,7 +18829,8 @@
             "format": "uuid"
           },
           "sha256": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{64}$"
           }
         },
         "additionalProperties": false
@@ -18584,7 +18938,9 @@
         "required": [
           "enabled",
           "state",
-          "syncedCount"
+          "syncedCount",
+          "totalCount",
+          "lastCompletedAt"
         ],
         "properties": {
           "dataRevision": {
@@ -18694,7 +19050,9 @@
           "starred",
           "snippet",
           "participants",
-          "hasAttachments"
+          "hasAttachments",
+          "timestamp",
+          "count"
         ],
         "properties": {
           "conversationId": {
@@ -18721,7 +19079,8 @@
             "type": "boolean"
           },
           "id": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           },
           "isMerged": {
             "type": [
@@ -18733,7 +19092,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MailContact"
-            }
+            },
+            "maxItems": 8
           },
           "providerThreadCount": {
             "type": [
@@ -18744,22 +19104,18 @@
             "minimum": 0
           },
           "representativeFrom": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/MailContact"
-            }
+            },
+            "maxItems": 8
           },
           "representativeTo": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/MailContact"
-            }
+            },
+            "maxItems": 8
           },
           "snippet": {
             "type": "string"
@@ -18807,7 +19163,8 @@
         ],
         "properties": {
           "thread": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           }
         },
         "additionalProperties": false
@@ -18826,7 +19183,8 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "cache": {
             "oneOf": [
@@ -18843,7 +19201,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[a-f0-9]{64}$"
           },
           "scope": {
             "oneOf": [
@@ -18856,7 +19215,8 @@
             ]
           },
           "thread": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           }
         },
         "additionalProperties": false
@@ -18864,7 +19224,8 @@
       "MailThreadResponse": {
         "type": "object",
         "required": [
-          "messages"
+          "messages",
+          "nextCursor"
         ],
         "properties": {
           "conversation": {
@@ -18896,10 +19257,8 @@
             ]
           },
           "source": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^archive$"
           }
         },
         "additionalProperties": false
@@ -18911,7 +19270,8 @@
         ],
         "properties": {
           "thread": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
           }
         },
         "additionalProperties": false
@@ -18924,7 +19284,8 @@
         ],
         "properties": {
           "account": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "thread": {
             "$ref": "#/components/schemas/BaseThread"
@@ -18941,6 +19302,9 @@
       },
       "MailTotalCountResponse": {
         "type": "object",
+        "required": [
+          "totalCount"
+        ],
         "properties": {
           "totalCount": {
             "type": [
@@ -19075,13 +19439,11 @@
         ],
         "properties": {
           "restore": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "thread": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           }
         },
         "additionalProperties": false
@@ -19126,6 +19488,9 @@
       },
       "MailUnreadCountResponse": {
         "type": "object",
+        "required": [
+          "unreadCount"
+        ],
         "properties": {
           "unreadCount": {
             "type": [
@@ -19146,13 +19511,12 @@
         ],
         "properties": {
           "message": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "thread": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$"
           },
           "unread": {
             "type": "boolean"
@@ -19321,7 +19685,8 @@
             "type": "string"
           },
           "id": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "provider": {
             "type": "string"
@@ -20029,7 +20394,8 @@
         ],
         "properties": {
           "receipt": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
           }
         },
         "additionalProperties": false
@@ -20049,7 +20415,8 @@
       "PushStatusResponse": {
         "type": "object",
         "required": [
-          "publicKey"
+          "publicKey",
+          "endpointHash"
         ],
         "properties": {
           "endpointHash": {
@@ -20074,10 +20441,8 @@
             "$ref": "#/components/schemas/PushSubscription"
           },
           "timeZone": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "maxLength": 128
           }
         },
         "additionalProperties": false
@@ -20090,7 +20455,8 @@
         ],
         "properties": {
           "endpoint": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 2048
           },
           "expirationTime": {
             "type": [
@@ -20128,7 +20494,8 @@
         ],
         "properties": {
           "testId": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
           }
         },
         "additionalProperties": false
@@ -23439,8 +23806,6 @@
               "connectedCount",
               "reconnectCount",
               "parkedCount",
-              "channels",
-              "authorizedAccounts",
               "state"
             ],
             "properties": {

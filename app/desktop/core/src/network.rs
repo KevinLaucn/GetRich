@@ -66,6 +66,7 @@ pub struct DesktopHttpRequest {
 }
 
 pub const MAX_DESKTOP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_WEBDAV_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -599,15 +600,19 @@ impl DesktopHttpClient {
         let origin = normalize_server_url(server_url)
             .map_err(|e| NetworkError::InvalidServer(e.to_string()))?;
         validate_api_path(path)?;
-        // This IPC path must not bypass the normal session/cookie or Vault
-        // restrictions on arbitrary API writes. Only mail staging accepts raw bytes.
-        if !method.eq_ignore_ascii_case("POST")
-            || path.split('?').next() != Some("/api/mail/drafts/attachments")
-        {
+        // Only explicit raw-upload routes may use the authenticated binary IPC.
+        let (max_bytes, size_error) = match path.split('?').next() {
+            Some("/api/mail/drafts/attachments") => (18_000_000, "mail_size_limit"),
+            Some("/api/account/webdav/files/upload") => {
+                (MAX_WEBDAV_FILE_BYTES, "payload_too_large")
+            }
+            _ => return Err(NetworkError::DisallowedPath(path.to_string())),
+        };
+        if !method.eq_ignore_ascii_case("POST") {
             return Err(NetworkError::DisallowedPath(path.to_string()));
         }
-        if bytes.len() > 18_000_000 {
-            return Err(NetworkError::InvalidResponse("mail_size_limit".into()));
+        if bytes.len() > max_bytes {
+            return Err(NetworkError::InvalidResponse(size_error.into()));
         }
         let http_method = Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| NetworkError::InvalidResponse("invalid HTTP method".to_string()))?;
@@ -907,9 +912,16 @@ impl DesktopHttpClient {
         if !captured_cookies.is_empty() {
             self.capture_session_cookies(origin, expected_generation, &captured_cookies);
         }
+        let response_limit = if req.method.eq_ignore_ascii_case("GET")
+            && req.path.split('?').next() == Some("/api/account/webdav/files/download")
+        {
+            MAX_WEBDAV_FILE_BYTES
+        } else {
+            MAX_DESKTOP_RESPONSE_BYTES
+        };
         let expected_len = resp.content_length();
         if let Some(len) = expected_len
-            && len as usize > MAX_DESKTOP_RESPONSE_BYTES
+            && len as usize > response_limit
         {
             return Err(NetworkError::InvalidResponse(
                 "response_too_large".to_string(),
@@ -917,12 +929,12 @@ impl DesktopHttpClient {
         }
         let cap = expected_len
             .and_then(|n| usize::try_from(n).ok())
-            .map(|n| n.min(MAX_DESKTOP_RESPONSE_BYTES))
+            .map(|n| n.min(response_limit))
             .unwrap_or(0);
         let mut bytes = Vec::with_capacity(cap);
         let mut stream_resp = resp;
         while let Some(chunk) = stream_resp.chunk().await? {
-            if bytes.len().saturating_add(chunk.len()) > MAX_DESKTOP_RESPONSE_BYTES {
+            if bytes.len().saturating_add(chunk.len()) > response_limit {
                 return Err(NetworkError::InvalidResponse(
                     "response_too_large".to_string(),
                 ));
@@ -2080,6 +2092,69 @@ mod tests {
         assert!(resp.body.is_empty());
         let decoded = BASE64.decode(resp.body_base64.unwrap()).unwrap();
         assert_eq!(decoded, payload);
+    }
+
+    #[tokio::test]
+    async fn webdav_binary_ipc_supports_only_the_explicit_file_routes() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(stream);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /api/account/webdav/files/upload?filename=sample.bin "));
+            loop {
+                line.clear();
+                socket.read_line(&mut line).await.unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut buf = [0; 3];
+            socket.read_exact(&mut buf).await.unwrap();
+            assert_eq!(buf, [0xff, 0, 1]);
+            socket.get_mut().write_all(b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+        });
+        let client = DesktopHttpClient::new().unwrap();
+        let response = client
+            .execute_api_upload_binary(
+                &origin,
+                "POST",
+                "/api/account/webdav/files/upload?filename=sample.bin",
+                "application/octet-stream",
+                vec![0xff, 0, 1],
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status, 201);
+        assert!(
+            client
+                .execute_api_upload_binary(
+                    &origin,
+                    "POST",
+                    "/api/account/webdav/files/delete",
+                    "application/octet-stream",
+                    vec![0],
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .execute_api_upload_binary(
+                    &origin,
+                    "PUT",
+                    "/api/account/webdav/files/upload",
+                    "application/octet-stream",
+                    vec![0],
+                )
+                .await
+                .is_err()
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]

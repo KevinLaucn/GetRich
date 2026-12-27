@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { readMailInbox, readAuthoritativeMailInbox, normalizeMailSearch, mailSearchInputError } from '../../app/frontend/src/services/integrations/mail.ts';
 
 const mailbox = 'a'.repeat(64);
@@ -15,7 +16,10 @@ test('mail search validates the API UTF-8 byte bound and rejects control charact
 
 test('historical mailbox searches query the server, preserve term on continuation and isolate the next query', async (t) => {
   const requests = [];
-  const makeThread = (id) => ({ id, subject: id, snippet: '', starred: false, unread: false, participants: [], hasAttachments: false });
+  const makeThread = (label) => ({
+    id: createHash('sha256').update(label).digest('hex'), subject: label, snippet: '',
+    starred: false, unread: false, participants: [], hasAttachments: false, timestamp: null, count: null,
+  });
   const unrelated = Array.from({ length: 50 }, (_, index) => makeThread(`unrelated-${index}`));
   const older = Array.from({ length: 51 }, (_, index) => makeThread(`older-${index}`));
   t.mock.method(globalThis, 'fetch', async (request) => {

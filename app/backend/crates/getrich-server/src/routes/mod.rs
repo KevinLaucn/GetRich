@@ -88,12 +88,30 @@ pub fn is_json_content_type(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
+/// Documentation-only schema: the HTTP body is raw bytes, not a JSON array.
+pub(crate) struct RawUploadBody;
+
+impl utoipa::PartialSchema for RawUploadBody {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+            .into()
+    }
+}
+
+impl utoipa::ToSchema for RawUploadBody {}
+
 pub fn build_openapi_router(
     account_enabled: bool,
     mail_enabled: bool,
 ) -> OpenApiRouter<Arc<AppState>> {
     let mut router = OpenApiRouter::with_openapi(GetRichApiDoc::openapi())
         .routes(routes!(account::get_system_capabilities))
+        // Keep the existing authenticated download's unavailable-account
+        // response (503) even when account APIs are otherwise disabled.
+        .routes(routes!(crm::crm_download_file))
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(website_chat::post_website_session))
@@ -315,6 +333,12 @@ pub fn build_openapi_router(
                 webdav::update_webdav_settings
             ))
             .routes(routes!(webdav::list_webdav_files))
+            .merge(
+                OpenApiRouter::new()
+                    .routes(routes!(webdav::upload_webdav_file))
+                    .layer(DefaultBodyLimit::max(webdav::WEBDAV_UPLOAD_BODY_LIMIT)),
+            )
+            .routes(routes!(webdav::download_webdav_file))
             .routes(routes!(webdav::create_webdav_folder))
             .routes(routes!(webdav::rename_webdav_entry))
             .routes(routes!(webdav::move_webdav_entry))
@@ -405,7 +429,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         state.config.is_mail_enabled() || state.mail.is_some() || state.gmail_store.is_some();
     let (router, _openapi) = build_openapi_router(account_enabled, mail_enabled).split_for_parts();
 
-    let mut router = router
+    router
         .route(
             commerce_integrations::AMAZON_ADS_CALLBACK_PATH,
             axum::routing::get(commerce_integrations::amazon_ads_oauth_callback),
@@ -426,28 +450,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             meta_auth::META_IG_CALLBACK_PATH,
             axum::routing::get(meta_auth::meta_instagram_oauth_callback),
         )
-        .route(
-            "/api/account/crm/files/{id}/content",
-            axum::routing::get(crm::crm_download_file),
-        );
-
-    if account_enabled {
-        router = router
-            .merge(
-                Router::new()
-                    .route(
-                        "/api/account/webdav/files/upload",
-                        axum::routing::post(webdav::upload_webdav_file),
-                    )
-                    .layer(DefaultBodyLimit::max(webdav::WEBDAV_UPLOAD_BODY_LIMIT)),
-            )
-            .route(
-                "/api/account/webdav/files/download",
-                axum::routing::get(webdav::download_webdav_file),
-            );
-    }
-
-    router
         .merge(
             Router::new()
                 .route(

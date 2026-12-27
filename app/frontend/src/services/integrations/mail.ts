@@ -24,6 +24,7 @@ import {
   type MailDisconnectedResponse,
   type MailHealthSummaryResponse,
   type MailMessageResponse,
+  type MailNotificationPreviewResponse,
   type MailSignatureResponse,
   type MailSpammedResponse,
   type MailSyncStatus,
@@ -403,7 +404,8 @@ export const readMailUnreadCount = (
 export const readMailNotificationPreview = (
   account: string,
   signal?: AbortSignal,
-): Promise<unknown> => request<unknown>('mailNotificationPreview', { account }, null, signal);
+): Promise<MailNotificationPreviewResponse> =>
+  request<MailNotificationPreviewResponse>('mailNotificationPreview', { account }, null, signal);
 
 export const readMailCounts = (
   account: string,

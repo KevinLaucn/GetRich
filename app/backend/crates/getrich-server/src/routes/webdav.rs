@@ -858,6 +858,22 @@ pub async fn delete_webdav_entries(
     json_ok(StatusCode::OK, &WebDavMutationResponse { affected })
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/account/webdav/files/upload",
+    operation_id = "webdavUpload",
+    params(WebDavUploadQuery),
+    request_body(content = inline(super::RawUploadBody), content_type = "application/octet-stream"),
+    responses(
+        (status = 201, body = WebDavFileItemDto),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+        (status = 413, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse)
+    )
+)]
 pub async fn upload_webdav_file(
     State(state): State<Arc<AppState>>,
     query: Result<Query<WebDavUploadQuery>, QueryRejection>,
@@ -958,6 +974,20 @@ pub async fn upload_webdav_file(
     )
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/account/webdav/files/download",
+    operation_id = "webdavDownload",
+    params(WebDavDownloadQuery),
+    responses(
+        (status = 200, description = "File bytes", content(("application/octet-stream"))),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 404, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse)
+    )
+)]
 pub async fn download_webdav_file(
     State(state): State<Arc<AppState>>,
     query: Result<Query<WebDavDownloadQuery>, QueryRejection>,

@@ -306,7 +306,7 @@ try {
           if (!window.fixtureWebDavFolders.includes(clean)) window.fixtureWebDavFolders.push(clean);
           return Response.json({
             name: clean, path: '/' + clean, kind: 'folder', sizeBytes: 0, modifiedAt: new Date().toISOString(), mimeType: null, etag: null,
-          });
+          }, { status: 201 });
         }
         if (url.pathname === '/api/account/webdav/credentials' && request.method === 'GET') {
           return Response.json({ items: window.fixtureWebDavCredentials });
@@ -334,7 +334,7 @@ try {
           };
           window.fixtureWebDavCredentials.unshift(cred);
           window.fixtureWebDavSettings.activeCredentialCount = window.fixtureWebDavCredentials.filter((c) => c.status === 'active').length;
-          return Response.json({ credential: cred, appPassword: 'abcd-efgh-ijkl-mnop-qrst-uvwx' });
+          return Response.json({ credential: cred, appPassword: 'abcd-efgh-ijkl-mnop-qrst-uvwx' }, { status: 201 });
         }
         if (url.pathname.endsWith('/revoke') && request.method === 'POST') {
           const id = url.pathname.split('/').slice(-2)[0];

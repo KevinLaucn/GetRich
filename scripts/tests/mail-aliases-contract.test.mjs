@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { routes } from '../../app/contracts/http/routes.mjs';
 import { zMailAliasesResponse } from '../../app/frontend/src/generated/api/validation-schema-mail.gen.ts';
 import { requestApi } from '../../app/frontend/src/services/http-client.ts';
 import { readMailboxAliases } from '../../app/frontend/src/services/integrations/mail.ts';
@@ -29,7 +28,6 @@ test('Gmail aliases accepts current Rust-shaped SendAs profiles and old server r
     return Response.json(payload);
   });
   assert.equal(zMailAliasesResponse.safeParse(current).success, true);
-  assert.equal(routes.mailAliases.response.safeParse(current).success, true);
   assert.deepEqual(await readMailboxAliases(account), current);
   payload = legacy;
   assert.deepEqual(await readMailboxAliases(account), legacy);
@@ -56,7 +54,7 @@ test('Gmail aliases rejects malformed/unknown identity fields without silently a
     { ...current, unexpected: true },
   ];
   for (payload of invalid) {
-    assert.equal(routes.mailAliases.response.safeParse(payload).success, false);
+    assert.equal(zMailAliasesResponse.safeParse(payload).success, false);
     await assert.rejects(requestApi('mailAliases', { query: { account } }), {
       status: 502, code: 'invalid_response',
     });

@@ -1,6 +1,6 @@
 # 共享契约
 
-> Rust 迁移：由 Axum 注册和 DTO 生成 OpenAPI，前端 `@hey-api/openapi-ts` 自动生成 `types.gen.ts`、`sdk.gen.ts` 与 `zod.gen.ts`，共享 HTTP 层（`app/frontend/src/services/http-client.ts`）在边界层统一调用生成的 SDK 与 Zod 响应校验。`app/contracts/http/routes.mjs` 仅保留旧调用兼容检查，不是新增接口的定义入口。二进制、SSE、OAuth 保留各自的协议路径。
+> 由 Axum 注册和 Rust DTO 生成 OpenAPI，前端 `@hey-api/openapi-ts` 自动生成 SDK、TypeScript 与 Zod；现有分包脚本从同一 OpenAPI 生成操作元数据及按业务域懒加载的 Body、Query、Path、逐状态响应校验器。共享 HTTP 层统一检查真实调用边界。`app/contracts/http/routes.mjs` 从生成元数据派生，仅保留输入标准化、不可表达业务规则及原有错误语义，不再维护完整手写接口 Schema。
 >
 > 公共业务约定：新增第三方集成必须接入统一生命周期契约（`integrationLifecycleList` / `integrationSetEnabled`）并在后端业务/任务/头像入口执行停用门禁；新增联系人头像场景必须复用 `ContactAvatar`（`app/frontend/src/components/common/ChatAvatar.tsx`）与 `resolveContactAvatar`，禁止复制头像组件或缓存实现。
 
@@ -11,7 +11,8 @@
 - **新增 JSON API**：在 Rust 的 `utoipa-axum` 路由注册中定义操作和 DTO，运行 `npm run api:generate`。前端从 `services/http-client.ts` 通过生成的 SDK 请求；不手改生成产物，不在业务组件直接调用 SDK、`fetch` 或拼接 API 地址。
 - **请求**：参数错误要在业务读写前拒绝。PATCH 中没传表示不修改，绝不把字符串 `"false"` 或 `null` 当作布尔值。权限、工作区归属、第三方签名、邮件内容清洗、业务约束仍由原有逻辑负责。
 - **响应**：保持类型、字段和可空约定；后端发现不匹配返回通用错误，日志只记录方法与路由，不记录请求值、邮件或凭据。前端也拒绝不合规的成功响应。
-- **非 JSON**：Google Gmail OAuth 回调按已登记的重定向运行，附件保留二进制，站内邮件通知保留 SSE（事件数据有独立契约）。Gmail Pub/Sub OIDC 推送 和打开跟踪是统一应用中的独立路由，仍遵守原有签名/凭据及传输协议，不走浏览器 API 客户端。
+- **校验时机**：必填 Body、Query、Path 即使调用方省略也必须校验；有参数的请求先加载相应域，不带参数的 GET/HEAD 保留网络与 Schema 并行。JSON 错误按明确的状态契约或共享 API 错误结构检查，网络或非 JSON 错误保留原 HTTP 状态。204 等无正文响应不执行 JSON 解析，不能把类型断言当作校验。
+- **非 JSON**：邮件附件、CRM 下载及 WebDAV 文件上传/下载保留二进制；站内 WebDAV 管理接口使用生成的 Query 和 JSON 元数据契约，实际字节通过共享上传/下载通道。外部 /dav/ 按 WebDAV 原生协议处理，不套 JSON。Agent SSE 校验请求与每条结构化事件，保留增量解析及取消；邮件前台通知的两类事件独立按生成契约校验。Vault SDK Worker 的三个站内 JSON 操作使用独立生成 vault registry，桌面 IPC 主线程另校验连接范围与请求，第三方 Vaultwarden 协议保留专用传输，不暴露原始响应或凭据。OAuth 回调、外部 Webhook、Gmail Pub/Sub OIDC、打开跟踪保留各自协议和签名边界。
 - **验收**：`npm run check` 验证路由、OpenAPI/生成 SDK 一致性及前端网络边界；`npm test` 验证前端/仓库回归。另跑 Rust 路由测试和需要的[隔离 PostgreSQL 回归](../database-tests.md)，在真实 HTTP 入口验证拒绝逻辑、权限与兼容性。通过静态检查不等于实际请求通过。
 
 已有约定：[页面路径与回退边界](../../app/contracts/navigation/page-paths.mjs)、[邮件通知摘要](../../app/contracts/mail/notification-content.mjs)、[邮件设置](account-mail-preferences.md)、[邮件归档](mail-archive.md)、[聊天](chat-conversations.md)、[集成](integrations.md)。

@@ -1,26 +1,10 @@
-import type { ZodType } from 'zod';
+import type { apiOperationMetadata } from './api-operation-metadata.gen.mjs';
 
-export declare const preferencesPatchBodyLimit: number;
-export declare const foregroundMail: ZodType;
-
-export interface RouteContract {
-  id?: string;
-  method: string;
-  path: string;
-  transport: string;
-  auth?: string;
-  query?: ZodType;
-  body?: ZodType;
+export type RouteContract = (typeof apiOperationMetadata)[keyof typeof apiOperationMetadata] & {
   bodyError?: string;
-  response?: ZodType;
-  bodyLimit?: number;
-}
-
-export declare const routes: Record<string, RouteContract>;
-export declare function findRoute(method: string, path: string): RouteContract | undefined;
-export declare function parseQuery(
-  route: RouteContract,
-  entries: Iterable<[string, string]>,
-): { success: boolean };
-export declare function knownPath(path: string): boolean;
-export declare function apiFailureMatches(route: RouteContract, body: unknown): boolean;
+};
+export declare const routes: Readonly<Record<string, RouteContract>>;
+export declare function legacyRequestFallback(id: string, payload: unknown):
+  { success: true; data: unknown } | { success: false };
+export declare function legacyResponseFallback(id: string, data: unknown): boolean;
+export declare function legacyFailureMatches(id: string, data: unknown): boolean;

@@ -374,7 +374,8 @@ fn parse_url_expiry_ms(raw_url: &str) -> Option<i64> {
     None
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[serde(untagged)]
 pub enum ForegroundNotificationItem {
     Mail(ForegroundMailEvent),
     Unified(WorkspaceNotificationEvent),

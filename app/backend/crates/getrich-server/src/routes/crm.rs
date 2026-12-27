@@ -1009,6 +1009,24 @@ pub async fn crm_delete_file(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/account/crm/files/{id}/content",
+    params(("id" = String, Path, description = "CRM file ID")),
+    responses(
+        (status = 200, description = "Authenticated CRM file bytes with the stored media type",
+            content(("application/octet-stream")),
+            headers(("Content-Disposition" = String, description = "Inline filename when representable as an HTTP header"))),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+        (status = 500, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse)
+    ),
+    operation_id = "crmDownloadFile"
+)]
 pub async fn crm_download_file(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,

@@ -3,6 +3,7 @@ import { desktopPlatform, getActiveDesktopServer, isDesktopRuntime } from '@/lib
 import { getMemoryCacheScope } from '@/lib/query-client';
 import { VAULTWARDEN_SESSION_CLEAR, VaultwardenChangeEvent, publishVaultwardenChange } from '@/services/integrations/vaultwarden-capability';
 import { readAccountSession } from '@/services/auth/account-session';
+import { parseVaultAccountBody } from './vaultwarden-account-contract.ts';
 
 type DesktopTransport = { desktopTransport:'request'; transportId:number; kind:'vault'|'account'; request:{url:string;method:string;headers:Record<string,string>;body?:string} };
 type Reply = {id:number;ok:boolean;result:unknown;error?:string;conflict?:boolean;uncertain?:boolean;status?:number};
@@ -61,10 +62,9 @@ export class VaultClient {
       if(!Number.isSafeInteger(transportId))return;
       const server=this.ensureDesktopScope();
       if(kind==='account'){
-        if(!(request.method==='POST'&&['/api/account/integrations/vaultwarden/unlock','/api/account/integrations/vaultwarden/pin'].includes(request.url)||request.method==='PUT'&&request.url==='/api/account/integrations/vaultwarden'))throw Error('invalid vault account path');
-        const body=JSON.parse(request.body??'null');
-        if(!body||typeof body.origin!=='string'||body.origin.replace(/\/$/,'')!==this.desktopVaultOrigin)throw Error('invalid vault account origin');
-        response=await desktopPlatform.httpRequest(server,{method:request.method,path:request.url,headers:{'content-type':'application/json','x-getrich-vault-unlock':'1'},body:request.body});
+        const body=parseVaultAccountBody(request.url,request.method,JSON.parse(request.body??'null'));
+        if(body.origin.replace(/\/$/,'')!==this.desktopVaultOrigin)throw Error('invalid vault account origin');
+        response=await desktopPlatform.httpRequest(server,{method:request.method,path:request.url,headers:{'content-type':'application/json','x-getrich-vault-unlock':'1'},body:JSON.stringify(body)});
       }else if(kind==='vault'){
         const target=new URL(request.url);
         if(target.origin!==server||target.username||target.password||target.hash||!/^\/vault\/(?:api|identity)\//.test(target.pathname))throw Error('invalid vault target');
