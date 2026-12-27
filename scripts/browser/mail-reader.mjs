@@ -522,7 +522,7 @@ regression: try {
     await openPath('/app/mail');
     await click('.mx-row');
     await check("document.querySelector('.mx-thread-trigger')?.getAttribute('aria-expanded')==='true'");
-    await check(select('img[alt=Logo]') + '?.naturalWidth===1');
+    await check("[...document.querySelectorAll('.mx-provider-message')].some(el=>el.shadowRoot?.querySelector('img[alt=Logo]')?.naturalWidth===1)");
   };
 
   if (contactAvatarsOnly) {

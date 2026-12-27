@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.78] - 2026-12-27
+
+### 修复
+
+- 统一品牌头像校验代码格式，并修正邮件别名回归测试在已发送回复后重开会话时的内嵌图片定位逻辑，确保镜像与浏览器回归门禁稳定通过。
+
 ## [0.1.77] - 2026-12-27
 
 ### 修复
