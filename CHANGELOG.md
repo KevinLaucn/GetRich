@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.80] - 2026-12-27
+
+### 修复
+
+- 修复聊天工作台浏览器回归在页面跳转瞬间文档主体尚未挂载时偶发空指针报错的问题。
+
 ## [0.1.79] - 2026-12-27
 
 ### 修复

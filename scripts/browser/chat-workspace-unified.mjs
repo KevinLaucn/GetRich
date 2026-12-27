@@ -360,10 +360,10 @@ audit: try {
   if (draftIdentityAudit || providerLabelsAudit || providerUnavailableAudit) {
     const until = async (condition) => {
       for (let i = 0; i < 150; i++) {
-        if (await evaluate(condition)) return;
+        if (await evaluate(`Boolean(document.body) && (${condition})`)) return;
         await wait(60);
       }
-      throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body.innerText.slice(-900)'));
+      throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body?.innerText.slice(-900)'));
     };
     const meta = responses[1][0];
     await call('Page.navigate', { url: BASE_URL + (draftIdentityAudit
@@ -432,10 +432,10 @@ audit: try {
   if (partialProviderAudit || gapAudit) {
     const until = async (condition) => {
       for (let i = 0; i < 200; i++) {
-        if (await evaluate(condition)) return;
+        if (await evaluate(`Boolean(document.body) && (${condition})`)) return;
         await wait(60);
       }
-      throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body.innerText.slice(-1000)'));
+      throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body?.innerText.slice(-1000)'));
     };
     await call('Page.navigate', { url: BASE_URL + '/app/chat' });
     if (partialProviderAudit) {
@@ -485,10 +485,10 @@ audit: try {
   if (providerAudit) {
     const until = async (condition) => {
       for (let i = 0; i < 200; i++) {
-        if (await evaluate(condition)) return;
+        if (await evaluate(`Boolean(document.body) && (${condition})`)) return;
         await wait(60);
       }
-      throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body.innerText.slice(-1500)'));
+      throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body?.innerText.slice(-1500)'));
     };
     const zernio = responses[0][0], meta = responses[1][0], native = responses[2][0];
     await call('Page.navigate', { url: BASE_URL + '/app/chat' });
