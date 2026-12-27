@@ -432,22 +432,21 @@ audit: try {
         if(await evaluate(`!!document.querySelector(${JSON.stringify(close)})`)) await evaluate(`document.querySelector(${JSON.stringify(close)}).click()`);
         await check(`document.querySelector(${JSON.stringify(aside)})?.getBoundingClientRect().width<1`);
         const before=await measure();
-        assert.equal(before.border,1);
-        near(before.rail.top,before.frame.top+1,'rail top');
-        near(before.rail.bottom,before.frame.bottom-1,'rail bottom');
-        near(before.rail.right,before.frame.right-1,'rail right');
-        assert.equal(before.railColor,before.frameColor);
+        assert.equal(before.border,0);
+        near(before.rail.top,before.frame.top,'rail top');
+        near(before.rail.bottom,before.frame.bottom,'rail bottom');
+        near(before.rail.right,before.frame.right,'rail right');
         if(width>=1024 && before.divider && before.divider.width>0){
-          near(before.divider.top,before.frame.top+1,'split divider top');
-          near(before.divider.bottom,before.frame.bottom-1,'split divider bottom');
-          assert.equal(before.dividerColor,before.frameColor);
+          near(before.divider.top,before.frame.top,'split divider top');
+          near(before.divider.bottom,before.frame.bottom,'split divider bottom');
+          assert.equal(before.dividerColor,before.railColor);
         }
         await evaluate(`document.querySelector(${JSON.stringify(open)}).click()`);
         await check(`document.querySelector(${JSON.stringify(aside)})?.getBoundingClientRect().width>=260`);
         await wait(400);
         const after=await measure();
-        near(after.aside.top,after.frame.top+1,'panel top');
-        near(after.aside.bottom,after.frame.bottom-1,'panel bottom');
+        near(after.aside.top,before.frame.top,'panel top');
+        near(after.aside.bottom,before.frame.bottom,'panel bottom');
         near(after.aside.right,after.rail.left,'panel extends left of the fixed rail');
         near(after.rail.right,before.rail.right,'rail stays fixed');
         if(width>=1024){

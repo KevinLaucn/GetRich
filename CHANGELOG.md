@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.84] - 2026-12-28
+
+### 修复
+
+- 同步更新工作区外框布局浏览器测试对无边框铺满容器的几何断言。
+
 ## [0.1.83] - 2026-12-28
 
 ### 改善
