@@ -807,7 +807,14 @@ impl R2WebDavBackend {
         let dir_prefix = build_webdav_r2_key(workspace_id, &normalized, true)?;
         let page = self
             .s3_list_objects_v2(workspace_id, &dir_prefix, Some("/"), 1, None)
-            .await?;
+            .await
+            .map_err(|err| match err {
+                // A missing prefix is an empty successful LIST, not a bucket-level 404.
+                WebDavStorageError::NotFound => {
+                    WebDavStorageError::Unavailable("r2_list_bucket_not_found")
+                }
+                other => other,
+            })?;
         if let Some(first) = page.objects.first() {
             return Ok(Some(StoredObjectMeta {
                 is_dir: true,
