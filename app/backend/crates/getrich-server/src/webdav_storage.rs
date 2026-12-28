@@ -1297,7 +1297,11 @@ impl WebDavObjectBackend for R2WebDavBackend {
             return Err(WebDavStorageError::ParentNotFound);
         }
 
-        let dst_existing = self.stat_entry(workspace_id, &dst, &[]).await.ok();
+        let dst_existing = match self.stat_entry(workspace_id, &dst, &[]).await {
+            Ok(meta) => Some(meta),
+            Err(WebDavStorageError::NotFound) => None,
+            Err(err) => return Err(err),
+        };
         if dst_existing.is_some() && !overwrite {
             return Err(WebDavStorageError::PreconditionFailed);
         }
@@ -1391,7 +1395,11 @@ impl WebDavObjectBackend for R2WebDavBackend {
             return Err(WebDavStorageError::ParentNotFound);
         }
 
-        let dst_existing = self.stat_entry(workspace_id, &dst, &[]).await.ok();
+        let dst_existing = match self.stat_entry(workspace_id, &dst, &[]).await {
+            Ok(meta) => Some(meta),
+            Err(WebDavStorageError::NotFound) => None,
+            Err(err) => return Err(err),
+        };
         if dst_existing.is_some() && !overwrite {
             return Err(WebDavStorageError::PreconditionFailed);
         }
