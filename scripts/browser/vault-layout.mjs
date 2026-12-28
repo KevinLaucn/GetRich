@@ -91,7 +91,16 @@ try {
   });
   await server.listen();
   const origin = 'https://vault-fixture.example.test';
-  browser = await startIsolatedChromium({ prefix: 'getrich-vault-layout-', extraArgs: [`--ignore-certificate-errors-spki-list=${pin}`,`--host-resolver-rules=MAP vault-fixture.example.test:443 127.0.0.1:${server.httpServer.address().port}, MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]`] });
+  const mouse = process.argv.includes('--mouse');
+  browser = await startIsolatedChromium({
+    prefix: 'getrich-vault-layout-',
+    extraArgs: [
+      `--ignore-certificate-errors-spki-list=${pin}`,
+      `--host-resolver-rules=MAP vault-fixture.example.test:443 127.0.0.1:${server.httpServer.address().port}, MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]`,
+      // Blink's hover-capable primary input. Verify the flag took effect below.
+      ...(mouse ? ['--blink-settings=primaryHoverType=2,availableHoverTypes=2'] : []),
+    ],
+  });
   const ws = browser.socket;
   let seq = 0;
   const errors = [];
@@ -138,15 +147,54 @@ try {
   await evaluate(`${remoteIcons}.click()`);
   await until('!document.querySelector(".vault-list-row img[src^=blob]")', 'disabling restores local icons');
   assert.equal(await evaluate('document.querySelector(".workspace-nav-row[data-workspace-row=all] .workspace-nav-count").textContent'), '4');
-  const geometry = () => evaluate(`(()=>{const row=document.querySelector(".vault-list-row[data-workspace-row=one]");const tag=row.querySelector(".vault-type-tag").getBoundingClientRect(),actions=row.querySelector(".vault-row-actions"),r=actions.getBoundingClientRect(),box=row.getBoundingClientRect();return {tagX:tag.x,tagRight:tag.right,tagWidth:tag.width,actionsRight:r.right,opacity:getComputedStyle(actions).opacity,px:box.x+20,py:box.y+15};})()`);
+  const row = 'document.querySelector(".vault-list-row[data-workspace-row=one]")';
+  const actions = `${row}.querySelector(".vault-row-actions")`;
+  const geometry = () => evaluate(`(() => {
+    const tag = ${row}.querySelector(".vault-type-tag").getBoundingClientRect();
+    const buttons = ${actions}.getBoundingClientRect();
+    const box = ${row}.getBoundingClientRect();
+    return { tagX: tag.x, tagRight: tag.right, tagWidth: tag.width, actionsRight: buttons.right,
+      actionsWidth: buttons.width, px: box.x + 20, py: box.y + 15 };
+  })()`);
+  const move = (x, y) => call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  const clearRow = async () => {
+    await move(0, 0);
+    await evaluate('document.activeElement.blur()');
+    await until(`!${row}.matches(':hover, :focus-within')`, 'vault row idle');
+  };
+  // Headless Chromium can report a non-hover primary input even at desktop widths.
+  await clearRow();
+  const canHover = await evaluate('matchMedia("(hover: hover)").matches');
+  if (mouse) assert.ok(canHover, 'the mouse regression requires a hover-capable input');
   const before = await geometry();
-  assert.ok(before.tagWidth > 0 && before.tagX >= before.actionsRight);
-  assert.equal(before.opacity, '0');
-  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: before.px, y: before.py });
-  await until('getComputedStyle(document.querySelector(".vault-list-row[data-workspace-row=one] .vault-row-actions")).opacity==="1"', 'hover actions visible');
-  const after = await geometry();
-  assert.equal(after.tagX, before.tagX);
-  assert.equal(after.tagRight, before.tagRight);
+  assert.ok(before.tagWidth > 0 && before.actionsWidth > 0 && before.tagX >= before.actionsRight);
+  const verifyActions = async (opacity, label) => {
+    await until(`getComputedStyle(${actions}).opacity === '${opacity}'`, label);
+    assert.deepEqual(await geometry(), before, `${label}: row layout changed`);
+  };
+  await verifyActions(canHover ? '0' : '1', 'idle vault actions');
+  await move(before.px, before.py);
+  if (canHover) await until(`${row}.matches(':hover')`, 'pointer entered vault row');
+  await verifyActions('1', 'vault actions under pointer');
+  await clearRow();
+  await verifyActions(canHover ? '0' : '1', 'vault actions after pointer exit');
+  await evaluate(`${row}.querySelector('.vault-item-row').focus({preventScroll:true})`);
+  for (const type of ['keyDown', 'keyUp']) {
+    await call('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  }
+  await until(`!!${actions}.querySelector('button:focus-visible')`, 'keyboard focus reached vault actions');
+  await verifyActions('1', 'keyboard-accessible vault actions');
+  await clearRow();
+  try {
+    await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await until('matchMedia("(hover: none)").matches', 'touch input active');
+    await verifyActions('1', 'touch actions visible without hover or focus');
+  } finally {
+    await call('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
+  await until(`matchMedia("(hover: hover)").matches === ${canHover}`, 'native input restored');
+  await verifyActions(canHover ? '0' : '1', 'vault actions after touch emulation');
+  console.log(`Vault actions: ${mouse ? 'mouse' : 'default'} hover=${canHover}, pointer, keyboard, and touch layout verified.`);
 
   // Count website parsing independently of machine speed. No-match input should
   // never reclassify the same vault, even while a platform is selected.

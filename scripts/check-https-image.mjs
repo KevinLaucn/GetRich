@@ -49,7 +49,7 @@ const verifier = execFileSync(process.execPath, ['scripts/admin-password-verifie
 const releaseCompose = readFileSync('docker-compose.example.yml', 'utf8');
 const postgresImage = releaseCompose.match(/^    image: (postgres:[^\s]+)$/m)?.[1];
 const proxyImage = 'caddy:2-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648';
-const nodeImage = readFileSync('Dockerfile', 'utf8').match(/^FROM .* (node:[^\s]+) AS frontend-build$/m)?.[1];
+const nodeImage = readFileSync('Dockerfile', 'utf8').match(/^FROM .* (node:[^\s]+@sha256:[a-f0-9]{64}) AS node-build$/m)?.[1];
 assert.ok(postgresImage && proxyImage && nodeImage, 'Use the release dependency images');
 const caddyfile = readFileSync('app/backend/config/Caddyfile', 'utf8');
 const site = /^(\{\$FACAI_PUBLIC_ORIGIN\}\s*\{)[ \t]*$/m;

@@ -7,6 +7,7 @@ on:
       - 'app/frontend/**'
       - 'app/contracts/**'
       - 'scripts/release/**'
+      - 'scripts/build/rust-dependencies.mjs'
       - 'scripts/browser/**'
       - 'scripts/tests/**'
       - 'rust-toolchain.toml'
@@ -36,6 +37,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
+      rust-key: ${{ steps.version.outputs.rust-key }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,30 +50,39 @@ jobs:
         run: node scripts/release/rust-preflight.mjs install
       - run: npm install --global npm@11.12.1
       - run: npm ci
-      - name: Verify native installer compiler and plug-in exports
-        shell: pwsh
-        run: npm run desktop:prepare-installer
       - name: Check version consistency
         id: version
         shell: bash
         run: |
           node scripts/release/check-version-consistency.mjs
           echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+          key=$(node scripts/build/rust-dependencies.mjs --key)
+          echo "rust-key=windows-release-v1-${{ runner.arch }}-$key" >> "$GITHUB_OUTPUT"
       - run: ./node_modules/.bin/tsc -p app/frontend/tsconfig.json --noEmit
       - run: npm run check
       - run: npm test
-      - run: npm run build:desktop --workspace @getrich/frontend
-      - run: node scripts/release/check-native-vault-bundle.mjs dist
       - run: cargo test --locked -p getrich-desktop-core -p getrich-desktop-updates
       - name: Clippy (desktop crates)
         run: node scripts/release/rust-preflight.mjs desktop
-      - name: Compile real unsigned NSIS installer for verification
+      - name: Restore third-party Rust release dependencies
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.version.outputs.rust-key }}
+          path: &rust-dependencies |
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+      # Tauri's beforeBuildCommand verifies the native plug-in exports and builds
+      # and checks the desktop frontend once for each actual installer.
+      - name: Verify installer compiler and plug-in exports and build unsigned NSIS installer
         working-directory: app/desktop/windows/src-tauri
         shell: pwsh
         run: |
           $config = Join-Path $env:RUNNER_TEMP "getrich-pr-bundle.json"
           '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8
           npm exec -- tauri build --bundles nsis --config $config
+      - run: node scripts/release/check-native-vault-bundle.mjs dist
       - name: Verify final embedded frontend account settings with a simulated native bridge
         run: node scripts/browser/settings-sections.mjs --desktop-account-only
       - name: Verify update notes and responsive dialog with a simulated native bridge
@@ -93,6 +104,17 @@ jobs:
           name: getrich-windows-pr-installer
           path: target/release/bundle/nsis/*.exe
           if-no-files-found: error
+      # Only verified main builds populate the cache. Never carry local crates,
+      # installer assets, or signed-build configuration across the job boundary.
+      - name: Remove workspace crates before caching dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: cargo clean --locked --workspace --release
+      - name: Save verified third-party Rust release dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.version.outputs.rust-key }}
+          path: *rust-dependencies
 
   release-windows:
     needs: verify
@@ -113,8 +135,11 @@ jobs:
         run: node scripts/release/rust-preflight.mjs install
       - run: npm install --global npm@11.12.1
       - run: npm ci
-      - run: npm run build:desktop --workspace @getrich/frontend
-      - run: node scripts/release/check-native-vault-bundle.mjs dist
+      - name: Reuse verified third-party Rust release dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ needs.verify.outputs.rust-key }}
+          path: *rust-dependencies
       - name: Inject Tauri updater public key
         if: vars.TAURI_UPDATER_PUBLIC_KEY != ''
         shell: pwsh
@@ -139,6 +164,7 @@ jobs:
           releaseDraft: true
           includeUpdaterJson: false
           prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
+      - run: node scripts/release/check-native-vault-bundle.mjs dist
       - name: Verify signed build frontend account settings with a simulated native bridge
         run: node scripts/browser/settings-sections.mjs --desktop-account-only
       - name: Generate SHA256SUMS and verify artifacts

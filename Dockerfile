@@ -1,7 +1,7 @@
 # Frontend production build (TypeScript + Vite)
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-build
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-build
+FROM node-build AS frontend-build
 WORKDIR /app
-ARG GETRICH_SOURCE_COMMIT
 COPY package.json package-lock.json ./
 COPY app/frontend/package.json ./app/frontend/
 RUN npm ci --ignore-scripts --no-audit --no-fund && mkdir -p app/frontend/node_modules
@@ -12,6 +12,7 @@ COPY app/contracts/http ./app/contracts/http
 COPY app/contracts/mail ./app/contracts/mail
 COPY app/contracts/navigation ./app/contracts/navigation
 COPY app/contracts/openapi.json ./app/contracts/openapi.json
+ARG GETRICH_SOURCE_COMMIT
 RUN FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1 npm run build --workspace @getrich/frontend
 COPY scripts/build/compress-web-assets.mjs ./scripts/build/
 COPY scripts/release/check-native-vault-bundle.mjs ./scripts/release/
@@ -24,15 +25,24 @@ COPY app/desktop/LICENSE app/desktop/NOTICE.md ./app/desktop/
 RUN if [ -n "$GETRICH_SOURCE_COMMIT" ]; then CI=1 node scripts/release/prepare-client-notices.mjs dist --commit "$GETRICH_SOURCE_COMMIT"; else node scripts/release/prepare-client-notices.mjs dist; fi \
   && node scripts/release/check-native-vault-bundle.mjs dist && node scripts/build/compress-web-assets.mjs dist
 
+# Only the dependency graph crosses this stage boundary. Source edits and
+# desktop version bumps leave the compiled third-party layer reusable.
+FROM node-build AS rust-plan
+RUN --mount=type=bind,target=/src node /src/scripts/build/rust-dependencies.mjs --plan /recipe
+
 # Rust workspace release build (zero Node runtime in production)
 FROM rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd AS rust-builder
 WORKDIR /app
+# Optional cap for resource-constrained local smoke builds; CI keeps Cargo defaults.
+ARG CARGO_BUILD_JOBS
+COPY --from=rust-plan /recipe /recipe
+RUN cargo build --manifest-path /recipe/Cargo.toml --target-dir /app/target --locked --release --bin getrich-app --bin getrich-bootstrap \
+  && cargo clean --manifest-path /recipe/Cargo.toml --target-dir /app/target --locked --release --workspace
+
 COPY Cargo.toml Cargo.lock ./
 COPY app/backend/crates ./app/backend/crates
 COPY app/backend/migrations ./app/backend/migrations
 COPY app/desktop ./app/desktop
-# Optional cap for resource-constrained local smoke builds; CI keeps Cargo defaults.
-ARG CARGO_BUILD_JOBS
 # Explicitly opt in only when building the isolated local development image.
 ARG GETRICH_LOCAL_VAULTWARDEN_TEST=0
 RUN case "$GETRICH_LOCAL_VAULTWARDEN_TEST" in \

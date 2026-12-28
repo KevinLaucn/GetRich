@@ -38,7 +38,7 @@ assert.match(
 docker('image', 'inspect', image);
 // Use the same immutable Node fixture image as the HTTPS smoke gate.
 // CI loads the candidate locally but may not have a mutable node:22 tag.
-const mockImage = readFileSync('Dockerfile', 'utf8').match(/^FROM .* (node:[^\s]+@sha256:[a-f0-9]{64}) AS frontend-build$/m)?.[1];
+const mockImage = readFileSync('Dockerfile', 'utf8').match(/^FROM .* (node:[^\s]+@sha256:[a-f0-9]{64}) AS node-build$/m)?.[1];
 assert.ok(mockImage, 'Expected pinned Node fixture image in Dockerfile');
 try {
   docker('image', 'inspect', mockImage);

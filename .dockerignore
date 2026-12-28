@@ -46,6 +46,7 @@
 !scripts
 !scripts/build
 !scripts/build/compress-web-assets.mjs
+!scripts/build/rust-dependencies.mjs
 !scripts/release
 !scripts/release/check-native-vault-bundle.mjs
 !scripts/release/prepare-client-notices.mjs

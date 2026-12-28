@@ -42,6 +42,10 @@ Zernio 的集成配置、Chat 收发与部署边界见 [Zernio 接入](zernio.md
 
 发布通过内置 `GITHUB_TOKEN` 的 `packages: write` 权限，无需配置发布 PAT；仓库必须启用 GitHub Actions，已有同名 GHCR 包须允许本仓库 Actions 写入。包的可见性单独在 GitHub Packages 设置；私有包的服务器拉取需要具有 `read:packages` 权限的凭据。
 
+服务端验证、生产镜像冒烟测试和浏览器回归在三个独立任务中并行运行。全部通过后才能进入镜像发布流程。Docker 先在临时工作区编译锁定的第三方 Rust 依赖，清除工作区产物后再用原始清单、锁文件、源码和迁移编译正式程序。仅临时依赖清单和缓存键忽略桌面应用自身版本号。
+
+Windows 验证和发布各由 Tauri 构建一次桌面前端。构建前的安装器插件校验、打包前后的资源校验、无签名安装器窗口测试和签名包验收均保留。仅通过验证的 `main` 推送可保存第三方 Rust 发布依赖，签名任务只读取匹配的缓存，未命中时正常编译。
+
 Windows 发布从 `CHANGELOG.md` 提取与 `VERSION` 精确匹配的完整更新说明，缺失或空白时阻止发布。`RELEASE_NOTES.md` 与安装包、签名及源代码/许可说明一起做 SHA256 校验；GitHub Release 的 latest.json 使用该版本真实说明及版本固定的授权链接，客户端分开展示。发布前校验草稿 Release 下载产物与本地 SHA256 清单一致。
 
 仅发布服务端镜像时，在推送到 `main` 的最后一个提交消息中加 `[docker-only]`，并正常递增版本、写发布说明、推标签。服务端验证和镜像发布照常执行；Windows 安装包和 GitHub Latest Release 保持上次发布的客户端版本。若另建 GitHub Release 记录本次服务端发布，设为非 Latest，避免取代 Windows 下载入口。

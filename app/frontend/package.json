@@ -1,13 +1,13 @@
 {
   "name": "@getrich/frontend",
-  "version": "0.1.94",
+  "version": "0.1.95",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4178 --strictPort",
     "api:generate": "openapi-ts && node ../../scripts/build/split-api-validators.mjs",
     "build": "vite build",
-    "build:desktop": "vite build --mode desktop && node ../../scripts/release/prepare-client-notices.mjs ../../dist --desktop",
+    "build:desktop": "vite build --mode desktop && node ../../scripts/release/prepare-client-notices.mjs ../../dist --desktop && node ../../scripts/release/check-native-vault-bundle.mjs ../../dist",
     "preview": "vite preview --host 127.0.0.1 --port 4178 --strictPort"
   },
   "dependencies": {

@@ -17,7 +17,7 @@ assert.ok(!entries.some(n=>/HarmonyOS.*\.ttf$/i.test(n)),'Non-GPL bundled Harmon
 const bytes=await readFile(join(assets,wasm[0]));
 assert.equal(bytes.subarray(0,4).toString('hex'),'0061736d','Invalid WebAssembly');
 assert.equal(createHash('sha256').update(bytes).digest('hex'),'5d1bac9dcecdbf8f8995f34e4a10a87b94a0895923b4f457f427497d03435794','SDK binary differs from pinned official package');
-const lock=JSON.parse(await readFile(resolve('package-lock.json'),'utf8'));
+const lock=JSON.parse(await readFile(new URL('../../package-lock.json', import.meta.url),'utf8'));
 assert.equal(lock.packages['node_modules/@bitwarden/sdk-internal'].version,'0.2.0-main.1277');
 const sourceNotice=await readFile(join(dist,'licenses/GETRICH-CLIENT-SOURCE.txt'),'utf8');
 const licenses=await readFile(join(dist,'licenses/LICENSES.txt'),'utf8');

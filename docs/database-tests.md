@@ -11,7 +11,9 @@ TARGET_DIR="$(cargo metadata --locked --no-deps --format-version 1 | node -p 'JS
 bash scripts/check-db-migrations.sh "$TARGET_DIR/debug/getrich-bootstrap"
 ```
 
-GitHub 镜像构建前这些检查均须通过；Windows 原生 Tauri crate 由 Windows CI 专门验证，不在 Mac 服务端验收中强制构建整个 workspace。数据库脚本自动按测试场景启动临时 PostgreSQL 16 容器，使用编排示例固定的镜像，必要时会拉取镜像。无需复制环境变量或创建数据库。每个容器都使用空库，由生产同款 Rust `getrich-bootstrap` 应用迁移和分配角色。脚本运行 `getrich-server` 中的所有 ignored 用例，避免新增服务端数据库用例被 CI 静默跳过。
+CI 用 `bash scripts/check-postgres-regressions.sh` 并行运行上述迁移兼容性检查和 PostgreSQL 集成回归。两组各用独立容器、临时目录和回环端口，等待两组退出后汇总结果。发布镜像前，两组都必须通过。Windows 原生 Tauri crate 由 Windows CI 专门验证。
+
+数据库脚本自动按测试场景启动临时 PostgreSQL 16 容器，使用编排示例固定的镜像，必要时会拉取镜像。无需复制环境变量或创建数据库。每个容器都使用空库，由生产同款 Rust `getrich-bootstrap` 应用迁移和分配角色。脚本运行 `getrich-server` 中的所有 ignored 用例，避免新增服务端数据库用例被 CI 静默跳过。
 
 真实 Gmail 收件、发件 supervisor 会扫描整个邮箱或任务队列，因此分别使用独立空库；不能与并行运行的其他模拟 Gmail 测试共享数据或模拟服务。其他回归仍可并行，但共享队列的测试需使用各自唯一 workspace / account / dedupe 标识：不能让另一场景临时进入 pending 的任务被本场景的 claim 领取。不得通过串行化整个测试套件或放松业务断言消除测试竞态。
 
