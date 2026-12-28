@@ -59,6 +59,7 @@ test('live mail retains the provider instant across display preferences', () => 
     setDateTimePreferences({ locale: 'zh-CN', timeZone: 'Asia/Shanghai', timeFormat: '24h' });
     const message = dateFields(Date.parse(iso) / 1000);
     assert.equal(message.date, '2026-12-17');
+    assert.equal(mailTimestamp(message).full, '12月17日 周四 00:04');
     assert.deepEqual(mailListTimestamp(message, new Date(iso)), { text: '00:04', dateTime: iso });
     assert.equal(mailDetailedTimestamp(message).text, '2026年12月17日 星期四 00:04:37 (UTC+08:00)');
 
@@ -67,6 +68,7 @@ test('live mail retains the provider instant across display preferences', () => 
     assert.equal(mailDetailedTimestamp(message).dateTime, iso);
 
     setDateTimePreferences({ timeZone: 'America/New_York', timeFormat: '24h' });
+    assert.equal(mailTimestamp(message).full, '12月16日 周三 11:04');
     const first = dateFields(Date.parse('2026-11-01T05:30:00Z') / 1000);
     const second = dateFields(Date.parse('2026-11-01T06:30:00Z') / 1000);
     assert.match(mailDetailedTimestamp(first).text, /01:30:00 \(UTC-04:00\)$/);
