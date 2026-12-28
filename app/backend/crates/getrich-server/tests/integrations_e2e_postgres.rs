@@ -95,9 +95,32 @@ struct MockCounters {
     ads_profiles_unavailable: AtomicBool,
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires isolated PostgreSQL fixture"]
-async fn translate_commerce_and_shipping_e2e_postgres() {
+fn translate_commerce_and_shipping_e2e_postgres() {
+    // Debug builds lay out this long E2E async state machine with a large
+    // unoptimized frame that can exceed Linux's default 2 MiB test stack.
+    let handle = std::thread::Builder::new()
+        .name("integrations_e2e_postgres".to_owned())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_stack_size(16 * 1024 * 1024)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(
+                    translate_commerce_and_shipping_e2e_postgres_inner(),
+                ));
+        })
+        .unwrap();
+    if let Err(payload) = handle.join() {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+async fn translate_commerce_and_shipping_e2e_postgres_inner() {
     let db_url = std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL")
         .or_else(|_| std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL"))
         .expect("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL");

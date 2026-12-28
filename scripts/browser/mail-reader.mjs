@@ -44,18 +44,46 @@ regression: try {
   browser = await startIsolatedChromium({ prefix: 'getrich-mail-reader-' });
   const ws = browser.socket;
   let id = 0;
+  const cdpTimeoutMs = Number(process.env.GETRICH_BROWSER_CDP_TIMEOUT_MS ?? 30_000);
+  const listeners = new Set();
+  const pending = new Map();
+  let lastCommand = '';
+  const failPending = (reason) => {
+    for (const reject of [...pending.values()]) reject(Error(reason));
+  };
+  ws.addEventListener('close', () => failPending(`CDP WebSocket closed (last: ${lastCommand})`));
+  ws.addEventListener('error', () => failPending(`CDP WebSocket error (last: ${lastCommand})`));
+  ws.addEventListener('message', ({ data }) => {
+    const msg = JSON.parse(data);
+    for (const fn of listeners) fn(msg);
+  });
   const call = (method, params = {}) =>
     new Promise((ok, fail) => {
       const seq = ++id;
-      const read = ({ data }) => {
-        const msg = JSON.parse(data);
+      const detail = method === 'Runtime.evaluate'
+        ? String(params.expression ?? '').slice(0, 140)
+        : method === 'Page.navigate' ? String(params.url ?? '') : '';
+      lastCommand = `#${seq} ${method}${detail ? ` ${detail}` : ''}`;
+      const cleanup = () => {
+        clearTimeout(timer);
+        listeners.delete(read);
+        pending.delete(seq);
+      };
+      const reject = (error) => { cleanup(); fail(error); };
+      const read = (msg) => {
         if (msg.id !== seq) return;
-        ws.removeEventListener('message', read);
-        if (msg.error) fail(msg.error);
+        cleanup();
+        if (msg.error) fail(Object.assign(new Error(msg.error.message ?? 'CDP error'), msg.error));
         else ok(msg.result);
       };
-      ws.addEventListener('message', read);
-      ws.send(JSON.stringify({ id: seq, method, params }));
+      const timer = setTimeout(
+        () => reject(Error(`CDP #${seq} ${method} timed out after ${cdpTimeoutMs}ms: ${detail}`)),
+        cdpTimeoutMs,
+      );
+      listeners.add(read);
+      pending.set(seq, reject);
+      try { ws.send(JSON.stringify({ id: seq, method, params })); }
+      catch (error) { reject(error); }
     });
   const evaluate = async (expression) => {
     const r = await call('Runtime.evaluate', {
@@ -634,6 +662,10 @@ regression: try {
     assert.match(payload.body, /Alias fixture signature/);
     assert.doesNotMatch(payload.body, /Signature fixture/);
     await check(`!document.querySelector('${modal}')`);
+    // Wait until the queued send confirms and clears sendQueue.hasPending()
+    // before reloading, otherwise beforeunload blocks headless Page.navigate.
+    await check("window.replyStatusReads > 0 && document.body.textContent.includes('已受理')");
+    await wait(50);
     // A truly removed alias still needs a visible recovery path and must never send as primary silently.
     await evaluate("sessionStorage.setItem('alias-profile-missing','yes')");
     await openLetter();
