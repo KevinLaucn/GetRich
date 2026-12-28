@@ -1017,7 +1017,18 @@ pub async fn handle_dav_request(State(state): State<Arc<AppState>>, req: Request
     let dest_outside = destination_logical_path
         .as_deref()
         .is_some_and(|dest_logical| !is_path_within_scope(&credential.root_path, dest_logical));
-    if !is_path_within_scope(&credential.root_path, &target_logical_path) || dest_outside {
+    let copy_move = matches!(method_str.as_str(), "COPY" | "MOVE");
+    // dav-server may delete an existing destination before calling copy().
+    // Reject overlapping trees before it can delete the source or any of its children.
+    let overlaps_source = copy_move
+        && destination_logical_path.as_deref().is_some_and(|dest| {
+            is_path_within_scope(dest, &target_logical_path)
+                || is_path_within_scope(&target_logical_path, dest)
+        });
+    if !is_path_within_scope(&credential.root_path, &target_logical_path)
+        || dest_outside
+        || overlaps_source
+    {
         auth_port
             .record_activity(NewWebDavActivity {
                 workspace_id: credential.workspace_id,
@@ -1027,7 +1038,11 @@ pub async fn handle_dav_request(State(state): State<Arc<AppState>>, req: Request
                 request_path: &logged_path,
                 status_code: StatusCode::FORBIDDEN.as_u16(),
                 outcome: WebDavActivityOutcome::Denied,
-                error_summary: Some("outside_authorized_directory"),
+                error_summary: Some(if overlaps_source {
+                    "overlapping_copy_move_paths"
+                } else {
+                    "outside_authorized_directory"
+                }),
                 byte_size: None,
             })
             .await;
@@ -1042,7 +1057,6 @@ pub async fn handle_dav_request(State(state): State<Arc<AppState>>, req: Request
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
 
-    let copy_move = matches!(method_str.as_str(), "COPY" | "MOVE");
     let overwrite = if copy_move {
         let mut flags = req.headers().get_all("overwrite").iter();
         match (flags.next().map(HeaderValue::as_bytes), flags.next()) {
