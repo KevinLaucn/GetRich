@@ -1783,6 +1783,7 @@ regression: try {
           responseText: '',
           open(method, url) { this._method = method; this._url = new URL(url); },
           setRequestHeader() {},
+          getResponseHeader(name) { return String(name || '').toLowerCase() === 'content-type' ? 'application/json' : null; },
           abort() { this._aborted = true; },
           send(blob) {
             if (this._url.pathname.endsWith('/drafts/attachments')) {

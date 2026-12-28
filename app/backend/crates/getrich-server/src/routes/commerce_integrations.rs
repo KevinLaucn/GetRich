@@ -618,18 +618,17 @@ pub async fn put_amazon_sp_api(
                     .any(|m| m.is_participating && &m.marketplace_id == id)
             });
     }
-    if enabled {
-        if let Err(err) = verify_sp_authorization(
+    if enabled
+        && let Err(err) = verify_sp_authorization(
             &state,
-            &admin,
+            admin,
             &client_id,
             &client_secret,
             &mut authorization,
         )
         .await
-        {
-            return json_error(StatusCode::BAD_REQUEST, err.code());
-        }
+    {
+        return json_error(StatusCode::BAD_REQUEST, err.code());
     }
     if let Some(existing) = authorizations.iter_mut().find(|a| a.id == id) {
         *existing = authorization;
@@ -641,7 +640,7 @@ pub async fn put_amazon_sp_api(
         for a in authorizations.iter_mut().filter(|a| a.id != id) {
             if enabled {
                 if let Err(err) =
-                    verify_sp_authorization(&state, &admin, &client_id, &client_secret, a).await
+                    verify_sp_authorization(&state, admin, &client_id, &client_secret, a).await
                 {
                     return json_error(StatusCode::BAD_REQUEST, err.code());
                 }

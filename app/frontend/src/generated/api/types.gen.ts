@@ -8489,6 +8489,10 @@ export type MailSendResponses = {
      * mailSend
      */
     200: MailSentResponse;
+    /**
+     * mailSend accepted
+     */
+    202: MailSentResponse;
 };
 
 export type MailSendResponse = MailSendResponses[keyof MailSendResponses];

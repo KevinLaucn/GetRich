@@ -9870,6 +9870,16 @@
                 }
               }
             }
+          },
+          "202": {
+            "description": "mailSend accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSentResponse"
+                }
+              }
+            }
           }
         }
       }

@@ -4874,7 +4874,10 @@ pub async fn post_stage_draft_attachment_from_message(
     operation_id = "mailSend",
     request_body = MailSendRequest,
     params(AccountQuery),
-    responses((status = 200, description = "mailSend", body = MailSentResponse))
+    responses(
+        (status = 200, description = "mailSend", body = MailSentResponse),
+        (status = 202, description = "mailSend accepted", body = MailSentResponse)
+    )
 )]
 pub async fn post_send(
     State(state): State<Arc<AppState>>,
