@@ -2,6 +2,7 @@ import {
   formatCompactDateTime,
   formatDateTime,
   formatFullDateTime,
+  getCachedDateTimeFormat,
   getDateTimePreferences,
   parseDateTime,
 } from '../../lib/datetime/index.ts';
@@ -60,7 +61,8 @@ export function mailTimestamp(message: MailTimestampInput): {
   const [, month, day] = parsed.dateKey.split('-').map(Number);
   const dateLabel = `${month}月${day}日`;
   const timeLabel = parsed.hasTime ? formatDateTime(parsed.date, 'time', prefs) : '';
-  const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(parsed.date);
+  const weekday = getCachedDateTimeFormat('zh-CN', { weekday: 'short', timeZone: 'UTC' })
+    .format(new Date(parsed.dateKey));
   return {
     full: [dateLabel, weekday, timeLabel].filter(Boolean).join(' '),
     compact: [dateLabel, timeLabel].filter(Boolean).join(' '),
