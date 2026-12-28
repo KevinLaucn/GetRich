@@ -465,13 +465,23 @@ pub struct CreateTaskRequest {
     pub idempotency_key: Option<String>,
 }
 
+// Missing fields use the outer None via serde(default); explicit JSON null
+// must reach the store as Some(None) so PATCH can clear a nullable value.
+fn deserialize_nullable_patch<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTaskRequest {
     pub expected_version: i32,
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
     pub description: Option<Option<String>>,
     #[serde(default)]
     pub status: Option<TaskStatus>,
@@ -479,13 +489,13 @@ pub struct UpdateTaskRequest {
     pub priority: Option<TaskPriority>,
     #[serde(default)]
     pub action_type: Option<TaskActionType>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
     pub assignee: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
     pub customer_label: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
     pub order_ref: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
     pub due_at: Option<Option<DateTime<Utc>>>,
     #[serde(default)]
     pub due_has_time: Option<bool>,
@@ -611,5 +621,64 @@ pub fn validate_status_transition(from: TaskStatus, to: TaskStatus) -> Result<()
             Err("已结束的任务请先重新打开后再切换为其他终态")
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn task_patch_distinguishes_missing_null_and_concrete_values() {
+        let omitted: UpdateTaskRequest =
+            serde_json::from_value(json!({ "expectedVersion": 1 })).unwrap();
+        assert_eq!(omitted.description, None);
+        assert_eq!(omitted.assignee, None);
+        assert_eq!(omitted.customer_label, None);
+        assert_eq!(omitted.order_ref, None);
+        assert_eq!(omitted.due_at, None);
+
+        let cleared: UpdateTaskRequest = serde_json::from_value(json!({
+            "expectedVersion": 1,
+            "description": null,
+            "assignee": null,
+            "customerLabel": null,
+            "orderRef": null,
+            "dueAt": null
+        }))
+        .unwrap();
+        assert_eq!(cleared.description, Some(None));
+        assert_eq!(cleared.assignee, Some(None));
+        assert_eq!(cleared.customer_label, Some(None));
+        assert_eq!(cleared.order_ref, Some(None));
+        assert_eq!(cleared.due_at, Some(None));
+
+        let changed: UpdateTaskRequest = serde_json::from_value(json!({
+            "expectedVersion": 1,
+            "description": "new description",
+            "assignee": "assignee@example.test",
+            "customerLabel": "new customer",
+            "orderRef": "ORDER-1",
+            "dueAt": "2027-01-01T12:00:00Z"
+        }))
+        .unwrap();
+        assert_eq!(changed.description, Some(Some("new description".into())));
+        assert_eq!(changed.assignee, Some(Some("assignee@example.test".into())));
+        assert_eq!(changed.customer_label, Some(Some("new customer".into())));
+        assert_eq!(changed.order_ref, Some(Some("ORDER-1".into())));
+        assert_eq!(
+            changed.due_at,
+            Some(Some(
+                DateTime::parse_from_rfc3339("2027-01-01T12:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            ))
+        );
+        assert!(serde_json::from_value::<UpdateTaskRequest>(json!({
+            "expectedVersion": 1,
+            "dueAt": "invalid"
+        }))
+        .is_err());
     }
 }
