@@ -404,11 +404,13 @@ export function formatDateTime(
 ): string {
   const parsed = parseDateTime(input, prefs);
   if (!parsed) return '';
+  // Keep calendar dates as dates when delegating; their UTC-noon anchor is not an instant.
+  const value = parsed.kind === 'date-only' ? parsed.dateKey : parsed.date;
   switch (mode) {
     case 'compact':
-      return formatCompactDateTime(parsed.date, prefs, now);
+      return formatCompactDateTime(value, prefs, now);
     case 'detail':
-      return formatDetailDateTime(parsed.date, prefs, now);
+      return formatDetailDateTime(value, prefs, now);
     case 'time':
       return formatClock(parsed, prefs);
     case 'date':
@@ -420,8 +422,8 @@ export function formatDateTime(
       return getDateGroupKey(parsed.date, now, prefs) === 'today' ? clock : `${day} ${clock}`;
     }
     case 'relative':
-      return formatRelativeTime(parsed.date, prefs, now);
+      return formatRelativeTime(value, prefs, now);
     case 'full':
-      return formatFullDateTime(parsed.date, prefs);
+      return formatFullDateTime(value, prefs);
   }
 }

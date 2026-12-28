@@ -106,3 +106,27 @@ test('precise synchronization timestamps distinguish seconds and retain the date
   assert.match(formatDateTime('2026-12-26T06:20:29Z', 'precise', shanghai12, now), /2:20:29/);
   assert.equal(formatDateTime('invalid', 'precise', shanghai24, now), '');
 });
+
+test('shared dispatcher preserves date-only values without fabricating a time', () => {
+  const day = '2026-12-16';
+  const now = new Date('2026-12-16T00:00:00Z');
+  const kiritimati24 = { ...shanghai24, timeZone: 'Pacific/Kiritimati' };
+
+  for (const prefs of [shanghai24, kiritimati24]) {
+    assert.equal(formatDateTime(day, 'compact', prefs, now), '12月16日');
+    assert.equal(formatDateTime(day, 'detail', prefs, now), '今天');
+    assert.equal(formatDateTime(day, 'relative', prefs, now), '今天');
+    assert.equal(formatDateTime(day, 'full', prefs, now), '2026年12月16日 星期三');
+    assert.equal(formatDateTime(day, 'date', prefs, now), '今天');
+    assert.equal(formatDateTime(day, 'precise', prefs, now), '今天');
+    assert.equal(formatDateTime(day, 'time', prefs, now), '');
+    assert.equal(formatDateTime('2026-12-15', 'detail', prefs, now), '昨天');
+  }
+
+  const instant = '2026-12-16T00:00:00Z';
+  assert.equal(formatDateTime(instant, 'compact', kiritimati24, now), '14:00');
+  assert.equal(formatDateTime(instant, 'detail', kiritimati24, now), '今天 14:00');
+  assert.equal(formatDateTime(instant, 'relative', kiritimati24, now), '刚刚');
+  assert.equal(formatDateTime(instant, 'full', kiritimati24, now),
+    '2026年12月16日 星期三 14:00:00 (UTC+14:00)');
+});
