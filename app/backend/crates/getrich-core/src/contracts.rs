@@ -735,9 +735,23 @@ pub struct WechatBotLogin {
 }
 
 #[derive(Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum WechatBotBindRequest {
+    Add(WechatBotAddRequest),
+    Reauthorize(WechatBotReauthorizeRequest),
+}
+
+#[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WechatBotBindRequest {
+pub struct WechatBotAddRequest {
     pub display_name: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WechatBotReauthorizeRequest {
+    pub connection_id: uuid::Uuid,
+    pub revision: uuid::Uuid,
 }
 
 #[derive(Deserialize, ToSchema)]

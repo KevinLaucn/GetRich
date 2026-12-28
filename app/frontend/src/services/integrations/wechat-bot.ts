@@ -1,11 +1,15 @@
-import { requestAccountOperation, type WechatBotAction } from '../http-client.ts';
+import {
+  requestAccountOperation,
+  type WechatBotAction,
+  type WechatBotBindRequest,
+} from '../http-client.ts';
 
 export function fetchWechatBot(signal: AbortSignal) {
   return requestAccountOperation('wechatBotStatus', { signal });
 }
 
-export function beginWechatBinding(displayName: string) {
-  return requestAccountOperation('wechatBotBindStart', { body: { displayName } });
+export function beginWechatBinding(body: WechatBotBindRequest) {
+  return requestAccountOperation('wechatBotBindStart', { body });
 }
 
 export function pollWechatBinding(id: string, signal: AbortSignal, pin?: string, confirm = false) {

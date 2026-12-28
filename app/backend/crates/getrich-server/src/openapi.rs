@@ -43,6 +43,8 @@ use utoipa::OpenApi;
         WechatBotStatus,
         WechatBotAccount,
         WechatBotLogin,
+        WechatBotAddRequest,
+        WechatBotReauthorizeRequest,
         WechatBotBindRequest,
         WechatBotPollRequest,
         WechatBotCancelRequest,

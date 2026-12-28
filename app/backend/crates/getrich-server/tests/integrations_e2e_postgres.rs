@@ -546,6 +546,22 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(status["accounts"], json!([]));
     assert_eq!(status["enabled"], false);
+    let unknown = uuid::Uuid::new_v4();
+    for (body, expected) in [
+        (json!({"connectionId":unknown}), StatusCode::BAD_REQUEST),
+        (
+            json!({"displayName":"other","connectionId":unknown,"revision":status["revision"]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"connectionId":unknown,"revision":status["revision"]}),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (st, _, _) =
+            req_json(&app, "POST", &format!("{wechat}/bind"), cookie, Some(body)).await;
+        assert_eq!(st, expected);
+    }
     let (st, _, _) = req_json(
         &app,
         "POST",

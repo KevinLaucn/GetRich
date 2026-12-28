@@ -178,8 +178,8 @@ integrationAudit: try {
       const caps={canConfigure:true,canToggle:true,canAuthorize:true,canSync:true,canWebhook:true,canHealthCheck:true};
       window.wechatBot={enabled:true,revision:'00000000-0000-4000-8000-000000000001',protocolVersion:'2.4.10',latestVersion:'2.5.0',
         updateAvailable:true,accounts:[{connectionId:'10000000-0000-4000-8000-000000000001',displayName:'旧账号',enabled:true,
-          state:'connected',ownerHint:'***0001'}]};
-      window.wechatFlow={cancelled:0,confirmed:0};
+          state:'expired',ownerHint:'***0001'}]};
+      window.wechatFlow={cancelled:0,confirmed:0,renewals:[]};
       const summary=(providerId, cfg)=>({providerId,enabled:cfg.enabled,configured:cfg.configured,health:cfg.health,runtimeState:!cfg.configured?'unconfigured':cfg.enabled?'active':'paused',revision:cfg.revision,capabilities:{...caps,canToggle:cfg.configured}});
       const lifecycleList=()=>({integrations:[
         {providerId:'gmail',enabled:window.gmail.enabled,configured:window.gmail.configured,health:window.gmail.configured?(window.gmail.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.gmail.configured?(window.gmail.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.gmail.configured?0:null,lastCheckedAt:null,updatedAt:null,revision:window.gmail.revision,capabilities:{...caps,canToggle:window.gmail.configured}},
@@ -318,7 +318,13 @@ integrationAudit: try {
         if(pathname.startsWith(wxPath+'/') && method==='POST'){
           const input=await readBody(), f=wechatFlow;
           if(pathname===wxPath+'/bind'){
-            Object.assign(f,{id:crypto.randomUUID(),displayName:input.displayName,step:0});
+            const target=wechatBot.accounts.find(x=>x.connectionId===input.connectionId);
+            if(input.connectionId){
+              if('displayName' in input) throw Error('Renewal must not rename an account');
+              if(!target || input.revision!==wechatBot.revision) return Response.json({error:'integration_changed'},{status:409});
+              f.renewals.push(input.connectionId);
+            }
+            Object.assign(f,{id:crypto.randomUUID(),displayName:input.displayName,step:0,target});
             return Response.json({id:f.id,state:'waiting',qrDataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4////fwAJ+wP+Op02MgAAAABJRU5ErkJggg=='});
           }
           if(pathname===wxPath+'/manage'){
@@ -332,15 +338,19 @@ integrationAudit: try {
           if(pathname===wxPath+'/bind/cancel'){ f.cancelled++; return Response.json({ok:true}); }
           if(input.id!==f.id) throw Error('Wrong login session');
           if(pathname===wxPath+'/bind/poll'){
-            const reply=(state)=>Response.json({id:f.id,state,ownerHint:state==='confirming'?'***0002':null});
+            const owner=f.target && !f.mismatch?f.target.ownerHint:'***0002';
+            const reply=(state)=>Response.json({id:f.id,state,ownerHint:state==='confirming'?owner:null});
             if(f.expire) return reply('expired');
             if(f.hold) return new Promise(resolve=>{f.finish=()=>resolve(reply('confirming'));});
+            if(f.target && f.step===0){f.step=3;return reply('confirming');}
             if(f.step===0){ f.step++; return reply('scanned'); }
             if(f.step===1){ f.step++; return reply('need_pin'); }
             if(f.step===2 && input.pin==='012345' && !input.confirm){f.step++;return reply('confirming');}
             if(f.step===3 && input.confirm && !input.pin){
+              if(f.target && owner!==f.target.ownerHint) return Response.json({error:'wechat_reauthorization_mismatch'},{status:409});
               f.confirmed++;
-              wechatBot.accounts.push({connectionId:crypto.randomUUID(),displayName:f.displayName,enabled:true,
+              if(f.target) f.target.state=f.target.enabled?'connected':'disabled';
+              else wechatBot.accounts.push({connectionId:crypto.randomUUID(),displayName:f.displayName,enabled:true,
                 ownerHint:'***0002',state:'connected'});
               wechatBot.revision=crypto.randomUUID();
               return reply('confirmed');
@@ -548,6 +558,30 @@ integrationAudit: try {
     assert.equal(await evaluate("[localStorage,sessionStorage].some(store=>JSON.stringify(store).includes(wechatFlow.id))"),false);
     await click('确认绑定');
     await check("wechatFlow.confirmed===1 && !!document.querySelector('[aria-label=解绑第二个微信]')");
+    await enter('#wechat-bot-name', '保留备注草稿');
+    await evaluate("wechatFlow.expire=true;document.querySelector('[aria-label=重新授权旧账号]').click()");
+    await check("document.body.innerText.includes('旧账号（***0001）') && document.body.innerText.includes('二维码已过期')");
+    await evaluate("Object.assign(wechatFlow,{expire:false,mismatch:true})");
+    await click('重新扫码');
+    await click('确认重新授权');
+    await check("document.body.innerText.includes('扫码微信与原账号不符') && wechatBot.accounts[0].state==='expired'");
+    await evaluate("wechatFlow.mismatch=false");
+    await click('重新扫码');
+    await click('确认重新授权');
+    await check("wechatFlow.confirmed===2 && document.querySelector('#wechat-bot-name')?.value==='保留备注草稿'");
+    await check("wechatBot.accounts.length===2 && !document.querySelector('[aria-label=启用旧账号]').disabled");
+    assert.equal(await evaluate("wechatFlow.renewals.length===3 && wechatFlow.renewals.every(id=>id===wechatBot.accounts[0].connectionId)"),true);
+    await call('Emulation.setDeviceMetricsOverride', {width:390,height:570,deviceScaleFactor:1,mobile:false});
+    await evaluate("document.querySelector('[aria-label=重新授权第二个微信]').scrollIntoView({block:'end'});document.querySelector('[aria-label=重新授权第二个微信]').click()");
+    await check("wechatFlow.renewals.at(-1)===wechatBot.accounts[1].connectionId && document.body.innerText.includes('第二个微信（***0002）')");
+    await check(`(() => {
+      const qr=document.querySelector('img[alt=微信绑定二维码]')?.getBoundingClientRect();
+      const body=document.querySelector('.business-dialog').getBoundingClientRect();
+      return qr && qr.top>=body.top-1 && qr.bottom<=body.bottom+1;
+    })()`);
+    await checkLayout(true);
+    await click('取消重新授权');
+    await check("document.querySelector('#wechat-bot-name')?.value==='保留备注草稿' && wechatFlow.confirmed===2");
     await evaluate("document.querySelector('[aria-label=启用旧账号]').click()");
     await check("!wechatBot.accounts[0].enabled && wechatBot.accounts[1].enabled");
     await check("!document.querySelector('[aria-label=解绑旧账号]').disabled");
@@ -579,7 +613,7 @@ integrationAudit: try {
     await open('微信 Bot');
     await check("!document.body.innerText.includes('官方插件有更新')");
     assert.equal(await evaluate("!!document.querySelector('img[alt=微信绑定二维码]') || document.body.innerText.includes('确认绑定')"),false);
-    console.log('WeChat Bot mock: update, QR, PIN, approval, accounts, expiry, cancellation and dialog layout PASS');
+    console.log('WeChat Bot mock: update, QR, PIN, scoped renewal, mismatch, expiry, cancellation and dialog layout PASS');
     break integrationAudit;
   }
   if (process.argv.includes('--dialog-request-races')) {

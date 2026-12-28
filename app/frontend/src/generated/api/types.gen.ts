@@ -2996,9 +2996,11 @@ export type WechatBotAccount = {
 
 export type WechatBotAction = 'enable' | 'disable' | 'unbind';
 
-export type WechatBotBindRequest = {
+export type WechatBotAddRequest = {
     displayName: string;
 };
+
+export type WechatBotBindRequest = WechatBotAddRequest | WechatBotReauthorizeRequest;
 
 export type WechatBotCancelRequest = {
     id: string;
@@ -3025,6 +3027,11 @@ export type WechatBotPollRequest = {
     confirm?: boolean;
     id: string;
     pin?: string | null;
+};
+
+export type WechatBotReauthorizeRequest = {
+    connectionId: string;
+    revision: string;
 };
 
 export type WechatBotStatus = {

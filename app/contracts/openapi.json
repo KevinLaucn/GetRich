@@ -24452,7 +24452,7 @@
           "unbind"
         ]
       },
-      "WechatBotBindRequest": {
+      "WechatBotAddRequest": {
         "type": "object",
         "required": [
           "displayName"
@@ -24463,6 +24463,16 @@
           }
         },
         "additionalProperties": false
+      },
+      "WechatBotBindRequest": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/WechatBotAddRequest"
+          },
+          {
+            "$ref": "#/components/schemas/WechatBotReauthorizeRequest"
+          }
+        ]
       },
       "WechatBotCancelRequest": {
         "type": "object",
@@ -24556,6 +24566,24 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "WechatBotReauthorizeRequest": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "revision"
+        ],
+        "properties": {
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
           }
         },
         "additionalProperties": false

@@ -167,7 +167,7 @@ export function WeChatBotCard({
 
 const accountState: Record<string, string> = {
   connected: '已连接',
-  expired: '授权已过期，请用原微信重新扫码',
+  expired: '授权已过期',
   disabled: '已停用',
   disconnected: '连接中断',
 };
@@ -183,10 +183,13 @@ const bindingErrors: Record<string, string> = {
   integration_changed: '配置已变更，请核对最新账号状态后重试。',
   wechat_unavailable: '暂时无法连接微信，请稍后重试。',
   wechat_rate_limited: '操作过于频繁，请稍后重试。',
-  wechat_binding_conflict: '该微信已绑定其他账号，或已达到 16 个账号上限。',
+  wechat_binding_conflict: '该微信已绑定或已达到 16 个账号上限。更新已有账号请点「重新授权」。',
+  wechat_reauthorization_mismatch: '扫码微信与原账号不符，原绑定未变。请用原微信重新扫码。',
   wechat_login_expired: '本次授权已过期，请重新扫码。',
   invalid_request: '请检查账号名称或验证码后重试。',
 };
+
+type AccountTarget = { account: WechatBotAccount; revision: string };
 
 function WeChatBotDialog({
   app,
@@ -209,15 +212,23 @@ function WeChatBotDialog({
   const [login, setLogin] = useState<WechatBotLogin>();
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState<'start' | 'poll' | 'manage'>();
-  const [unbind, setUnbind] = useState<{ account: WechatBotAccount; revision: string }>();
+  const [unbind, setUnbind] = useState<AccountTarget>();
+  const [reauth, setReauth] = useState<AccountTarget>();
   const [error, setError] = useState('');
+  const qrImage = useRef<HTMLImageElement>(null);
   const loginId = useRef<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const secure = globalThis.isSecureContext === true;
   const paused = !status.enabled && status.accounts.length > 0;
+  const changed = !!reauth && reauth.revision !== status.revision;
+  const accountBusy = !!busy || !!login || !!reauth || stale;
   const waiting = login && ['waiting', 'scanned'].includes(login.state);
   const needPin = login?.state === 'need_pin';
   const confirming = login?.state === 'confirming';
+
+  useEffect(() => {
+    qrImage.current?.scrollIntoView({ block: 'nearest' });
+  }, [login?.id, login?.state]);
 
   // Never hand a pending QR session to a later login or server. PINs and
   // QR images stay in the mounted dialog only, outside the query cache.
@@ -233,7 +244,7 @@ function WeChatBotDialog({
   }, [scope]);
 
   useEffect(() => {
-    if (!waiting || !login || error || paused || stale) return;
+    if (!waiting || !login || error || paused || stale || changed) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
@@ -246,28 +257,37 @@ function WeChatBotDialog({
       } catch (reason) {
         if (controller.signal.aborted || loginId.current !== login.id) return;
         const code = (reason as ApiContractError).code;
-        if (code === 'wechat_login_expired') setLogin({ id: login.id, state: 'expired' });
-        else setError(bindingErrors[code] ?? '未能读取扫码状态，请重试。');
+        if (code === 'wechat_login_expired') {
+          setLogin({ id: login.id, state: 'expired' });
+        } else {
+          if (code === 'integration_changed') {
+            resetLogin();
+            void refresh();
+          }
+          setError(bindingErrors[code] ?? '未能读取扫码状态，请重试。');
+        }
       }
     }, 1_000);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [waiting, login, error, paused, stale]);
+  }, [waiting, login, error, paused, stale, changed]);
 
-  function cancelLogin() {
+  function resetLogin(target?: AccountTarget) {
     const id = loginId.current;
     loginId.current = null;
+    setReauth(target);
     setLogin(undefined);
     setError('');
     setPin('');
     if (id && getMemoryCacheScope() === scope) void cancelWechatBinding(id).catch(() => {});
   }
 
-  async function bind() {
+  async function bind(target = reauth) {
     const signal = request.current?.signal;
-    if (busy || !signal || signal.aborted || scope !== getMemoryCacheScope()) return;
+    if (busy || !secure || paused || stale || changed || !signal || signal.aborted) return;
+    if (scope !== getMemoryCacheScope()) return;
     setError('');
     setBusy(needPin || confirming ? 'poll' : 'start');
     try {
@@ -282,16 +302,21 @@ function WeChatBotDialog({
         if (next.state === 'confirmed') {
           loginId.current = null;
           setLogin(undefined);
-          setName('');
-          notify.success({ title: '微信账号已绑定' });
+          setReauth(undefined);
+          if (!target) setName('');
+          notify.success({ title: target ? '微信账号已重新授权' : '微信账号已绑定' });
           await refresh();
         } else {
           setLogin(next);
           if (next.state === 'need_pin') setError('验证码未通过，请核对微信提示。');
         }
       } else {
-        cancelLogin();
-        const next = await beginWechatBinding(name.trim());
+        resetLogin(target);
+        const next = await beginWechatBinding(
+          target
+            ? { connectionId: target.account.connectionId, revision: target.revision }
+            : { displayName: name.trim() },
+        );
         if (signal.aborted) {
           if (getMemoryCacheScope() === scope) void cancelWechatBinding(next.id).catch(() => {});
           return;
@@ -302,8 +327,8 @@ function WeChatBotDialog({
     } catch (reason) {
       if (signal.aborted) return;
       const code = (reason as ApiContractError).code;
-      if (confirming || code === 'wechat_login_expired' || code === 'integration_changed')
-        cancelLogin();
+      if (code === 'integration_changed') resetLogin();
+      else if (confirming || code === 'wechat_login_expired') resetLogin(target);
       if (confirming || code === 'integration_changed') void refresh();
       setError(bindingErrors[code] ?? '未能确认授权结果，请核对已绑定账号。');
     } finally {
@@ -313,7 +338,7 @@ function WeChatBotDialog({
   }
 
   async function manage(connectionId: string, action: WechatBotAction, revision = status.revision) {
-    if (busy || login || scope !== getMemoryCacheScope()) return;
+    if (accountBusy || scope !== getMemoryCacheScope()) return;
     setError('');
     setBusy('manage');
     try {
@@ -332,7 +357,7 @@ function WeChatBotDialog({
     ? /^\d{1,16}$/.test(pin)
     : confirming
       ? Boolean(login?.ownerHint)
-      : name.trim().length > 0 && [...name.trim()].length <= 64;
+      : !!reauth || (name.trim().length > 0 && [...name.trim()].length <= 64);
   return (
     <Modal
       title="配置微信 Bot"
@@ -346,16 +371,21 @@ function WeChatBotDialog({
             关闭
           </Button>
           <div className="flex flex-wrap gap-2">
-            {login && (
-              <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={cancelLogin}>
-                取消绑定
+            {(login || reauth) && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={Boolean(busy)}
+                onClick={() => resetLogin()}
+              >
+                {reauth ? '取消重新授权' : '取消绑定'}
               </Button>
             )}
             {stale ? (
               <Button size="sm" onClick={() => void refresh()}>
                 刷新状态
               </Button>
-            ) : waiting && error ? (
+            ) : changed ? null : waiting && error ? (
               <Button size="sm" onClick={() => setError('')}>
                 重试查询
               </Button>
@@ -370,10 +400,12 @@ function WeChatBotDialog({
                 >
                   {busy && busy !== 'manage' && <Spinner />}
                   {confirming
-                    ? '确认绑定'
+                    ? reauth
+                      ? '确认重新授权'
+                      : '确认绑定'
                     : needPin
                       ? '提交验证码'
-                      : login
+                      : login || reauth
                         ? '重新扫码'
                         : '生成二维码'}
                 </Button>
@@ -398,6 +430,11 @@ function WeChatBotDialog({
               <small role="alert">请使用 HTTPS 访问后再扫码。</small>
             ) : paused ? (
               <small>请先在集成页面启用微信 Bot。</small>
+            ) : reauth ? (
+              <p className="wrap-anywhere">
+                请用原微信为 {reauth.account.displayName}（{reauth.account.ownerHint}）重新授权。
+                {!reauth.account.enabled && '重新授权后仍保持停用。'}
+              </p>
             ) : (
               <div className="grid gap-1.5">
                 <label htmlFor="wechat-bot-name">账号备注</label>
@@ -417,17 +454,20 @@ function WeChatBotDialog({
                 aria-label="正在生成二维码"
               />
             )}
-            {login && !paused && (
+            {login && !paused && !changed && (
               <div className="grid gap-2" aria-live="polite">
                 {login.state === 'waiting' &&
                   login.qrDataUrl?.startsWith('data:image/png;base64,') && (
                     <img
+                      ref={qrImage}
                       className="mx-auto aspect-square w-full max-w-64"
                       src={login.qrDataUrl}
                       alt="微信绑定二维码"
                     />
                   )}
-                {confirming ? (
+                {confirming && reauth ? (
+                  <p>本次扫码账号为 {login.ownerHint}。请核对账号后确认，原有聊天记录会保留。</p>
+                ) : confirming ? (
                   <p>仅在本人刚完成扫码时确认。微信账号 {login.ownerHint} 将能查询你的待办。</p>
                 ) : (
                   <small>{loginState[login.state]}</small>
@@ -448,7 +488,7 @@ function WeChatBotDialog({
               </div>
             )}
             <small className="text-muted-foreground">
-              仅绑定的微信本人可私聊发送 /帮助、/状态、/待办。授权过期后请用原账号重新扫码。
+              仅绑定的微信本人可私聊发送 /帮助、/状态、/待办。
             </small>
             {update && (
               <a
@@ -460,9 +500,11 @@ function WeChatBotDialog({
                 {update}（当前参考版本 {status.protocolVersion}）
               </a>
             )}
-            {(error || stale) && (
+            {(error || stale || changed) && (
               <small role="alert" className="text-destructive">
-                {error || '无法读取最新配置，请刷新。'}
+                {changed
+                  ? bindingErrors.integration_changed
+                  : error || '无法读取最新配置，请刷新。'}
               </small>
             )}
           </FramePanel>
@@ -492,7 +534,17 @@ function WeChatBotDialog({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={!!busy || !!login || stale}
+                  disabled={accountBusy || paused || !secure}
+                  aria-label={`重新授权${account.displayName}`}
+                  onClick={() => void bind({ account, revision: status.revision })}
+                >
+                  重新授权
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={accountBusy}
                   aria-label={`解绑${account.displayName}`}
                   onClick={() => setUnbind({ account, revision: status.revision })}
                 >
@@ -501,7 +553,7 @@ function WeChatBotDialog({
                 <Switch
                   checked={account.enabled}
                   aria-label={`启用${account.displayName}`}
-                  disabled={!!busy || !!login || stale || paused || account.state === 'expired'}
+                  disabled={accountBusy || paused || account.state === 'expired'}
                   onCheckedChange={(value: boolean) =>
                     void manage(account.connectionId, value ? 'enable' : 'disable')
                   }

@@ -241,10 +241,11 @@ test('WeChat uses only the account API and separates QR, PIN, approval and accou
     return Response.json(status);
   });
   assert.deepEqual(await fetchWechatBot(signal), status);
-  await beginWechatBinding('工作微信');
+  await beginWechatBinding({ displayName: '工作微信' });
   await pollWechatBinding(id, signal, '012345');
   await pollWechatBinding(id, signal, undefined, true);
   await cancelWechatBinding(id);
+  await beginWechatBinding({ connectionId, revision });
   await manageWechatAccount(connectionId, revision, 'disable');
   const prefix = '/api/account/integrations/wechat-bot';
   assert.deepEqual(requests, [
@@ -253,10 +254,13 @@ test('WeChat uses only the account API and separates QR, PIN, approval and accou
     ['POST', prefix + '/bind/poll', { id, pin: '012345', confirm: false }],
     ['POST', prefix + '/bind/poll', { id, confirm: true }],
     ['POST', prefix + '/bind/cancel', { id }],
+    ['POST', prefix + '/bind', { connectionId, revision }],
     ['POST', prefix + '/manage', { connectionId, revision, action: 'disable' }],
   ]);
   await assert.rejects(manageWechatAccount(connectionId, revision, 'delete'));
-  assert.equal(requests.length, 6);
+  await assert.rejects(beginWechatBinding({ connectionId }));
+  await assert.rejects(beginWechatBinding({ connectionId, revision, displayName: '混合请求' }));
+  assert.equal(requests.length, 7);
 });
 
 test('the directory retains category filtering', () => {

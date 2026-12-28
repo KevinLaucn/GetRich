@@ -73,10 +73,15 @@ pub struct Grant {
     pub token: String,
     pub base_url: String,
 }
+pub enum BindTarget {
+    Add(String),
+    Reauthorize(Uuid),
+}
 #[derive(Debug)]
 pub enum ChangeError {
     Changed,
     Conflict,
+    Mismatch,
     Unavailable,
 }
 impl From<sqlx::Error> for ChangeError {
@@ -107,10 +112,34 @@ pub async fn bind(
     crypto: &CredentialCrypto,
     admin: &str,
     revision: Uuid,
-    name: &str,
+    target: &BindTarget,
     grant: &Grant,
 ) -> Result<Uuid, ChangeError> {
     let (mut tx, workspace, mut enabled) = change(pool, revision).await?;
+    // A QR is scoped to one connection. Never identify it by the masked account hint.
+    let name = match target {
+        BindTarget::Add(name) => name.clone(),
+        BindTarget::Reauthorize(id) => {
+            let (name, account_enabled): (String, bool) = sqlx::query_as(
+                "SELECT c.display_name, a.enabled
+                 FROM facai.wechat_bot_accounts a JOIN facai.chat_connections c USING(workspace_id,connection_id)
+                 WHERE a.workspace_id=$1 AND a.connection_id=$2 AND c.account_subject=$3
+                   AND c.provider='wechat_ilink' AND c.provider_integration_ref='wechat-bot'
+                   AND c.provider_account_id=$4 AND a.owner_id=$5
+                 FOR UPDATE OF c,a",
+            )
+            .bind(workspace)
+            .bind(id)
+            .bind(admin)
+            .bind(&grant.bot_id)
+            .bind(&grant.owner_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ChangeError::Mismatch)?;
+            enabled &= account_enabled;
+            name
+        }
+    };
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM facai.wechat_bot_accounts WHERE workspace_id=$1")
             .bind(workspace)
@@ -133,7 +162,7 @@ pub async fn bind(
             provider_integration_ref: "wechat-bot",
             provider_account_id: &grant.bot_id,
             native_account_ref: None,
-            display_name: name,
+            display_name: &name,
             avatar_url: None,
             enabled,
             authorization_state: AuthorizationState::Authorized,
@@ -146,11 +175,16 @@ pub async fn bind(
     )
     .await?;
     let id = conn.connection_id;
+    if let BindTarget::Reauthorize(expected) = target
+        && id != *expected
+    {
+        return Err(ChangeError::Mismatch);
+    }
     // Keep the existing connection for a rescan, but never transfer its history to another owner.
     let conflict: bool = sqlx::query_scalar(
         "SELECT
         EXISTS(SELECT 1 FROM facai.wechat_bot_accounts WHERE workspace_id=$1
-            AND ((owner_id=$2 AND connection_id<>$3) OR (owner_id<>$2 AND connection_id=$3)))
+            AND ((owner_id=$2 AND connection_id<>$3) OR (connection_id=$3 AND (owner_id<>$2 OR $5))))
         OR EXISTS(SELECT 1 FROM facai.chat_conversations WHERE workspace_id=$1 AND connection_id=$3
             AND external_id IS DISTINCT FROM $2)
         OR ($4>=16 AND NOT EXISTS(SELECT 1 FROM facai.wechat_bot_accounts WHERE connection_id=$3))",
@@ -159,6 +193,7 @@ pub async fn bind(
     .bind(&grant.owner_id)
     .bind(id)
     .bind(count)
+    .bind(matches!(target, BindTarget::Add(_)))
     .fetch_one(&mut *tx)
     .await?;
     if conflict {
@@ -181,7 +216,7 @@ pub async fn bind(
     sqlx::query("INSERT INTO facai.wechat_bot_accounts(workspace_id,connection_id,owner_id,credential_id,encrypted_token)
         VALUES ($1,$2,$3,$4,$5) ON CONFLICT (connection_id) DO UPDATE SET
         credential_id=$4, encrypted_token=$5, encrypted_context=NULL, context_ms=NULL,
-        cursor_value='',enabled=true,accept_after=clock_timestamp(),failures=0,
+        cursor_value='',accept_after=clock_timestamp(),failures=0,
         next_poll_at=now(),poll_lease=NULL").bind(workspace).bind(id).bind(&grant.owner_id).bind(credential).bind(encrypted)
         .execute(&mut *tx).await?;
     sqlx::query(

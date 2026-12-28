@@ -9,7 +9,7 @@ use getrich_core::{
 use getrich_db::wechat_bot as storage;
 use getrich_integrations::wechat_ilink::PROTOCOL_VERSION;
 use sqlx::{PgPool, Row};
-pub(crate) use storage::{ChangeError, Edit, Grant, reply_target};
+pub(crate) use storage::{BindTarget, ChangeError, Edit, Grant, reply_target};
 use uuid::Uuid;
 pub use worker::start;
 
@@ -84,11 +84,11 @@ pub(crate) async fn bind(
     crypto: &CredentialCrypto,
     admin: &str,
     revision: Uuid,
-    name: &str,
+    target: &BindTarget,
     grant: &Grant,
 ) -> Result<Uuid, ChangeError> {
     let _guard = WECHAT_WRITE.lock().await;
-    storage::bind(pool, crypto, admin, revision, name, grant).await
+    storage::bind(pool, crypto, admin, revision, target, grant).await
 }
 
 pub(crate) async fn manage(pool: &PgPool, edit: Edit) -> Result<WechatBotStatus, ChangeError> {

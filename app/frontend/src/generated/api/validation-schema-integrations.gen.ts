@@ -498,7 +498,7 @@ export const zWechatBotAction = z.enum([
     'unbind'
 ]);
 
-export const zWechatBotBindRequest = z.strictObject({
+export const zWechatBotAddRequest = z.strictObject({
     displayName: z.string()
 });
 
@@ -528,6 +528,16 @@ export const zWechatBotPollRequest = z.strictObject({
     id: z.uuid(),
     pin: z.string().nullish()
 });
+
+export const zWechatBotReauthorizeRequest = z.strictObject({
+    connectionId: z.uuid(),
+    revision: z.uuid()
+});
+
+export const zWechatBotBindRequest = z.union([
+    zWechatBotAddRequest,
+    zWechatBotReauthorizeRequest
+]);
 
 export const zWechatBotStatus = z.object({
     accounts: z.array(zWechatBotAccount),

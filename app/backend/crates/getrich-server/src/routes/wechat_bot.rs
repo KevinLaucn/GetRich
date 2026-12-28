@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     state::AppState,
-    wechat_bot::{self as bot, ChangeError, Edit, Grant},
+    wechat_bot::{self as bot, BindTarget, ChangeError, Edit, Grant},
 };
 use axum::{
     body::Bytes,
@@ -101,6 +101,9 @@ fn mutation_error(e: ChangeError) -> Response {
         ChangeError::Changed => changed(),
         ChangeError::Unavailable => unavailable(),
         ChangeError::Conflict => json_error(StatusCode::CONFLICT, "wechat_binding_conflict"),
+        ChangeError::Mismatch => {
+            json_error(StatusCode::CONFLICT, "wechat_reauthorization_mismatch")
+        }
     }
 }
 pub(super) async fn toggle(
@@ -176,7 +179,7 @@ struct Login {
     progress: Arc<Mutex<Progress>>,
 }
 struct Progress {
-    name: String,
+    target: BindTarget,
     revision: Uuid,
     key: String,
     base: String,
@@ -234,12 +237,29 @@ pub async fn bind(
     let Ok(req) = parse_json_body::<WechatBotBindRequest>(&headers, &body, 4096) else {
         return invalid();
     };
-    let name = req.display_name.trim();
-    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return invalid();
-    }
     let Ok(current) = bot::status(admin.pool).await else {
         return unavailable();
+    };
+    let target = match req {
+        WechatBotBindRequest::Add(req) => {
+            let name = req.display_name.trim();
+            if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+                return invalid();
+            }
+            BindTarget::Add(name.to_owned())
+        }
+        WechatBotBindRequest::Reauthorize(req) => {
+            if !current.enabled
+                || req.revision != current.revision
+                || !current
+                    .accounts
+                    .iter()
+                    .any(|a| a.connection_id == req.connection_id)
+            {
+                return changed();
+            }
+            BindTarget::Reauthorize(req.connection_id)
+        }
     };
     let Ok(client) = IlinkClient::new() else {
         return unavailable();
@@ -264,7 +284,7 @@ pub async fn bind(
             session: admin.session,
             expires: Instant::now() + Duration::from_secs(300),
             progress: Arc::new(Mutex::new(Progress {
-                name: name.into(),
+                target,
                 revision: current.revision,
                 key: qr.key,
                 base: BASE_URL.into(),
@@ -355,7 +375,7 @@ pub async fn poll(
             admin.crypto,
             &admin.email,
             p.revision,
-            &p.name,
+            &p.target,
             &grant,
         )
         .await

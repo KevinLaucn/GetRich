@@ -57,11 +57,13 @@ async fn wechat_accounts_leases_command_fences_and_recovery() {
     let b = grant();
     let user = "admin@example.invalid";
     let initial = status(&pool).await.unwrap();
-    let id = bind(&pool, &crypto, user, initial.revision, "甲", &a)
+    let add_a = BindTarget::Add("甲".into());
+    let add_b = BindTarget::Add("乙".into());
+    let id = bind(&pool, &crypto, user, initial.revision, &add_a, &a)
         .await
         .unwrap();
     assert!(matches!(
-        bind(&pool, &crypto, user, initial.revision, "乙", &b).await,
+        bind(&pool, &crypto, user, initial.revision, &add_b, &b).await,
         Err(ChangeError::Changed)
     ));
     let id2 = bind(
@@ -69,7 +71,7 @@ async fn wechat_accounts_leases_command_fences_and_recovery() {
         &crypto,
         user,
         status(&pool).await.unwrap().revision,
-        "乙",
+        &add_b,
         &b,
     )
     .await
@@ -82,9 +84,29 @@ async fn wechat_accounts_leases_command_fences_and_recovery() {
     let mut swapped = grant();
     swapped.bot_id = a.bot_id.clone();
     assert!(matches!(
-        bind(&pool, &crypto, user, current.revision, "X", &swapped).await,
+        bind(&pool, &crypto, user, current.revision, &add_b, &swapped).await,
         Err(ChangeError::Conflict)
     ));
+    // Adding an already bound account must not silently rename it or bypass reauthorization.
+    assert!(matches!(
+        bind(&pool, &crypto, user, current.revision, &add_b, &a).await,
+        Err(ChangeError::Conflict)
+    ));
+    let renew = BindTarget::Reauthorize(id);
+    let mut other_bot = grant();
+    other_bot.owner_id = a.owner_id.clone();
+    for (admin, scanned) in [
+        (user, &b),
+        (user, &swapped),
+        (user, &other_bot),
+        ("another@example.invalid", &a),
+    ] {
+        assert!(matches!(
+            bind(&pool, &crypto, admin, current.revision, &renew, scanned).await,
+            Err(ChangeError::Mismatch)
+        ));
+    }
+    assert_eq!(status(&pool).await.unwrap().revision, current.revision);
     let conn = store.get_by_id(ws, id).await.unwrap().unwrap();
     let (auth, _) = storage::open_authority(&pool, &crypto, &conn)
         .await
@@ -242,16 +264,68 @@ async fn wechat_accounts_leases_command_fences_and_recovery() {
             .iter()
             .any(|a| a.connection_id == id && a.state == "expired")
     );
-    let refreshed = bind(&pool, &crypto, user, expired.revision, "重连", &a)
+    assert!(matches!(
+        bind(&pool, &crypto, user, active.revision, &renew, &a).await,
+        Err(ChangeError::Changed)
+    ));
+    let mut replacement = a;
+    replacement.token = "new-isolated-token".into();
+    let refreshed = bind(&pool, &crypto, user, expired.revision, &renew, &replacement)
         .await
         .unwrap();
     assert_eq!(id, refreshed);
     let fresh = store.get_by_id(ws, id).await.unwrap().unwrap();
+    assert_eq!(fresh.display_name, "甲");
+    assert_eq!(
+        storage::open_authority(&pool, &crypto, &fresh)
+            .await
+            .unwrap()
+            .0
+            .access_token,
+        replacement.token
+    );
+    let retained: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.chat_messages m JOIN facai.chat_conversations t ON t.id=m.conversation_id
+         WHERE t.id=$1 AND t.connection_id=$2",
+    ).bind(thread).bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(retained, count);
     assert_ne!(conn.auth_generation, fresh.auth_generation);
     assert!(reply_target(&pool, &crypto, &fresh, thread).await.is_err());
-    let mut revision = status(&pool).await.unwrap().revision;
+    let disabled = manage(
+        &pool,
+        Edit::Account(WechatBotManageRequest {
+            connection_id: id2,
+            action: WechatBotAction::Disable,
+            revision: status(&pool).await.unwrap().revision,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bind(
+            &pool,
+            &crypto,
+            user,
+            disabled.revision,
+            &BindTarget::Reauthorize(id2),
+            &b
+        )
+        .await
+        .unwrap(),
+        id2
+    );
+    let after = status(&pool).await.unwrap();
+    assert_eq!(after.accounts.len(), 2);
+    assert!(
+        after
+            .accounts
+            .iter()
+            .any(|account| account.connection_id == id2
+                && !account.enabled
+                && account.state == "disabled")
+    );
+    let mut revision = after.revision;
     for (connection_id, action) in [
-        (id2, WechatBotAction::Disable),
         (id, WechatBotAction::Unbind),
         (id2, WechatBotAction::Unbind),
     ] {
