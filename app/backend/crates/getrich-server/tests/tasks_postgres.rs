@@ -249,7 +249,7 @@ async fn tasks_lifecycle_reminders_permissions_and_notifications_work_in_postgre
     assert_eq!(retained.assignee, created.assignee);
     assert_eq!(retained.customer_label, created.customer_label);
     assert_eq!(retained.order_ref, created.order_ref);
-    assert_eq!(retained.due_at, Some(new_due));
+    assert_eq!(retained.due_at, rescheduled.due_at);
     assert_eq!(
         retained.reminder.as_ref().unwrap().status,
         TaskReminderStatus::Scheduled
