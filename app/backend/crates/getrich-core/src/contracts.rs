@@ -726,6 +726,7 @@ pub enum IntegrationCredential {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntegrationCredentialRevealRequest {
+    pub authorization_id: Option<String>,
     pub credential: IntegrationCredential,
     pub revision: String,
     #[schema(write_only = true)]
@@ -824,7 +825,24 @@ pub struct AmazonMarketplaceInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct AmazonSpApiAuthorization {
+    pub id: String,
+    pub name: String,
+    pub region: CommerceAmazonRegion,
+    pub seller_id: Option<String>,
+    pub has_refresh_token: bool,
+    pub selected_marketplace_id: Option<String>,
+    pub marketplaces: Vec<AmazonMarketplaceInfo>,
+    pub health: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct AmazonSpApiConfigurationResponse {
+    pub authorizations: Vec<AmazonSpApiAuthorization>,
+    pub default_authorization_id: Option<String>,
     pub configured: bool,
     pub enabled: bool,
     pub region: CommerceAmazonRegion,
@@ -842,6 +860,13 @@ pub struct AmazonSpApiConfigurationResponse {
 #[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AmazonSpApiUpdateRequest {
+    pub authorization_id: Option<String>,
+    #[serde(default)]
+    pub new_authorization: bool,
+    pub name: Option<String>,
+    pub seller_id: Option<String>,
+    #[serde(default)]
+    pub make_default: bool,
     pub region: CommerceAmazonRegion,
     pub client_id: String,
     #[schema(write_only = true)]
@@ -855,6 +880,9 @@ pub struct AmazonSpApiUpdateRequest {
 #[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AmazonSpApiTestRequest {
+    pub authorization_id: Option<String>,
+    #[serde(default)]
+    pub new_authorization: bool,
     pub region: CommerceAmazonRegion,
     pub client_id: Option<String>,
     #[schema(write_only = true)]
@@ -946,7 +974,11 @@ pub struct EtsyConfigurationResponse {
     pub authorized: bool,
     pub keystring: Option<String>,
     pub has_shared_secret: bool,
+    /// Scopes requested by the next explicit OAuth authorization.
     pub scopes: Vec<String>,
+    /// Actual scopes reported by Etsy; absent for existing unverified grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_scopes: Option<Vec<String>>,
     pub callback_url: String,
     pub selected_shop_id: Option<String>,
     pub shops: Vec<EtsyShopInfo>,
@@ -962,6 +994,7 @@ pub struct EtsyConfigurationResponse {
 pub struct EtsyUpdateRequest {
     pub keystring: String,
     pub shared_secret: Option<String>,
+    /// Legacy field retained for older clients. New Etsy authorizations request all supported scopes.
     pub scopes: Option<Vec<String>>,
     pub selected_shop_id: Option<Option<String>>,
     pub revision: Option<Option<String>>,

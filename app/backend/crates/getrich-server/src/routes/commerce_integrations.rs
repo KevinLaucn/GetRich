@@ -11,7 +11,8 @@ use super::{json_error, json_ok};
 use crate::auth::resolve_allowed_origin;
 use crate::integration_settings::{
     CommerceVerifyResult, IntegrationAdministration, SavedAmazonAdsSettings,
-    SavedAmazonSpApiSettings, SavedEtsySettings, SavedMedusaSettings, valid_ident, valid_key,
+    SavedAmazonSpApiAuthorization, SavedAmazonSpApiSettings, SavedEtsySettings,
+    SavedMedusaSettings, valid_ident, valid_key,
 };
 use crate::state::AppState;
 use axum::{
@@ -25,12 +26,12 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use getrich_core::contracts::{
     AmazonAdsConfigurationResponse, AmazonAdsOAuthStartResponse, AmazonAdsProfileInfo,
     AmazonAdsUpdateRequest, AmazonAdsVerifyResponse, AmazonMarketplaceInfo,
-    AmazonSpApiConfigurationResponse, AmazonSpApiTestRequest, AmazonSpApiTestResponse,
-    AmazonSpApiUpdateRequest, ApiErrorResponse, CommerceAmazonRegion, EtsyConfigurationResponse,
-    EtsyOAuthStartResponse, EtsyShopInfo, EtsyUpdateRequest, EtsyVerifyResponse,
-    IntegrationCapabilities, IntegrationDisconnectResponse, IntegrationLifecycleSummary,
-    MedusaConfigurationResponse, MedusaStoreInfo, MedusaTestRequest, MedusaTestResponse,
-    MedusaUpdateRequest,
+    AmazonSpApiAuthorization, AmazonSpApiConfigurationResponse, AmazonSpApiTestRequest,
+    AmazonSpApiTestResponse, AmazonSpApiUpdateRequest, ApiErrorResponse, CommerceAmazonRegion,
+    EtsyConfigurationResponse, EtsyOAuthStartResponse, EtsyShopInfo, EtsyUpdateRequest,
+    EtsyVerifyResponse, IntegrationCapabilities, IntegrationDisconnectResponse,
+    IntegrationLifecycleSummary, MedusaConfigurationResponse, MedusaStoreInfo, MedusaTestRequest,
+    MedusaTestResponse, MedusaUpdateRequest,
 };
 use getrich_db::integration_settings::{IntegrationSettingsError, Provider};
 use getrich_integrations::amazon::{
@@ -38,8 +39,8 @@ use getrich_integrations::amazon::{
     fetch_sp_api_marketplaces, refresh_lwa_access_token,
 };
 use getrich_integrations::etsy::{
-    EtsyApiError, build_etsy_authorize_url, exchange_etsy_code, fetch_etsy_shops,
-    refresh_etsy_token, sanitize_readonly_scopes,
+    EtsyApiError, all_etsy_scopes, build_etsy_authorize_url, exchange_etsy_code, fetch_etsy_shops,
+    refresh_etsy_token,
 };
 use getrich_integrations::medusa::{validate_admin_secret_key, verify_medusa_admin};
 use getrich_integrations::outbound::normalize_strict_https_origin;
@@ -185,9 +186,18 @@ pub(super) fn amazon_sp_lifecycle_summary(
             provider_id: "amazon-sp-api",
             configured: true,
             enabled: cfg.enabled,
-            health: cfg.last_health.as_deref(),
-            last_checked_at: cfg.last_checked_at.as_deref(),
-            connected_accounts: cfg.selected_marketplace_id.as_ref().map(|_| 1),
+            health: cfg
+                .authorization(None)
+                .and_then(|a| a.last_health.as_deref()),
+            last_checked_at: cfg
+                .authorization(None)
+                .and_then(|a| a.last_checked_at.as_deref()),
+            connected_accounts: Some(
+                cfg.authorizations
+                    .iter()
+                    .filter(|a| a.last_health.as_deref() == Some("healthy"))
+                    .count() as i64,
+            ),
             revision: Some(rev),
             can_authorize: false,
         }),
@@ -319,27 +329,57 @@ fn sp_to_public(
     row: Option<(Uuid, &SavedAmazonSpApiSettings)>,
 ) -> AmazonSpApiConfigurationResponse {
     match row {
-        Some((rev, cfg)) => AmazonSpApiConfigurationResponse {
-            configured: true,
-            enabled: cfg.enabled,
-            region: cfg.region,
-            client_id: Some(cfg.client_id.clone()),
-            has_client_secret: true,
-            has_refresh_token: true,
-            selected_marketplace_id: cfg.selected_marketplace_id.clone(),
-            marketplaces: cfg.marketplaces.clone(),
-            health: if !cfg.enabled {
-                "disabled".to_owned()
-            } else {
-                cfg.last_health
-                    .clone()
-                    .unwrap_or_else(|| "unverified".to_owned())
-            },
-            last_checked_at: cfg.last_checked_at.clone(),
-            last_error: cfg.last_error.clone(),
-            revision: Some(rev.to_string()),
-        },
+        Some((rev, cfg)) => {
+            let default = cfg.authorization(None);
+            AmazonSpApiConfigurationResponse {
+                configured: true,
+                enabled: cfg.enabled,
+                region: default
+                    .map(|a| a.region)
+                    .unwrap_or(CommerceAmazonRegion::Na),
+                client_id: Some(cfg.client_id.clone()),
+                has_client_secret: true,
+                has_refresh_token: default.is_some(),
+                selected_marketplace_id: default.and_then(|a| a.selected_marketplace_id.clone()),
+                marketplaces: default.map(|a| a.marketplaces.clone()).unwrap_or_default(),
+                health: if !cfg.enabled {
+                    "disabled".to_owned()
+                } else {
+                    default
+                        .and_then(|a| a.last_health.clone())
+                        .unwrap_or_else(|| "unverified".to_owned())
+                },
+                last_checked_at: default.and_then(|a| a.last_checked_at.clone()),
+                last_error: default.and_then(|a| a.last_error.clone()),
+                revision: Some(rev.to_string()),
+                default_authorization_id: Some(cfg.default_authorization_id.clone()),
+                authorizations: cfg
+                    .authorizations
+                    .iter()
+                    .map(|a| AmazonSpApiAuthorization {
+                        id: a.id.clone(),
+                        name: a.name.clone(),
+                        region: a.region,
+                        seller_id: a.seller_id.clone(),
+                        has_refresh_token: true,
+                        selected_marketplace_id: a.selected_marketplace_id.clone(),
+                        marketplaces: a.marketplaces.clone(),
+                        health: if !cfg.enabled {
+                            "disabled".to_owned()
+                        } else {
+                            a.last_health
+                                .clone()
+                                .unwrap_or_else(|| "unverified".to_owned())
+                        },
+                        last_checked_at: a.last_checked_at.clone(),
+                        last_error: a.last_error.clone(),
+                    })
+                    .collect(),
+            }
+        }
         None => AmazonSpApiConfigurationResponse {
+            authorizations: Vec::new(),
+            default_authorization_id: None,
             configured: false,
             enabled: false,
             region: CommerceAmazonRegion::Na,
@@ -354,6 +394,66 @@ fn sp_to_public(
             revision: None,
         },
     }
+}
+
+async fn verify_sp_authorization(
+    state: &AppState,
+    admin: &IntegrationAdministration,
+    client_id: &str,
+    client_secret: &str,
+    authorization: &mut SavedAmazonSpApiAuthorization,
+) -> Result<(), AmazonApiError> {
+    let token = refresh_lwa_access_token(
+        &state.http_client,
+        admin.amazon_lwa_origin_override.as_deref(),
+        client_id,
+        client_secret,
+        &authorization.refresh_token,
+    )
+    .await?;
+    authorization.marketplaces = fetch_sp_api_marketplaces(
+        &state.http_client,
+        admin.amazon_sp_origin_override.as_deref(),
+        to_integration_region(authorization.region),
+        &token,
+    )
+    .await?
+    .into_iter()
+    .map(|m| AmazonMarketplaceInfo {
+        marketplace_id: m.marketplace_id,
+        name: m.name,
+        country_code: m.country_code,
+        default_currency_code: m.default_currency_code,
+        is_participating: m.is_participating,
+    })
+    .collect();
+    authorization.selected_marketplace_id = authorization
+        .selected_marketplace_id
+        .take()
+        .filter(|id| {
+            authorization
+                .marketplaces
+                .iter()
+                .any(|m| m.is_participating && &m.marketplace_id == id)
+        })
+        .or_else(|| {
+            authorization
+                .marketplaces
+                .iter()
+                .find(|m| m.is_participating)
+                .map(|m| m.marketplace_id.clone())
+        });
+    authorization.last_health = Some(
+        if authorization.selected_marketplace_id.is_some() {
+            "healthy"
+        } else {
+            "unverified"
+        }
+        .to_owned(),
+    );
+    authorization.last_checked_at = Some(Utc::now().to_rfc3339());
+    authorization.last_error = None;
+    Ok(())
 }
 
 #[utoipa::path(
@@ -436,94 +536,137 @@ pub async fn put_amazon_sp_api(
         Err(resp) => return resp,
     };
     let prev_cfg = previous.as_ref().map(|(_, c)| c);
-    let same_scope = prev_cfg.filter(|c| c.client_id == client_id && c.region == req.region);
-
+    if req.new_authorization && req.authorization_id.is_some() {
+        return invalid();
+    }
+    let prev_auth = if req.new_authorization {
+        None
+    } else {
+        prev_cfg.and_then(|c| c.authorization(req.authorization_id.as_deref()))
+    };
+    if req.authorization_id.is_some() && prev_auth.is_none() {
+        return invalid();
+    }
+    let same_app = prev_cfg.filter(|c| c.client_id == client_id);
     let Some(client_secret) = normal_text(req.client_secret)
-        .or_else(|| same_scope.map(|c| c.client_secret.clone()))
+        .or_else(|| same_app.map(|c| c.client_secret.clone()))
         .filter(|v| valid_key(v))
     else {
         return invalid();
     };
+    // A new app ID must not silently associate existing grants with a different client.
+    if prev_cfg.is_some_and(|c| {
+        c.client_id != client_id && (c.authorizations.len() > 1 || req.new_authorization)
+    }) {
+        return invalid();
+    }
+    let same_scope = prev_auth.filter(|a| a.region == req.region && same_app.is_some());
     let Some(refresh_token) = normal_text(req.refresh_token)
-        .or_else(|| same_scope.map(|c| c.refresh_token.clone()))
+        .or_else(|| same_scope.map(|a| a.refresh_token.clone()))
         .filter(|v| valid_key(v))
     else {
         return invalid();
     };
-
+    let name = normal_text(req.name)
+        .or_else(|| prev_auth.map(|a| a.name.clone()))
+        .unwrap_or_else(|| "默认授权".to_owned());
+    let seller_id = match req.seller_id {
+        Some(value) => normal_text(Some(value)),
+        None => prev_auth.and_then(|a| a.seller_id.clone()),
+    };
+    if name.chars().count() > 80
+        || seller_id
+            .as_ref()
+            .is_some_and(|id| id.len() > 64 || !valid_ident(id))
+    {
+        return invalid();
+    }
     let enabled = prev_cfg.is_none_or(|cfg| cfg.enabled);
-    let same_credentials =
-        same_scope.filter(|c| c.client_secret == client_secret && c.refresh_token == refresh_token);
-    let marketplaces: Vec<AmazonMarketplaceInfo> = if enabled {
-        let access_token = match refresh_lwa_access_token(
-            &state.http_client,
-            admin.amazon_lwa_origin_override.as_deref(),
+    let id = prev_auth
+        .map(|a| a.id.clone())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let mut authorizations = prev_cfg
+        .map(|c| c.authorizations.clone())
+        .unwrap_or_default();
+    let app_changed =
+        prev_cfg.is_some_and(|c| c.client_id != client_id || c.client_secret != client_secret);
+    let same_credentials = same_scope.filter(|a| a.refresh_token == refresh_token && !app_changed);
+    let mut authorization = SavedAmazonSpApiAuthorization {
+        id: id.clone(),
+        name,
+        seller_id,
+        region: req.region,
+        refresh_token,
+        selected_marketplace_id: normal_text(req.selected_marketplace_id),
+        marketplaces: same_credentials
+            .map(|a| a.marketplaces.clone())
+            .unwrap_or_default(),
+        last_health: same_credentials.and_then(|a| a.last_health.clone()),
+        last_checked_at: same_credentials.and_then(|a| a.last_checked_at.clone()),
+        last_error: same_credentials.and_then(|a| a.last_error.clone()),
+    };
+    if authorization.selected_marketplace_id.is_none() {
+        authorization.selected_marketplace_id =
+            same_credentials.and_then(|a| a.selected_marketplace_id.clone());
+    }
+    if !enabled {
+        authorization.selected_marketplace_id =
+            authorization.selected_marketplace_id.take().filter(|id| {
+                authorization
+                    .marketplaces
+                    .iter()
+                    .any(|m| m.is_participating && &m.marketplace_id == id)
+            });
+    }
+    if enabled {
+        if let Err(err) = verify_sp_authorization(
+            &state,
+            &admin,
             &client_id,
             &client_secret,
-            &refresh_token,
+            &mut authorization,
         )
         .await
         {
-            Ok(t) => t,
-            Err(err) => return json_error(StatusCode::BAD_REQUEST, err.code()),
-        };
-
-        match fetch_sp_api_marketplaces(
-            &state.http_client,
-            admin.amazon_sp_origin_override.as_deref(),
-            to_integration_region(req.region),
-            &access_token,
-        )
-        .await
-        {
-            Ok(items) => items
-                .into_iter()
-                .map(|m| AmazonMarketplaceInfo {
-                    marketplace_id: m.marketplace_id,
-                    name: m.name,
-                    country_code: m.country_code,
-                    default_currency_code: m.default_currency_code,
-                    is_participating: m.is_participating,
-                })
-                .collect(),
-            Err(err) => return json_error(StatusCode::BAD_REQUEST, err.code()),
+            return json_error(StatusCode::BAD_REQUEST, err.code());
         }
+    }
+    if let Some(existing) = authorizations.iter_mut().find(|a| a.id == id) {
+        *existing = authorization;
     } else {
-        same_credentials
-            .map(|c| c.marketplaces.clone())
-            .unwrap_or_default()
-    };
-    let last_health = if enabled {
-        Some("healthy".to_owned())
+        authorizations.push(authorization);
+    }
+    // Rotating shared credentials changes every grant's validity, not just the edited one.
+    if app_changed {
+        for a in authorizations.iter_mut().filter(|a| a.id != id) {
+            if enabled {
+                if let Err(err) =
+                    verify_sp_authorization(&state, &admin, &client_id, &client_secret, a).await
+                {
+                    return json_error(StatusCode::BAD_REQUEST, err.code());
+                }
+            } else {
+                a.last_health = None;
+                a.last_checked_at = None;
+                a.last_error = None;
+                a.marketplaces.clear();
+                a.selected_marketplace_id = None;
+            }
+        }
+    }
+    let default_authorization_id = if req.make_default || prev_cfg.is_none() {
+        id
     } else {
-        None
+        prev_cfg
+            .map(|c| c.default_authorization_id.clone())
+            .unwrap_or(id)
     };
-    let last_checked_at = enabled.then(|| Utc::now().to_rfc3339());
-
-    let requested_mp =
-        normal_text(req.selected_marketplace_id).filter(|id| valid_ident(id) || id.len() <= 32);
-    let selected_marketplace_id = requested_mp
-        .filter(|id| {
-            marketplaces.is_empty() || marketplaces.iter().any(|m| &m.marketplace_id == id)
-        })
-        .or_else(|| {
-            same_credentials
-                .and_then(|c| c.selected_marketplace_id.clone())
-                .filter(|id| marketplaces.iter().any(|m| &m.marketplace_id == id))
-        })
-        .or_else(|| marketplaces.first().map(|m| m.marketplace_id.clone()));
-
     let candidate = SavedAmazonSpApiSettings {
         enabled,
-        region: req.region,
         client_id,
         client_secret,
-        refresh_token,
-        selected_marketplace_id,
-        marketplaces,
-        last_health,
-        last_checked_at,
-        last_error: None,
+        default_authorization_id,
+        authorizations,
     };
 
     let _guard = admin.amazon_sp_write.lock().await;
@@ -574,11 +717,26 @@ pub async fn test_amazon_sp_api(
         Err(_) => return unavailable(),
     };
     let prev = saved.as_ref().map(|(_, c)| c);
+    if req.new_authorization && req.authorization_id.is_some() {
+        return invalid();
+    }
+    let authorization = if req.new_authorization {
+        None
+    } else {
+        prev.and_then(|c| c.authorization(req.authorization_id.as_deref()))
+    };
+    if req.authorization_id.is_some() && authorization.is_none() {
+        return invalid();
+    }
     let client_id = normal_text(req.client_id).or_else(|| prev.map(|c| c.client_id.clone()));
+    let same_app = prev.filter(|c| Some(c.client_id.as_str()) == client_id.as_deref());
     let client_secret =
-        normal_text(req.client_secret).or_else(|| prev.map(|c| c.client_secret.clone()));
-    let refresh_token =
-        normal_text(req.refresh_token).or_else(|| prev.map(|c| c.refresh_token.clone()));
+        normal_text(req.client_secret).or_else(|| same_app.map(|c| c.client_secret.clone()));
+    let refresh_token = normal_text(req.refresh_token).or_else(|| {
+        authorization
+            .filter(|a| a.region == req.region && same_app.is_some())
+            .map(|a| a.refresh_token.clone())
+    });
 
     let (Some(client_id), Some(client_secret), Some(refresh_token)) =
         (client_id, client_secret, refresh_token)
@@ -594,6 +752,10 @@ pub async fn test_amazon_sp_api(
             },
         );
     };
+
+    if client_id.len() > 256 || !valid_key(&client_secret) || !valid_key(&refresh_token) {
+        return invalid();
+    }
 
     let token = match refresh_lwa_access_token(
         &state.http_client,
@@ -636,14 +798,21 @@ pub async fn test_amazon_sp_api(
                     is_participating: m.is_participating,
                 })
                 .collect();
+            let participating = marketplaces.iter().filter(|m| m.is_participating).count();
             json_ok(
                 StatusCode::OK,
                 &AmazonSpApiTestResponse {
-                    state: "verified".to_owned(),
-                    message: Some(format!(
-                        "只读验证通过，发现 {} 个站点。",
-                        marketplaces.len()
-                    )),
+                    state: if participating > 0 {
+                        "verified"
+                    } else {
+                        "no_marketplace"
+                    }
+                    .to_owned(),
+                    message: Some(if participating > 0 {
+                        format!("只读验证通过，发现 {} 个已参与站点。", participating)
+                    } else {
+                        "授权有效，但该区域没有已参与的站点。".to_owned()
+                    }),
                     marketplaces,
                 },
             )
@@ -1404,11 +1573,8 @@ fn etsy_to_public(
                 authorized,
                 keystring: Some(cfg.keystring.clone()),
                 has_shared_secret: cfg.shared_secret.is_some(),
-                scopes: if cfg.scopes.is_empty() {
-                    vec!["shops_r".to_owned()]
-                } else {
-                    cfg.scopes.clone()
-                },
+                scopes: all_etsy_scopes(),
+                granted_scopes: authorized.then(|| cfg.granted_scopes.clone()).flatten(),
                 callback_url,
                 selected_shop_id: cfg.selected_shop_id.clone(),
                 shops: cfg.shops.clone(),
@@ -1433,7 +1599,8 @@ fn etsy_to_public(
             authorized: false,
             keystring: None,
             has_shared_secret: false,
-            scopes: vec!["shops_r".to_owned()],
+            scopes: all_etsy_scopes(),
+            granted_scopes: None,
             callback_url,
             selected_shop_id: None,
             shops: Vec::new(),
@@ -1525,12 +1692,10 @@ pub async fn put_etsy(
     else {
         return invalid();
     };
-    let scopes = sanitize_readonly_scopes(
-        req.scopes
-            .as_deref()
-            .or_else(|| same_app.map(|cfg| cfg.scopes.as_slice())),
-    );
-    let same_grant = same_app.filter(|cfg| sanitize_readonly_scopes(Some(&cfg.scopes)) == scopes);
+    // Saving configuration must not silently widen or discard an existing grant.
+    // The expanded permissions only take effect after an explicit Etsy OAuth consent.
+    let scopes = all_etsy_scopes();
+    let same_grant = same_app;
     let shops = same_grant.map(|c| c.shops.clone()).unwrap_or_default();
     let selected_shop_id = match req.selected_shop_id {
         Some(Some(val)) => {
@@ -1552,6 +1717,7 @@ pub async fn put_etsy(
         keystring,
         shared_secret: Some(shared_secret),
         scopes,
+        granted_scopes: same_grant.and_then(|c| c.granted_scopes.clone()),
         access_token: same_grant.and_then(|c| c.access_token.clone()),
         refresh_token: same_grant.and_then(|c| c.refresh_token.clone()),
         token_expires_at: same_grant.and_then(|c| c.token_expires_at.clone()),
@@ -1603,7 +1769,7 @@ pub async fn start_etsy_oauth(
             Ok(None) => return json_error(StatusCode::CONFLICT, "missing_configuration"),
             Err(_) => return unavailable(),
         };
-    let scopes = sanitize_readonly_scopes(Some(&saved.scopes));
+    let scopes = all_etsy_scopes();
     if saved.shared_secret.is_none() {
         return json_error(StatusCode::CONFLICT, "missing_configuration");
     }
@@ -1707,9 +1873,7 @@ pub async fn etsy_oauth_callback(
         if !cfg.enabled {
             return redirect_settings_response(origin, "etsy", "disabled");
         }
-        if rev != pending.configuration_revision
-            || pending.scopes != sanitize_readonly_scopes(Some(&cfg.scopes))
-        {
+        if rev != pending.configuration_revision || pending.scopes != all_etsy_scopes() {
             return redirect_settings_response(origin, "etsy", "save_conflict");
         }
         let Some(shared_secret) = cfg.shared_secret.as_deref() else {
@@ -1761,6 +1925,8 @@ pub async fn etsy_oauth_callback(
             ),
         };
 
+        cfg.scopes = pending.scopes.clone();
+        cfg.granted_scopes = bundle.granted_scopes;
         cfg.access_token = Some(bundle.access_token);
         cfg.refresh_token = Some(bundle.refresh_token);
         cfg.token_expires_at =
@@ -1907,6 +2073,10 @@ async fn verify_etsy_once(
                         return Err((StatusCode::CONFLICT, "integration_changed"));
                     }
                     access_token = bundle.access_token.clone();
+                    // Refresh grants cannot enlarge scope; keep prior evidence if Etsy omits scope.
+                    if let Some(granted_scopes) = bundle.granted_scopes {
+                        latest_cfg.granted_scopes = Some(granted_scopes);
+                    }
                     latest_cfg.access_token = Some(bundle.access_token);
                     latest_cfg.refresh_token = Some(bundle.refresh_token);
                     latest_cfg.token_expires_at = Some(
@@ -2075,6 +2245,7 @@ pub async fn disconnect_etsy(
     cfg.access_token = None;
     cfg.refresh_token = None;
     cfg.token_expires_at = None;
+    cfg.granted_scopes = None;
     cfg.selected_shop_id = None;
     cfg.shops.clear();
     cfg.last_health = Some("unverified".to_owned());

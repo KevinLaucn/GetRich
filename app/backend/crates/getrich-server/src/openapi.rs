@@ -65,6 +65,7 @@ use utoipa::OpenApi;
         GoogleTranslateTextResponse,
         CommerceAmazonRegion,
         AmazonMarketplaceInfo,
+        AmazonSpApiAuthorization,
         AmazonSpApiConfigurationResponse,
         AmazonSpApiUpdateRequest,
         AmazonSpApiTestRequest,

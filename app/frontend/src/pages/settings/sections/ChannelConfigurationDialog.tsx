@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { CircleAlert, ExternalLink, RefreshCw } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
+import { WorkspaceTabs, WorkspaceTabList, WorkspaceTab, WorkspaceTabPanel } from '@/components/common/WorkspaceTabs';
+import { useMetaChannelConfiguration, type MetaChannelKind } from './MetaChannelDialog';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
@@ -35,9 +37,19 @@ export interface ChannelConfigurationDialogProps {
   reconnectCount?: number;
   onReload: () => void;
   onUpdated: (nextConfig: SocialInboxConfiguration) => void;
+  closeOnSave?: boolean;
+  serviceSetupHref?: string;
+  onSetupService?: () => void;
+  channelToggle?: {
+    checked: boolean;
+    disabled: boolean;
+    busy: boolean;
+    error?: string;
+    onChange: (enabled: boolean) => void;
+  };
 }
 
-export function ChannelConfigurationDialog({
+function useZernioChannelConfiguration({
   open,
   onOpenChange,
   channel,
@@ -47,6 +59,10 @@ export function ChannelConfigurationDialog({
   reconnectCount = 0,
   onReload,
   onUpdated,
+  closeOnSave = true,
+  serviceSetupHref,
+  onSetupService,
+  channelToggle,
 }: ChannelConfigurationDialogProps) {
   const [selection, setSelection] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -78,8 +94,6 @@ export function ChannelConfigurationDialog({
     setConflictStale(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, channel.id, config?.revision]);
-
-  if (!open) return null;
 
   const dirty =
     Boolean(config) &&
@@ -117,7 +131,7 @@ export function ChannelConfigurationDialog({
           ? { ...next, accounts: config.accounts }
           : next;
       onUpdated(merged);
-      onOpenChange(false);
+      if (closeOnSave) onOpenChange(false);
     } catch (reason: unknown) {
       const code =
         reason && typeof reason === 'object' && 'code' in reason ? String(reason.code) : '';
@@ -150,7 +164,7 @@ export function ChannelConfigurationDialog({
           ? { ...next, accounts: config.accounts }
           : next;
       onUpdated(merged);
-      onOpenChange(false);
+      if (closeOnSave) onOpenChange(false);
     } catch (reason: unknown) {
       const code =
         reason && typeof reason === 'object' && 'code' in reason ? String(reason.code) : '';
@@ -190,14 +204,7 @@ export function ChannelConfigurationDialog({
     </div>
   );
 
-  return (
-    <Modal
-      title={`配置 ${channel.name}`}
-      close={() => onOpenChange(false)}
-      bodyLayout="flush"
-      width="wide"
-      footer={footer}
-    >
+  const content = (
       <div className="grid gap-4 px-5 py-4">
         <IntegrationDialogIdentity
           id={channel.id}
@@ -205,6 +212,22 @@ export function ChannelConfigurationDialog({
           purpose={channel.purpose}
           badge={statusBadge}
         />
+
+        {channelToggle ? (
+          <div className="grid gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-medium">启用 Zernio 接入</span>
+              <Switch
+                checked={channelToggle.checked}
+                disabled={channelToggle.disabled || dirty || busy}
+                aria-label={`启用 Zernio ${channel.name}`}
+                onCheckedChange={channelToggle.onChange}
+              />
+            </div>
+            {dirty && <small className="text-muted-foreground">请先保存收件账号更改。</small>}
+            {channelToggle.error && <small role="alert" className="text-destructive">{channelToggle.error}</small>}
+          </div>
+        ) : null}
 
         {reconnectCount > 0 ? (
           <Alert variant="warning">
@@ -240,7 +263,16 @@ export function ChannelConfigurationDialog({
             <FrameTitle>收件账号</FrameTitle>
           </FrameHeader>
           <FramePanel className="p-0">
-            {loading && !config ? (
+            {serviceSetupHref ? (
+              <SettingsRow title="先配置 Zernio 服务" description="完成服务配置后即可添加账号。">
+                <Button type="button" variant="outline" size="sm" nativeButton={false} render={
+                  <a href={serviceSetupHref} onClick={onSetupService ? (event) => {
+                    event.preventDefault();
+                    onSetupService();
+                  } : undefined} />
+                }>配置 Zernio 服务</Button>
+              </SettingsRow>
+            ) : loading && !config ? (
               <SettingsRow title="正在读取已授权账号" loading />
             ) : loadError && !config ? (
               <SettingsRow title={<span role="alert">{loadError}</span>}>
@@ -376,6 +408,60 @@ export function ChannelConfigurationDialog({
           </FramePanel>
         </Frame>
       </div>
+  );
+
+  return { content, footer, busy: busy || Boolean(channelToggle?.busy) };
+}
+
+export function ChannelConfigurationDialog(props: ChannelConfigurationDialogProps) {
+  const panel = useZernioChannelConfiguration(props);
+  if (!props.open) return null;
+  return (
+    <Modal title={`配置 ${props.channel.name}`} close={() => props.onOpenChange(false)} bodyLayout="flush" width="wide" footer={panel.footer}>
+      {panel.content}
+    </Modal>
+  );
+}
+
+export function MetaChannelConfigurationDialog(props: ChannelConfigurationDialogProps & {
+  channel: ChannelMeta & { id: MetaChannelKind };
+  onMetaSaved: () => void;
+}) {
+  const [selected, setSelected] = useState<'official' | 'zernio'>('official');
+  const official = useMetaChannelConfiguration({
+    open: props.open,
+    onOpenChange: props.onOpenChange,
+    channel: props.channel.id,
+    onSaved: props.onMetaSaved,
+  });
+  const zernio = useZernioChannelConfiguration({ ...props, closeOnSave: false });
+  const busy = official.busy || zernio.busy;
+  useEffect(() => {
+    if (props.open) setSelected('official');
+  }, [props.open, props.channel.id]);
+  if (!props.open) return null;
+  return (
+    <Modal
+      title={`配置 ${props.channel.name}`}
+      close={() => props.onOpenChange(false)}
+      bodyLayout="flush"
+      width="wide"
+      footer={selected === 'official' ? official.footer : zernio.footer}
+    >
+      <WorkspaceTabs
+        value={selected}
+        onValueChange={(value: string) => {
+          if (!busy && (value === 'official' || value === 'zernio')) setSelected(value);
+        }}
+        className="min-w-0"
+      >
+        <WorkspaceTabList aria-label="聊天接入方式" className="mx-5 mt-4">
+          <WorkspaceTab value="official" disabled={busy && selected !== 'official'}>官方 API</WorkspaceTab>
+          <WorkspaceTab value="zernio" disabled={busy && selected !== 'zernio'}>Zernio</WorkspaceTab>
+        </WorkspaceTabList>
+        <WorkspaceTabPanel value="official">{official.content}</WorkspaceTabPanel>
+        <WorkspaceTabPanel value="zernio">{zernio.content}</WorkspaceTabPanel>
+      </WorkspaceTabs>
     </Modal>
   );
 }

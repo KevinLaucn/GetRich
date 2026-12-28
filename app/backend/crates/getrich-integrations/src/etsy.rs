@@ -4,7 +4,21 @@ use serde::{Deserialize, Serialize};
 
 pub const ETSY_OAUTH_CONNECT_URL: &str = "https://www.etsy.com/oauth/connect";
 pub const ETSY_API_DEFAULT_ORIGIN: &str = "https://api.etsy.com";
-pub const ETSY_READONLY_SCOPES: &[&str] = &["shops_r", "listings_r", "transactions_r"];
+// Current Etsy Open API v3 authentication scope table (not retired OAuth 1.0 scopes).
+pub const ETSY_SCOPES: &[&str] = &[
+    "address_r",
+    "address_w",
+    "email_r",
+    "listings_d",
+    "listings_r",
+    "listings_w",
+    "profile_r",
+    "profile_w",
+    "shops_r",
+    "shops_w",
+    "transactions_r",
+    "transactions_w",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EtsyApiError {
@@ -48,6 +62,7 @@ pub struct EtsyTokenBundle {
     pub access_token: String,
     pub refresh_token: String,
     pub expires_in: i64,
+    pub granted_scopes: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for EtsyTokenBundle {
@@ -66,24 +81,25 @@ struct EtsyTokenRaw {
     refresh_token: Option<String>,
     expires_in: Option<i64>,
     token_type: Option<String>,
+    scope: Option<String>,
 }
 
 pub use crate::oauth::pkce_s256_challenge;
 
-pub fn sanitize_readonly_scopes(requested: Option<&[String]>) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(items) = requested {
-        for item in items {
-            let s = item.trim();
-            if ETSY_READONLY_SCOPES.contains(&s) && !out.iter().any(|existing| existing == s) {
-                out.push(s.to_owned());
-            }
-        }
-    }
-    if out.is_empty() {
-        out.push("shops_r".to_owned());
-    }
-    out
+pub fn all_etsy_scopes() -> Vec<String> {
+    ETSY_SCOPES
+        .iter()
+        .map(|scope| (*scope).to_owned())
+        .collect()
+}
+
+fn parse_granted_scopes(scope: &str) -> Vec<String> {
+    // Only known scope names are retained; never infer privileges from the request.
+    ETSY_SCOPES
+        .iter()
+        .filter(|s| scope.split_whitespace().any(|v| v == **s))
+        .map(|s| (*s).to_owned())
+        .collect()
 }
 
 pub fn build_etsy_authorize_url(
@@ -196,6 +212,7 @@ fn parse_token_body(body: &[u8]) -> Result<EtsyTokenBundle, EtsyApiError> {
     Ok(EtsyTokenBundle {
         access_token,
         refresh_token,
+        granted_scopes: parsed.scope.as_deref().map(parse_granted_scopes),
         expires_in: parsed
             .expires_in
             .filter(|expires| (1..=86400).contains(expires))
@@ -327,6 +344,7 @@ mod token_debug_tests {
             access_token: "ACCESS_MARKER".to_owned(),
             refresh_token: "REFRESH_MARKER".to_owned(),
             expires_in: 3600,
+            granted_scopes: None,
         };
         let debug = format!("{bundle:?}");
         assert!(!debug.contains("ACCESS_MARKER") && !debug.contains("REFRESH_MARKER"));
@@ -366,6 +384,17 @@ mod standard_oauth_tests {
         let token = parse_token_body(body).unwrap();
         assert_eq!(token.expires_in, 3600);
         assert_eq!(token.refresh_token, "12345.synthetic-refresh");
+        assert_eq!(token.granted_scopes, Some(vec!["shops_r".to_owned()]));
+        assert_eq!(
+            parse_granted_scopes("shops_r shops_r unknown listings_w"),
+            vec!["listings_w", "shops_r"]
+        );
+        assert_eq!(
+            parse_token_body(br#"{"access_token":"a","refresh_token":"r","expires_in":3600}"#)
+                .unwrap()
+                .granted_scopes,
+            None
+        );
         assert!(parse_token_body(br#"{"access_token":"a","expires_in":3600}"#).is_err());
         assert!(parse_token_body(br#"{"access_token":"a","refresh_token":"r"}"#).is_err());
         assert!(

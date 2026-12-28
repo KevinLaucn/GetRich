@@ -25,6 +25,7 @@ Frankfurter 用的是[按来源发布的参考汇率](https://frankfurter.dev/)�
 
 - GetRich 身份认证仍由 `getrich-server/src/auth.rs` 管理；第三方授权不会创建 GetRich 登录身份。当前 OAuth 协议公共工具在 `getrich-integrations/src/oauth.rs`，复用现有 Reqwest 0.13 与成熟密码学依赖构造标准协议 URL、S256 PKCE、授权码及刷新表单、限制响应大小并安全分类异常。Gmail、Etsy、Amazon LWA 与适用的 Meta 流程复用；Facebook Page Token、Instagram 长期 Token、厂商特殊错误或 API 仍由各自适配器负责。未引入第二个 HTTP/TLS 运行栈或独立认证服务。
 - Amazon Ads、Etsy、Meta Facebook/Instagram 使用 `routes/integration_oauth.rs` 与 PostgreSQL 一次性授权意图：State 和发起会话保存摘要，PKCE/协议材料以用途及状态 AAD 加密，限制容量与 TTL。独立标签页 Cookie 按 intent 和回调路径隔离；跨站回调经同源完成页重新验证真实管理员会话，错误会话或错误厂商无法消费其他意图。配置修订及会话再次验证后才能保存凭据；当前单 App 实例用短时会话变更栅栏串行化最终本地 CAS 与注销、会话替换，不跨第三方网络请求持锁，多实例部署需另行使用数据库级协调。旧版本尚未完成的短期授权过程可重新发起，已有授权配置不变。
+- Etsy 按 [Open API v3 当前授权范围表](https://developers.etsy.com/documentation/essentials/authentication/#scopes) 发起全部 12 项 OAuth scope（地址、邮箱、商品、资料、店铺、交易）。已有授权不会因保存应用配置或更新软件而扩大；必须显式重新授权。配置响应的 scopes 是下一次申请项，grantedScopes 是 Etsy 实际返回的授权项（旧记录无证据则省略）；令牌续期未返回 scope 时保留此前范围。完整 OAuth 范围不代表业务操作获准，写入仍必须由用户明确批准，店铺验证仅发起读取。回调 URL 由服务端现有公共 origin 配置生成。
 - Gmail 继续使用现有持久化邮箱级授权意图和提交栅栏，PKCE verifier 按 state 摘要绑定加密；不改变 Google subject、Auth Generation、Token Version、Watch、History 或发送对账。一次性尚未完成的旧明文 PKCE 意图不再接受，用户可重新发起该次授权；已有账号不受影响。Gmail 集成健康状态来自实际邮箱授权状态，混合异常不显示全部健康。
 - 商务验证按实际配置 revision 合并在途请求，旋转 Token 在单次持久化结果前不会因请求方断线丢弃；Etsy 已明确拒绝的未过期令牌最多一次受控刷新，临时错误不触发盲重试。物流保留独立 client-credentials 缓存；Gmail 邮箱级刷新、Meta 官方长期令牌策略继续复用各自既有 CAS。外部错误不记录厂商原始描述或 Token。
 
@@ -65,3 +66,10 @@ Vaultwarden 是兼容 Bitwarden 客户端协议的 Rust 服务端。它独立部
 - 工具和原有集成询价共用当前单实例、单工作区最多两个活跃查询槽；超额请求立即返回 HTTP 429 和 `Retry-After: 2`，不排队或自动重试。每个已接纳查询使用读取并校验的凭据快照，已有请求可正常收尾；新请求重新核对开关及连接，不跨厂商网络调用持有配置写锁。
 
 - FedEx、UPS 普通运费无需 `customsDeclaration`。按 OPS 询价规则，跨境指定日期时效在未提供实际申报时分别按 10 USD、100 CNY 参考货值估算（仅报价请求，不保存、不用于真实货件或清关，结果注明假设）；提供实际申报时使用真实资料。若默认估算被拒绝，则回退普通运价并注明时效不可用；UPS 美国收货城市缺失时直接查询普通运价。
+
+### Amazon SP-API 私有应用授权
+
+- 一个 LWA 应用保存一份 Client ID / Client Secret；独立卖家授权分别保存名称、地区（NA / EU / FE）、Refresh Token、可选 Seller ID 元数据、默认站点与验证状态。既有单一配置在读取时转换为第一条授权，保留原令牌和真实参与站点；如果旧默认站点未参与而无其他有效站点，则标记待验证，不需要重新进行授权。
+- 新授权必须明确提供自己的 Refresh Token；修改旧授权不能跨地区或跨应用偷偷复用令牌。保存时以供应商 Sellers API 的实际 marketplace participation 确认站点，默认站点仅从已参与站点选取。一个令牌可覆盖多个站点，地区并不等于卖家账号；例如日本与澳洲都使用 FE，但可能需要不同授权。Seller ID 是管理员提供的关联信息，不表示 Sellers API 已验证其身份。
+- 旧客户端的单授权读取字段始终投影默认授权；新客户端可显式选择授权 ID、设定默认授权、进行只读连接验证。共享 Client Secret 轮换会重新验证全部已启用卖家授权，保留整体配置 CAS；Amazon Ads 独立 OAuth 流程不受影响。
+- 刷新令牌回显仍使用当前管理员密码、配置版本、单次回显、30 秒隐藏、不落盘；选择指定授权 ID，不将所有令牌返回列表接口。

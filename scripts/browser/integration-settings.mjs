@@ -150,8 +150,28 @@ integrationAudit: try {
       window.fixturePin=sessionStorage.getItem('fixture-pin-code')||'804291';
       const vaultConfig=()=>({revision:window.vaultwarden.revision,origin:'https://vault.example.test/vault',enabled:window.vaultwarden.enabled,verifiedVersion:'1.38.0',vaultEmail:'vault@example.test',hasPassword:true,hasPin:window.vaultPinConfigured});
       window.aiTranslation={configured:false,enabled:false,revision:null,verified:false,model:'gpt-5-mini'};
-      window.etsy={configured:false,enabled:true,authorized:false,hasSharedSecret:false,health:'not_connected',revision:null,scopes:['shops_r'],shops:[],callbackUrl:'https://test.example.test/api/integrations/etsy/callback'};
+      window.etsy={configured:false,enabled:true,authorized:false,hasSharedSecret:false,health:'not_connected',revision:null,scopes:['address_r','address_w','email_r','listings_d','listings_r','listings_w','profile_r','profile_w','shops_r','shops_w','transactions_r','transactions_w'],shops:[],callbackUrl:'https://test.example.test/api/integrations/etsy/callback'};
       window.etsyWrites=[];
+      const metaInitial=(provider)=>({configured:true,enabled:true,appId:'fixture-'+provider,hasAppSecret:true,hasAccessToken:true,connectedAccounts:1,revision:crypto.randomUUID(),webhookUrl:'https://test.example.test/webhooks/meta/'+provider});
+      window.meta={facebook:metaInitial('facebook'),instagram:metaInitial('instagram')};
+      window.metaWrites=[];
+      window.copiedText='';
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value)=>{window.copiedText=value;}}});
+      const naMarketplaces=[{marketplaceId:'US-fixture',name:'United States',countryCode:'US',isParticipating:true},{marketplaceId:'CA-fixture',name:'Canada',countryCode:'CA',isParticipating:true}];
+      const euMarketplaces=[{marketplaceId:'DE-fixture',name:'Germany',countryCode:'DE',isParticipating:true}];
+      const feMarketplaces=[{marketplaceId:'JP-fixture',name:'Japan',countryCode:'JP',isParticipating:true}];
+      const naAuth={id:'11111111-1111-4111-8111-111111111111',name:'北美 fixture',region:'na',sellerId:'seller-na',hasRefreshToken:true,health:'healthy',marketplaces:naMarketplaces,selectedMarketplaceId:'US-fixture'};
+      const euAuth={id:'22222222-2222-4222-8222-222222222222',name:'欧洲 fixture',region:'eu',sellerId:'seller-eu',hasRefreshToken:true,health:'healthy',marketplaces:euMarketplaces,selectedMarketplaceId:'DE-fixture'};
+      window.amazonSp={configured:true,enabled:true,clientId:'fixture-lwa-client',hasClientSecret:true,hasRefreshToken:true,authorizations:[naAuth,euAuth],region:'na',selectedMarketplaceId:'US-fixture',defaultAuthorizationId:naAuth.id,marketplaces:naMarketplaces,health:'healthy',revision:'amazon-revision1'};
+      window.amazonWrites=[];
+      const shippingProviders=['ups','fedex','yuntu'];
+      if (${process.argv.includes("--channels-only") || process.argv.includes("--meta-scope-only")}) {
+        window.zernio={...window.zernio,configured:true,revision:'rev-z1',hasApiKey:true};
+        window.zernioStatus={state:'verified',accountCount:2,connectedCount:2,reconnectCount:0,parkedCount:0,
+          authorizedAccounts:[{platform:'whatsapp',label:'Studio Business'},{platform:'facebook',label:'Studio FB page'}],
+          channels:{whatsapp:{connectedCount:1,reconnectCount:0,parkedCount:0},facebook:{connectedCount:1,reconnectCount:0,parkedCount:0},instagram:{connectedCount:0,reconnectCount:0,parkedCount:0}}};
+      }
+
       const caps={canConfigure:true,canToggle:true,canAuthorize:true,canSync:true,canWebhook:true,canHealthCheck:true};
       const summary=(providerId, cfg)=>({providerId,enabled:cfg.enabled,configured:cfg.configured,health:cfg.health,runtimeState:!cfg.configured?'unconfigured':cfg.enabled?'active':'paused',revision:cfg.revision,capabilities:{...caps,canToggle:cfg.configured}});
       const lifecycleList=()=>({integrations:[
@@ -160,6 +180,9 @@ integrationAudit: try {
         {providerId:'frankfurter',enabled:window.frankfurter.enabled,configured:true,health:window.frankfurter.enabled?'healthy':'disabled',runtimeState:window.frankfurter.enabled?'active':'paused',connectedAccounts:null,lastCheckedAt:window.frankfurter.lastCheckedAt,updatedAt:null,revision:null,capabilities:{...caps,canAuthorize:false,canSync:false,canWebhook:false}},
         summary('google-translate',window.googleTranslate),
         summary('etsy',window.etsy),
+        summary('amazon-sp-api',window.amazonSp),
+        ...shippingProviders.map(providerId=>summary(providerId,{configured:true,enabled:true,health:'healthy',revision:'shipping-'+providerId})),
+
         summary('vaultwarden',window.vaultwarden),
       ]});
       const now='2026-12-14T07:20:00.000Z';
@@ -280,6 +303,41 @@ integrationAudit: try {
             window.googleTranslate={...window.googleTranslate,configured:true,revision:'gt1',health:'unverified'};
           }
           return Response.json(window.googleTranslate);
+        }
+        const isMetaConfig=pathname.startsWith('/api/account/integrations/meta/') && pathname.endsWith('/configuration');
+        if(isMetaConfig){
+          const provider=pathname.split('/')[5];
+          if(method==='PUT'){
+            const input=await readBody();
+            window.metaWrites.push({provider,input});
+            if(window.failNextMetaSave){ window.failNextMetaSave=false; return Response.json({error:'integration_changed'},{status:409}); }
+            if(window.deferNextMetaSave){
+              window.deferNextMetaSave=false;
+              const stale={...window.meta[provider],appId:input.appId,revision:crypto.randomUUID()};
+              await new Promise(resolve=>{window.resolveMetaSave=resolve;});
+              return Response.json(stale);
+            }
+            if(input.expectedRevision!==window.meta[provider].revision) return Response.json({error:'integration_changed'},{status:409});
+            window.meta[provider]={...window.meta[provider],enabled:input.enabled,appId:input.appId,revision:crypto.randomUUID()};
+          }
+          return Response.json(window.meta[provider]);
+        }
+        if(pathname==='/api/account/integrations/amazon-sp-api/test' && method==='POST'){
+          const input=await readBody();
+          window.amazonWrites.push({kind:'test',authorizationId:input.authorizationId||null,newAuthorization:input.newAuthorization,region:input.region,hasToken:!!input.refreshToken,hasSecret:!!input.clientSecret});
+          if(input.newAuthorization && !input.refreshToken) throw Error('New authorization reused saved token');
+          return Response.json({state:'verified',message:'验证通过',marketplaces:input.region==='na'?naMarketplaces:input.region==='eu'?euMarketplaces:feMarketplaces});
+        }
+        if(pathname==='/api/account/integrations/amazon-sp-api'){
+          if(method==='PUT'){
+            const input=await readBody();
+            window.amazonWrites.push({kind:'save',authorizationId:input.authorizationId||null,newAuthorization:input.newAuthorization,region:input.region,hasToken:!!input.refreshToken,hasSecret:!!input.clientSecret,name:input.name});
+            if(input.revision!==window.amazonSp.revision || (input.newAuthorization && !input.refreshToken)) return Response.json({error:'invalid_request'},{status:400});
+            if(input.newAuthorization){
+              window.amazonSp={...window.amazonSp,revision:'amazon-revision2',authorizations:[...window.amazonSp.authorizations,{id:'33333333-3333-4333-8333-333333333333',name:input.name,region:input.region,hasRefreshToken:true,health:'healthy',marketplaces:feMarketplaces,selectedMarketplaceId:input.selectedMarketplaceId||'JP-fixture'}]};
+            }
+          }
+          return Response.json(window.amazonSp);
         }
         if(pathname==='/api/account/integrations/etsy'){
           if(method==='PUT'){
@@ -504,25 +562,146 @@ integrationAudit: try {
     await check("!!document.querySelector('#etsy-keystring') && document.body.textContent.includes('授权已取消')");
     await check("!new URLSearchParams(location.search).has('oauth')");
     await enter('#etsy-keystring', 'first-fixture');
-    await evaluate(saveButton + '.click()');
-    await check("document.querySelector('[role=dialog]').textContent.includes('请填写与此 Etsy Keystring 对应的 Shared Secret')");
+    await check(saveButton + ' && ' + saveButton + '.disabled');
     assert.deepEqual(await evaluate('window.etsyWrites'), []);
     await enter('#etsy-shared-secret', 'synthetic-etsy-secret');
+    await check('!' + saveButton + '.disabled');
     await evaluate(saveButton + '.click()');
-    await check("document.querySelector('[role=dialog]').textContent.includes('Etsy 应用配置已保存')");
+    await check("document.querySelector('[role=dialog]').textContent.includes('配置已保存')");
     await check("document.querySelector('#etsy-shared-secret').type==='password' && document.querySelector('#etsy-shared-secret').value===''");
+    await check(saveButton + '.disabled');
     await evaluate(saveButton + '.click()');
-    await check('window.etsyWrites.length===2');
-    assert.deepEqual(await evaluate('window.etsyWrites'), [
-      { keystring: 'first-fixture', hasSecret: true },
-      { keystring: 'first-fixture', hasSecret: false },
-    ]);
+    assert.deepEqual(await evaluate('window.etsyWrites'), [{ keystring: 'first-fixture', hasSecret: true }]);
+    await check("document.querySelector('[role=dialog]').textContent.includes('申请 · 12 项')");
+    await check("document.querySelector('[role=dialog]').textContent.includes('listings_d')");
+    await evaluate("document.querySelector('[aria-label=复制回调地址]').click()");
+    await check("window.copiedText===window.etsy.callbackUrl");
     await enter('#etsy-keystring', 'replacement-fixture');
-    await evaluate(saveButton + '.click()');
-    await check("document.querySelector('[role=dialog]').textContent.includes('请填写与此 Etsy Keystring 对应的 Shared Secret')");
-    assert.equal(await evaluate('window.etsyWrites.length'), 2);
+    await check(saveButton + '.disabled');
+    assert.equal(await evaluate('window.etsyWrites.length'), 1);
     assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-etsy-secret')"), false);
-    console.log('Live integration cards: Google save immediately enables the switch, failed toggle rolls back with feedback; Etsy secret and OAuth feedback validated.');
+    // Requested scopes are not proof of actual consent.
+    await evaluate("document.querySelector('[role=dialog] [aria-label=关闭]').click(); window.etsy={...window.etsy,authorized:true,grantedScopes:['shops_r','listings_w']}");
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    await open('Etsy');
+    await check("document.querySelector('[role=dialog]').textContent.includes('已授予 2/12 项')");
+    assert.equal(await evaluate("document.querySelectorAll('[role=dialog] [aria-label=已授权]').length"),2);
+    await evaluate("document.querySelector('[role=dialog] [aria-label=关闭]').click(); delete window.etsy.grantedScopes");
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    await open('Etsy');
+    await check("document.querySelector('[role=dialog]').textContent.includes('现有令牌权限未确认')");
+    assert.equal(await evaluate("document.querySelectorAll('[role=dialog] [aria-label=已授权]').length"),0);
+    console.log('Google/Etsy save guards, no duplicate writes, 12 requested scopes, accurate actual/unknown grants and callback copy PASS');
+    break integrationAudit;
+  }
+  if (process.argv.includes('--channels-only') || process.argv.includes('--meta-scope-only')) {
+    await call('Page.navigate', {url:base+'/app/settings/chat'});
+    const card = (provider) => '[role=article][aria-label="'+provider+'"]';
+    const selector = (value) => 'document.querySelector('+JSON.stringify(value)+')';
+    const tab = (name) => "[...document.querySelectorAll('[role=dialog] [role=tab]')].find(t=>t.textContent.trim()==="+JSON.stringify(name)+")";
+    const account = selector('[aria-label="接收 Studio FB page 的会话"]');
+    const close = selector('[role=dialog] [aria-label=关闭]');
+    for(const provider of ['Facebook','Instagram','WhatsApp']) {
+      await check("[...document.querySelectorAll("+JSON.stringify(card(provider)+" button")+")].filter(b=>b.textContent.trim()==='配置').length===1");
+      assert.equal(await evaluate(selector(card(provider))+".textContent.includes('配置 Zernio')"),false);
+    }
+    await open('Facebook');
+    await check(tab('官方 API')+"?.getAttribute('aria-selected')==='true'");
+    await check("document.querySelector('#metaAppId')?.value==='fixture-facebook'");
+    await check("document.querySelector('[role=dialog]').textContent.includes('pages_manage_metadata')");
+    await evaluate(selector('[aria-label="复制 Webhook 回调地址"]')+'.click()');
+    await check("window.copiedText===window.meta.facebook.webhookUrl");
+    for (const width of [1440,390,320]) {
+      await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:false});
+      await wait(150);
+      const geometry=await evaluate("(()=>{const d=document.querySelector('[role=dialog]');const b=d.querySelector('.business-dialog');return {dialog:d.clientWidth,dialogScroll:d.scrollWidth,body:b.clientWidth,scroll:b.scrollWidth,viewport:innerWidth}})()");
+      assert.ok(geometry.dialog<=width && geometry.dialogScroll<=geometry.dialog+2 && geometry.scroll<=geometry.body+2,JSON.stringify(geometry));
+    }
+    await enter('#metaAppId','draft-facebook');
+    await check("!"+saveButton+".disabled");
+    await check(buttonByText('重新授权')+'.disabled');
+    await evaluate(tab('Zernio')+'.click()');
+    await check(tab('Zernio')+"?.getAttribute('aria-selected')==='true'");
+    await check("!!"+account);
+    await evaluate(account+'.click()');
+    await evaluate(tab('官方 API')+'.click()');
+    await check("document.querySelector('#metaAppId')?.value==='draft-facebook'");
+    await evaluate(tab('Zernio')+'.click()');
+    await check(account+".getAttribute('aria-checked')==='true'");
+    await evaluate(saveButton+'.click()');
+    await check("window.inboxAccounts.includes('fixture-fb')");
+    await check(tab('Zernio')+"?.getAttribute('aria-selected')==='true'");
+    await evaluate(tab('官方 API')+'.click()');
+    await check("document.querySelector('#metaAppId')?.value==='draft-facebook'");
+    if(process.argv.includes('--meta-scope-only')) {
+      // This branch deliberately needs the Vite source preview for the real cache-scope module.
+      await evaluate("window.deferNextMetaSave=true;"+saveButton+".click()");
+      await check("typeof window.resolveMetaSave==='function'");
+      await evaluate("window.meta.facebook={...window.meta.facebook,appId:'current-scope-fixture',revision:crypto.randomUUID()}; import('/src/lib/query-client.ts').then(m=>m.setActiveCacheScope({accountEmail:'other-fixture@example.test'}))");
+      await check("document.querySelector('#metaAppId')?.value==='current-scope-fixture'");
+      await evaluate("window.resolveMetaSave()");
+      await wait(120);
+      assert.equal(await evaluate("document.querySelector('#metaAppId').value"),'current-scope-fixture');
+      await evaluate(tab('Zernio')+'.click()');
+      await check(tab('Zernio')+"?.getAttribute('aria-selected')==='true'");
+      console.log('Meta in-flight stale response after account-scope change cannot replace current config or lock tabs PASS');
+      break integrationAudit;
+    }
+    await evaluate("window.failNextMetaSave=true;window.meta.facebook={...window.meta.facebook,appId:'latest-facebook',revision:crypto.randomUUID()};"+saveButton+".click()");
+    await check("document.querySelector('#metaAppId')?.value==='latest-facebook' && document.querySelector('[role=dialog]').textContent.includes('配置已在其他窗口更新')");
+    await enter('#metaAppId','saved-facebook');
+    await evaluate(saveButton+'.click()');
+    await check("window.meta.facebook.appId==='saved-facebook' && document.querySelector('[role=dialog]').textContent.includes('配置已保存')");
+    await evaluate(close+'.click()');
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    await open('Instagram');
+    await check(tab('官方 API')+"?.getAttribute('aria-selected')==='true'");
+    await check("document.querySelector('#metaAppId')?.value==='fixture-instagram'");
+    await check("document.querySelector('[role=dialog]').textContent.includes('instagram_business_manage_messages')");
+    await evaluate(close+'.click()');
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    await open('WhatsApp');
+    await check("document.querySelector('[role=dialog]').textContent.includes('Studio Business')");
+    assert.equal(await evaluate("!!document.querySelector('[role=dialog] [role=tablist]')"),false);
+    assert.equal(await evaluate("document.querySelector('[role=dialog]').textContent.includes('Studio FB page')"),false);
+    console.log('Facebook/Instagram single-modal provider tabs, both drafts, Zernio save, Meta conflict recovery, WhatsApp single provider, callback copy and 1440/390/320 layout PASS');
+    break integrationAudit;
+  }
+  if (process.argv.includes('--amazon-only')) {
+    await call('Page.navigate', {url:base+'/app/settings/connections?category=commerce&service=amazon-sp-api'});
+    await check("document.querySelector('#sp-client-id')?.value==='fixture-lwa-client'");
+    await check("document.querySelector('[role=dialog]').textContent.includes('United States') && document.querySelector('[role=dialog]').textContent.includes('Canada')");
+    const choose = async (id,label) => {
+      await evaluate("document.querySelector("+JSON.stringify('#'+id)+").click()");
+      const option="[...document.querySelectorAll('[role=option]')].find(x=>x.textContent.includes("+JSON.stringify(label)+"))";
+      await check('!!'+option);
+      await evaluate(option+'.click()');
+    };
+    await choose('sp-authorization','欧洲 fixture');
+    await check("document.querySelector('[role=dialog]').textContent.includes('Germany') && !document.querySelector('[role=dialog]').textContent.includes('United States')");
+    assert.equal(await evaluate("document.querySelector('#sp-refresh-token').value"),'');
+    await choose('sp-authorization','新增卖家授权');
+    await check(saveButton+'.disabled');
+    await enter('#sp-authorization-name','日本 fixture');
+    await enter('#sp-refresh-token','synthetic-jp-token');
+    await choose('sp-region','远东');
+    const verify=buttonByText('验证连接');
+    await check('!'+verify+'.disabled');
+    await evaluate(verify+'.click()');
+    await check("document.querySelector('[role=dialog]').textContent.includes('Japan')");
+    await evaluate(saveButton+'.click()');
+    await check("window.amazonSp.authorizations.length===3");
+    assert.deepEqual(await evaluate('window.amazonWrites'),[
+      {kind:'test',authorizationId:null,newAuthorization:true,region:'fe',hasToken:true,hasSecret:false},
+      {kind:'save',authorizationId:null,newAuthorization:true,region:'fe',hasToken:true,hasSecret:false,name:'日本 fixture'},
+    ]);
+    assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-jp-token')"),false);
+    await evaluate("document.querySelector('[role=dialog] [aria-label=关闭]').click()");
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    await call('Page.navigate',{url:base+'/app/settings/connections?category=shipping'});
+    await check("document.body.textContent.includes('FedEx') && document.body.textContent.includes('UPS')");
+    assert.equal(await evaluate("[...document.querySelectorAll('[role=article] button')].some(x=>x.textContent.includes('试算'))"),false);
+    console.log('Amazon independent authorizations, actual marketplace filtering, explicit new seller token and shipping card single configuration entrance PASS');
     break integrationAudit;
   }
   await call('Page.navigate', { url: base + '/app/settings/mail' });
@@ -590,7 +769,7 @@ integrationAudit: try {
   const zernioGuide = 'section[aria-labelledby="zernio-channel-connection"]';
   const zernioGuideLink = zernioGuide + ' a[href*="service=zernio"]';
   await check(`!!document.querySelector('${zernioGuideLink}')`);
-  await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('配置 Zernio')");
+  await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('配置')");
   await evaluate(`document.querySelector('${zernioGuideLink}').click()`);
   await check(connectionHeading);
   await check("!!document.querySelector('[role=dialog] input[type=password]')");

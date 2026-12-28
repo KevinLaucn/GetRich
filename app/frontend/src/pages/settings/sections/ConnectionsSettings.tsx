@@ -43,7 +43,6 @@ import { GmailSettingsDialog } from '@/features/integrations/GmailSettingsDialog
 import { GoogleTranslateSettingsDialog } from '@/features/integrations/GoogleTranslateSettingsDialog';
 import {
   FedExSettingsDialog,
-  ShippingRateTrialButton,
   UpsSettingsDialog,
   YunTuSettingsDialog,
 } from '@/features/integrations/ShippingSettingsDialogs';
@@ -761,7 +760,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                                 ? app.enabled === false
                                   ? '已停用 · 保留凭据'
                                   : app.connectionStatus === 'healthy'
-                                    ? '认证通过 · 可试算运费'
+                                    ? '认证通过 · 可查询运费'
                                     : app.connectionStatus === 'error'
                                       ? '认证失败，请检查凭据或环境'
                                       : '凭据已保存 · 待验证'
@@ -788,12 +787,6 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                                 initiallyOpen={targetService === app.id}
                               />
                             )}
-                            {live && app.configured && app.enabled !== false ? (
-                              <ShippingRateTrialButton
-                                providerId={app.id}
-                                providerName={typeof app.name === 'string' ? app.name : undefined}
-                              />
-                            ) : null}
                             {live && isSuperAdmin && app.configured ? (
                               <Switch
                                 checked={app.enabled !== false}

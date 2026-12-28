@@ -251,12 +251,121 @@ fn default_target_lang() -> String {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum AmazonSpApiStored {
+    Current(AmazonSpApiCurrent),
+    Legacy(AmazonSpApiLegacy),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct AmazonSpApiLegacy {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    region: CommerceAmazonRegion,
+    client_id: String,
+    client_secret: String,
+    refresh_token: String,
+    #[serde(default)]
+    selected_marketplace_id: Option<String>,
+    #[serde(default)]
+    marketplaces: Vec<AmazonMarketplaceInfo>,
+    #[serde(default)]
+    last_health: Option<String>,
+    #[serde(default)]
+    last_checked_at: Option<String>,
+    #[serde(default)]
+    last_error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "AmazonSpApiStored")]
 pub struct SavedAmazonSpApiSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub region: CommerceAmazonRegion,
     pub client_id: String,
     pub client_secret: String,
+    pub default_authorization_id: String,
+    pub authorizations: Vec<SavedAmazonSpApiAuthorization>,
+}
+
+// A single encrypted settings record owns the shared app secret and seller grants.
+#[derive(Clone, Serialize, Deserialize)]
+struct AmazonSpApiCurrent {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    client_id: String,
+    client_secret: String,
+    default_authorization_id: String,
+    authorizations: Vec<SavedAmazonSpApiAuthorization>,
+}
+impl From<AmazonSpApiStored> for SavedAmazonSpApiSettings {
+    fn from(value: AmazonSpApiStored) -> Self {
+        match value {
+            AmazonSpApiStored::Current(c) => Self {
+                enabled: c.enabled,
+                client_id: c.client_id,
+                client_secret: c.client_secret,
+                default_authorization_id: c.default_authorization_id,
+                authorizations: c.authorizations,
+            },
+            AmazonSpApiStored::Legacy(c) => {
+                let selected_marketplace_id = c
+                    .selected_marketplace_id
+                    .filter(|id| {
+                        c.marketplaces
+                            .iter()
+                            .any(|m| m.is_participating && &m.marketplace_id == id)
+                    })
+                    .or_else(|| {
+                        c.marketplaces
+                            .iter()
+                            .find(|m| m.is_participating)
+                            .map(|m| m.marketplace_id.clone())
+                    });
+                // The old single-record route could mark an authorization healthy even when
+                // the returned marketplace list had no participating site.
+                let last_health = c.last_health.map(|health| {
+                    if health == "healthy" && selected_marketplace_id.is_none() {
+                        "unverified".to_owned()
+                    } else {
+                        health
+                    }
+                });
+                Self {
+                    enabled: c.enabled,
+                    client_id: c.client_id,
+                    client_secret: c.client_secret,
+                    default_authorization_id: "legacy".to_owned(),
+                    authorizations: vec![SavedAmazonSpApiAuthorization {
+                        id: "legacy".to_owned(),
+                        name: "默认授权".to_owned(),
+                        seller_id: None,
+                        region: c.region,
+                        refresh_token: c.refresh_token,
+                        selected_marketplace_id,
+                        marketplaces: c.marketplaces,
+                        last_health,
+                        last_checked_at: c.last_checked_at,
+                        last_error: c.last_error,
+                    }],
+                }
+            }
+        }
+    }
+}
+impl SavedAmazonSpApiSettings {
+    pub fn authorization(&self, id: Option<&str>) -> Option<&SavedAmazonSpApiAuthorization> {
+        let id = id.unwrap_or(&self.default_authorization_id);
+        self.authorizations.iter().find(|a| a.id == id)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedAmazonSpApiAuthorization {
+    pub id: String,
+    pub name: String,
+    pub seller_id: Option<String>,
+    pub region: CommerceAmazonRegion,
     pub refresh_token: String,
     #[serde(default)]
     pub selected_marketplace_id: Option<String>,
@@ -300,6 +409,8 @@ pub struct SavedEtsySettings {
     pub shared_secret: Option<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
+    #[serde(default)]
+    pub granted_scopes: Option<Vec<String>>,
     #[serde(default)]
     pub access_token: Option<String>,
     #[serde(default)]
@@ -737,5 +848,45 @@ mod tests {
         }
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert_eq!(flight.run(revision, async { Ok(3) }).await, Ok(3));
+    }
+}
+
+#[cfg(test)]
+mod amazon_sp_authorization_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_sp_configuration_preserves_grant_without_reauthorization() {
+        let legacy = json!({
+            "region": "na", "client_id": "test-app", "client_secret": "test-secret",
+            "refresh_token": "test-refresh", "selected_marketplace_id": "US",
+            "marketplaces": [{"marketplaceId":"US","name":"US","countryCode":"US","defaultCurrencyCode":"USD","isParticipating":true}],
+            "last_health": "healthy"
+        });
+        let saved: SavedAmazonSpApiSettings = serde_json::from_value(legacy).unwrap();
+        let grant = saved.authorization(None).unwrap();
+        assert_eq!(grant.refresh_token, "test-refresh");
+        assert_eq!(grant.region, CommerceAmazonRegion::Na);
+        assert_eq!(grant.selected_marketplace_id.as_deref(), Some("US"));
+        let current = serde_json::to_value(saved).unwrap();
+        assert!(current.get("refresh_token").is_none());
+        assert_eq!(current["authorizations"].as_array().unwrap().len(), 1);
+        let restored: SavedAmazonSpApiSettings = serde_json::from_value(current).unwrap();
+        assert_eq!(restored.authorization(None).unwrap().id, "legacy");
+    }
+    #[test]
+    fn legacy_sp_health_requires_a_participating_marketplace() {
+        let legacy = json!({
+            "region": "na", "client_id": "test-app", "client_secret": "test-secret",
+            "refresh_token": "test-refresh", "selected_marketplace_id": "US",
+            "marketplaces": [{"marketplaceId":"US","name":"US","countryCode":"US","defaultCurrencyCode":"USD","isParticipating":false}],
+            "last_health": "healthy"
+        });
+        let saved: SavedAmazonSpApiSettings = serde_json::from_value(legacy).unwrap();
+        let grant = saved.authorization(None).unwrap();
+        assert_eq!(grant.refresh_token, "test-refresh");
+        assert!(grant.selected_marketplace_id.is_none());
+        assert_eq!(grant.last_health.as_deref(), Some("unverified"));
     }
 }

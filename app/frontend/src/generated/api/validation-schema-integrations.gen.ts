@@ -83,9 +83,24 @@ export const zAmazonAdsConfigurationResponse = z.object({
     selectedProfileId: z.string().nullish()
 });
 
+export const zAmazonSpApiAuthorization = z.object({
+    hasRefreshToken: z.boolean(),
+    health: z.string(),
+    id: z.string(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    marketplaces: z.array(zAmazonMarketplaceInfo),
+    name: z.string(),
+    region: zCommerceAmazonRegion,
+    selectedMarketplaceId: z.string().nullish(),
+    sellerId: z.string().nullish()
+});
+
 export const zAmazonSpApiConfigurationResponse = z.object({
+    authorizations: z.array(zAmazonSpApiAuthorization),
     clientId: z.string().nullish(),
     configured: z.boolean(),
+    defaultAuthorizationId: z.string().nullish(),
     enabled: z.boolean(),
     hasClientSecret: z.boolean(),
     hasRefreshToken: z.boolean(),
@@ -117,6 +132,7 @@ export const zEtsyConfigurationResponse = z.object({
     callbackUrl: z.string(),
     configured: z.boolean(),
     enabled: z.boolean(),
+    grantedScopes: z.array(z.string()).nullish(),
     hasSharedSecret: z.boolean(),
     health: z.string(),
     keystring: z.string().nullish(),
@@ -565,19 +581,26 @@ export const zAmazonAdsUpdateRequestWritable = z.strictObject({
 });
 
 export const zAmazonSpApiTestRequestWritable = z.strictObject({
+    authorizationId: z.string().nullish(),
     clientId: z.string().nullish(),
     clientSecret: z.string().nullish(),
+    newAuthorization: z.boolean().optional(),
     refreshToken: z.string().nullish(),
     region: zCommerceAmazonRegion
 });
 
 export const zAmazonSpApiUpdateRequestWritable = z.strictObject({
+    authorizationId: z.string().nullish(),
     clientId: z.string(),
     clientSecret: z.string().nullish(),
+    makeDefault: z.boolean().optional(),
+    name: z.string().nullish(),
+    newAuthorization: z.boolean().optional(),
     refreshToken: z.string().nullish(),
     region: zCommerceAmazonRegion,
     revision: z.string().nullish(),
-    selectedMarketplaceId: z.string().nullish()
+    selectedMarketplaceId: z.string().nullish(),
+    sellerId: z.string().nullish()
 });
 
 export const zFedExTestRequestWritable = z.strictObject({
@@ -608,6 +631,7 @@ export const zGoogleTranslateUpdateRequestWritable = z.strictObject({
 
 export const zIntegrationCredentialRevealRequestWritable = z.strictObject({
     account_password: z.string().nullish(),
+    authorization_id: z.string().nullish(),
     credential: zIntegrationCredential,
     revision: z.string()
 });

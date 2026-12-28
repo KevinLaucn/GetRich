@@ -8,6 +8,7 @@ export function useCredentialReveal(
   credential: IntegrationCredential,
   revision: string | null | undefined,
   enabled: boolean,
+  authorizationId?: string,
 ) {
   const accountScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const [snapshot, setSnapshot] = useState({
@@ -27,7 +28,7 @@ export function useCredentialReveal(
       document.removeEventListener('visibilitychange', hideWhenBackgrounded);
       controller.activate(null);
     };
-  }, [controller, accountScope, credential, revision, enabled]);
+  }, [controller, accountScope, credential, revision, enabled, authorizationId]);
 
   return {
     ...snapshot,
@@ -38,7 +39,7 @@ export function useCredentialReveal(
       const account_password = await requestCredentialPassword(signal);
       if (!account_password) throw new DOMException('Verification canceled', 'AbortError');
       const res = await requestAccountOperation('integrationCredentialReveal', {
-        body: { credential, revision, account_password }, signal,
+        body: { credential, revision, account_password, authorization_id: authorizationId }, signal,
       });
       return res.value;
     }),

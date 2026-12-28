@@ -101,7 +101,7 @@ const etsy: IntegrationProvider = {
   id: 'etsy',
   category: 'commerce',
   name: 'Etsy',
-  purpose: '通过官方 OAuth 2.0 PKCE 只读授权连接 Etsy 店铺。',
+  purpose: '通过官方 OAuth 2.0 PKCE 授权连接 Etsy 店铺。',
   homepage: 'https://www.etsy.com/',
   implemented: true,
   capabilities: {

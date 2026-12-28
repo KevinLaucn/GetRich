@@ -21,8 +21,7 @@ import {
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 import { integrationSettingsPath } from '../settings-sections';
-import { ChannelConfigurationDialog, type ChannelMeta } from './ChannelConfigurationDialog';
-import { MetaChannelDialog, type MetaChannelKind } from './MetaChannelDialog';
+import { ChannelConfigurationDialog, MetaChannelConfigurationDialog, type ChannelMeta } from './ChannelConfigurationDialog';
 
 const channelDirectory: Array<{
   id: 'web' | SocialInboxChannel | 'wechat';
@@ -96,7 +95,6 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
   const [nativeBusy, setNativeBusy] = useState(false);
   const [nativeError, setNativeError] = useState('');
   const [activeChannel, setActiveChannel] = useState<ChannelMeta | null>(null);
-  const [metaDialogChannel, setMetaDialogChannel] = useState<MetaChannelKind | null>(null);
   const [toggleBusy, setToggleBusy] = useState<Partial<Record<SocialInboxChannel, boolean>>>({});
   const zernioWrite = useRef(false);
   const nativeWrite = useRef(false);
@@ -377,8 +375,6 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
             statusDetail = `Zernio：${statusDetail ?? statusLabel} · Meta 官方：${metaLabel}`;
           }
 
-          const showConfigure =
-            managed && !needsZernioSetup && (hasChannelPresence || Boolean(config?.accountsUnavailable));
           const canToggle =
             managed &&
             !needsZernioSetup &&
@@ -400,75 +396,29 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
               connectionControls={
                 <div className="flex w-full flex-col gap-1.5">
                   <div className="flex w-full items-center justify-between gap-2">
-                    {showConfigure ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={zernioBusy}
-                        onClick={() =>
-                          setActiveChannel({
-                            id: channelId,
-                            name: channel.name,
-                            purpose: channel.purpose,
-                          })
-                        }
-                      >
-                        配置 Zernio
-                      </Button>
-                    ) : managed && !needsZernioSetup ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        nativeButton={false}
-                        render={
-                          <a href="https://zernio.com" target="_blank" rel="noopener noreferrer" />
-                        }
-                      >
-                        连接 Zernio
-                      </Button>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={!managed}
-                        nativeButton={!managed}
-                        render={
-                          managed ? (
-                            <a
-                              href={settingsHref}
-                              onClick={(event) => {
-                                event.preventDefault();
-                                navigateTo(settingsHref);
-                              }}
-                            />
-                          ) : undefined
-                        }
-                      >
-                        连接 Zernio
-                      </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!managed || zernioBusy}
+                      onClick={() => setActiveChannel({
+                        id: channelId,
+                        name: channel.name,
+                        purpose: channel.purpose,
+                      })}
+                    >
+                      配置
+                    </Button>
+                    {!supportsMetaOfficial && (
+                      <Switch
+                        checked={configuredEnabled}
+                        disabled={!canToggle}
+                        onCheckedChange={(on: boolean) => void handleToggleChannel(channelId, on)}
+                        aria-label={`启用 Zernio ${channel.name}`}
+                      />
                     )}
-
-                    {supportsMetaOfficial && managed ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setMetaDialogChannel(channelId)}
-                      >
-                        Meta 官方
-                      </Button>
-                    ) : null}
-                    <Switch
-                      checked={configuredEnabled}
-                      disabled={!canToggle}
-                      onCheckedChange={(on: boolean) => void handleToggleChannel(channelId, on)}
-                      aria-label={`启用 Zernio ${channel.name}`}
-                    />
                   </div>
-                  {rowError ? (
+                  {!supportsMetaOfficial && rowError ? (
                     <small role="alert" className="text-destructive">
                       {rowError}
                     </small>
@@ -480,35 +430,49 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
         })}
       </div>
 
-      {activeChannel ? (
-        <ChannelConfigurationDialog
-          open={Boolean(activeChannel)}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) setActiveChannel(null);
-          }}
-          channel={activeChannel}
-          config={config}
-          loading={configLoading}
-          loadError={configError}
-          reconnectCount={
-            (verified?.channels?.[activeChannel.id]?.reconnectCount ?? 0) +
-            (verified?.channels?.[activeChannel.id]?.parkedCount ?? 0)
-          }
-          onReload={reloadConfig}
-          onUpdated={handleUpdated}
-        />
-      ) : null}
-      {metaDialogChannel ? (
-        <MetaChannelDialog
-          key={metaDialogChannel}
-          open={Boolean(metaDialogChannel)}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) setMetaDialogChannel(null);
-          }}
-          channel={metaDialogChannel}
-          onSaved={() => { broadcastChatDirectoryChange(); void reloadConnections(); }}
-        />
-      ) : null}
+      {activeChannel && (() => {
+        const props = {
+          open: true,
+          onOpenChange: (nextOpen: boolean) => { if (!nextOpen) setActiveChannel(null); },
+          channel: activeChannel,
+          config,
+          loading: configLoading,
+          loadError: configError,
+          reconnectCount: (verified?.channels?.[activeChannel.id]?.reconnectCount ?? 0)
+            + (verified?.channels?.[activeChannel.id]?.parkedCount ?? 0),
+          onReload: reloadConfig,
+          onUpdated: handleUpdated,
+          serviceSetupHref: needsZernioSetup ? settingsHref : undefined,
+          onSetupService: () => { setActiveChannel(null); navigateTo(settingsHref); },
+        };
+        if (activeChannel.id === 'facebook' || activeChannel.id === 'instagram') {
+          const channelId = activeChannel.id;
+          const channelState = config?.channelSettings.find((entry) => entry.channel === channelId);
+          const connectedCount = config && !config.accountsUnavailable
+            ? config.accounts.filter((account) => account.channel === channelId).length
+            : (verified?.channels?.[channelId]?.connectedCount ?? 0);
+          const selectedCount = channelState?.selectedAccountCount ?? 0;
+          const busy = Boolean(toggleBusy[channelId]);
+          return (
+            <MetaChannelConfigurationDialog
+              key={channelId}
+              {...props}
+              channel={{ ...activeChannel, id: channelId }}
+              onMetaSaved={() => { broadcastChatDirectoryChange(); void reloadConnections(); }}
+              channelToggle={{
+                checked: channelState?.configuredEnabled ?? false,
+                disabled: !managed || needsZernioSetup || serviceDisabled || !config?.serviceEnabled
+                  || !config?.revision || (connectedCount === 0 && selectedCount === 0)
+                  || busy || zernioBusy,
+                busy,
+                error: toggleError[channelId],
+                onChange: (nextEnabled) => void handleToggleChannel(channelId, nextEnabled),
+              }}
+            />
+          );
+        }
+        return <ChannelConfigurationDialog key={activeChannel.id} {...props} />;
+      })()}
     </div>
   );
 }

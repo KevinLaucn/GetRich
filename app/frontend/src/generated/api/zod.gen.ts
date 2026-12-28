@@ -277,9 +277,24 @@ export const zAmazonAdsUpdateRequest = z.object({
     selectedProfileId: z.string().nullish()
 });
 
+export const zAmazonSpApiAuthorization = z.object({
+    hasRefreshToken: z.boolean(),
+    health: z.string(),
+    id: z.string(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    marketplaces: z.array(zAmazonMarketplaceInfo),
+    name: z.string(),
+    region: zCommerceAmazonRegion,
+    selectedMarketplaceId: z.string().nullish(),
+    sellerId: z.string().nullish()
+});
+
 export const zAmazonSpApiConfigurationResponse = z.object({
+    authorizations: z.array(zAmazonSpApiAuthorization),
     clientId: z.string().nullish(),
     configured: z.boolean(),
+    defaultAuthorizationId: z.string().nullish(),
     enabled: z.boolean(),
     hasClientSecret: z.boolean(),
     hasRefreshToken: z.boolean(),
@@ -293,15 +308,22 @@ export const zAmazonSpApiConfigurationResponse = z.object({
 });
 
 export const zAmazonSpApiTestRequest = z.object({
+    authorizationId: z.string().nullish(),
     clientId: z.string().nullish(),
+    newAuthorization: z.boolean().optional(),
     region: zCommerceAmazonRegion
 });
 
 export const zAmazonSpApiUpdateRequest = z.object({
+    authorizationId: z.string().nullish(),
     clientId: z.string(),
+    makeDefault: z.boolean().optional(),
+    name: z.string().nullish(),
+    newAuthorization: z.boolean().optional(),
     region: zCommerceAmazonRegion,
     revision: z.string().nullish(),
-    selectedMarketplaceId: z.string().nullish()
+    selectedMarketplaceId: z.string().nullish(),
+    sellerId: z.string().nullish()
 });
 
 /**
@@ -624,6 +646,7 @@ export const zEtsyConfigurationResponse = z.object({
     callbackUrl: z.string(),
     configured: z.boolean(),
     enabled: z.boolean(),
+    grantedScopes: z.array(z.string()).nullish(),
     hasSharedSecret: z.boolean(),
     health: z.string(),
     keystring: z.string().nullish(),
@@ -812,6 +835,7 @@ export const zIntegrationCredential = z.enum([
 ]);
 
 export const zIntegrationCredentialRevealRequest = z.object({
+    authorization_id: z.string().nullish(),
     credential: zIntegrationCredential,
     revision: z.string()
 });
@@ -3269,19 +3293,26 @@ export const zAmazonAdsUpdateRequestWritable = z.object({
 });
 
 export const zAmazonSpApiTestRequestWritable = z.object({
+    authorizationId: z.string().nullish(),
     clientId: z.string().nullish(),
     clientSecret: z.string().nullish(),
+    newAuthorization: z.boolean().optional(),
     refreshToken: z.string().nullish(),
     region: zCommerceAmazonRegion
 });
 
 export const zAmazonSpApiUpdateRequestWritable = z.object({
+    authorizationId: z.string().nullish(),
     clientId: z.string(),
     clientSecret: z.string().nullish(),
+    makeDefault: z.boolean().optional(),
+    name: z.string().nullish(),
+    newAuthorization: z.boolean().optional(),
     refreshToken: z.string().nullish(),
     region: zCommerceAmazonRegion,
     revision: z.string().nullish(),
-    selectedMarketplaceId: z.string().nullish()
+    selectedMarketplaceId: z.string().nullish(),
+    sellerId: z.string().nullish()
 });
 
 export const zFedExTestRequestWritable = z.object({
@@ -3312,6 +3343,7 @@ export const zGoogleTranslateUpdateRequestWritable = z.object({
 
 export const zIntegrationCredentialRevealRequestWritable = z.object({
     account_password: z.string().nullish(),
+    authorization_id: z.string().nullish(),
     credential: zIntegrationCredential,
     revision: z.string()
 });

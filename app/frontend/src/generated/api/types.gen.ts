@@ -226,9 +226,24 @@ export type AmazonMarketplaceInfo = {
     name: string;
 };
 
+export type AmazonSpApiAuthorization = {
+    hasRefreshToken: boolean;
+    health: string;
+    id: string;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    marketplaces: Array<AmazonMarketplaceInfo>;
+    name: string;
+    region: CommerceAmazonRegion;
+    selectedMarketplaceId?: string | null;
+    sellerId?: string | null;
+};
+
 export type AmazonSpApiConfigurationResponse = {
+    authorizations: Array<AmazonSpApiAuthorization>;
     clientId?: string | null;
     configured: boolean;
+    defaultAuthorizationId?: string | null;
     enabled: boolean;
     hasClientSecret: boolean;
     hasRefreshToken: boolean;
@@ -242,7 +257,9 @@ export type AmazonSpApiConfigurationResponse = {
 };
 
 export type AmazonSpApiTestRequest = {
+    authorizationId?: string | null;
     clientId?: string | null;
+    newAuthorization?: boolean;
     region: CommerceAmazonRegion;
 };
 
@@ -253,10 +270,15 @@ export type AmazonSpApiTestResponse = {
 };
 
 export type AmazonSpApiUpdateRequest = {
+    authorizationId?: string | null;
     clientId: string;
+    makeDefault?: boolean;
+    name?: string | null;
+    newAuthorization?: boolean;
     region: CommerceAmazonRegion;
     revision?: string | null;
     selectedMarketplaceId?: string | null;
+    sellerId?: string | null;
 };
 
 export type ApiErrorResponse = {
@@ -954,12 +976,19 @@ export type EtsyConfigurationResponse = {
     callbackUrl: string;
     configured: boolean;
     enabled: boolean;
+    /**
+     * Actual scopes reported by Etsy; absent for existing unverified grants.
+     */
+    grantedScopes?: Array<string> | null;
     hasSharedSecret: boolean;
     health: string;
     keystring?: string | null;
     lastCheckedAt?: string | null;
     lastError?: string | null;
     revision?: string | null;
+    /**
+     * Scopes requested by the next explicit OAuth authorization.
+     */
     scopes: Array<string>;
     selectedShopId?: string | null;
     shops: Array<EtsyShopInfo>;
@@ -983,6 +1012,9 @@ export type EtsyShopInfo = {
 export type EtsyUpdateRequest = {
     keystring: string;
     revision?: string | null;
+    /**
+     * Legacy field retained for older clients. New Etsy authorizations request all supported scopes.
+     */
     scopes?: Array<string> | null;
     selectedShopId?: string | null;
     sharedSecret?: string | null;
@@ -1165,6 +1197,7 @@ export type IntegrationCapabilities = {
 export type IntegrationCredential = 'gmail_client_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key' | 'fedex_api_key' | 'fedex_secret_key' | 'ups_client_secret' | 'yuntu_app_secret';
 
 export type IntegrationCredentialRevealRequest = {
+    authorization_id?: string | null;
     credential: IntegrationCredential;
     revision: string;
 };
@@ -3090,19 +3123,26 @@ export type AmazonAdsUpdateRequestWritable = {
 };
 
 export type AmazonSpApiTestRequestWritable = {
+    authorizationId?: string | null;
     clientId?: string | null;
     clientSecret?: string | null;
+    newAuthorization?: boolean;
     refreshToken?: string | null;
     region: CommerceAmazonRegion;
 };
 
 export type AmazonSpApiUpdateRequestWritable = {
+    authorizationId?: string | null;
     clientId: string;
     clientSecret?: string | null;
+    makeDefault?: boolean;
+    name?: string | null;
+    newAuthorization?: boolean;
     refreshToken?: string | null;
     region: CommerceAmazonRegion;
     revision?: string | null;
     selectedMarketplaceId?: string | null;
+    sellerId?: string | null;
 };
 
 export type FedExTestRequestWritable = {
@@ -3133,6 +3173,7 @@ export type GoogleTranslateUpdateRequestWritable = {
 
 export type IntegrationCredentialRevealRequestWritable = {
     account_password?: string | null;
+    authorization_id?: string | null;
     credential: IntegrationCredential;
     revision: string;
 };

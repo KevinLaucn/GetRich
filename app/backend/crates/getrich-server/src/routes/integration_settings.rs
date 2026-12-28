@@ -253,7 +253,18 @@ pub async fn reveal_credential(
         IntegrationCredential::UpsClientSecret => "ups",
         IntegrationCredential::YuntuAppSecret => "yuntu",
     };
-    let credential_name = format!("{:?}", request.credential);
+    let credential_name = match request.authorization_id.as_deref() {
+        Some(id)
+            if matches!(
+                request.credential,
+                IntegrationCredential::AmazonSpRefreshToken
+            ) && (id == "legacy" || Uuid::parse_str(id).is_ok()) =>
+        {
+            format!("{:?}:{}", request.credential, id)
+        }
+        Some(_) => return invalid(),
+        None => format!("{:?}", request.credential),
+    };
     if matches!(
         request.credential,
         IntegrationCredential::AmazonAdsRefreshToken
@@ -328,10 +339,12 @@ pub async fn reveal_credential(
                 row.map(|(rev, config)| {
                     (
                         rev,
-                        Some(match request.credential {
-                            IntegrationCredential::AmazonSpRefreshToken => config.refresh_token,
-                            _ => config.client_secret,
-                        }),
+                        match request.credential {
+                            IntegrationCredential::AmazonSpRefreshToken => config
+                                .authorization(request.authorization_id.as_deref())
+                                .map(|a| a.refresh_token.clone()),
+                            _ => Some(config.client_secret),
+                        },
                     )
                 })
             }),

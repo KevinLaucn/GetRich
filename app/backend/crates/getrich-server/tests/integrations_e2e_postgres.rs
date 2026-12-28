@@ -156,6 +156,9 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
                         Json(json!({"access_token": "lwa-ads-access", "refresh_token": "lwa-ads-refresh"})),
                     );
                 }
+                if body.contains("sp-refresh-jp") {
+                    return (StatusCode::OK, Json(json!({"access_token": "lwa-access-jp"})));
+                }
                 if body.contains("sp-refresh-ok") || body.contains("lwa-ads-refresh") {
                     return (StatusCode::OK, Json(json!({"access_token": "lwa-access-ok"})));
                 }
@@ -169,6 +172,14 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             "/sellers/v1/marketplaceParticipations",
             get(|headers: HeaderMap| async move {
                 let token = headers.get("x-amz-access-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if token == "lwa-access-jp" {
+                    return (StatusCode::OK, Json(json!({
+                        "payload": [
+                            {"marketplace":{"id":"A39IBJ37TRP1C6","name":"Amazon.com.au","countryCode":"AU","defaultCurrencyCode":"AUD"},"participation":{"isParticipating":false}},
+                            {"marketplace":{"id":"A1VC38T7YXB528","name":"Amazon.co.jp","countryCode":"JP","defaultCurrencyCode":"JPY"},"participation":{"isParticipating":true}}
+                        ]
+                    })));
+                }
                 if token != "lwa-access-ok" {
                     return (StatusCode::UNAUTHORIZED, Json(json!({})));
                 }
@@ -239,6 +250,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
                             Json(json!({
                                 "access_token": "12345.etsy-access-1",
                                 "refresh_token": "12345.etsy-refresh-1",
+                                "scope": "shops_r listings_w",
                                 "expires_in": 60
                             })),
                         )
@@ -1495,6 +1507,89 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_res["selectedMarketplaceId"], "ATVPDKIKX0DER");
+    let initial_authorization = sp_res["defaultAuthorizationId"].as_str().unwrap();
+    assert_eq!(sp_res["authorizations"].as_array().unwrap().len(), 1);
+    let (st, _, second_sp) = req_json(
+        &app,
+        "PUT",
+        "/api/account/integrations/amazon-sp-api",
+        cookie,
+        Some(json!({
+            "region": "fe", "clientId": "amzn1.sp.client",
+            "newAuthorization": true, "name": "JP", "refreshToken": "sp-refresh-jp",
+            "sellerId": "SELLER-JP", "revision": sp_res["revision"],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let grants = second_sp["authorizations"].as_array().unwrap();
+    assert_eq!(grants.len(), 2);
+    assert_eq!(second_sp["defaultAuthorizationId"], initial_authorization);
+    let second_id = grants[1]["id"].as_str().unwrap();
+    assert_ne!(second_id, initial_authorization);
+    assert_eq!(grants[1]["name"], "JP");
+    assert_eq!(grants[1]["region"], "fe");
+    assert_eq!(grants[1]["sellerId"], "SELLER-JP");
+    assert_eq!(grants[1]["selectedMarketplaceId"], "A1VC38T7YXB528");
+    assert_eq!(grants[0]["selectedMarketplaceId"], "ATVPDKIKX0DER");
+    assert!(!second_sp.to_string().contains("sp-refresh-jp"));
+    assert!(!second_sp.to_string().contains("sp-refresh-ok"));
+    assert!(!second_sp.to_string().contains("sp-secret-ok"));
+    let (st, _, edited_sp) = req_json(
+        &app,
+        "PUT",
+        "/api/account/integrations/amazon-sp-api",
+        cookie,
+        Some(json!({
+            "region": "fe", "clientId": "amzn1.sp.client", "authorizationId": second_id,
+            "name": "Japan", "makeDefault": true, "revision": second_sp["revision"],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(edited_sp["defaultAuthorizationId"], second_id);
+    assert_eq!(edited_sp["selectedMarketplaceId"], "A1VC38T7YXB528");
+    assert_eq!(edited_sp["authorizations"].as_array().unwrap().len(), 2);
+    let (st, _, tested_sp) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/amazon-sp-api/test",
+        cookie,
+        Some(json!({"region":"na", "authorizationId":initial_authorization})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        tested_sp["marketplaces"][0]["marketplaceId"],
+        "ATVPDKIKX0DER"
+    );
+    let (st, _, wrong_region) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/amazon-sp-api/test",
+        cookie,
+        Some(json!({"region":"eu", "authorizationId":initial_authorization})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(wrong_region["state"], "not_configured");
+    let (st, _, _) = req_json(
+        &app, "PUT", "/api/account/integrations/amazon-sp-api", cookie,
+        Some(json!({"region":"fe", "clientId":"amzn1.sp.client", "authorizationId":second_id, "revision":second_sp["revision"]})),
+    ).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _, _) = req_json(
+        &app,
+        "PUT",
+        "/api/account/integrations/amazon-sp-api",
+        cookie,
+        Some(json!({
+            "region": "fe", "clientId": "amzn1.sp.client", "newAuthorization": true,
+            "name": "AU", "revision": edited_sp["revision"],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     let (st, _, _) = req_json(
         &app,
@@ -1862,6 +1957,35 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             .1,
         "S256"
     );
+    let expected_scopes = [
+        "address_r",
+        "address_w",
+        "email_r",
+        "listings_d",
+        "listings_r",
+        "listings_w",
+        "profile_r",
+        "profile_w",
+        "shops_r",
+        "shops_w",
+        "transactions_r",
+        "transactions_w",
+    ];
+    assert_eq!(
+        etsy_url
+            .query_pairs()
+            .find(|(k, _)| k == "scope")
+            .unwrap()
+            .1,
+        expected_scopes.join(" ")
+    );
+    assert_eq!(etsy_start["scopes"], json!(expected_scopes));
+    assert!(
+        etsy_start["callbackUrl"]
+            .as_str()
+            .unwrap()
+            .ends_with("/api/integrations/etsy/callback")
+    );
     let etsy_state = etsy_url
         .query_pairs()
         .find(|(k, _)| k == "state")
@@ -1891,6 +2015,21 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             .unwrap()
             .contains("oauth=connected")
     );
+
+    let (st, _, cfg) = req_json(&app, "GET", "/api/account/integrations/etsy", cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cfg["authorized"], true);
+    assert_eq!(cfg["scopes"], json!(expected_scopes));
+    assert_eq!(cfg["grantedScopes"], json!(["listings_w", "shops_r"]));
+    assert_eq!(cfg["callbackUrl"], etsy_start["callbackUrl"]);
+    // Saving existing configuration preserves actual grant rather than fabricating or discarding it.
+    let (st, _, saved_cfg) = req_json(
+        &app, "PUT", "/api/account/integrations/etsy", cookie,
+        Some(json!({"keystring": "etsy-key-001", "revision": cfg["revision"], "scopes": expected_scopes})),
+    ).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(saved_cfg["authorized"], true);
+    assert_eq!(saved_cfg["grantedScopes"], cfg["grantedScopes"]);
 
     // Replay same state must fail
     let (replay_st, replay_hdrs) = req_get_raw(
@@ -1939,6 +2078,11 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(refreshed["state"], "verified");
     assert_eq!(refreshed["refreshed"], true);
+    let (st, _, cfg) = req_json(&app, "GET", "/api/account/integrations/etsy", cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    // Refresh fixture omits scope. It must not be mistaken for wider consent.
+    assert_eq!(cfg["grantedScopes"], json!(["listings_w", "shops_r"]));
+
     let (st, _, reused) = req_json(
         &app,
         "POST",

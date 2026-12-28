@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CircleAlert, CircleCheck, ExternalLink, Link2Off, RefreshCw } from 'lucide-react';
+import { Check, CircleAlert, CircleCheck, Copy, ExternalLink, Link2Off, RefreshCw, ShieldCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
@@ -7,6 +7,8 @@ import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/fr
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
+import { Separator } from '@/components/ui/separator';
 import {
   Select,
   SelectContent,
@@ -44,12 +46,6 @@ const amazonRegionOptions: { value: CommerceAmazonRegion; label: string }[] = [
   { value: 'eu', label: '欧洲 (EU)' },
   { value: 'fe', label: '远东 (FE)' },
 ];
-
-const etsyReadonlyScopeOptions = [
-  { id: 'shops_r', label: 'shops_r（只读店铺信息）' },
-  { id: 'listings_r', label: 'listings_r（只读商品列表）' },
-  { id: 'transactions_r', label: 'transactions_r（只读订单记录）' },
-] as const;
 
 const commerceErrorMessages: Record<string, string> = {
   invalid_credentials: '服务商拒绝了提供的凭据或刷新令牌。',
@@ -92,6 +88,11 @@ export function AmazonSpApiSettingsDialog({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<AmazonSpApiConfigurationResponse | null>(null);
+  const [authorizationId, setAuthorizationId] = useState('');
+  const [authorizationName, setAuthorizationName] = useState('');
+  const [sellerId, setSellerId] = useState('');
+  const [makeDefault, setMakeDefault] = useState(false);
+  const selectedAuthorization = config?.authorizations.find((a) => a.id === authorizationId);
   const [region, setRegion] = useState<CommerceAmazonRegion>('na');
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
@@ -103,7 +104,7 @@ export function AmazonSpApiSettingsDialog({
   const [savedNotice, setSavedNotice] = useState(false);
 
   const secretReveal = useCredentialReveal('amazon_sp_client_secret', config?.revision, open && canManage && !loading);
-  const tokenReveal = useCredentialReveal('amazon_sp_refresh_token', config?.revision, open && canManage && !loading);
+  const tokenReveal = useCredentialReveal('amazon_sp_refresh_token', config?.revision, open && canManage && !loading && selectedAuthorization?.region === region && config?.clientId === clientId, authorizationId || undefined);
 
   useEffect(() => {
     if (!open || !canManage) return undefined;
@@ -122,7 +123,12 @@ export function AmazonSpApiSettingsDialog({
       .then((data) => {
         if (controller.signal.aborted) return;
         setConfig(data);
-        setRegion(data.region);
+        const selected = data.authorizations.find((a) => a.id === data.defaultAuthorizationId);
+        setAuthorizationId(selected?.id ?? '');
+        setAuthorizationName(selected?.name ?? '默认授权');
+        setSellerId(selected?.sellerId ?? '');
+        setMakeDefault(true);
+        setRegion(selected?.region ?? data.region);
         setClientId(data.clientId ?? '');
         setSelectedMarketplaceId(data.selectedMarketplaceId ?? '');
       })
@@ -135,9 +141,35 @@ export function AmazonSpApiSettingsDialog({
     return () => controller.abort();
   }, [open, canManage, secretReveal.accountScope]);
 
-  const marketplaces = testResult?.marketplaces?.length
+  const marketplaces = testResult
     ? testResult.marketplaces
-    : config?.marketplaces ?? [];
+    : selectedAuthorization?.region === region && config?.clientId === clientId.trim() && !clientSecret.trim() && !refreshToken.trim()
+      ? selectedAuthorization.marketplaces : [];
+
+  const appCredentialChanged = clientId.trim() !== (config?.clientId ?? '');
+  const needsClientSecret = !config?.hasClientSecret || appCredentialChanged;
+  const needsRefreshToken = !selectedAuthorization?.hasRefreshToken || selectedAuthorization.region !== region || appCredentialChanged;
+  const canSubmit = Boolean(config && !loadError && !loading && busy === null && clientId.trim() && (!needsClientSecret || clientSecret.trim()) && (!needsRefreshToken || refreshToken.trim()));
+  const participatingMarketplaces = marketplaces.filter((marketplace) => marketplace.isParticipating);
+  const authorizationBadge = testResult
+    ? testResult.state === 'verified' ? '验证通过' : '验证未通过'
+    : selectedAuthorization && !needsRefreshToken && !clientSecret.trim() && !refreshToken.trim()
+      ? statusBadge(true, config?.enabled, selectedAuthorization.health)
+      : '未验证';
+
+  function selectAuthorization(id: string) {
+    const selected = config?.authorizations.find((a) => a.id === id);
+    setAuthorizationId(selected?.id ?? '');
+    setAuthorizationName(selected?.name ?? '');
+    setSellerId(selected?.sellerId ?? '');
+    setRegion(selected?.region ?? 'na');
+    setSelectedMarketplaceId(selected?.selectedMarketplaceId ?? '');
+    setMakeDefault(!config?.configured || id === config?.defaultAuthorizationId);
+    setRefreshToken('');
+    setTestResult(null);
+    setSavedNotice(false);
+    tokenReveal.clear();
+  }
 
   async function handleTest() {
     setBusy('test');
@@ -147,13 +179,15 @@ export function AmazonSpApiSettingsDialog({
     try {
       const res = await commerceIntegrationsApi.testAmazonSpApi({
         region,
+        authorizationId: authorizationId || undefined,
+        newAuthorization: !authorizationId,
         clientId: clientId.trim() || undefined,
         clientSecret: clientSecret.trim() || undefined,
         refreshToken: refreshToken.trim() || undefined,
       });
       setTestResult(res);
-      if (res.marketplaces.length && !selectedMarketplaceId) {
-        setSelectedMarketplaceId(res.marketplaces[0].marketplaceId);
+      if (!res.marketplaces.some((mp) => mp.isParticipating && mp.marketplaceId === selectedMarketplaceId)) {
+        setSelectedMarketplaceId(res.marketplaces.find((mp) => mp.isParticipating)?.marketplaceId ?? '');
       }
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -164,6 +198,14 @@ export function AmazonSpApiSettingsDialog({
   }
 
   async function handleSave() {
+    if (!authorizationName.trim()) {
+      setError('请输入授权名称。');
+      return;
+    }
+    if (!authorizationId && !refreshToken.trim()) {
+      setError('新授权需要填写 Refresh Token。');
+      return;
+    }
     if (!clientId.trim()) {
       setError('请填写 LWA Client ID。');
       return;
@@ -178,6 +220,11 @@ export function AmazonSpApiSettingsDialog({
     try {
       const updated = await commerceIntegrationsApi.saveAmazonSpApi({
         region,
+        authorizationId: authorizationId || undefined,
+        newAuthorization: !authorizationId,
+        name: authorizationName.trim(),
+        sellerId: sellerId.trim(),
+        makeDefault,
         clientId: clientId.trim(),
         clientSecret: clientSecret.trim() || undefined,
         refreshToken: refreshToken.trim() || undefined,
@@ -185,11 +232,17 @@ export function AmazonSpApiSettingsDialog({
         revision: config?.revision ?? null,
       });
       setConfig(updated);
+      const selected = updated.authorizations.find((a) => a.id === authorizationId)
+        ?? updated.authorizations[updated.authorizations.length - 1];
+      setAuthorizationId(selected?.id ?? '');
+      setAuthorizationName(selected?.name ?? '');
+      setSellerId(selected?.sellerId ?? '');
+      setMakeDefault(selected?.id === updated.defaultAuthorizationId);
       setClientSecret('');
       setRefreshToken('');
       secretReveal.clear();
       tokenReveal.clear();
-      setSelectedMarketplaceId(updated.selectedMarketplaceId ?? '');
+      setSelectedMarketplaceId(selected?.selectedMarketplaceId ?? '');
       setSavedNotice(true);
       await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
@@ -217,15 +270,18 @@ export function AmazonSpApiSettingsDialog({
           title={`配置 ${app.name ?? 'Amazon SP-API'}`}
           footer={
             <div className={integrationDialogFooter}>
-              <Button type="button" variant="outline" size="sm" disabled={loading || busy !== null} onClick={handleTest}>
-                {busy === 'test' ? <Spinner className="mr-1.5 size-3.5" /> : null}
-                只读验证连接
-              </Button>
+              <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
+                {loading ? <><Spinner className="size-3.5" /> 读取配置</> : config?.configured ? '私有应用 · 手动授权' : '请填写应用凭据'}
+              </span>
               <div className="flex items-center gap-2">
                 <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
                   关闭
                 </Button>
-                <Button type="button" size="sm" disabled={loading || busy !== null} onClick={handleSave}>
+                <Button type="button" size="sm" variant="outline" disabled={!canSubmit} onClick={handleTest}>
+                  {busy === 'test' ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
+                  验证连接
+                </Button>
+                <Button type="button" size="sm" disabled={!canSubmit || !authorizationName.trim()} onClick={handleSave}>
                   {busy === 'save' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   保存配置
                 </Button>
@@ -240,143 +296,118 @@ export function AmazonSpApiSettingsDialog({
               purpose={app.purpose}
               badge={statusBadge(config?.configured, config?.enabled, config?.health)}
             />
-            <Frame>
-              <FrameHeader>
-                <FrameTitle>连接配置</FrameTitle>
-              </FrameHeader>
-              <FramePanel className="grid gap-4">
-                {loading ? (
-                  <div className="grid gap-3">
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-10 w-full" />
+            {loading ? (
+              <div className="grid gap-3">
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+              </div>
+            ) : loadError ? (
+              <Alert variant="error"><CircleAlert className="size-4" /><AlertDescription>{loadError}</AlertDescription></Alert>
+            ) : config ? (
+              <>
+                <section className="grid gap-3" aria-label="应用凭据">
+                  <h3 className="text-sm font-medium">应用凭据</h3>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="sp-client-id" className="text-sm font-medium">LWA Client ID</label>
+                    <Input id="sp-client-id" name="sp-client-id" autoComplete="off" data-lpignore="true" data-1p-ignore="true"
+                      value={clientId} disabled={busy !== null} placeholder="输入 LWA Client ID"
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setClientId(e.target.value); setTestResult(null); secretReveal.clear(); tokenReveal.clear(); }} />
                   </div>
-                ) : loadError ? (
-                  <Alert variant="error">
-                    <CircleAlert className="size-4" />
-                    <AlertDescription>{loadError}</AlertDescription>
-                  </Alert>
-                ) : (
-                  <>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="sp-client-secret" className="text-sm font-medium">LWA Client Secret</label>
+                    <IntegrationSecretInput id="sp-client-secret" label="Client Secret" value={clientSecret}
+                      saved={!needsClientSecret} revealed={secretReveal.revealed} revealBusy={secretReveal.busy}
+                      required={needsClientSecret} disabled={busy !== null}
+                      placeholder={needsClientSecret ? '输入 LWA Client Secret' : '已保存，留空保留'}
+                      onToggleReveal={secretReveal.toggle} onClearReveal={secretReveal.clear}
+                      onChange={(value) => { setClientSecret(value); setTestResult(null); }} />
+                  </div>
+                </section>
+                <Separator />
+                <section className="grid gap-3" aria-label="卖家授权">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4 text-muted-foreground" /> 卖家授权</h3>
+                    <Badge variant="outline" size="default" radius={undefined} render={undefined} className={undefined}>{authorizationBadge}</Badge>
+                  </div>
+                  {config.authorizations.length > 0 ? (
                     <div className="grid gap-1.5">
-                      <label htmlFor="sp-region" className="text-sm font-medium">
-                      SP-API 区域端点
-                    </label>
-                    <Select
-                      value={region}
-                      onValueChange={(value: string | null) => {
-                        if (!value) return;
-                        setRegion(value as CommerceAmazonRegion);
-                        setTestResult(null);
-                      }}
-                    >
-                      <SelectTrigger id="sp-region">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {amazonRegionOptions.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="grid gap-1.5">
-                    <label htmlFor="sp-client-id" className="text-sm font-medium">
-                      LWA Client ID
-                    </label>
-                    <Input
-                      id="sp-client-id"
-                      name="sp-client-id"
-                      autoComplete="off"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      value={clientId}
-                      placeholder="amzn1.application-oa2-client...."
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                        setClientId(e.target.value);
-                        setTestResult(null);
-                      }}
-                    />
-                  </div>
-
-                  <div className="grid gap-1.5">
-                    <label htmlFor="sp-client-secret" className="text-sm font-medium">
-                      LWA Client Secret
-                    </label>
-                    <IntegrationSecretInput
-                      id="sp-client-secret"
-                      label="Client Secret"
-                      value={clientSecret}
-                      saved={Boolean(config?.hasClientSecret)}
-                      revealed={secretReveal.revealed}
-                      revealBusy={secretReveal.busy}
-                      placeholder={config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 LWA Client Secret'}
-                      onToggleReveal={secretReveal.toggle}
-                      onClearReveal={secretReveal.clear}
-                      onChange={(value) => {
-                        setClientSecret(value);
-                        setTestResult(null);
-                      }}
-                    />
-                  </div>
-
-                  <div className="grid gap-1.5">
-                    <label htmlFor="sp-refresh-token" className="text-sm font-medium">
-                      自用应用 Refresh Token
-                    </label>
-                    <IntegrationSecretInput
-                      id="sp-refresh-token"
-                      label="Refresh Token"
-                      value={refreshToken}
-                      saved={Boolean(config?.hasRefreshToken)}
-                      revealed={tokenReveal.revealed}
-                      revealBusy={tokenReveal.busy}
-                      placeholder={config?.hasRefreshToken ? '已保存，留空保留旧值' : 'Atzr|...'}
-                      onToggleReveal={tokenReveal.toggle}
-                      onClearReveal={tokenReveal.clear}
-                      onChange={(value) => {
-                        setRefreshToken(value);
-                        setTestResult(null);
-                      }}
-                    />
-                  </div>
-
-                  {marketplaces.length > 0 ? (
-                    <div className="grid gap-1.5">
-                      <label htmlFor="sp-marketplace" className="text-sm font-medium">
-                        默认 Marketplace
-                      </label>
-                      <Select
-                        value={selectedMarketplaceId}
-                        onValueChange={(value: string | null) => {
-                          if (value) setSelectedMarketplaceId(value);
-                        }}
-                      >
-                        <SelectTrigger id="sp-marketplace">
-                          <SelectValue placeholder="选择卖家站点">
-                            {(() => {
-                              const found = marketplaces.find(
-                                (mp) => mp.marketplaceId === selectedMarketplaceId,
-                              );
-                              return found
-                                ? `${found.name} (${found.countryCode} · ${found.marketplaceId})`
-                                : selectedMarketplaceId || undefined;
-                            })()}
-                          </SelectValue>
-                        </SelectTrigger>
+                      <label htmlFor="sp-authorization" className="text-sm font-medium">授权记录</label>
+                      <Select value={authorizationId || 'new'} disabled={busy !== null} onValueChange={(v: string | null) => { if (v) selectAuthorization(v); }}>
+                        <SelectTrigger id="sp-authorization"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {marketplaces.map((mp) => (
-                            <SelectItem key={mp.marketplaceId} value={mp.marketplaceId}>
-                              {mp.name} ({mp.countryCode} · {mp.marketplaceId})
+                          {config.authorizations.map((a) => (
+                            <SelectItem key={a.id} value={a.id}>
+                              {a.name} · {a.region.toUpperCase()}{a.id === config.defaultAuthorizationId ? '（默认）' : ''}
                             </SelectItem>
                           ))}
+                          <SelectItem value="new">新增卖家授权</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
                   ) : null}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="grid gap-1.5">
+                      <label htmlFor="sp-authorization-name" className="text-sm font-medium">授权名称</label>
+                      <Input id="sp-authorization-name" value={authorizationName} disabled={busy !== null} placeholder="例如：北美、日本" onChange={(e) => setAuthorizationName(e.target.value)} />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <label htmlFor="sp-region" className="text-sm font-medium">区域</label>
+                      <Select value={region} disabled={busy !== null} onValueChange={(value: string | null) => {
+                        if (!value) return;
+                        setRegion(value as CommerceAmazonRegion); setSelectedMarketplaceId(''); tokenReveal.clear(); setTestResult(null);
+                      }}>
+                        <SelectTrigger id="sp-region"><SelectValue /></SelectTrigger>
+                        <SelectContent>{amazonRegionOptions.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="sp-seller" className="text-sm font-medium">Seller ID <span className="text-xs font-normal text-muted-foreground">可选</span></label>
+                    <Input id="sp-seller" value={sellerId} disabled={busy !== null} onChange={(e) => setSellerId(e.target.value)} />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="sp-refresh-token" className="text-sm font-medium">Refresh Token</label>
+                    <IntegrationSecretInput id="sp-refresh-token" label="Refresh Token" value={refreshToken}
+                      saved={!needsRefreshToken} revealed={tokenReveal.revealed} revealBusy={tokenReveal.busy}
+                      required={needsRefreshToken} disabled={busy !== null}
+                      placeholder={needsRefreshToken ? '输入卖家自授权令牌' : '已保存，留空保留'}
+                      onToggleReveal={tokenReveal.toggle} onClearReveal={tokenReveal.clear}
+                      onChange={(value) => { setRefreshToken(value); setTestResult(null); }} />
+                    {needsRefreshToken && <small className="text-muted-foreground">在 Seller Central 完成私有应用自授权后填入。</small>}
+                  </div>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox checked={makeDefault} disabled={busy !== null || authorizationId === config.defaultAuthorizationId || !config.configured} onCheckedChange={(value: boolean) => setMakeDefault(value === true)} />
+                    设为默认授权
+                  </label>
+                </section>
+                <Separator />
+                <section className="grid gap-3" aria-label="已参与站点">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-medium">已参与站点</h3>
+                    <Badge variant="secondary" size="default" radius={undefined} render={undefined} className={undefined}>{participatingMarketplaces.length} 个</Badge>
+                  </div>
+                  {participatingMarketplaces.length > 0 ? (
+                    <>
+                      <div className="flex flex-wrap gap-2">
+                        {participatingMarketplaces.map((mp) => (
+                          <Badge key={mp.marketplaceId} variant="success-light" size="default" radius={undefined} render={undefined} className={undefined}><Check />{mp.name} · {mp.countryCode}</Badge>
+                        ))}
+                      </div>
+                      <div className="grid gap-1.5">
+                        <label htmlFor="sp-marketplace" className="text-sm font-medium">默认站点</label>
+                        <Select value={selectedMarketplaceId} disabled={busy !== null} onValueChange={(value: string | null) => {
+                          if (value) setSelectedMarketplaceId(value);
+                        }}>
+                          <SelectTrigger id="sp-marketplace"><SelectValue placeholder="选择卖家站点" /></SelectTrigger>
+                          <SelectContent>
+                            {participatingMarketplaces.map((mp) => <SelectItem key={mp.marketplaceId} value={mp.marketplaceId}>{mp.name} ({mp.countryCode} · {mp.marketplaceId})</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </>
+                  ) : <small className="text-muted-foreground">验证连接后显示 Amazon 返回的实际站点。</small>}
+                </section>
 
                   {secretReveal.revealError || tokenReveal.revealError ? (
                     <Alert variant="error">
@@ -395,7 +426,7 @@ export function AmazonSpApiSettingsDialog({
                   {savedNotice ? (
                     <Alert variant="success">
                       <CircleCheck className="size-4" />
-                      <AlertDescription>Amazon SP-API 配置已保存并验通。</AlertDescription>
+                      <AlertDescription>Amazon SP-API 配置已保存。</AlertDescription>
                     </Alert>
                   ) : null}
 
@@ -405,10 +436,8 @@ export function AmazonSpApiSettingsDialog({
                       <AlertDescription>{error}</AlertDescription>
                     </Alert>
                   ) : null}
-                </>
-              )}
-            </FramePanel>
-          </Frame>
+              </>
+            ) : null}
           </div>
         </Modal>
       ) : null}
@@ -441,6 +470,7 @@ export function AmazonAdsSettingsDialog({
   const [busy, setBusy] = useState<'save' | 'oauth' | 'verify' | 'disconnect' | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [callbackCopied, setCallbackCopied] = useState(false);
 
   const secretReveal = useCredentialReveal('amazon_ads_client_secret', config?.revision, open && canManage && !loading);
 
@@ -469,6 +499,7 @@ export function AmazonAdsSettingsDialog({
     const controller = new AbortController();
     setError('');
     setNotice('');
+    setCallbackCopied(false);
     setVerifyResult(null);
     setClientSecret('');
     secretReveal.clear();
@@ -476,7 +507,23 @@ export function AmazonAdsSettingsDialog({
     return () => controller.abort();
   }, [open, canManage, secretReveal.accountScope]);
 
-  const profiles = verifyResult?.profiles?.length ? verifyResult.profiles : config?.profiles ?? [];
+  const profiles = verifyResult?.profiles ?? config?.profiles ?? [];
+  const appCredentialChanged = clientId.trim() !== (config?.clientId ?? '');
+  const needsClientSecret = !config?.hasClientSecret || appCredentialChanged || region !== config?.region;
+  const configDirty = appCredentialChanged || Boolean(clientSecret.trim()) || region !== config?.region || selectedProfileId !== (config?.selectedProfileId ?? '');
+  const ready = Boolean(config && !loading && !loadError && busy === null);
+  const canSave = ready && Boolean(clientId.trim() && (!needsClientSecret || clientSecret.trim()));
+  const canConnect = ready && Boolean(config?.configured && config.enabled && !configDirty);
+
+  async function copyCallback() {
+    if (!config?.callbackUrl) return;
+    try {
+      await navigator.clipboard.writeText(config.callbackUrl);
+      setCallbackCopied(true);
+    } catch {
+      setError('复制失败，请手动选择回调地址。');
+    }
+  }
 
   async function handleSave() {
     if (!clientId.trim()) {
@@ -576,27 +623,19 @@ export function AmazonAdsSettingsDialog({
           title={`配置 ${app.name ?? 'Amazon Ads'}`}
           footer={
             <div className={integrationDialogFooter}>
+              <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
+                {loading ? <><Spinner className="size-3.5" /> 读取配置</> : config?.configured && !configDirty
+                  ? <><CircleCheck className="size-3.5 text-success-foreground" /> 配置已保存</>
+                  : config?.configured ? '有未保存的修改' : '请先保存配置'}
+              </span>
               <div className="flex flex-wrap items-center gap-2">
-                {config?.configured ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || !config.enabled} onClick={handleStartOAuth}>
-                    {busy === 'oauth' ? <Spinner className="mr-1.5 size-3.5" /> : <ExternalLink className="mr-1.5 size-3.5" />}
-                    {config.authorized ? '重新授权 LWA' : '前往 LWA 授权'}
-                  </Button>
-                ) : null}
-                {config?.authorized ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={handleVerify}>
-                    {busy === 'verify' ? <Spinner className="mr-1.5 size-3.5" /> : <RefreshCw className="mr-1.5 size-3.5" />}
-                    拉取 Profiles
-                  </Button>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">
-                <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
-                  关闭
+                <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>关闭</Button>
+                <Button type="button" variant="outline" size="sm" disabled={!canSave} onClick={handleSave}>
+                  {busy === 'save' ? <Spinner className="size-3.5" /> : null} 保存配置
                 </Button>
-                <Button type="button" size="sm" disabled={loading || busy !== null} onClick={handleSave}>
-                  {busy === 'save' ? <Spinner className="mr-1.5 size-3.5" /> : null}
-                  保存配置
+                <Button type="button" size="sm" disabled={!canConnect} onClick={handleStartOAuth}>
+                  {config?.authorized ? '重新授权' : '连接 Amazon Ads'}
+                  {busy === 'oauth' ? <Spinner className="size-3.5" /> : <ExternalLink className="size-3.5" />}
                 </Button>
               </div>
             </div>
@@ -609,139 +648,95 @@ export function AmazonAdsSettingsDialog({
               purpose={app.purpose}
               badge={statusBadge(config?.configured, config?.enabled, config?.health, config?.authorized)}
             />
-            <Frame>
-              <FrameHeader>
-                <FrameTitle>连接配置</FrameTitle>
-              </FrameHeader>
-              <FramePanel className="grid gap-4">
-                {loading ? (
-                  <div className="grid gap-3">
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-10 w-full" />
+            {loading ? (
+              <div className="grid gap-3">
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+              </div>
+            ) : loadError ? (
+              <Alert variant="error"><CircleAlert className="size-4" /><AlertDescription>{loadError}</AlertDescription></Alert>
+            ) : config ? (
+              <>
+                <section className="grid gap-3" aria-label="应用凭据">
+                  <h3 className="text-sm font-medium">应用凭据</h3>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="ads-client-id" className="text-sm font-medium">LWA Client ID</label>
+                    <Input id="ads-client-id" name="ads-client-id" autoComplete="off" data-lpignore="true" data-1p-ignore="true"
+                      value={clientId} disabled={busy !== null} placeholder="输入 Ads LWA Client ID"
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setClientId(e.target.value); secretReveal.clear(); setVerifyResult(null); }} />
                   </div>
-                ) : loadError ? (
-                  <Alert variant="error">
-                    <CircleAlert className="size-4" />
-                    <AlertDescription>{loadError}</AlertDescription>
-                  </Alert>
-                ) : (
+                  <div className="grid gap-1.5">
+                    <label htmlFor="ads-client-secret" className="text-sm font-medium">LWA Client Secret</label>
+                    <IntegrationSecretInput id="ads-client-secret" label="Client Secret" value={clientSecret}
+                      saved={!needsClientSecret} revealed={secretReveal.revealed} revealBusy={secretReveal.busy}
+                      required={needsClientSecret} disabled={busy !== null}
+                      placeholder={needsClientSecret ? '输入 Ads LWA Client Secret' : '已保存，留空保留'}
+                      onToggleReveal={secretReveal.toggle} onClearReveal={secretReveal.clear}
+                      onChange={(value) => { setClientSecret(value); setVerifyResult(null); }} />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="ads-region" className="text-sm font-medium">区域</label>
+                    <Select value={region} disabled={busy !== null} onValueChange={(value: string | null) => {
+                      if (value) { setRegion(value as CommerceAmazonRegion); secretReveal.clear(); setVerifyResult(null); }
+                    }}>
+                      <SelectTrigger id="ads-region"><SelectValue /></SelectTrigger>
+                      <SelectContent>{amazonRegionOptions.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                </section>
+                <Separator />
+                <section className="grid gap-3" aria-label="授权状态">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4 text-muted-foreground" /> 授权状态</h3>
+                    <Badge variant={config.authorized ? 'success-light' : 'outline'} size="default" radius={undefined} render={undefined} className={undefined}>
+                      {config.authorized ? <Check /> : null}{config.authorized ? '已授权' : '未授权'}
+                    </Badge>
+                  </div>
+                  {config.callbackUrl ? (
+                    <div className="grid gap-1.5">
+                      <label htmlFor="ads-callback-url" className="text-sm font-medium">OAuth 回调地址</label>
+                      <InputGroup className="bg-muted">
+                        <InputGroupInput id="ads-callback-url" value={config.callbackUrl} readOnly className="font-mono text-xs" />
+                        <InputGroupAddon align="inline-end">
+                          <InputGroupButton type="button" size="xs" aria-label="复制回调地址" onClick={copyCallback}>
+                            {callbackCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                            {callbackCopied ? '已复制' : '复制'}
+                          </InputGroupButton>
+                        </InputGroupAddon>
+                      </InputGroup>
+                    </div>
+                  ) : null}
+                  {!config.authorized && <small className="text-muted-foreground">保存应用凭据后，连接并授权广告账户。</small>}
+                </section>
+                {config.authorized ? (
                   <>
-                    <div className="grid gap-1.5">
-                      <label htmlFor="ads-region" className="text-sm font-medium">
-                        Amazon Ads 区域
-                      </label>
-                      <Select
-                        value={region}
-                        onValueChange={(value: string | null) => {
-                          if (value) setRegion(value as CommerceAmazonRegion);
-                        }}
-                      >
-                        <SelectTrigger id="ads-region">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {amazonRegionOptions.map((item) => (
-                            <SelectItem key={item.value} value={item.value}>
-                              {item.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="grid gap-1.5">
-                      <label htmlFor="ads-client-id" className="text-sm font-medium">
-                        Ads LWA Client ID
-                      </label>
-                      <Input
-                        id="ads-client-id"
-                        name="ads-client-id"
-                        autoComplete="off"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        value={clientId}
-                        placeholder="amzn1.application-oa2-client...."
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClientId(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="grid gap-1.5">
-                      <label htmlFor="ads-client-secret" className="text-sm font-medium">
-                        Ads LWA Client Secret
-                      </label>
-                      <IntegrationSecretInput
-                        id="ads-client-secret"
-                        label="Client Secret"
-                        value={clientSecret}
-                        saved={Boolean(config?.hasClientSecret)}
-                        revealed={secretReveal.revealed}
-                        revealBusy={secretReveal.busy}
-                        placeholder={config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 Ads LWA Client Secret'}
-                        onToggleReveal={secretReveal.toggle}
-                        onClearReveal={secretReveal.clear}
-                        onChange={setClientSecret}
-                      />
-                    </div>
-
-                    {config?.callbackUrl ? (
-                      <div className="grid gap-1">
-                        <span className="text-xs font-medium text-muted-foreground">OAuth 回调地址</span>
-                        <code className="rounded bg-muted px-2 py-1 text-xs break-all">{config.callbackUrl}</code>
+                    <Separator />
+                    <section className="grid gap-3" aria-label="广告账户">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-medium">广告账户</h3>
+                        <Button type="button" variant="outline" size="xs" disabled={!ready || configDirty || !config.enabled} onClick={handleVerify}>
+                          {busy === 'verify' ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />} 验证连接
+                        </Button>
                       </div>
-                    ) : null}
+                      {profiles.length ? (
+                        <div className="grid gap-1.5">
+                          <label htmlFor="ads-profile" className="text-sm font-medium">默认广告账户</label>
+                          <Select value={selectedProfileId} disabled={busy !== null} onValueChange={(value: string | null) => { if (value) setSelectedProfileId(value); }}>
+                            <SelectTrigger id="ads-profile"><SelectValue placeholder="选择广告账户" /></SelectTrigger>
+                            <SelectContent>{profiles.map((p) => <SelectItem key={p.profileId} value={p.profileId}>{p.accountName} ({p.countryCode} · {p.profileId})</SelectItem>)}</SelectContent>
+                          </Select>
+                        </div>
+                      ) : <small className="text-muted-foreground">验证连接后获取广告账户。</small>}
+                      <div className="flex justify-end">
+                        <Button type="button" variant="outline" size="xs" disabled={!ready} onClick={handleDisconnect}>
+                          <Link2Off className="size-3.5" /> 断开本地授权
+                        </Button>
+                      </div>
+                    </section>
                   </>
-                )}
-              </FramePanel>
-            </Frame>
-
-            {config?.authorized ? (
-              <Frame>
-                <FrameHeader>
-                  <FrameTitle>已授权账户与 Profile</FrameTitle>
-                </FrameHeader>
-                <FramePanel className="grid gap-3">
-                  {profiles.length > 0 ? (
-                    <div className="grid gap-1.5">
-                      <label htmlFor="ads-profile" className="text-sm font-medium">
-                        选定广告账户 Profile
-                      </label>
-                      <Select
-                        value={selectedProfileId}
-                        onValueChange={(value: string | null) => {
-                          if (value) setSelectedProfileId(value);
-                        }}
-                      >
-                        <SelectTrigger id="ads-profile">
-                          <SelectValue placeholder="选择一个 Profile">
-                            {(() => {
-                              const found = profiles.find((p) => p.profileId === selectedProfileId);
-                              return found
-                                ? `${found.accountName} (${found.countryCode} · ${found.profileId})`
-                                : selectedProfileId || undefined;
-                            })()}
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          {profiles.map((p) => (
-                            <SelectItem key={p.profileId} value={p.profileId}>
-                              {p.accountName} ({p.countryCode} · {p.profileId})
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  ) : (
-                    <small className="text-muted-foreground">暂未拉取到广告 Profile，请点击「拉取 Profiles」。</small>
-                  )}
-
-                  <div className="flex justify-end">
-                    <Button type="button" variant="outline" size="xs" disabled={busy !== null} onClick={handleDisconnect}>
-                      <Link2Off className="mr-1 size-3.5" />
-                      断开本地授权
-                    </Button>
-                  </div>
-                </FramePanel>
-              </Frame>
+                ) : null}
+              </>
             ) : null}
 
             {verifyResult ? (
@@ -775,6 +770,21 @@ export function AmazonAdsSettingsDialog({
 // Etsy (OAuth 2.0 PKCE)
 // ============================================================================
 
+const etsyScopeLabels: Record<string, string> = {
+  address_r: '地址读取',
+  address_w: '地址修改',
+  email_r: '邮箱读取',
+  listings_d: '商品删除',
+  listings_r: '商品列表',
+  listings_w: '商品修改',
+  profile_r: '资料读取',
+  profile_w: '资料修改',
+  shops_r: '店铺信息',
+  shops_w: '店铺修改',
+  transactions_r: '订单记录',
+  transactions_w: '订单修改',
+};
+
 export function EtsySettingsDialog({
   app,
   canManage,
@@ -790,7 +800,7 @@ export function EtsySettingsDialog({
   const [config, setConfig] = useState<EtsyConfigurationResponse | null>(null);
   const [keystring, setKeystring] = useState('');
   const [sharedSecret, setSharedSecret] = useState('');
-  const [scopes, setScopes] = useState<string[]>(['shops_r']);
+  const [callbackCopied, setCallbackCopied] = useState(false);
   const [selectedShopId, setSelectedShopId] = useState('');
   const [verifyResult, setVerifyResult] = useState<EtsyVerifyResponse | null>(null);
   const [busy, setBusy] = useState<'save' | 'oauth' | 'verify' | 'disconnect' | null>(null);
@@ -800,6 +810,11 @@ export function EtsySettingsDialog({
   const secretReveal = useCredentialReveal('etsy_shared_secret', config?.revision, open && canManage && !loading);
   const keystringChanged = keystring.trim() !== (config?.keystring ?? '');
   const needsSharedSecret = !config?.hasSharedSecret || keystringChanged;
+  const appCredentialsChanged = keystringChanged || Boolean(sharedSecret.trim());
+  const configDirty = !config?.configured || appCredentialsChanged || selectedShopId !== (config?.selectedShopId ?? '');
+  const canSave = Boolean(config && !loading && !loadError && busy === null && configDirty && keystring.trim() && (!needsSharedSecret || sharedSecret.trim()));
+  const canConnect = Boolean(config?.configured && config.hasSharedSecret && config.enabled && !loading && busy === null && !configDirty);
+  const grantedCount = config?.grantedScopes?.filter((scope) => config.scopes.includes(scope)).length;
 
   const loadConfig = (signal?: AbortSignal) => {
     setLoading(true);
@@ -810,7 +825,6 @@ export function EtsySettingsDialog({
         if (signal?.aborted) return;
         setConfig(data);
         setKeystring(data.keystring ?? '');
-        setScopes(data.scopes.length ? data.scopes : ['shops_r']);
         setSelectedShopId(data.selectedShopId ?? '');
       })
       .catch(() => {
@@ -826,6 +840,7 @@ export function EtsySettingsDialog({
     const controller = new AbortController();
     setError('');
     setNotice('');
+    setCallbackCopied(false);
     setVerifyResult(null);
     setSharedSecret('');
     loadConfig(controller.signal);
@@ -834,13 +849,15 @@ export function EtsySettingsDialog({
 
   const shops = verifyResult?.shops?.length ? verifyResult.shops : config?.shops ?? [];
 
-  function toggleScope(scopeId: string, checked: boolean) {
-    setScopes((prev) => {
-      const next = checked
-        ? Array.from(new Set([...prev, scopeId]))
-        : prev.filter((item) => item !== scopeId);
-      return next.length ? next : ['shops_r'];
-    });
+  async function copyCallback() {
+    if (!config?.callbackUrl) return;
+    try {
+      await navigator.clipboard.writeText(config.callbackUrl);
+      setCallbackCopied(true);
+      window.setTimeout(() => setCallbackCopied(false), 2000);
+    } catch {
+      setError('无法写入剪贴板，请手动复制。');
+    }
   }
 
   async function handleSave() {
@@ -859,14 +876,13 @@ export function EtsySettingsDialog({
       const updated = await commerceIntegrationsApi.saveEtsy({
         keystring: keystring.trim(),
         sharedSecret: sharedSecret.trim() || undefined,
-        scopes,
         selectedShopId: selectedShopId.trim() || null,
         revision: config?.revision ?? null,
       });
       setConfig(updated);
       setSharedSecret('');
       secretReveal.clear();
-      setNotice('Etsy 应用配置已保存。');
+      setSelectedShopId(updated.selectedShopId ?? '');
       await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -938,27 +954,24 @@ export function EtsySettingsDialog({
           title={`配置 ${app.name ?? 'Etsy'}`}
           footer={
             <div className={integrationDialogFooter}>
+              <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
+                {loading ? (
+                  <><Spinner className="size-3.5" /> 读取配置</>
+                ) : config?.configured && !configDirty ? (
+                  <><CircleCheck className="size-3.5 text-success-foreground" /> 配置已保存</>
+                ) : configDirty && config?.configured ? '有未保存的修改' : '请先保存配置'}
+              </span>
               <div className="flex flex-wrap items-center gap-2">
-                {config?.configured && config.hasSharedSecret ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || !config.enabled || keystringChanged || !!sharedSecret.trim()} onClick={handleStartOAuth}>
-                    {busy === 'oauth' ? <Spinner className="mr-1.5 size-3.5" /> : <ExternalLink className="mr-1.5 size-3.5" />}
-                    {config.authorized ? '重新 PKCE 授权' : 'OAuth 2.0 PKCE 授权'}
-                  </Button>
-                ) : null}
-                {config?.authorized && config.hasSharedSecret ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || keystringChanged || !!sharedSecret.trim()} onClick={handleVerify}>
-                    {busy === 'verify' ? <Spinner className="mr-1.5 size-3.5" /> : <RefreshCw className="mr-1.5 size-3.5" />}
-                    验证与识别店铺
-                  </Button>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">
                 <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
                   关闭
                 </Button>
-                <Button type="button" size="sm" disabled={loading || busy !== null} onClick={handleSave}>
-                  {busy === 'save' ? <Spinner className="mr-1.5 size-3.5" /> : null}
+                <Button type="button" variant="outline" size="sm" disabled={!canSave} onClick={handleSave}>
+                  {busy === 'save' ? <Spinner className="size-3.5" /> : null}
                   保存配置
+                </Button>
+                <Button type="button" size="sm" disabled={!canConnect} onClick={handleStartOAuth}>
+                  {config?.authorized ? '重新授权' : '连接 Etsy 店铺'}
+                  {busy === 'oauth' ? <Spinner className="size-3.5" /> : <ExternalLink className="size-3.5" />}
                 </Button>
               </div>
             </div>
@@ -971,87 +984,98 @@ export function EtsySettingsDialog({
               purpose={app.purpose}
               badge={statusBadge(config?.configured, config?.enabled, config?.health, config?.authorized)}
             />
-            <Frame>
-              <FrameHeader>
-                <FrameTitle>连接配置</FrameTitle>
-              </FrameHeader>
-              <FramePanel className="grid gap-4">
-                {loading ? (
-                  <div className="grid gap-3">
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-10 w-full" />
+            {loading ? (
+              <div className="grid gap-3">
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+              </div>
+            ) : loadError ? (
+              <Alert variant="error">
+                <CircleAlert className="size-4" />
+                <AlertDescription>{loadError}</AlertDescription>
+              </Alert>
+            ) : config ? (
+              <>
+                <section className="grid gap-3" aria-label="应用凭据">
+                  <h3 className="text-sm font-medium">应用凭据</h3>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="etsy-keystring" className="text-sm font-medium">
+                      Keystring <span className="text-xs font-normal text-muted-foreground">Client ID</span>
+                    </label>
+                    <Input
+                      id="etsy-keystring"
+                      name="etsy-keystring"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      value={keystring}
+                      disabled={busy !== null}
+                      placeholder="输入 Etsy 应用 Keystring"
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setKeystring(e.target.value)}
+                    />
                   </div>
-                ) : loadError ? (
-                  <Alert variant="error">
-                    <CircleAlert className="size-4" />
-                    <AlertDescription>{loadError}</AlertDescription>
-                  </Alert>
-                ) : (
-                  <>
-                    <div className="grid gap-1.5">
-                      <label htmlFor="etsy-keystring" className="text-sm font-medium">
-                        Etsy Keystring (Client ID)
-                      </label>
-                      <Input
-                        id="etsy-keystring"
-                        name="etsy-keystring"
-                        autoComplete="off"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        value={keystring}
-                        placeholder="输入 Etsy 应用 Keystring"
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setKeystring(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="grid gap-1.5">
-                      <label htmlFor="etsy-shared-secret" className="text-sm font-medium">
-                        Etsy Shared Secret
-                      </label>
-                      <IntegrationSecretInput
-                        id="etsy-shared-secret"
-                        label="Shared Secret"
-                        value={sharedSecret}
-                        saved={Boolean(config?.hasSharedSecret)}
-                        revealed={secretReveal.revealed}
-                        revealBusy={secretReveal.busy}
-                        required={needsSharedSecret}
-                        placeholder={needsSharedSecret ? '输入 Etsy 应用 Shared Secret' : '已保存，留空保留旧值'}
-                        onToggleReveal={secretReveal.toggle}
-                        onClearReveal={secretReveal.clear}
-                        onChange={setSharedSecret}
-                      />
-                    </div>
-
-                    <div className="grid gap-2">
-                      <span className="text-sm font-medium">最小只读权限 Scopes</span>
-                      <div className="grid gap-2">
-                        {etsyReadonlyScopeOptions.map((item) => {
-                          const checked = scopes.includes(item.id);
-                          return (
-                            <label key={item.id} className="flex items-center gap-2 text-sm">
-                              <Checkbox
-                                checked={checked}
-                                disabled={item.id === 'shops_r'}
-                                onCheckedChange={(next: boolean) => toggleScope(item.id, next)}
-                              />
-                              <span>{item.label}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {config?.callbackUrl ? (
-                      <div className="grid gap-1">
-                        <span className="text-xs font-medium text-muted-foreground">OAuth 2.0 PKCE 回调地址</span>
-                        <code className="rounded bg-muted px-2 py-1 text-xs break-all">{config.callbackUrl}</code>
-                      </div>
-                    ) : null}
-                  </>
-                )}
-              </FramePanel>
-            </Frame>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="etsy-shared-secret" className="text-sm font-medium">Shared Secret</label>
+                    <IntegrationSecretInput
+                      id="etsy-shared-secret"
+                      label="Shared Secret"
+                      value={sharedSecret}
+                      saved={Boolean(config.hasSharedSecret)}
+                      revealed={secretReveal.revealed}
+                      revealBusy={secretReveal.busy}
+                      required={needsSharedSecret}
+                      disabled={busy !== null}
+                      placeholder={needsSharedSecret ? '输入 Etsy 应用 Shared Secret' : '已保存，输入新密钥可替换'}
+                      onToggleReveal={secretReveal.toggle}
+                      onClearReveal={secretReveal.clear}
+                      onChange={setSharedSecret}
+                    />
+                    {!needsSharedSecret && <small className="text-muted-foreground">留空保留已保存的密钥。</small>}
+                  </div>
+                </section>
+                <Separator />
+                <section className="grid gap-3" aria-label="授权权限">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4 text-muted-foreground" /> 授权权限</h3>
+                    <Badge variant="secondary" size="default" radius={undefined} render={undefined} className={undefined}>申请 · {config.scopes.length} 项</Badge>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {config.scopes.map((scope) => {
+                      const granted = config.authorized && config.grantedScopes?.includes(scope);
+                      return (
+                        <Badge key={scope} variant={granted ? 'success-light' : 'outline'} size="xl" radius={undefined} render={undefined} className={undefined}>
+                          {granted ? <Check aria-label="已授权" /> : null}
+                          {etsyScopeLabels[scope] ?? scope}
+                          {etsyScopeLabels[scope] && <code className="text-xs text-muted-foreground">{scope}</code>}
+                        </Badge>
+                      );
+                    })}
+                  </div>
+                  <small className="text-muted-foreground">
+                    {!config.authorized
+                      ? '连接店铺时将申请全部权限。'
+                      : grantedCount == null
+                        ? '现有令牌权限未确认，可重新授权后检查。'
+                        : grantedCount === config.scopes.length
+                          ? '全部权限已授权。'
+                          : `已授予 ${grantedCount}/${config.scopes.length} 项，请重新授权补齐。`}
+                  </small>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="etsy-callback-url" className="text-sm font-medium">OAuth 回调地址</label>
+                    <InputGroup className="bg-muted">
+                      <InputGroupInput id="etsy-callback-url" value={config.callbackUrl} readOnly className="font-mono text-xs" />
+                      <InputGroupAddon align="inline-end">
+                        <InputGroupButton type="button" size="xs" aria-label="复制回调地址" onClick={copyCallback}>
+                          {callbackCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                          {callbackCopied ? '已复制' : '复制'}
+                        </InputGroupButton>
+                      </InputGroupAddon>
+                    </InputGroup>
+                  </div>
+                </section>
+              </>
+            ) : null}
 
             {config?.authorized ? (
               <Frame>
@@ -1066,6 +1090,7 @@ export function EtsySettingsDialog({
                       </label>
                       <Select
                         value={selectedShopId}
+                        disabled={busy !== null}
                         onValueChange={(value: string | null) => {
                           if (value) setSelectedShopId(value);
                         }}
@@ -1097,10 +1122,16 @@ export function EtsySettingsDialog({
                     <Badge variant="outline">
                       {config.tokenExpiresAt ? '令牌已保存（支持自动续期）' : '已授权'}
                     </Badge>
-                    <Button type="button" variant="outline" size="xs" disabled={busy !== null} onClick={handleDisconnect}>
-                      <Link2Off className="mr-1 size-3.5" />
-                      断开本地连接
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button type="button" variant="outline" size="xs" disabled={busy !== null || appCredentialsChanged} onClick={handleVerify}>
+                        {busy === 'verify' ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
+                        验证与识别店铺
+                      </Button>
+                      <Button type="button" variant="outline" size="xs" disabled={busy !== null} onClick={handleDisconnect}>
+                        <Link2Off className="size-3.5" />
+                        断开本地连接
+                      </Button>
+                    </div>
                   </div>
                 </FramePanel>
               </Frame>

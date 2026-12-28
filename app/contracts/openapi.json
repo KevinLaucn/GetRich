@@ -12093,9 +12093,68 @@
           }
         }
       },
+      "AmazonSpApiAuthorization": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "region",
+          "hasRefreshToken",
+          "marketplaces",
+          "health"
+        ],
+        "properties": {
+          "hasRefreshToken": {
+            "type": "boolean"
+          },
+          "health": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastCheckedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "marketplaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AmazonMarketplaceInfo"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "region": {
+            "$ref": "#/components/schemas/CommerceAmazonRegion"
+          },
+          "selectedMarketplaceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sellerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AmazonSpApiConfigurationResponse": {
         "type": "object",
         "required": [
+          "authorizations",
           "configured",
           "enabled",
           "region",
@@ -12105,6 +12164,12 @@
           "health"
         ],
         "properties": {
+          "authorizations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AmazonSpApiAuthorization"
+            }
+          },
           "clientId": {
             "type": [
               "string",
@@ -12113,6 +12178,12 @@
           },
           "configured": {
             "type": "boolean"
+          },
+          "defaultAuthorizationId": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "enabled": {
             "type": "boolean"
@@ -12167,6 +12238,12 @@
           "region"
         ],
         "properties": {
+          "authorizationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "clientId": {
             "type": [
               "string",
@@ -12179,6 +12256,9 @@
               "null"
             ],
             "writeOnly": true
+          },
+          "newAuthorization": {
+            "type": "boolean"
           },
           "refreshToken": {
             "type": [
@@ -12224,6 +12304,12 @@
           "clientId"
         ],
         "properties": {
+          "authorizationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "clientId": {
             "type": "string"
           },
@@ -12233,6 +12319,18 @@
               "null"
             ],
             "writeOnly": true
+          },
+          "makeDefault": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "newAuthorization": {
+            "type": "boolean"
           },
           "refreshToken": {
             "type": [
@@ -12251,6 +12349,12 @@
             ]
           },
           "selectedMarketplaceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sellerId": {
             "type": [
               "string",
               "null"
@@ -15078,6 +15182,16 @@
           "enabled": {
             "type": "boolean"
           },
+          "grantedScopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Actual scopes reported by Etsy; absent for existing unverified grants."
+          },
           "hasSharedSecret": {
             "type": "boolean"
           },
@@ -15112,7 +15226,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Scopes requested by the next explicit OAuth authorization."
           },
           "selectedShopId": {
             "type": [
@@ -15210,7 +15325,8 @@
             ],
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Legacy field retained for older clients. New Etsy authorizations request all supported scopes."
           },
           "selectedShopId": {
             "type": [
@@ -16011,6 +16127,12 @@
               "null"
             ],
             "writeOnly": true
+          },
+          "authorization_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "credential": {
             "$ref": "#/components/schemas/IntegrationCredential"
