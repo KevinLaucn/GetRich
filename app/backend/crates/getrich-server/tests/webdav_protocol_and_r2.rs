@@ -495,8 +495,6 @@ fn basic_auth_header(username: &str, password: &str) -> String {
 
 #[tokio::test]
 async fn copy_and_move_do_not_overwrite_when_destination_lookup_fails() {
-    use getrich_server::webdav_storage::{PutConditions, WebDavStorageError, build_webdav_r2_key};
-
     let workspace_id = Uuid::from_u128(43);
     let (endpoint, r2_state, server_handle) = spawn_mock_r2().await;
     let backend = R2WebDavBackend::new(SharedR2Config {
@@ -627,6 +625,95 @@ async fn copy_and_move_do_not_overwrite_when_destination_lookup_fails() {
     }
     assert!(!r2_state.lock().await.objects.contains_key(&source_key));
     server_handle.abort();
+}
+
+#[tokio::test]
+async fn webdav_router_preserves_copy_move_targets_after_failed_lookup() {
+    let workspace_id = Uuid::from_u128(44);
+    let (endpoint, state, server_handle) = spawn_mock_r2().await;
+    let auth = Arc::new(MockAuthPort {
+        inner: Arc::new(Mutex::new(MockAuthInner {
+            enabled: true,
+            workspace_id,
+            credentials: vec![MockCredentialEntry {
+                cred: AuthenticatedDavCredential {
+                    id: Uuid::new_v4(),
+                    workspace_id,
+                    app_name: "Sync".into(),
+                    username: "sync".into(),
+                    root_path: "/".into(),
+                    permission: WebDavPermission::Readwrite,
+                    generation: 1,
+                },
+                password: "test".into(),
+                revoked: false,
+            }],
+            activities: Vec::new(),
+            last_used_touches: 0,
+        })),
+    });
+    let dist = temp_dist_with_spa_marker();
+    let (router, backend) = build_test_app(dist.clone(), auth, endpoint);
+    backend.create_directory(workspace_id, "/dir", &["/"]).await.unwrap();
+    let files = [
+        ("/source", "source data"),
+        ("/target", "old target"),
+        ("/dir/child", "child data"),
+    ];
+    for (path, content) in files {
+        backend
+            .put_file(workspace_id, path, None, Bytes::from_static(content.as_bytes()), PutConditions::default(), &["/"])
+            .await
+            .unwrap();
+    }
+    let request = |method: &str, destination: &str, overwrite: Option<&str>| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri("/dav/source")
+            .header(header::HOST, "127.0.0.1:4180")
+            .header(header::AUTHORIZATION, basic_auth_header("sync", "test"))
+            .header("destination", format!("/dav{destination}"));
+        if let Some(flag) = overwrite {
+            req = req.header("overwrite", flag);
+        }
+        router.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+
+    // Fail only the first DAV metadata lookup. A second lookup would succeed.
+    let key = |path, directory| build_webdav_r2_key(workspace_id, path, directory).unwrap();
+    for method in ["COPY", "MOVE"] {
+        for dst in ["/target", "/dir"] {
+            for overwrite in [Some("F"), Some("T"), None] {
+                if dst == "/dir" {
+                    state.lock().await.fail_next_list_for_prefix = Some(key(dst, true));
+                } else {
+                    state.lock().await.fail_next_read_for_key = Some(key(dst, false));
+                }
+                let status = request(method, dst, overwrite).await.unwrap().status();
+                assert!(status.is_server_error(), "{method} {dst} {overwrite:?} returned {status}");
+                let r2 = state.lock().await;
+                assert!(r2.fail_next_list_for_prefix.is_none() && r2.fail_next_read_for_key.is_none());
+                assert_eq!(r2.objects.len(), files.len() + 1);
+                assert!(r2.objects.contains_key(&key("/dir", true)));
+                for (path, content) in files {
+                    assert_eq!(r2.objects[&key(path, false)].bytes.as_slice(), content.as_bytes());
+                }
+            }
+            assert_eq!(
+                request(method, dst, Some("F")).await.unwrap().status(),
+                StatusCode::PRECONDITION_FAILED
+            );
+        }
+    }
+    assert_eq!(request("COPY", "/copy", Some("F")).await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(request("MOVE", "/target", Some("T")).await.unwrap().status(), StatusCode::NO_CONTENT);
+    let r2 = state.lock().await;
+    assert!(!r2.objects.contains_key(&key("/source", false)));
+    for path in ["/copy", "/target"] {
+        assert_eq!(r2.objects[&key(path, false)].bytes.as_slice(), b"source data");
+    }
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(dist);
 }
 
 #[tokio::test]
