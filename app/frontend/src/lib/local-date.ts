@@ -16,5 +16,6 @@ export function dayAt(now: Date | number | string, ago: number): string {
 }
 
 export function monthAt(now: Date, ago: number, day: number = 1): string {
-  return dayKey(new Date(now.getFullYear(), now.getMonth() - ago, day));
+  const [year, month] = dayKey(now).split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1 - ago, day)).toISOString().slice(0, 10);
 }
