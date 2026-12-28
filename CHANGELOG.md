@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.92] - 2026-12-28
+
+### 修复
+
+- 修正 WebDAV 数据库集成测试对无返回值日志清理存储过程的调用方式并核验清理后的活动记录保留结果。
+
 ## [0.1.91] - 2026-12-28
 
 ### 修复

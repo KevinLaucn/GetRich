@@ -3,7 +3,6 @@ use getrich_core::webdav_contracts::{
 };
 use getrich_db::pool::open_url_pool;
 use getrich_db::webdav::{NewWebDavActivity, WebDavAuthOutcome, WebDavStore};
-use sqlx::Row;
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL fixture via app/backend/tests/run-rust-postgres.sh"]
@@ -161,13 +160,16 @@ async fn webdav_postgres_migration_settings_credentials_and_activity_logs() {
     assert_eq!(page2.items.len(), 1);
     assert!(!page2.has_more);
 
-    let pruned: i32 = sqlx::query("SELECT facai.prune_webdav_activity_logs($1) AS pruned")
+    sqlx::query("SELECT facai.prune_webdav_activity_logs($1)")
         .bind(initial.workspace_id)
-        .fetch_one(&pool)
+        .execute(&pool)
         .await
-        .expect("invoke prune_webdav_activity_logs")
-        .get("pruned");
-    assert!(pruned >= 0);
+        .expect("invoke prune_webdav_activity_logs");
+    let after_prune = store
+        .list_activities(Some(10), None)
+        .await
+        .expect("list activities after prune");
+    assert_eq!(after_prune.items.len(), 3);
 
     // 8. Revoking credential takes effect immediately.
     let revoked = store
