@@ -1452,7 +1452,10 @@ impl WebDavObjectBackend for R2WebDavBackend {
         if let Some(ref existing) = dst_existing
             && !existing.is_dir
         {
-            let _ = self.delete_file(workspace_id, &dst).await;
+            // DELETE treats an already-absent object as success. Any other
+            // cleanup failure must stop MOVE before removing the source.
+            let dst_file_key = build_webdav_r2_key(workspace_id, &dst, false)?;
+            self.s3_delete_object(workspace_id, &dst_file_key).await?;
         }
 
         // Delete source objects only after every destination object has been verified.
