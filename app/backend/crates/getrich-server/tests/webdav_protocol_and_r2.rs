@@ -40,6 +40,7 @@ struct MockR2State {
     objects: BTreeMap<String, MockR2Object>,
     fail_copy_for_key_substring: Option<String>,
     signed_requests: usize,
+    fail_next_read_for_key: Option<String>,
 }
 
 fn percent_decode_str(raw: &str) -> String {
@@ -178,6 +179,10 @@ async fn mock_get_or_head_object(
     let decoded_key = percent_decode_str(&key);
     let mut guard = state.lock().await;
     guard.signed_requests += 1;
+    if guard.fail_next_read_for_key.as_deref() == Some(decoded_key.as_str()) {
+        guard.fail_next_read_for_key = None;
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let Some(obj) = guard.objects.get(&decoded_key).cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -470,6 +475,89 @@ fn basic_auth_header(username: &str, password: &str) -> String {
         "Basic {}",
         STANDARD.encode(format!("{username}:{password}").as_bytes())
     )
+}
+
+#[tokio::test]
+async fn copy_and_move_do_not_overwrite_when_destination_lookup_fails() {
+    use getrich_server::webdav_storage::{PutConditions, WebDavStorageError, build_webdav_r2_key};
+
+    let workspace_id = Uuid::from_u128(43);
+    let (endpoint, r2_state, server_handle) = spawn_mock_r2().await;
+    let backend = R2WebDavBackend::new(SharedR2Config {
+        bucket: "getrich-storage".to_string(),
+        endpoint,
+        region: "auto".to_string(),
+        access_key_id: "test-r2-key".to_string(),
+        secret_access_key: "test-r2-secret".to_string(),
+        request_timeout: Duration::from_secs(5),
+    });
+    let roots = ["/"];
+    for (path, contents) in [
+        ("/source", Bytes::from_static(b"source data")),
+        ("/target", Bytes::from_static(b"old target")),
+    ] {
+        backend
+            .put_file(
+                workspace_id,
+                path,
+                None,
+                contents,
+                PutConditions::default(),
+                &roots,
+            )
+            .await
+            .unwrap();
+    }
+
+    let source_key = build_webdav_r2_key(workspace_id, "/source", false).unwrap();
+    let target_key = build_webdav_r2_key(workspace_id, "/target", false).unwrap();
+
+    for move_entry in [false, true] {
+        for overwrite in [false, true] {
+            r2_state.lock().await.fail_next_read_for_key = Some(target_key.clone());
+            let result = if move_entry {
+                backend
+                    .move_entry(workspace_id, "/source", "/target", overwrite, &roots)
+                    .await
+            } else {
+                backend
+                    .copy_entry(workspace_id, "/source", "/target", overwrite, &roots)
+                    .await
+            };
+            assert!(matches!(result, Err(WebDavStorageError::Unavailable(_))));
+            let guard = r2_state.lock().await;
+            assert!(guard.fail_next_read_for_key.is_none());
+            assert_eq!(guard.objects[&source_key].bytes.as_slice(), b"source data");
+            assert_eq!(guard.objects[&target_key].bytes.as_slice(), b"old target");
+        }
+    }
+
+    assert!(matches!(
+        backend
+            .copy_entry(workspace_id, "/source", "/target", false, &roots)
+            .await,
+        Err(WebDavStorageError::PreconditionFailed)
+    ));
+    assert!(matches!(
+        backend
+            .move_entry(workspace_id, "/source", "/target", false, &roots)
+            .await,
+        Err(WebDavStorageError::PreconditionFailed)
+    ));
+    backend
+        .copy_entry(workspace_id, "/source", "/new-copy", false, &roots)
+        .await
+        .unwrap();
+    backend
+        .move_entry(workspace_id, "/source", "/new-move", false, &roots)
+        .await
+        .unwrap();
+    for path in ["/new-copy", "/new-move"] {
+        let (_, contents) = backend.get_file(workspace_id, path).await.unwrap();
+        assert_eq!(contents.as_ref(), b"source data");
+    }
+    assert!(!r2_state.lock().await.objects.contains_key(&source_key));
+    server_handle.abort();
 }
 
 #[tokio::test]
