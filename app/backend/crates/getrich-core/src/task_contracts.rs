@@ -675,10 +675,12 @@ mod tests {
                     .with_timezone(&Utc)
             ))
         );
-        assert!(serde_json::from_value::<UpdateTaskRequest>(json!({
-            "expectedVersion": 1,
-            "dueAt": "invalid"
-        }))
-        .is_err());
+        assert!(
+            serde_json::from_value::<UpdateTaskRequest>(json!({
+                "expectedVersion": 1,
+                "dueAt": "invalid"
+            }))
+            .is_err()
+        );
     }
 }
