@@ -359,9 +359,10 @@ function printStudioThreads(now: Date): MailSeedMessage[] {
 }
 
 export function mailSeed(now: Date = new Date()): MailSeedMessage[] {
-  const elapsed = now.getDate();
+  const today = dayAt(now, 0);
+  const elapsed = Number(today.slice(-2));
   const dates: Record<DatePeriod, string> = {
-    today: dayAt(now, 0),
+    today,
     yesterday: dayAt(now, 1),
     week: dayAt(now, 3),
     month: elapsed >= 8 ? monthAt(now, 0, Math.max(1, elapsed - 8)) : monthAt(now, 1, 4),
