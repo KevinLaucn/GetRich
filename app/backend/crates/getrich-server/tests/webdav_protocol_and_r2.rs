@@ -41,6 +41,7 @@ struct MockR2State {
     fail_copy_for_key_substring: Option<String>,
     signed_requests: usize,
     fail_next_read_for_key: Option<String>,
+    fail_next_list_for_prefix: Option<String>,
 }
 
 fn percent_decode_str(raw: &str) -> String {
@@ -111,6 +112,14 @@ async fn mock_list_objects_v2(
 
     let mut guard = state.lock().await;
     guard.signed_requests += 1;
+    if guard.fail_next_list_for_prefix.as_deref() == Some(prefix) {
+        guard.fail_next_list_for_prefix = None;
+        return (
+            StatusCode::NOT_FOUND,
+            [("content-type", "application/xml")],
+            "<Error><Code>NoSuchBucket</Code></Error>".to_string(),
+        );
+    }
 
     let mut contents = Vec::new();
     let mut common_prefixes = BTreeSet::new();
@@ -531,6 +540,59 @@ async fn copy_and_move_do_not_overwrite_when_destination_lookup_fails() {
             assert_eq!(guard.objects[&target_key].bytes.as_slice(), b"old target");
         }
     }
+
+    // A bucket LIST 404 for a directory is not an authoritative missing prefix.
+    backend
+        .create_directory(workspace_id, "/target-dir", &roots)
+        .await
+        .unwrap();
+    backend
+        .put_file(
+            workspace_id,
+            "/target-dir/child",
+            None,
+            Bytes::from_static(b"directory data"),
+            PutConditions::default(),
+            &roots,
+        )
+        .await
+        .unwrap();
+    let dir_prefix = build_webdav_r2_key(workspace_id, "/target-dir", true).unwrap();
+    let dir_file_key = build_webdav_r2_key(workspace_id, "/target-dir", false).unwrap();
+    let child_key = build_webdav_r2_key(workspace_id, "/target-dir/child", false).unwrap();
+    for move_entry in [false, true] {
+        for overwrite in [false, true] {
+            r2_state.lock().await.fail_next_list_for_prefix = Some(dir_prefix.clone());
+            let result = if move_entry {
+                backend
+                    .move_entry(workspace_id, "/source", "/target-dir", overwrite, &roots)
+                    .await
+            } else {
+                backend
+                    .copy_entry(workspace_id, "/source", "/target-dir", overwrite, &roots)
+                    .await
+            };
+            assert!(matches!(result, Err(WebDavStorageError::Unavailable(_))));
+            let guard = r2_state.lock().await;
+            assert!(guard.fail_next_list_for_prefix.is_none());
+            assert!(guard.objects.contains_key(&dir_prefix));
+            assert!(!guard.objects.contains_key(&dir_file_key));
+            assert_eq!(guard.objects[&child_key].bytes.as_slice(), b"directory data");
+            assert_eq!(guard.objects[&source_key].bytes.as_slice(), b"source data");
+        }
+    }
+    assert!(matches!(
+        backend
+            .copy_entry(workspace_id, "/source", "/target-dir", false, &roots)
+            .await,
+        Err(WebDavStorageError::PreconditionFailed)
+    ));
+    assert!(matches!(
+        backend
+            .move_entry(workspace_id, "/source", "/target-dir", false, &roots)
+            .await,
+        Err(WebDavStorageError::PreconditionFailed)
+    ));
 
     assert!(matches!(
         backend
