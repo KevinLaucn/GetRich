@@ -39,3 +39,21 @@ test('custom local time validates both fields and formats its offset', () => {
   assert.equal(utcOffsetLabel(330), 'UTC+5:30');
   assert.equal(utcOffsetLabel(-210), 'UTC−3:30');
 });
+
+test('one-hour send delay is elapsed time across a fall-back transition', () => {
+  const previousTZ = process.env.TZ;
+  try {
+    process.env.TZ = 'America/New_York';
+    // The first 01:30 is in daylight time. One hour later is 01:30 in standard time.
+    const now = new Date('2026-11-01T05:30:00Z');
+    const [hour, tomorrow] = mailScheduleChoices(now);
+    assert.equal(new Date(hour.at).toISOString(), '2026-11-01T06:30:00.000Z');
+    assert.equal(new Date(tomorrow.at).toISOString(), '2026-11-02T14:00:00.000Z');
+    const input = [{ folder: scheduledFolder, scheduleAt: hour.at }];
+    assert.equal(dueLocalMail(input, hour.at - 1, {}), input);
+    assert.equal(dueLocalMail(input, hour.at, {})[0].folder, '已发送');
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
+});
