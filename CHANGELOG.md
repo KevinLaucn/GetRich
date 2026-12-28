@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.93] - 2026-12-28
+
+### 改善
+
+- 适当放宽服务端镜像校验流水线的单阶段超时上限，覆盖新增协议集成测试与容器冒烟回归耗时。
+
 ## [0.1.92] - 2026-12-28
 
 ### 修复
