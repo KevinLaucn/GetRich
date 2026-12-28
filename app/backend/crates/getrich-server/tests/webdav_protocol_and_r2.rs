@@ -758,6 +758,37 @@ async fn webdav_router_preserves_copy_move_targets_after_failed_lookup() {
             b"source data"
         );
     }
+    // Replacing a parent must not delete the source inside it. Likewise,
+    // replacing a child cannot start by deleting part of the source tree.
+    for method in ["COPY", "MOVE"] {
+        for (src, dst) in [("/dir/child", "/dir"), ("/dir", "/dir/child")] {
+            let res = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(format!("/dav{src}"))
+                        .header(header::HOST, "127.0.0.1:4180")
+                        .header(header::AUTHORIZATION, basic_auth_header("sync", "test"))
+                        .header("destination", format!("/dav{dst}"))
+                        .header("overwrite", "T")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let r2 = state.lock().await;
+            assert!(
+                r2.objects.contains_key(&key("/dir/child", false)),
+                "{method} {src} to {dst} lost the source data"
+            );
+            assert_eq!(
+                r2.objects[&key("/dir/child", false)].bytes.as_slice(),
+                b"child data"
+            );
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        }
+    }
     assert_eq!(
         request("COPY", "/copy", Some("F")).await.unwrap().status(),
         StatusCode::CREATED
