@@ -9,6 +9,7 @@ import { SearchForm } from "./search-form"
 
 export function AppSidebar({
   active,
+  showTrigger = true,
   vaultEnabled = false,
   toolsEnabled = false,
   webdavEnabled = false,
@@ -32,10 +33,12 @@ export function AppSidebar({
           </span>
         </div>
 
-        <div className="inline-flex items-center gap-0.5 in-data-[state=collapsed]:flex-col">
-          {/* 通知中心暂时隐藏，接入真实通知后恢复。<NotificationsPopover /> */}
-          <SidebarTrigger className="workspace-rail-item opacity-60 hover:opacity-100 [&_svg]:size-4.5! [&_svg]:transition-transform [&_svg]:duration-200 in-data-[state=collapsed]:[&_svg]:rotate-180" />
-        </div>
+        {showTrigger && (
+          <div className="inline-flex items-center gap-0.5 in-data-[state=collapsed]:w-8 in-data-[state=collapsed]:flex-col">
+            {/* 通知中心暂时隐藏，接入真实通知后恢复。<NotificationsPopover /> */}
+            <SidebarTrigger className="workspace-rail-item group-data-[collapsible=icon]:size-(--size-rail-button) [&_svg]:size-(--size-rail-icon)! [&_svg]:transition-transform [&_svg]:duration-200 in-data-[state=collapsed]:[&_svg]:rotate-180" />
+          </div>
+        )}
       </SidebarHeader>
 
       {/* Sidebar */}
@@ -57,7 +60,7 @@ export function AppSidebar({
       <SidebarFooter>
         {renderFooterAction && (
           <div className="flex items-center gap-1 px-1 in-data-[state=collapsed]:flex-col in-data-[state=collapsed]:px-0">
-            {renderFooterAction("size-8 text-muted-foreground hover:text-foreground")}
+            {renderFooterAction("workspace-rail-item size-8")}
           </div>
         )}
         <NavWorkspace

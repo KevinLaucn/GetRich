@@ -52,6 +52,8 @@ struct ConversationMeta {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpstreamMessage {
+    #[serde(default)]
+    metadata: serde_json::Value,
     id: String,
     account_id: String,
     conversation_id: String,
@@ -61,7 +63,7 @@ struct UpstreamMessage {
     created_at: Option<String>,
     sent_at: Option<String>,
     #[serde(default)]
-    attachments: Vec<serde::de::IgnoredAny>,
+    attachments: Vec<serde_json::Value>,
     is_deleted: Option<bool>,
     content_not_retained: Option<bool>,
     delivery_status: Option<String>,
@@ -124,6 +126,25 @@ fn next_page(
 }
 
 impl<'a> ZernioClient<'a> {
+    pub async fn refresh_media(
+        &self,
+        account: &str,
+        thread: &str,
+        mid: &str,
+        index: usize,
+    ) -> Option<String> {
+        if !valid_zernio_id(thread) || !valid_zernio_id(mid) || index >= 10 {
+            return None;
+        }
+        #[derive(Deserialize)]
+        struct Refresh {
+            url: String,
+        }
+        let path = format!("/conversations/{thread}/messages/{mid}/attachments/{index}");
+        let response: Refresh = self.get(&path, &[("accountId", account)]).await.ok()?;
+        Some(response.url)
+    }
+
     pub async fn verify_reply_target(
         &self,
         account: &SocialInboxAccount,
@@ -148,19 +169,49 @@ impl<'a> ZernioClient<'a> {
         Ok(())
     }
 
-    pub async fn send_text_reply(
+    async fn send_reply(
         &self,
         account: &SocialInboxAccount,
         id: &str,
         text: &str,
         key: &str,
+        attachment: Option<&getrich_core::chat::SendAttachment>,
+        interaction: Option<&getrich_core::chat::ChatInteraction>,
     ) -> Result<SocialInboxReplyResponse, ZernioSendError> {
+        let mut payload = serde_json::json!({"conversationId":id,"accountId":account.id});
+        if let Some(media) = attachment {
+            let url = &media
+                .source
+                .as_ref()
+                .ok_or(ZernioSendError::NotSent(400))?
+                .0;
+            if !text.is_empty()
+                || (account.channel == SocialInboxChannel::Instagram && media.kind == "file")
+            {
+                return Err(ZernioSendError::NotSent(400));
+            }
+            payload["attachmentUrl"] = serde_json::json!(url);
+            payload["attachmentType"] = serde_json::json!(media.kind);
+        } else {
+            payload["message"] = serde_json::json!(text);
+        }
+        if let Some(data) = interaction {
+            if let Some(mid) = &data.reply_to_external_message_id {
+                if account.channel == SocialInboxChannel::Instagram {
+                    return Err(ZernioSendError::NotSent(400));
+                }
+                payload["replyTo"] = serde_json::json!(mid);
+            }
+            if !data.quick_replies.is_empty() {
+                payload["quickReplies"] = serde_json::json!(data.quick_replies);
+            }
+        }
         let response = self
             .client
             .post(format!("{}/messages", self.base))
             .bearer_auth(self.api_key)
             .header("Idempotency-Key", key)
-            .json(&serde_json::json!({ "conversationId": id, "accountId": account.id, "message": text }))
+            .json(&payload)
             .send()
             .await
             .map_err(|_| ZernioSendError::Uncertain)?;
@@ -173,6 +224,8 @@ impl<'a> ZernioClient<'a> {
             let expired = failure.is_some_and(|failure| {
                 let code = failure.error.code;
                 code.eq_ignore_ascii_case("template_required")
+                    || code.eq_ignore_ascii_case("messaging_window_closed")
+                    || code.eq_ignore_ascii_case("reply_window_closed")
                     || failure
                         .error
                         .details
@@ -270,6 +323,7 @@ impl<'a> ZernioClient<'a> {
                     updated_at: timestamp(&item.updated_time)?,
                     archived,
                     unread: item.unread_count.unwrap_or_default() > 0,
+                    unread_count: item.unread_count,
                 })
             })
             .collect();
@@ -282,7 +336,7 @@ impl<'a> ZernioClient<'a> {
         id: &str,
         cursor: Option<&str>,
     ) -> Result<SocialInboxMessages, ZernioReadError> {
-        self.inbox_messages_with_limit(account, id, cursor, 50)
+        self.inbox_messages_with_limit(account, id, cursor, 50, false)
             .await
     }
 
@@ -292,6 +346,7 @@ impl<'a> ZernioClient<'a> {
         id: &str,
         cursor: Option<&str>,
         limit: usize,
+        include_media: bool,
     ) -> Result<SocialInboxMessages, ZernioReadError> {
         if !valid_zernio_id(id) {
             return Err(ZernioReadError::Http(404));
@@ -304,6 +359,9 @@ impl<'a> ZernioClient<'a> {
             ("limit", limit_str.as_str()),
             ("sort", "sent-desc"),
         ];
+        if include_media {
+            query.push(("include", "metadata"));
+        }
         if let Some(cursor) = cursor {
             query.push(("cursor", cursor));
         }
@@ -337,6 +395,8 @@ impl<'a> ZernioClient<'a> {
                     compact(item.message, 16_000).unwrap_or_else(|| {
                         if item.attachments.is_empty() {
                             "此消息没有可显示的文本".to_owned()
+                        } else if include_media {
+                            String::new()
                         } else {
                             format!("{} 个附件（暂不支持预览）", item.attachments.len())
                         }
@@ -347,24 +407,50 @@ impl<'a> ZernioClient<'a> {
                     .as_deref()
                     .and_then(timestamp)
                     .or_else(|| item.created_at.as_deref().and_then(timestamp));
+                let attachments = if !include_media
+                    || item.is_deleted == Some(true)
+                    || item.content_not_retained == Some(true)
+                {
+                    Vec::new()
+                } else {
+                    item.attachments
+                        .iter()
+                        .take(10)
+                        .map(|a| crate::chat_media::from_history(ChatProviderKind::Zernio, a))
+                        .collect()
+                };
                 SocialInboxMessage {
+                    interaction: if include_media
+                        && item.is_deleted != Some(true)
+                        && item.content_not_retained != Some(true)
+                    {
+                        super::interaction(&item.metadata)
+                    } else {
+                        None
+                    },
+                    media_unavailable: item.content_not_retained == Some(true),
+                    attachments,
                     id: item.id,
                     text,
                     sent_at,
                     outgoing: item.direction == "outgoing",
-                    delivery_status: item.delivery_status.filter(|status| {
-                        matches!(
-                            status.as_str(),
-                            "pending"
-                                | "queued"
-                                | "sent"
-                                | "delivered"
-                                | "read"
-                                | "played"
-                                | "failed"
-                                | "deleted"
-                        )
-                    }),
+                    delivery_status: if item.is_deleted == Some(true) {
+                        Some("deleted".into())
+                    } else {
+                        item.delivery_status.filter(|status| {
+                            matches!(
+                                status.as_str(),
+                                "pending"
+                                    | "queued"
+                                    | "sent"
+                                    | "delivered"
+                                    | "read"
+                                    | "played"
+                                    | "failed"
+                                    | "deleted"
+                            )
+                        })
+                    },
                 }
             })
             .collect();
@@ -477,7 +563,8 @@ impl ChatProviderAdapter for ZernioChatAdapter {
                 last_message_preview: Some(row.preview).filter(|s| !s.is_empty()),
                 updated_at: row.updated_at,
                 archived: row.archived,
-                unread_count: u64::from(row.unread),
+                unread_count: row.unread_count.unwrap_or_default(),
+                unread_count_known: Some(row.unread_count.is_some()),
                 presence: None,
             })
             .collect();
@@ -502,7 +589,13 @@ impl ChatProviderAdapter for ZernioChatAdapter {
         let mut resolved = None;
         for _ in 0..3 {
             let page = client
-                .inbox_messages_with_limit(&account, external_thread_key, cursor.as_deref(), limit)
+                .inbox_messages_with_limit(
+                    &account,
+                    external_thread_key,
+                    cursor.as_deref(),
+                    limit,
+                    true,
+                )
                 .await
                 .map_err(ChatCoreError::from)?;
             if !page.messages.is_empty() || page.next_cursor.is_none() {
@@ -517,13 +610,18 @@ impl ChatProviderAdapter for ZernioChatAdapter {
             .messages
             .into_iter()
             .map(|msg| ChatMessage {
+                interaction: msg.interaction,
+                echo: false,
+                can_quote: false,
                 connection_id: connection.connection_id,
                 message_id: None,
                 external_message_id: msg.id,
                 external_thread_key: external_thread_key.to_owned(),
                 channel: connection.channel,
                 provider: ChatProviderKind::Zernio,
-                direction: if msg.outgoing {
+                direction: if msg.media_unavailable {
+                    MessageDirection::System
+                } else if msg.outgoing {
                     MessageDirection::Outbound
                 } else {
                     MessageDirection::Inbound
@@ -532,14 +630,53 @@ impl ChatProviderAdapter for ZernioChatAdapter {
                 text: msg.text,
                 sent_at: msg.sent_at.unwrap_or_default(),
                 delivery_status: map_delivery_status(msg.delivery_status.as_deref()),
-                attachments: Vec::new(),
+                deleted: msg.delivery_status.as_deref() == Some("deleted"),
+                attachments: msg.attachments,
             })
             .collect();
         Ok(MessagePage {
+            reply_window: None,
             items,
             next_cursor: page.next_cursor,
             has_more,
         })
+    }
+
+    async fn mark_seen(
+        &self,
+        auth: &ProviderAuthContext,
+        connection: &ChannelConnection,
+        thread: &str,
+    ) -> Result<bool, ChatCoreError> {
+        if !valid_zernio_id(thread) {
+            return Err(ChatCoreError::InvalidTarget);
+        }
+        let client = self.client(auth);
+        let account = Self::social_account(connection)?;
+        let response = client
+            .client
+            .post(format!("{}/conversations/{thread}/reads", client.base))
+            .query(&[("accountId", account.id.as_str()), ("sendReceipt", "true")])
+            .bearer_auth(client.api_key)
+            .send()
+            .await
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Ack {
+            conversation_id: String,
+            receipt_sent: bool,
+        }
+        if !response.status().is_success() {
+            return Err(ChatCoreError::UpstreamUnavailable);
+        }
+        let ack: Ack = ZernioClient::read_json(response)
+            .await
+            .map_err(ChatCoreError::from)?;
+        if ack.conversation_id != thread {
+            return Err(ChatCoreError::InvalidTarget);
+        }
+        Ok(ack.receipt_sent)
     }
 
     async fn send_message(
@@ -553,14 +690,24 @@ impl ChatProviderAdapter for ZernioChatAdapter {
         client
             .verify_reply_target(&account, &command.external_thread_key)
             .await
-            .map_err(ChatCoreError::from)?;
+            .map_err(|error| match ChatCoreError::from(error) {
+                ChatCoreError::UpstreamUnavailable => ChatCoreError::PreflightUnavailable,
+                other => other,
+            })?;
         let key = reply_idempotency_key(
             &account.id,
             &command.external_thread_key,
             &command.idempotency_key,
         );
         let sent = client
-            .send_text_reply(&account, &command.external_thread_key, &command.text, &key)
+            .send_reply(
+                &account,
+                &command.external_thread_key,
+                &command.text,
+                &key,
+                command.attachment.as_ref(),
+                command.interaction.as_ref(),
+            )
             .await
             .map_err(ChatCoreError::from)?;
         Ok(SendMessageReceipt {

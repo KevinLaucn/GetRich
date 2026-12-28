@@ -372,6 +372,148 @@
         }
       }
     },
+    "/api/account/chat/attachments/download": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "chatDownload",
+        "parameters": [
+          {
+            "name": "connectionId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "authGeneration",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "configurationRevision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/attachments/upload": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "chatUpload",
+        "parameters": [
+          {
+            "name": "connectionId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "authGeneration",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "configurationRevision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "externalThreadKey",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAttachmentMeta"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Attachment exceeds limit"
+          }
+        }
+      }
+    },
     "/api/account/chat/connections": {
       "get": {
         "tags": [
@@ -385,6 +527,37 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChatConnectionsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/changes": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Native clients authenticate in the HTTP bridge. This bounded wait also\ncovers browsers without a foreground notification stream.",
+        "operationId": "postConnectionChanges",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatChangeResponse"
                 }
               }
             }
@@ -415,6 +588,36 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChatConnectionConversationsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/mark-read": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "postConnectionMarkRead",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeWebsiteMarkReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeWebsiteMarkReadResponse"
                 }
               }
             }
@@ -505,6 +708,36 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NativeWebsiteMarkReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/connections/participant": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "postConnectionParticipant",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatParticipantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalContactProfile"
                 }
               }
             }
@@ -1552,6 +1785,103 @@
             }
           },
           "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/crm/identities/resolve": {
+      "post": {
+        "operationId": "crmResolveIdentities",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrmResolveIdentitiesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrmResolvedIdentities"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
             "description": "",
             "content": {
               "application/json": {
@@ -5932,7 +6262,7 @@
         "operationId": "pushForeground",
         "responses": {
           "200": {
-            "description": "Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; ready/ping are comments",
+            "description": "Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; chat.changed carries the literal invalidate; ready/ping are comments",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -11034,6 +11364,100 @@
         }
       }
     },
+    "/api/public/website-chat/attachments": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "websiteChatDownload",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Visitor-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "websiteChatUpload",
+        "parameters": [
+          {
+            "name": "filename",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Visitor-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAttachmentMeta"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Attachment exceeds limit"
+          }
+        }
+      }
+    },
     "/api/public/website-chat/heartbeat": {
       "post": {
         "tags": [
@@ -11117,6 +11541,39 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/public/website-chat/mark-read": {
+      "post": {
+        "tags": [
+          "website-chat"
+        ],
+        "operationId": "postWebsiteMarkRead",
+        "parameters": [
+          {
+            "name": "X-Visitor-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VisitorRead"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Public staff messages acknowledged"
           }
         }
       }
@@ -12899,6 +13356,10 @@
           "capabilities": {
             "$ref": "#/components/schemas/ProviderCapabilities"
           },
+          "changeRevision": {
+            "type": "integer",
+            "format": "int64"
+          },
           "channel": {
             "$ref": "#/components/schemas/ChatChannel"
           },
@@ -13007,6 +13468,29 @@
           }
         }
       },
+      "ChatChangeRequest": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatChangeResponse": {
+        "type": "object",
+        "required": [
+          "cursor"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
       "ChatChannel": {
         "type": "string",
         "description": "业务渠道标识（消息实际来自哪个业务渠道）。\n\nChannel 与 Provider 完全分离：同一 Channel 可由官方 API 或第三方聚合服务接入。",
@@ -13052,6 +13536,15 @@
               "null"
             ],
             "minimum": 0
+          },
+          "trackedUnread": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Already loaded unread conversations, for connections with internal mark-read.",
+            "maxItems": 1000
           }
         }
       },
@@ -13076,6 +13569,17 @@
               "string",
               "null"
             ]
+          },
+          "unreadCounts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -13139,6 +13643,16 @@
               "string",
               "null"
             ]
+          },
+          "replyWindow": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReplyWindow"
+              }
+            ]
           }
         }
       },
@@ -13153,6 +13667,13 @@
           "idempotencyKey"
         ],
         "properties": {
+          "attachmentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "authGeneration": {
             "type": "string",
             "format": "uuid"
@@ -13170,6 +13691,16 @@
           },
           "idempotencyKey": {
             "type": "string"
+          },
+          "interaction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatInteraction"
+              }
+            ]
           },
           "text": {
             "type": "string"
@@ -13316,10 +13847,42 @@
             "format": "int64",
             "minimum": 0
           },
+          "unreadCountKnown": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "None on pre-upgrade cached rows. An unavailable count is never a confirmed zero."
+          },
           "updatedAt": {
             "type": "string"
           }
         }
+      },
+      "ChatInteraction": {
+        "type": "object",
+        "description": "A button offered to the recipient and a selection returned by the\nrecipient are different events. Selection is accepted only on inbound paths.",
+        "properties": {
+          "quickReplies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatQuickReply"
+            }
+          },
+          "quickReplyPayload": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replyToExternalMessageId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "ChatMessage": {
         "type": "object",
@@ -13344,6 +13907,9 @@
               "$ref": "#/components/schemas/ChatAttachmentMeta"
             }
           },
+          "canQuote": {
+            "type": "boolean"
+          },
           "channel": {
             "$ref": "#/components/schemas/ChatChannel"
           },
@@ -13351,17 +13917,33 @@
             "type": "string",
             "format": "uuid"
           },
+          "deleted": {
+            "type": "boolean"
+          },
           "deliveryStatus": {
             "$ref": "#/components/schemas/MessageDeliveryStatus"
           },
           "direction": {
             "$ref": "#/components/schemas/MessageDirection"
           },
+          "echo": {
+            "type": "boolean"
+          },
           "externalMessageId": {
             "type": "string"
           },
           "externalThreadKey": {
             "type": "string"
+          },
+          "interaction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatInteraction"
+              }
+            ]
           },
           "messageId": {
             "type": [
@@ -13384,25 +13966,13 @@
           }
         }
       },
-      "ChatProviderKind": {
-        "type": "string",
-        "description": "接入服务商标识（通过什么接入方式访问渠道）。",
-        "enum": [
-          "native_website",
-          "meta",
-          "zernio"
-        ]
-      },
-      "ChatResolveSendIntentRequest": {
+      "ChatParticipantRequest": {
         "type": "object",
         "required": [
           "connectionId",
           "authGeneration",
           "configurationRevision",
-          "externalThreadKey",
-          "text",
-          "requestId",
-          "resolution"
+          "externalThreadKey"
         ],
         "properties": {
           "authGeneration": {
@@ -13419,6 +13989,77 @@
           },
           "externalThreadKey": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatProviderKind": {
+        "type": "string",
+        "description": "接入服务商标识（通过什么接入方式访问渠道）。",
+        "enum": [
+          "native_website",
+          "meta",
+          "zernio"
+        ]
+      },
+      "ChatQuickReply": {
+        "type": "object",
+        "required": [
+          "title",
+          "payload"
+        ],
+        "properties": {
+          "payload": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatResolveSendIntentRequest": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "authGeneration",
+          "configurationRevision",
+          "externalThreadKey",
+          "text",
+          "requestId",
+          "resolution"
+        ],
+        "properties": {
+          "attachmentSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "configurationRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "externalThreadKey": {
+            "type": "string"
+          },
+          "interaction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatInteraction"
+              }
+            ]
           },
           "requestId": {
             "type": "string",
@@ -13453,6 +14094,12 @@
           "text"
         ],
         "properties": {
+          "attachmentSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "authGeneration": {
             "type": "string",
             "format": "uuid"
@@ -13467,6 +14114,16 @@
           },
           "externalThreadKey": {
             "type": "string"
+          },
+          "interaction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatInteraction"
+              }
+            ]
           },
           "requestId": {
             "type": [
@@ -14473,6 +15130,34 @@
           }
         }
       },
+      "CrmIdentityKey": {
+        "type": "object",
+        "required": [
+          "channel",
+          "externalValue"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "externalValue": {
+            "type": "string"
+          },
+          "identityScope": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "integrationAccountId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "CrmIdentityLookupResponse": {
         "type": "object",
         "required": [
@@ -14964,6 +15649,58 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "CrmResolveIdentitiesRequest": {
+        "type": "object",
+        "required": [
+          "identities"
+        ],
+        "properties": {
+          "identities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CrmIdentityKey"
+            },
+            "maxItems": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "CrmResolvedIdentities": {
+        "type": "object",
+        "required": [
+          "matches"
+        ],
+        "properties": {
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CrmResolvedIdentity"
+            },
+            "description": "Missing and ambiguous keys are omitted. An entry never authorizes a merge."
+          }
+        }
+      },
+      "CrmResolvedIdentity": {
+        "type": "object",
+        "required": [
+          "index",
+          "contactId",
+          "name"
+        ],
+        "properties": {
+          "contactId": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "description": "Zero-based position in the submitted identities array.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -15741,6 +16478,36 @@
           },
           "state": {
             "type": "string"
+          }
+        }
+      },
+      "ExternalContactProfile": {
+        "type": "object",
+        "description": "Ephemeral presentation returned by an authorized external directory.\nThe external ID has meaning only within the source account.",
+        "required": [
+          "externalId"
+        ],
+        "properties": {
+          "avatarUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "externalId": {
+            "type": "string"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -20588,19 +21355,21 @@
             "type": "string"
           },
           "seenMessageId": {
-            "type": "string",
-            "format": "uuid"
+            "type": "string"
           }
         }
       },
       "NativeWebsiteMarkReadResponse": {
         "type": "object",
-        "required": [
-          "unreadCount"
-        ],
         "properties": {
+          "receiptSent": {
+            "type": "boolean"
+          },
           "unreadCount": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 0
           }
@@ -20760,6 +21529,14 @@
           "archiveConversation": {
             "type": "boolean"
           },
+          "attachmentMaxBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "audioAttachments": {
+            "type": "boolean"
+          },
           "editMessage": {
             "type": "boolean"
           },
@@ -20790,7 +21567,22 @@
             "type": "boolean",
             "description": "The server supports explicit durable-send reconciliation."
           },
+          "markSeen": {
+            "type": "boolean"
+          },
+          "participantProfile": {
+            "type": "boolean",
+            "description": "Additional on-demand profile for a verified conversation participant."
+          },
           "presence": {
+            "type": "boolean"
+          },
+          "quickReplyLimit": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "quoteReply": {
             "type": "boolean"
           },
           "readReceipts": {
@@ -20816,6 +21608,9 @@
             "description": "Whether unread count is meaningful for this connection."
           },
           "unsendMessage": {
+            "type": "boolean"
+          },
+          "videoAttachments": {
             "type": "boolean"
           }
         }
@@ -21031,6 +21826,33 @@
         "enum": [
           "reply",
           "replyAll"
+        ]
+      },
+      "ReplyWindow": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "expiresAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReplyWindowState"
+          }
+        }
+      },
+      "ReplyWindowState": {
+        "type": "string",
+        "enum": [
+          "unrestricted",
+          "unknown",
+          "open",
+          "closed"
         ]
       },
       "SessionResponse": {
@@ -21779,6 +22601,14 @@
           },
           "unread": {
             "type": "boolean"
+          },
+          "unreadCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           },
           "updatedAt": {
             "type": "string"
@@ -23162,6 +23992,19 @@
         },
         "additionalProperties": false
       },
+      "VisitorRead": {
+        "type": "object",
+        "required": [
+          "seenMessageId"
+        ],
+        "properties": {
+          "seenMessageId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "WebDavActivityItemDto": {
         "type": "object",
         "required": [
@@ -23811,9 +24654,28 @@
           "sentAt"
         ],
         "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatAttachmentMeta"
+            }
+          },
+          "deliveryStatus": {
+            "$ref": "#/components/schemas/MessageDeliveryStatus"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "interaction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatInteraction"
+              }
+            ]
           },
           "senderKind": {
             "type": "string"
@@ -23833,8 +24695,25 @@
           "idempotencyKey"
         ],
         "properties": {
+          "attachmentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "idempotencyKey": {
             "type": "string"
+          },
+          "interaction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatInteraction"
+              }
+            ]
           },
           "text": {
             "type": "string"
@@ -23865,6 +24744,11 @@
           "connectionId"
         ],
         "properties": {
+          "attachmentMaxBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "connectionId": {
             "type": "string",
             "format": "uuid"

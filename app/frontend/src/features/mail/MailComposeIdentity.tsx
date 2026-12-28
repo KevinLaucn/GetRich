@@ -1,4 +1,4 @@
-import { ChatAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 
 export interface MailComposeIdentityProps {
   name?: string | null;
@@ -17,7 +17,7 @@ export function MailComposeIdentity({
 }: MailComposeIdentityProps) {
   return (
     <>
-      <ChatAvatar
+      <ContactAvatar
         identity={email?.replace(/^<|>$/g, '') || name || ''}
         initials={initial}
         avatarSrc={avatarUrl ?? undefined}

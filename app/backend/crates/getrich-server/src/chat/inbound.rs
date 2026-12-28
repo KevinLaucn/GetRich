@@ -1,6 +1,7 @@
 use super::service::ChatCoreService;
 use crate::state::{AppState, notification_subject, push_encryption_workspace};
 use getrich_core::chat::{ChannelConnection, NormalizedWebhookEvent, NormalizedWebhookEventKind};
+use getrich_core::contracts::SocialInboxAccount;
 use getrich_db::chat::ChatWebhookReceiptStore;
 use getrich_db::notifications::{NewNotificationEvent, UnifiedNotificationStore};
 use sha2::{Digest, Sha256};
@@ -177,68 +178,174 @@ async fn process_event_within_tx(
     // Receipt and notification are committed together. Replays of a committed
     // receipt must not reconstruct a notice whose retention window elapsed.
     // The caller still invalidates the affected cache on every delivery.
-    if inserted
-        && event.kind == NormalizedWebhookEventKind::MessageReceived
-        && let Some(admin_email) = state
-            .sessions
-            .as_deref()
-            .and_then(|s| s.super_admin_email())
-        && state.notifications.is_some()
-    {
-        let stable_msg_id = event
-            .external_message_id
-            .as_deref()
-            .unwrap_or(&event.event_id);
-        let event_key = hex::encode(Sha256::digest(
-            format!(
-                "chat:{}:{}:{}:{stable_msg_id}",
-                conn.workspace_id,
-                conn.connection_id,
-                event.external_thread_key.as_deref().unwrap_or("")
+    if inserted {
+        apply_received_event(state, tx, event, InboundSource::Connection(conn)).await?;
+    }
+    Ok(())
+}
+
+pub(crate) enum InboundSource<'a> {
+    Connection(&'a ChannelConnection),
+    // A signed legacy account can still receive callbacks while its startup
+    // projection is being reconciled. Preserve its old link and dedupe key.
+    Zernio {
+        account: &'a SocialInboxAccount,
+        channel: &'static str,
+        revision: Uuid,
+        projection: Option<(Uuid, Uuid, Uuid)>,
+    },
+}
+
+/// The caller owns signature, binding, revision lock and the unique receipt.
+/// Receipt, message state, unread projection and notification commit together.
+pub(crate) async fn apply_received_event(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &NormalizedWebhookEvent,
+    source: InboundSource<'_>,
+) -> Result<(), InboundEventError> {
+    let remote = match &source {
+        InboundSource::Connection(conn)
+            if conn.provider == getrich_core::chat::ChatProviderKind::NativeWebsite =>
+        {
+            None
+        }
+        InboundSource::Connection(conn) => {
+            Some((conn.workspace_id, conn.connection_id, conn.auth_generation))
+        }
+        InboundSource::Zernio { projection, .. } => *projection,
+    };
+    let notify = match remote {
+        Some((workspace, connection, generation)) => {
+            getrich_db::chat::changes::apply_event(tx, workspace, connection, generation, event)
+                .await
+                .map_err(|_| InboundEventError)?
+        }
+        // Native writes already include the message, unread count and revision.
+        None => event.kind == NormalizedWebhookEventKind::MessageReceived,
+    };
+    if let (Some(scope), Some(thread), Some(mid), Some(data)) = (
+        remote,
+        event.external_thread_key.as_deref(),
+        event.external_message_id.as_deref(),
+        event.interaction.as_ref(),
+    ) && (notify
+        || matches!(
+            event.kind,
+            NormalizedWebhookEventKind::MessageDeliveryUpdated(
+                getrich_core::chat::MessageDeliveryStatus::Sent
             )
-            .as_bytes(),
-        ))[..32]
-            .to_owned();
-        let channel_str = conn.channel.as_str();
-        let (target_type, target_payload) = match event.external_thread_key.as_deref() {
-            Some(tid) => (
-                "chat_conversation".to_owned(),
-                serde_json::json!({
-                    "connectionId": conn.connection_id,
-                    "authGeneration": conn.auth_generation,
-                    "accountId": conn.provider_account_id,
-                    "conversationId": tid,
-                    "provider": conn.provider.as_str(),
-                    "channel": channel_str,
-                }),
-            ),
-            None => (
-                "chat_inbox".to_owned(),
-                serde_json::json!({ "channel": channel_str, "connectionId": conn.connection_id, "authGeneration": conn.auth_generation }),
-            ),
-        };
-        let notif = NewNotificationEvent {
-            event_key,
-            kind: "chat_message".to_owned(),
-            workspace_scope: push_encryption_workspace(&state.config).to_owned(),
-            recipient_subject: notification_subject(&state.config, admin_email),
-            source_account_id: conn.connection_id.to_string(),
-            channel: Some(channel_str.to_owned()),
-            target_type,
-            target_payload,
-            sender_label: event
-                .sender_name
-                .as_deref()
-                .map(|text| text.chars().filter(|c| *c != '\0').take(120).collect()),
-            title_label: Some(conn.display_name.clone()),
-            preview_snippet: event
-                .message_preview
-                .as_deref()
-                .map(|text| text.chars().filter(|c| *c != '\0').take(240).collect()),
-        };
-        UnifiedNotificationStore::enqueue_event_within_tx(tx, &notif)
+        ))
+    {
+        let sealed =
+            super::interaction::seal(state, scope, thread, data).map_err(|_| InboundEventError)?;
+        getrich_db::chat::changes::store_interaction(tx, scope, thread, mid, &sealed, false)
             .await
             .map_err(|_| InboundEventError)?;
     }
+    if notify
+        && let Some(scope) = remote
+        && !event.attachments.is_empty()
+    {
+        super::media::remember_inbound(state, tx, scope, event)
+            .await
+            .map_err(|_| InboundEventError)?;
+    }
+    if !notify || state.notifications.is_none() {
+        return Ok(());
+    }
+    let Some(admin_email) = state
+        .sessions
+        .as_deref()
+        .and_then(|s| s.super_admin_email())
+    else {
+        return Ok(());
+    };
+    let mid = event
+        .external_message_id
+        .as_deref()
+        .unwrap_or(&event.event_id);
+    let thread = event.external_thread_key.as_deref();
+    let target_type = if thread.is_some() {
+        "chat_conversation"
+    } else {
+        "chat_inbox"
+    }
+    .to_owned();
+    let (key, source_account_id, title, channel_str, target_payload) = match source {
+        InboundSource::Connection(conn) => {
+            let channel = conn.channel.as_str();
+            let mut target = serde_json::json!({
+                "connectionId":conn.connection_id, "authGeneration":conn.auth_generation, "channel":channel,
+            });
+            if let Some(thread) = thread {
+                target["accountId"] = serde_json::json!(conn.provider_account_id);
+                target["conversationId"] = serde_json::json!(thread);
+                target["provider"] = serde_json::json!(conn.provider.as_str());
+            }
+            (
+                format!(
+                    "chat:{}:{}:{}:{mid}",
+                    conn.workspace_id,
+                    conn.connection_id,
+                    thread.unwrap_or("")
+                ),
+                conn.connection_id.to_string(),
+                &conn.display_name,
+                channel,
+                target,
+            )
+        }
+        InboundSource::Zernio {
+            account,
+            channel,
+            revision,
+            projection,
+        } => {
+            let mut target = serde_json::json!({"channel":channel});
+            if let Some(thread) = thread {
+                target["accountId"] = serde_json::json!(account.id);
+                target["conversationId"] = serde_json::json!(thread);
+            }
+            target["zernioFence"] = match projection {
+                Some((_, connection, generation)) => serde_json::json!({
+                    "revision":revision, "connectionId":connection, "authGeneration":generation
+                }),
+                None => serde_json::json!({"revision":revision}),
+            };
+            (
+                format!("chat:{}:{mid}", account.id),
+                account.id.clone(),
+                &account.label,
+                channel,
+                target,
+            )
+        }
+    };
+    let event_key = hex::encode(Sha256::digest(key.as_bytes()))[..32].to_owned();
+    let notif = NewNotificationEvent {
+        event_key,
+        kind: "chat_message".to_owned(),
+        workspace_scope: push_encryption_workspace(&state.config).to_owned(),
+        recipient_subject: notification_subject(&state.config, admin_email),
+        source_account_id,
+        channel: Some(channel_str.to_owned()),
+        target_type,
+        target_payload,
+        sender_label: event
+            .sender_name
+            .as_deref()
+            .map(|text| text.chars().filter(|c| *c != '\0').take(120).collect()),
+        title_label: Some(title.clone()),
+        preview_snippet: event
+            .message_preview
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| text.chars().filter(|c| *c != '\0').take(240).collect())
+            .or_else(|| (!event.attachments.is_empty()).then(|| "[附件]".into())),
+    };
+    UnifiedNotificationStore::enqueue_event_within_tx(tx, &notif)
+        .await
+        .map_err(|_| InboundEventError)?;
     Ok(())
 }

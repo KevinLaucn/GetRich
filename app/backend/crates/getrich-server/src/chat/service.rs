@@ -7,6 +7,8 @@ use getrich_core::chat::{
     ChatSendMode, ConnectionState, ConversationPage, MessagePage, SendMessageCommand,
     SendMessageReceipt, chat_provider_policy,
 };
+use getrich_core::chat::{ChatInteraction, MessageDirection, ReplyWindowState};
+use getrich_db::chat::changes;
 use getrich_db::chat::{
     ChatConnectionStore, ChatSendClaim, ChatSendIntent, ChatSendIntentStore, UpsertChatConnection,
 };
@@ -57,6 +59,15 @@ impl<'a> ChatCoreService<'a> {
 
     /// 精确失效指定连接的实际使用的会话列表缓存。
     pub async fn invalidate_connection_cache(&self, workspace_id: Uuid, connection_id: Uuid) {
+        // Emit only a hint. Both browser and desktop fetch an authenticated
+        // revision snapshot. Lost or duplicated hints are harmless.
+        let signal = getrich_infra::InfraSignal::ChatChanged {
+            workspace_id: workspace_id.to_string(),
+        };
+        self.state.infra.emit_local_signal(signal.clone());
+        if self.state.infra.client.mode().queue_enabled() {
+            let _ = self.state.infra.events.publish(&signal).await;
+        }
         if !self.state.infra.client.mode().cache_enabled() {
             return;
         }
@@ -69,24 +80,31 @@ impl<'a> ChatCoreService<'a> {
             .await;
     }
 
-    /// Legacy sends mutate the same provider account; invalidate its unified view
-    /// without creating a projection on the old endpoint's hot path.
-    pub async fn invalidate_zernio_account_cache(&self, account_id: &str) {
-        let Ok(store) = self.connection_store() else {
-            return;
-        };
-        let Ok(Some(workspace)) = store.studio_workspace_id().await else {
-            return;
-        };
-        let Ok(rows) = store.list_by_workspace(workspace).await else {
-            return;
-        };
-        for row in rows.into_iter().filter(|row| {
-            row.provider == ChatProviderKind::Zernio && row.provider_account_id == account_id
-        }) {
-            self.invalidate_connection_cache(workspace, row.connection_id)
-                .await;
+    pub async fn sync_cursor(&self) -> Result<(Uuid, String), ChatCoreError> {
+        let store = self.connection_store()?;
+        let workspace = store
+            .studio_workspace_id()
+            .await
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)?
+            .ok_or(ChatCoreError::UpstreamUnavailable)?;
+        let rows = store
+            .list_by_workspace(workspace)
+            .await
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+        let mut digest = Sha256::new();
+        digest.update(workspace.as_bytes());
+        for row in rows {
+            digest.update(row.connection_id.as_bytes());
+            digest.update(row.configuration_revision.as_bytes());
+            digest.update(row.auth_generation.as_bytes());
+            digest.update(row.change_revision.to_be_bytes());
+            digest.update([
+                row.enabled as u8,
+                row.authorization_state as u8,
+                row.connection_state as u8,
+            ]);
         }
+        Ok((workspace, hex::encode(digest.finalize())))
     }
 
     /// A read-only directory: no provider-specific mutex, network call or projection write.
@@ -115,6 +133,11 @@ impl<'a> ChatCoreService<'a> {
         }
         if !super::meta_lifecycle::project_meta_directory(admin, &mut rows).await {
             unavailable.push(ChatProviderKind::Meta);
+        }
+        if admin.chat_media.is_some() {
+            for c in &mut rows {
+                c.capabilities.enable_media(c.channel);
+            }
         }
         Ok((rows, unavailable))
     }
@@ -156,14 +179,51 @@ impl<'a> ChatCoreService<'a> {
         Ok(connection)
     }
 
-    pub async fn mark_native_website_read(
+    pub async fn mark_read(
         &self,
         connection_id: Uuid,
         expected: (Uuid, Uuid),
         external_thread_key: &str,
-        seen_message_id: Uuid,
-    ) -> Result<u64, ChatCoreError> {
+        seen_message_id: &str,
+        native_only: bool,
+    ) -> Result<(Option<u64>, bool), ChatCoreError> {
         let connection = self.get_connection(connection_id).await?;
+        if !native_only && connection.capabilities.mark_seen {
+            let _guard = lock_connection_writer(self.state, &connection).await?;
+            let (adapter, auth, rev) = resolve_adapter_and_auth(self.state, &connection).await?;
+            Self::validate_expected(&connection, rev, expected)?;
+            // Remote APIs acknowledge a whole conversation. Refuse to mark a
+            // different page head if the operator's view is already stale.
+            let page = adapter
+                .list_messages(&auth, &connection, external_thread_key, None, 20)
+                .await?;
+            let last = page
+                .items
+                .iter()
+                .rev()
+                .find(|m| !m.deleted && m.direction == MessageDirection::Inbound);
+            if last.is_none_or(|m| m.external_message_id != seen_message_id) {
+                return Err(ChatCoreError::Conflict("chat_read_cursor_changed"));
+            }
+            self.read_fence(&connection, rev).await?;
+            let sent = adapter
+                .mark_seen(&auth, &connection, external_thread_key)
+                .await?;
+            self.read_fence(&connection, rev).await?;
+            // A hint alone cannot wake clients comparing connection revisions.
+            let admin = self
+                .state
+                .integrations
+                .as_ref()
+                .ok_or(ChatCoreError::UpstreamUnavailable)?;
+            changes::advance_revision(admin.store.pool(), connection.workspace_id, connection_id)
+                .await
+                .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+            drop(_guard);
+            self.invalidate_connection_cache(connection.workspace_id, connection_id)
+                .await;
+            return Ok((None, sent));
+        }
         if !connection.capabilities.internal_mark_read {
             return Err(ChatCoreError::CapabilityUnsupported("internal_mark_read"));
         }
@@ -182,7 +242,7 @@ impl<'a> ChatCoreService<'a> {
                 connection_id,
                 conversation_id,
                 connection.auth_generation,
-                seen_message_id,
+                Uuid::parse_str(seen_message_id).map_err(|_| ChatCoreError::InvalidTarget)?,
             )
             .await
             .map_err(|err| {
@@ -194,12 +254,12 @@ impl<'a> ChatCoreService<'a> {
             })?;
         self.invalidate_connection_cache(connection.workspace_id, connection_id)
             .await;
-        Ok(unread)
+        Ok((Some(unread), true))
     }
 
     // All remote list/message results (including cache hits) are fenced against the
     // authoritative integration revision AND actual connection revision.
-    async fn read_fence(
+    pub(crate) async fn read_fence(
         &self,
         connection: &ChannelConnection,
         provider_revision: Option<Uuid>,
@@ -217,7 +277,7 @@ impl<'a> ChatCoreService<'a> {
         Ok(())
     }
 
-    fn validate_expected(
+    pub(crate) fn validate_expected(
         connection: &ChannelConnection,
         provider_revision: Option<Uuid>,
         expected: (Uuid, Uuid),
@@ -290,7 +350,8 @@ impl<'a> ChatCoreService<'a> {
         archived: bool,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<ConversationPage, ChatCoreError> {
+        tracked_unread: &[Uuid],
+    ) -> Result<(ConversationPage, std::collections::BTreeMap<String, u64>), ChatCoreError> {
         let connection = self.get_connection(connection_id).await?;
         let (adapter, auth, provider_revision) =
             resolve_adapter_and_auth(self.state, &connection).await?;
@@ -307,7 +368,10 @@ impl<'a> ChatCoreService<'a> {
             && self.state.infra.client.mode().cache_enabled()
         {
             let scope = format!("{}:{}", connection.workspace_id, connection.connection_id);
-            let variant = format!("{provider_revision:?}:{archived}:{limit}");
+            let variant = format!(
+                "{provider_revision:?}:{archived}:{limit}:{}",
+                connection.change_revision
+            );
             let cache_key = self.scoped_cache_key(&connection, "inbox", &variant);
             self.state
                 .infra
@@ -338,9 +402,55 @@ impl<'a> ChatCoreService<'a> {
                 return Err(error);
             }
         };
+        let counts = if connection.capabilities.internal_mark_read && !tracked_unread.is_empty() {
+            let admin = self
+                .state
+                .integrations
+                .as_ref()
+                .ok_or(ChatCoreError::UpstreamUnavailable)?;
+            getrich_db::chat::ChatConversationStore::new(admin.store.pool().clone())
+                .website_unread_counts(
+                    connection.workspace_id,
+                    connection_id,
+                    archived,
+                    tracked_unread,
+                )
+                .await
+                .map_err(|_| ChatCoreError::UpstreamUnavailable)?
+        } else {
+            Default::default()
+        };
         self.read_fence(&connection, provider_revision).await?;
         page.next_cursor = Self::wrap_cursor(&cursor_scope, page.next_cursor);
-        Ok(page)
+        Ok((page, counts))
+    }
+
+    /// Optional enrichment is independent from history. A missing profile
+    /// permission must never disable inbox reads or change connection state.
+    pub async fn participant_profile(
+        &self,
+        connection_id: Uuid,
+        expected: (Uuid, Uuid),
+        thread: &str,
+    ) -> Result<getrich_core::contracts::ExternalContactProfile, ChatCoreError> {
+        let connection = self.get_connection(connection_id).await?;
+        let (adapter, auth, revision) = resolve_adapter_and_auth(self.state, &connection).await?;
+        Self::validate_expected(&connection, revision, expected)?;
+        if !connection.capabilities.participant_profile {
+            return Err(ChatCoreError::CapabilityUnsupported("participant_profile"));
+        }
+        let scope = format!("{}:{}", connection.workspace_id, connection_id);
+        let key = self.scoped_cache_key(&connection, "profile", &format!("{revision:?}:{thread}"));
+        let result = self
+            .state
+            .infra
+            .cache
+            .get_or_load(CachePolicyId::ContactProfile, &scope, &key, "v1", || {
+                adapter.participant_profile(&auth, &connection, thread)
+            })
+            .await?;
+        self.read_fence(&connection, revision).await?;
+        Ok(result)
     }
 
     pub async fn list_messages(
@@ -377,6 +487,52 @@ impl<'a> ChatCoreService<'a> {
                 return Err(error);
             }
         };
+        if connection.provider != ChatProviderKind::NativeWebsite {
+            let admin = self
+                .state
+                .integrations
+                .as_ref()
+                .ok_or(ChatCoreError::UpstreamUnavailable)?;
+            let secrets = changes::merge_history(
+                admin.store.pool(),
+                &connection,
+                external_thread_key,
+                &mut page.items,
+            )
+            .await
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+            let scope = (
+                connection.workspace_id,
+                connection_id,
+                connection.auth_generation,
+            );
+            for (msg, secret) in page.items.iter_mut().zip(secrets) {
+                super::interaction::restore(self.state, scope, external_thread_key, msg, secret);
+            }
+            if cursor.is_none()
+                && let Some(ms) = page
+                    .items
+                    .iter()
+                    .filter_map(super::interaction::inbound_ms)
+                    .max()
+            {
+                changes::inbound_time(admin.store.pool(), scope, external_thread_key, ms)
+                    .await
+                    .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+            }
+            page.reply_window = Some(
+                changes::window(admin.store.pool(), &connection, external_thread_key)
+                    .await
+                    .map_err(|_| ChatCoreError::UpstreamUnavailable)?,
+            );
+        }
+        super::media::history(
+            self.state,
+            &connection,
+            external_thread_key,
+            &mut page.items,
+        )
+        .await?;
         self.read_fence(&connection, provider_revision).await?;
         page.next_cursor = Self::wrap_cursor(&scope, page.next_cursor);
         Ok(page)
@@ -390,6 +546,8 @@ impl<'a> ChatCoreService<'a> {
         expected: (Uuid, Uuid),
         external_thread_key: &str,
         text: &str,
+        attachment_sha: Option<&str>,
+        interaction: Option<&ChatInteraction>,
         request_id: Option<Uuid>,
     ) -> Result<
         (
@@ -412,7 +570,15 @@ impl<'a> ChatCoreService<'a> {
             .as_ref()
             .ok_or(ChatCoreError::UpstreamUnavailable)?;
         let store = ChatSendIntentStore::new(admin.store.pool().clone());
-        let digest = hex::encode(Sha256::digest(text.as_bytes()));
+        if let Some(options) = interaction {
+            options.validate(
+                &connection.capabilities,
+                text,
+                attachment_sha.is_some(),
+                false,
+            )?;
+        }
+        let digest = super::interaction::fingerprint(text, attachment_sha, interaction)?;
         let unresolved = store
             .find_unresolved(
                 connection.workspace_id,
@@ -447,6 +613,8 @@ impl<'a> ChatCoreService<'a> {
         expected: (Uuid, Uuid),
         external_thread_key: &str,
         text: &str,
+        attachment_sha: Option<&str>,
+        interaction: Option<&ChatInteraction>,
         request_id: Uuid,
         resolution: &str,
     ) -> Result<(), ChatCoreError> {
@@ -466,7 +634,15 @@ impl<'a> ChatCoreService<'a> {
         }
         let (_, provider_revision) = resolve_connection_authority(self.state, &connection).await?;
         Self::validate_expected(&connection, provider_revision, expected)?;
-        let digest = hex::encode(Sha256::digest(text.as_bytes()));
+        if let Some(options) = interaction {
+            options.validate(
+                &connection.capabilities,
+                text,
+                attachment_sha.is_some(),
+                false,
+            )?;
+        }
+        let digest = super::interaction::fingerprint(text, attachment_sha, interaction)?;
         let intent = ChatSendIntent {
             workspace_id: connection.workspace_id,
             connection_id,
@@ -495,6 +671,8 @@ impl<'a> ChatCoreService<'a> {
         expected: (Uuid, Uuid),
         external_thread_key: &str,
         text: &str,
+        attachment_id: Option<Uuid>,
+        interaction: Option<&ChatInteraction>,
         idempotency_key: &str,
     ) -> Result<SendMessageReceipt, ChatCoreError> {
         let initial = self.get_connection(connection_id).await?;
@@ -525,13 +703,69 @@ impl<'a> ChatCoreService<'a> {
             .ok()
             .filter(|id| id.get_version_num() == 4)
             .ok_or(ChatCoreError::Conflict("invalid_request"))?;
+        let media = match attachment_id {
+            Some(id) => Some(
+                super::media::prepare(
+                    self.state,
+                    &connection,
+                    external_thread_key,
+                    id,
+                    request_id,
+                    text,
+                )
+                .await?,
+            ),
+            None => None,
+        };
+        let attachment_sha = media.as_ref().map(|(_, s)| s.as_str());
+        if let Some(options) = interaction {
+            options.validate(
+                &connection.capabilities,
+                text,
+                attachment_sha.is_some(),
+                false,
+            )?;
+        }
+        let digest = super::interaction::fingerprint(text, attachment_sha, interaction)?;
+        let remote = policy.send_mode != ChatSendMode::NativeAtomic;
+        let sealed = if remote {
+            interaction
+                .map(|data| {
+                    super::interaction::seal(
+                        self.state,
+                        (
+                            connection.workspace_id,
+                            connection_id,
+                            connection.auth_generation,
+                        ),
+                        external_thread_key,
+                        data,
+                    )
+                })
+                .transpose()?
+        } else {
+            None
+        };
         let cmd = SendMessageCommand {
+            interaction: interaction.cloned(),
+            attachment: media.map(|(item, _)| item),
             connection_id,
             external_thread_key: external_thread_key.to_owned(),
             text: text.to_owned(),
             idempotency_key: request_id.to_string(),
         };
-        let digest = hex::encode(Sha256::digest(text.as_bytes()));
+        let window = changes::window(admin.store.pool(), &connection, external_thread_key)
+            .await
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+        let valid_quote = if remote
+            && let Some(mid) = interaction.and_then(|i| i.reply_to_external_message_id.as_deref())
+        {
+            changes::check_target(admin.store.pool(), &connection, external_thread_key, mid)
+                .await
+                .map_err(|_| ChatCoreError::UpstreamUnavailable)?
+        } else {
+            true
+        };
         let intent = ChatSendIntent {
             workspace_id: connection.workspace_id,
             connection_id,
@@ -541,13 +775,15 @@ impl<'a> ChatCoreService<'a> {
             content_digest: &digest,
         };
         let store = ChatSendIntentStore::new(admin.store.pool().clone());
-        if policy.send_mode != ChatSendMode::NativeAtomic {
+        let mut retrying = false;
+        if remote {
             match store
                 .claim(&intent)
                 .await
                 .map_err(|_| ChatCoreError::UpstreamUnavailable)?
             {
                 ChatSendClaim::Claimed => {}
+                ChatSendClaim::Retrying => retrying = true,
                 ChatSendClaim::Accepted(receipt) => {
                     drop(guard);
                     self.invalidate_connection_cache(
@@ -566,23 +802,46 @@ impl<'a> ChatCoreService<'a> {
                 }
             }
         }
-        let result = tokio::time::timeout(
-            Duration::from_secs(20),
-            adapter.send_message(&auth, &connection, &cmd),
-        )
-        .await
-        .map_err(|_| ChatCoreError::UncertainDelivery)
-        .and_then(|inner| inner);
-        if policy.send_mode != ChatSendMode::NativeAtomic
+        let started = chrono::Utc::now().timestamp_millis();
+        let result = if !valid_quote {
+            Err(ChatCoreError::Conflict("chat_quote_unavailable"))
+        } else if window.state == ReplyWindowState::Closed
+            || window.expires_at_ms.is_some_and(|end| end <= started)
+        {
+            Err(ChatCoreError::ReplyWindowClosed)
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                adapter.send_message(&auth, &connection, &cmd),
+            )
+            .await
+            .map_err(|_| ChatCoreError::UncertainDelivery)
+            .and_then(|inner| inner)
+        };
+        // A closed window or deleted target today says nothing about the
+        // original attempt. Only acceptance can settle an uncertain retry.
+        if remote
             && !matches!(
                 store
-                    .finish(
+                    .finish_with_media(
                         &intent,
                         result.as_ref().ok(),
-                        result
-                            .as_ref()
-                            .err()
-                            .is_some_and(ChatCoreError::is_definitely_not_sent)
+                        !retrying
+                            && result
+                                .as_ref()
+                                .err()
+                                .is_some_and(ChatCoreError::is_definitely_not_sent),
+                        attachment_id.zip(
+                            result
+                                .as_ref()
+                                .ok()
+                                .and_then(|receipt| receipt.external_message_id.as_ref())
+                                .map(|mid| Sha256::digest(mid.as_bytes()).to_vec())
+                        ),
+                        sealed.as_deref(),
+                        (matches!(result, Err(ChatCoreError::ReplyWindowClosed))
+                            && window.state != ReplyWindowState::Closed)
+                            .then_some(started)
                     )
                     .await,
                 Ok(true)
@@ -608,9 +867,14 @@ impl<'a> ChatCoreService<'a> {
         }
         // An uncertain reply can have reached the provider; refresh the affected list
         // without retrying or reporting a definite failure.
-        if !matches!(&result, Err(error) if error.is_definitely_not_sent()) {
+        if matches!(&result, Err(ChatCoreError::ReplyWindowClosed))
+            || !matches!(&result, Err(error) if error.is_definitely_not_sent())
+        {
             self.invalidate_connection_cache(connection.workspace_id, connection.connection_id)
                 .await;
+        }
+        if retrying && result.is_err() {
+            return Err(ChatCoreError::UncertainDelivery);
         }
         result
     }

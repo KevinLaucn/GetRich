@@ -1,9 +1,7 @@
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { availableRailItems } from "@/config/navigation"
 
-// Match the existing mail sidebar's immediate hover/current paint. The
-// collapsed route remains an accessible, centered icon button.
-const routeRow = "workspace-rail-item workspace-rail-route rounded-(--radius-row) font-normal data-active:font-normal text-(--color-text) hover:text-(--color-text) [&>svg:first-child]:size-4.5! group-data-[collapsible=icon]:size-9! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
+const routeRow = "workspace-rail-item workspace-rail-route font-normal data-active:font-normal text-(--color-text) hover:text-(--color-text) [&>svg:first-child]:size-(--size-rail-icon)! group-data-[collapsible=icon]:size-(--size-rail-button)! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
 
 function LeafNavItem({
   item,
@@ -36,7 +34,7 @@ export function NavMain({ active, vaultEnabled = false, toolsEnabled = false, we
   }
   const items = availableRailItems(vaultEnabled, toolsEnabled, webdavEnabled)
   return (
-    <SidebarGroup className="group-data-[collapsible=icon]:px-1.5">
+    <SidebarGroup className="workspace-rail-nav group-data-[collapsible=icon]:px-1.5">
       <SidebarGroupLabel className="in-data-[state=collapsed]:hidden">工作台</SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu className="gap-0.5">

@@ -1,3 +1,4 @@
+import type { ContactSource } from '@/services/contact-identity';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ListEmpty } from '@/components/list';
 import { type OptimisticReplyItem, type OptimisticSentAttempt } from './mail-send-failures';
@@ -41,15 +42,8 @@ export function optimisticReplySnippet(html: string): string {
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
 }
 
-export type MailContactSelection = {
-  id: string;
-  from: string;
-  email: string;
-  name: string;
-  live: boolean;
-  avatarUrl?: string;
-  externalContacts?: Array<{ name: string; email: string; avatarUrl?: string }>;
-};
+export type MailContactSelection = Required<Pick<ContactSource, 'id' | 'from' | 'email' | 'name' | 'live'>> &
+  Pick<ContactSource, 'avatarUrl' | 'externalContacts'>;
 
 export interface LiveMailSendPreferences {
   defaultSendAccount?: string;

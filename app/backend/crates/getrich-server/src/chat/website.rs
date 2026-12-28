@@ -192,6 +192,7 @@ impl ChatProviderAdapter for WebsiteNativeChatAdapter {
                 updated_at: r.updated_at.to_rfc3339(),
                 archived: r.status == "resolved",
                 unread_count: r.unread_count.max(0) as u64,
+                unread_count_known: Some(true),
                 presence: Some(effective_presence(
                     r.visitor_presence.as_deref(),
                     r.visitor_last_seen_at,
@@ -250,6 +251,10 @@ impl ChatProviderAdapter for WebsiteNativeChatAdapter {
         let items = rows
             .into_iter()
             .map(|m| ChatMessage {
+                interaction: m.interaction,
+                echo: false,
+                can_quote: m.visibility == "visitor"
+                    && matches!(m.sender_kind.as_str(), "visitor" | "staff"),
                 connection_id: connection.connection_id,
                 message_id: Some(m.id),
                 external_message_id: m.id.to_string(),
@@ -269,11 +274,13 @@ impl ChatProviderAdapter for WebsiteNativeChatAdapter {
                 },
                 text: m.body_text,
                 sent_at: m.sent_at.to_rfc3339(),
-                delivery_status: MessageDeliveryStatus::Sent,
+                delivery_status: MessageDeliveryStatus::from_storage(&m.delivery_status),
+                deleted: false,
                 attachments: Vec::new(),
             })
             .collect();
         Ok(MessagePage {
+            reply_window: Some(getrich_core::chat::ReplyWindow::at(false, 0, 0, 0)),
             items,
             next_cursor,
             has_more,
@@ -288,20 +295,41 @@ impl ChatProviderAdapter for WebsiteNativeChatAdapter {
     ) -> Result<SendMessageReceipt, ChatCoreError> {
         let conversation_id = Uuid::parse_str(&command.external_thread_key)
             .map_err(|_| ChatCoreError::InvalidTarget)?;
-        let store = ChatMessageStore::new(self.pool.clone());
-        let (msg, _) = store
-            .append_idempotent(
-                connection.workspace_id,
-                conversation_id,
-                connection.connection_id,
-                "staff",
-                "visitor",
-                &command.text,
-                &command.idempotency_key,
-                connection.auth_generation,
-            )
+        let mut tx = self.pool.begin().await.map_err(map_store_error)?;
+        ChatConversationStore::lock_native_connection(
+            &mut tx,
+            connection.workspace_id,
+            connection.connection_id,
+            connection.auth_generation,
+        )
+        .await
+        .map_err(map_store_error)?;
+        let (msg, inserted) = ChatMessageStore::append_within_tx(
+            &mut tx,
+            connection.workspace_id,
+            conversation_id,
+            connection.connection_id,
+            "staff",
+            "visitor",
+            &command.text,
+            &command.idempotency_key,
+        )
+        .await
+        .map_err(map_store_error)?;
+        ChatMessageStore::bind_interaction(&mut tx, &msg, inserted, command.interaction.as_ref())
             .await
             .map_err(map_store_error)?;
+        getrich_db::chat::media::bind_native(
+            &mut tx,
+            connection,
+            &msg,
+            inserted,
+            None,
+            command.attachment.as_ref().map(|a| a.id),
+        )
+        .await
+        .map_err(map_store_error)?;
+        tx.commit().await.map_err(map_store_error)?;
         Ok(SendMessageReceipt {
             external_thread_key: command.external_thread_key.clone(),
             external_message_id: Some(msg.id.to_string()),
@@ -367,6 +395,7 @@ mod tests {
             connection_state: ConnectionState::Connected,
             auth_generation: Uuid::new_v4(),
             configuration_revision: Uuid::new_v4(),
+            change_revision: 0,
             capabilities: getrich_core::chat::chat_provider_policy(
                 ChatProviderKind::NativeWebsite,
                 ChatChannel::Website,

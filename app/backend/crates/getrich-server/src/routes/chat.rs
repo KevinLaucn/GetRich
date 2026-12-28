@@ -34,6 +34,10 @@ pub struct ChatConnectionConversationsRequest {
     pub configuration_revision: Uuid,
     #[serde(default)]
     pub archived: bool,
+    /// Already loaded unread conversations, for connections with internal mark-read.
+    #[serde(default)]
+    #[schema(required = false, max_items = 1000)]
+    pub tracked_unread: Vec<Uuid>,
     pub cursor: Option<String>,
     pub limit: Option<usize>,
 }
@@ -42,8 +46,20 @@ pub struct ChatConnectionConversationsRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ChatConnectionConversationsResponse {
     pub items: Vec<ChatConversation>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[schema(required = false)]
+    pub unread_counts: std::collections::BTreeMap<String, u64>,
     pub next_cursor: Option<String>,
     pub has_more: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatParticipantRequest {
+    pub connection_id: Uuid,
+    pub auth_generation: Uuid,
+    pub configuration_revision: Uuid,
+    pub external_thread_key: String,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -60,6 +76,7 @@ pub struct ChatConnectionMessagesRequest {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatConnectionMessagesResponse {
+    pub reply_window: Option<getrich_core::chat::ReplyWindow>,
     pub items: Vec<ChatMessage>,
     pub next_cursor: Option<String>,
     pub has_more: bool,
@@ -68,12 +85,14 @@ pub struct ChatConnectionMessagesResponse {
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatConnectionSendRequest {
+    pub interaction: Option<getrich_core::chat::ChatInteraction>,
     pub connection_id: Uuid,
     pub auth_generation: Uuid,
     pub configuration_revision: Uuid,
     pub external_thread_key: String,
     pub text: String,
     pub idempotency_key: String,
+    pub attachment_id: Option<Uuid>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -84,7 +103,7 @@ pub struct ChatConnectionSendResponse {
     pub delivery_status: MessageDeliveryStatus,
 }
 
-fn map_chat_error(err: ChatCoreError) -> Response {
+pub(super) fn map_chat_error(err: ChatCoreError) -> Response {
     match err {
         ChatCoreError::Unauthorized => json_error(StatusCode::UNAUTHORIZED, "chat_unauthorized"),
         ChatCoreError::PermissionDenied => {
@@ -167,13 +186,15 @@ pub struct NativeWebsiteMarkReadRequest {
     pub auth_generation: Uuid,
     pub configuration_revision: Uuid,
     pub external_thread_key: String,
-    pub seen_message_id: Uuid,
+    pub seen_message_id: String,
 }
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeWebsiteMarkReadResponse {
-    pub unread_count: u64,
+    pub unread_count: Option<u64>,
+    #[schema(required = false)]
+    pub receipt_sent: bool,
 }
 
 #[utoipa::path(
@@ -185,6 +206,23 @@ pub struct NativeWebsiteMarkReadResponse {
     tag = "chat"
 )]
 pub async fn post_native_website_mark_read(
+    state: State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    post_connection_mark_read(state, headers, uri, body).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/chat/connections/mark-read",
+    operation_id = "postConnectionMarkRead",
+    request_body = NativeWebsiteMarkReadRequest,
+    responses((status = 200, body = NativeWebsiteMarkReadResponse)),
+    tag = "chat"
+)]
+pub async fn post_connection_mark_read(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     uri: Uri,
@@ -197,21 +235,27 @@ pub async fn post_native_website_mark_read(
         Ok(value) => value,
         Err(()) => return json_error(StatusCode::BAD_REQUEST, "invalid_request"),
     };
-    if !valid_thread_key(&req.external_thread_key) {
+    if !valid_thread_key(&req.external_thread_key)
+        || !getrich_core::chat::interaction::bounded(&req.seen_message_id, 1024)
+    {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
     match ChatCoreService::new(&state)
-        .mark_native_website_read(
+        .mark_read(
             req.connection_id,
             (req.auth_generation, req.configuration_revision),
             &req.external_thread_key,
-            req.seen_message_id,
+            &req.seen_message_id,
+            uri.path().contains("/native-website/"),
         )
         .await
     {
-        Ok(unread_count) => json_ok(
+        Ok((unread_count, receipt_sent)) => json_ok(
             StatusCode::OK,
-            &NativeWebsiteMarkReadResponse { unread_count },
+            &NativeWebsiteMarkReadResponse {
+                unread_count,
+                receipt_sent,
+            },
         ),
         Err(err) => map_chat_error(err),
     }
@@ -220,11 +264,13 @@ pub async fn post_native_website_mark_read(
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSendIntentQuery {
+    pub interaction: Option<getrich_core::chat::ChatInteraction>,
     pub connection_id: Uuid,
     pub auth_generation: Uuid,
     pub configuration_revision: Uuid,
     pub external_thread_key: String,
     pub text: String,
+    pub attachment_sha: Option<String>,
     pub request_id: Option<Uuid>,
 }
 
@@ -265,11 +311,13 @@ impl ChatSendIntentResolution {
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatResolveSendIntentRequest {
+    pub interaction: Option<getrich_core::chat::ChatInteraction>,
     pub connection_id: Uuid,
     pub auth_generation: Uuid,
     pub configuration_revision: Uuid,
     pub external_thread_key: String,
     pub text: String,
+    pub attachment_sha: Option<String>,
     pub request_id: Uuid,
     pub resolution: ChatSendIntentResolution,
 }
@@ -296,12 +344,12 @@ pub async fn post_connection_send_intent(
     if let Err(err) = require_admin(&state, &headers, "POST", &uri).await {
         return err;
     }
-    let req: ChatSendIntentQuery = match parse_json_body(&headers, &body, 24 * 1024) {
+    let req: ChatSendIntentQuery = match parse_json_body(&headers, &body, 64 * 1024) {
         Ok(value) => value,
         Err(()) => return json_error(StatusCode::BAD_REQUEST, "invalid_request"),
     };
     if !valid_thread_key(&req.external_thread_key)
-        || !valid_reply_text(&req.text)
+        || !(valid_reply_text(&req.text) || (req.text.is_empty() && req.attachment_sha.is_some()))
         || req.request_id.is_some_and(|id| id.get_version_num() != 4)
     {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
@@ -313,6 +361,8 @@ pub async fn post_connection_send_intent(
             (req.auth_generation, req.configuration_revision),
             &req.external_thread_key,
             req.text.trim(),
+            req.attachment_sha.as_deref(),
+            req.interaction.as_ref(),
             req.request_id,
         )
         .await
@@ -362,12 +412,12 @@ pub async fn post_connection_resolve_send_intent(
     if let Err(err) = require_admin(&state, &headers, "POST", &uri).await {
         return err;
     }
-    let req: ChatResolveSendIntentRequest = match parse_json_body(&headers, &body, 24 * 1024) {
+    let req: ChatResolveSendIntentRequest = match parse_json_body(&headers, &body, 64 * 1024) {
         Ok(value) => value,
         Err(()) => return json_error(StatusCode::BAD_REQUEST, "invalid_request"),
     };
     if !valid_thread_key(&req.external_thread_key)
-        || !valid_reply_text(&req.text)
+        || !(valid_reply_text(&req.text) || (req.text.is_empty() && req.attachment_sha.is_some()))
         || req.request_id.get_version_num() != 4
     {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
@@ -380,6 +430,8 @@ pub async fn post_connection_resolve_send_intent(
             (req.auth_generation, req.configuration_revision),
             &req.external_thread_key,
             req.text.trim(),
+            req.attachment_sha.as_deref(),
+            req.interaction.as_ref(),
             req.request_id,
             req.resolution.as_str(),
         ),
@@ -395,6 +447,44 @@ pub async fn post_connection_resolve_send_intent(
     }
 }
 
+#[utoipa::path(
+    post, path = "/api/account/chat/connections/participant",
+    operation_id = "postConnectionParticipant", request_body = ChatParticipantRequest,
+    responses((status = 200, body = getrich_core::contracts::ExternalContactProfile)),
+    tag = "chat"
+)]
+pub async fn post_connection_participant(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    if let Err(err) = require_admin(&state, &headers, "POST", &uri).await {
+        return err;
+    }
+    let Ok(req) = parse_json_body::<ChatParticipantRequest>(&headers, &body, 4096) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    if !valid_thread_key(&req.external_thread_key) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let service = ChatCoreService::new(&state);
+    match tokio::time::timeout(
+        Duration::from_secs(12),
+        service.participant_profile(
+            req.connection_id,
+            (req.auth_generation, req.configuration_revision),
+            &req.external_thread_key,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(profile)) => json_ok(StatusCode::OK, &profile),
+        Ok(Err(err)) => map_chat_error(err),
+        Err(_) => map_chat_error(ChatCoreError::UpstreamUnavailable),
+    }
+}
+
 fn valid_query(cursor: Option<&str>, limit: Option<usize>) -> bool {
     limit.is_none_or(|value| (1..=100).contains(&value))
         && cursor.is_none_or(|value| {
@@ -402,7 +492,7 @@ fn valid_query(cursor: Option<&str>, limit: Option<usize>) -> bool {
         })
 }
 
-fn valid_thread_key(value: &str) -> bool {
+pub(super) fn valid_thread_key(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
 }
 
@@ -416,6 +506,68 @@ fn valid_reply_text(text: &str) -> bool {
         && !text
             .chars()
             .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatChangeRequest {
+    pub cursor: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ChatChangeResponse {
+    pub cursor: String,
+}
+
+/// Native clients authenticate in the HTTP bridge. This bounded wait also
+/// covers browsers without a foreground notification stream.
+#[utoipa::path(
+    post,
+    path = "/api/account/chat/connections/changes",
+    operation_id = "postConnectionChanges",
+    request_body = ChatChangeRequest,
+    responses((status = 200, body = ChatChangeResponse)),
+    tag = "chat"
+)]
+pub async fn post_connection_changes(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    if let Err(err) = require_admin(&state, &headers, "POST", &uri).await {
+        return err;
+    }
+    let req: ChatChangeRequest = match parse_json_body(&headers, &body, 1024) {
+        Ok(value) => value,
+        Err(()) => return json_error(StatusCode::BAD_REQUEST, "invalid_request"),
+    };
+    // Subscribe before the snapshot. Never hold a database connection during the wait.
+    let mut signals = state.infra.subscribe_signals();
+    let service = ChatCoreService::new(&state);
+    let (workspace, mut cursor) = match service.sync_cursor().await {
+        Ok(value) => value,
+        Err(err) => return map_chat_error(err),
+    };
+    if req.cursor.as_ref() == Some(&cursor) {
+        let id = workspace.to_string();
+        let _ = tokio::time::timeout(Duration::from_secs(12), async {
+            while let Ok(signal) = signals.recv().await {
+                if matches!(signal, getrich_infra::InfraSignal::ChatChanged { workspace_id } if workspace_id == id) {
+                    break;
+                }
+            }
+        }).await;
+        if let Err(err) = require_admin(&state, &headers, "POST", &uri).await {
+            return err;
+        }
+        cursor = match service.sync_cursor().await {
+            Ok((ws, value)) if ws == workspace => value,
+            Ok(_) => return json_error(StatusCode::CONFLICT, "integration_changed"),
+            Err(err) => return map_chat_error(err),
+        };
+    }
+    json_ok(StatusCode::OK, &ChatChangeResponse { cursor })
 }
 
 #[utoipa::path(
@@ -471,7 +623,12 @@ pub async fn get_connection_capabilities(
     }
     let service = ChatCoreService::new(&state);
     match service.get_connection(connection_id).await {
-        Ok(conn) => json_ok(StatusCode::OK, &conn.capabilities),
+        Ok(mut conn) => {
+            if crate::chat::media::store(&state).is_ok() {
+                conn.capabilities.enable_media(conn.channel);
+            }
+            json_ok(StatusCode::OK, &conn.capabilities)
+        }
         Err(err) => map_chat_error(err),
     }
 }
@@ -500,7 +657,7 @@ pub async fn post_connection_conversations(
         Ok(r) => r,
         Err(()) => return json_error(StatusCode::BAD_REQUEST, "invalid_request"),
     };
-    if !valid_query(req.cursor.as_deref(), req.limit) {
+    if req.tracked_unread.len() > 1000 || !valid_query(req.cursor.as_deref(), req.limit) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
     let service = ChatCoreService::new(&state);
@@ -512,13 +669,15 @@ pub async fn post_connection_conversations(
             req.archived,
             req.cursor.as_deref(),
             req.limit.unwrap_or(50),
+            &req.tracked_unread,
         ),
     )
     .await
     {
-        Ok(Ok(page)) => json_ok(
+        Ok(Ok((page, unread_counts))) => json_ok(
             StatusCode::OK,
             &ChatConnectionConversationsResponse {
+                unread_counts,
                 items: page.items,
                 next_cursor: page.next_cursor,
                 has_more: page.has_more,
@@ -572,6 +731,7 @@ pub async fn post_connection_messages(
         Ok(Ok(page)) => json_ok(
             StatusCode::OK,
             &ChatConnectionMessagesResponse {
+                reply_window: page.reply_window,
                 items: page.items,
                 next_cursor: page.next_cursor,
                 has_more: page.has_more,
@@ -605,7 +765,15 @@ pub async fn post_connection_send(
         Ok(r) => r,
         Err(()) => return json_error(StatusCode::BAD_REQUEST, "invalid_request"),
     };
-    if !valid_thread_key(&req.external_thread_key) || !valid_reply(&req.text, &req.idempotency_key)
+    if !valid_thread_key(&req.external_thread_key)
+        || !valid_reply(
+            if req.attachment_id.is_some() && req.text.is_empty() {
+                "attachment"
+            } else {
+                &req.text
+            },
+            &req.idempotency_key,
+        )
     {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
@@ -617,6 +785,8 @@ pub async fn post_connection_send(
             (req.auth_generation, req.configuration_revision),
             &req.external_thread_key,
             req.text.trim(),
+            req.attachment_id,
+            req.interaction.as_ref(),
             &req.idempotency_key,
         ),
     )

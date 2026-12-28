@@ -60,6 +60,7 @@ struct MetaEntry {
 
 #[derive(Deserialize)]
 struct MetaMessagingItem {
+    timestamp: Option<i64>,
     sender: Option<MetaActor>,
     recipient: Option<MetaActor>,
     message: Option<MetaInboundMessage>,
@@ -74,20 +75,29 @@ struct MetaActor {
 
 #[derive(Deserialize)]
 struct MetaInboundMessage {
+    #[serde(default)]
+    reply_to: serde_json::Value,
+    #[serde(default)]
+    quick_reply: serde_json::Value,
+    is_deleted: Option<bool>,
     mid: Option<String>,
     text: Option<String>,
     is_echo: Option<bool>,
+    #[serde(default)]
+    attachments: serde_json::Value,
 }
 
 #[derive(Deserialize)]
 struct MetaDelivery {
     #[serde(default)]
     mids: Vec<serde_json::Value>,
+    watermark: Option<i64>,
 }
 
 #[derive(Deserialize)]
 struct MetaRead {
-    watermark: Option<u64>,
+    watermark: Option<i64>,
+    mid: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -175,9 +185,18 @@ pub fn parse_meta_webhook_events(
                     continue;
                 };
                 events.push(NormalizedWebhookEvent {
+                    interaction: super::client::interaction(&msg.reply_to, &msg.quick_reply),
+                    event_ms: item.timestamp,
                     provider: ChatProviderKind::Meta,
                     channel: Some(channel),
-                    event_id: bounded_event_id("message", &[&entry.id, &mid]),
+                    event_id: bounded_event_id(
+                        if msg.is_deleted == Some(true) {
+                            "delete"
+                        } else {
+                            "message"
+                        },
+                        &[&entry.id, &mid],
+                    ),
                     provider_account_id: Some(entry.id.clone()),
                     external_thread_key: usable_thread(if is_echo {
                         recipient_id
@@ -186,10 +205,13 @@ pub fn parse_meta_webhook_events(
                     }),
                     external_message_id: Some(mid),
                     sender_name: None,
+                    attachments: super::client::history_media(&msg.attachments),
                     message_preview: msg
                         .text
                         .map(|t| t.trim().chars().filter(|c| *c != '\0').take(240).collect()),
-                    kind: if is_echo {
+                    kind: if msg.is_deleted == Some(true) {
+                        NormalizedWebhookEventKind::MessageDeleted
+                    } else if is_echo {
                         NormalizedWebhookEventKind::MessageDeliveryUpdated(
                             MessageDeliveryStatus::Sent,
                         )
@@ -198,8 +220,36 @@ pub fn parse_meta_webhook_events(
                     },
                 });
             } else if let Some(delivery) = item.delivery {
-                if recipient_id.as_deref() != Some(entry.id.as_str()) || sender_id.is_none() {
+                if channel != ChatChannel::Facebook
+                    || recipient_id.as_deref() != Some(entry.id.as_str())
+                    || sender_id.is_none()
+                {
                     continue;
+                }
+                if delivery.mids.is_empty()
+                    && let Some(ms) = delivery.watermark.filter(|&ms| ms > 0)
+                    && let Some(peer) = usable_thread(sender_id.clone())
+                {
+                    events.push(NormalizedWebhookEvent {
+                        interaction: None,
+                        event_ms: None,
+                        provider: ChatProviderKind::Meta,
+                        channel: Some(channel),
+                        event_id: bounded_event_id(
+                            "delivered-through",
+                            &[&entry.id, &peer, &ms.to_string()],
+                        ),
+                        provider_account_id: Some(entry.id.clone()),
+                        external_thread_key: Some(peer),
+                        external_message_id: None,
+                        sender_name: None,
+                        message_preview: None,
+                        attachments: Vec::new(),
+                        kind: NormalizedWebhookEventKind::DeliveryWatermark {
+                            status: MessageDeliveryStatus::Delivered,
+                            through_ms: ms,
+                        },
+                    });
                 }
                 for raw_mid in delivery.mids {
                     let Some(mid) = raw_mid
@@ -211,6 +261,8 @@ pub fn parse_meta_webhook_events(
                         continue;
                     };
                     events.push(NormalizedWebhookEvent {
+                        interaction: None,
+                        event_ms: None,
                         provider: ChatProviderKind::Meta,
                         channel: Some(channel),
                         event_id: bounded_event_id("delivery", &[&entry.id, &mid]),
@@ -219,6 +271,7 @@ pub fn parse_meta_webhook_events(
                         external_message_id: Some(mid),
                         sender_name: None,
                         message_preview: None,
+                        attachments: Vec::new(),
                         kind: NormalizedWebhookEventKind::MessageDeliveryUpdated(
                             MessageDeliveryStatus::Delivered,
                         ),
@@ -228,21 +281,50 @@ pub fn parse_meta_webhook_events(
                 if recipient_id.as_deref() != Some(entry.id.as_str()) {
                     continue;
                 }
-                let (Some(wm), Some(peer)) = (read.watermark, sender_id.as_deref()) else {
+                let Some(peer) = usable_thread(sender_id) else {
                     continue;
                 };
+                let (event_id, external_message_id, kind) = match channel {
+                    ChatChannel::Instagram => {
+                        let Some(mid) = read.mid.filter(|s| !s.trim().is_empty()) else {
+                            continue;
+                        };
+                        (
+                            bounded_event_id("seen", &[&entry.id, &peer, &mid]),
+                            Some(mid),
+                            NormalizedWebhookEventKind::MessageDeliveryUpdated(
+                                MessageDeliveryStatus::Read,
+                            ),
+                        )
+                    }
+                    ChatChannel::Facebook => {
+                        let Some(ms) = read.watermark.filter(|&ms| ms > 0) else {
+                            continue;
+                        };
+                        (
+                            bounded_event_id("read", &[&entry.id, &peer, &ms.to_string()]),
+                            None,
+                            NormalizedWebhookEventKind::DeliveryWatermark {
+                                status: MessageDeliveryStatus::Read,
+                                through_ms: ms,
+                            },
+                        )
+                    }
+                    _ => continue,
+                };
                 events.push(NormalizedWebhookEvent {
+                    interaction: None,
+                    event_ms: None,
                     provider: ChatProviderKind::Meta,
                     channel: Some(channel),
-                    event_id: bounded_event_id("read", &[&entry.id, peer, &wm.to_string()]),
+                    event_id,
                     provider_account_id: Some(entry.id.clone()),
-                    external_thread_key: usable_thread(sender_id),
-                    external_message_id: None,
+                    external_thread_key: Some(peer),
+                    external_message_id,
                     sender_name: None,
                     message_preview: None,
-                    kind: NormalizedWebhookEventKind::MessageDeliveryUpdated(
-                        MessageDeliveryStatus::Read,
-                    ),
+                    attachments: Vec::new(),
+                    kind,
                 });
             }
         }
@@ -296,6 +378,47 @@ mod tests {
         assert_eq!(events[0].kind, NormalizedWebhookEventKind::MessageReceived);
     }
     #[test]
+    fn receipts_keep_instagram_message_ids_separate_from_page_watermarks() {
+        let ig = parse_meta_webhook_events(
+            br#"{"object":"instagram","entry":[{"id":"100","messaging":[
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"read":{"mid":"IG-mid"}},
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"read":{"watermark":1000}},
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"delivery":{"mids":["fb-only"]}}
+        ]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(ig.len(), 1);
+        assert_eq!(ig[0].external_message_id.as_deref(), Some("IG-mid"));
+        assert_eq!(
+            ig[0].kind,
+            NormalizedWebhookEventKind::MessageDeliveryUpdated(MessageDeliveryStatus::Read)
+        );
+        let page = parse_meta_webhook_events(
+            br#"{"object":"page","entry":[{"id":"100","messaging":[
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"delivery":{"watermark":2000}},
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"read":{"watermark":1000}},
+          {"sender":{"id":"200"},"recipient":{"id":"999"},"read":{"watermark":3000}}
+        ]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(page.len(), 2);
+        assert_eq!(
+            page[0].kind,
+            NormalizedWebhookEventKind::DeliveryWatermark {
+                status: MessageDeliveryStatus::Delivered,
+                through_ms: 2000
+            }
+        );
+        assert_eq!(
+            page[1].kind,
+            NormalizedWebhookEventKind::DeliveryWatermark {
+                status: MessageDeliveryStatus::Read,
+                through_ms: 1000
+            }
+        );
+    }
+
+    #[test]
     fn bounds_opaque_receipt_ids_and_isolates_malformed_batch_items() {
         let long_mid = "m".repeat(1024);
         let payload = serde_json::json!({"object":"page","entry":[{"id":"100","messaging":[
@@ -330,13 +453,18 @@ mod tests {
           {"sender":{"id":"200"},"recipient":{"id":"999"},"message":{"mid":"cross","text":"cross"}},
           {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"text":"missing mid"}},
           {"sender":{"id":"100"},"recipient":{"id":"200"},"message":{"mid":"m2","is_echo":true,"text":"reply"}},
-          {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"m3","text":"inbound"}}
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"timestamp":1767225601000,
+            "message":{"mid":"m3","text":"inbound","reply_to":{"mid":"m2"},"quick_reply":{"payload":"yes"}}}
         ]}]}"#;
         assert_eq!(meta_webhook_channel(body), Ok(Some(ChatChannel::Facebook)));
         let events = parse_meta_webhook_events(body).unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].external_thread_key.as_deref(), Some("200"));
         assert_eq!(events[1].external_thread_key.as_deref(), Some("200"));
+        let chosen = events[1].interaction.as_ref().unwrap();
+        assert_eq!(events[1].event_ms, Some(1767225601000));
+        assert_eq!(chosen.reply_to_external_message_id.as_deref(), Some("m2"));
+        assert_eq!(chosen.quick_reply_payload.as_deref(), Some("yes"));
         assert_eq!(
             events[0].kind,
             NormalizedWebhookEventKind::MessageDeliveryUpdated(MessageDeliveryStatus::Sent)

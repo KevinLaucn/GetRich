@@ -111,6 +111,7 @@ async function desktopAwareFetch(
     req.method === 'GET' &&
     (parsedUrl.pathname === '/api/mail/attachment' ||
       parsedUrl.pathname === '/api/mail/message/raw' ||
+      parsedUrl.pathname === '/api/account/chat/attachments/download' ||
       parsedUrl.pathname === '/api/account/webdav/files/download');
   if (isBinaryDownload) {
     let binRes;
@@ -851,6 +852,7 @@ export function watchNotificationStream(
   onNotification?: (event: WorkspaceNotificationPayload) => void | Promise<void>,
   signal?: AbortSignal,
   onTransportChange?: (open: boolean) => void,
+  onChatChanged?: () => void,
 ): () => void {
   // Native HTTP sessions live in the desktop bridge, not the webview cookie
   // jar. Until that bridge supports SSE, its existing notification poller owns
@@ -898,6 +900,9 @@ export function watchNotificationStream(
     } catch {
       /* Ignore malformed events. */
     }
+  });
+  source.addEventListener('chat.changed', (event: MessageEvent<string>) => {
+    if (event.data === 'invalidate' && current()) onChatChanged?.();
   });
   source.addEventListener('notification', (event: MessageEvent<string>) => {
     if (!onNotification || !current()) return;

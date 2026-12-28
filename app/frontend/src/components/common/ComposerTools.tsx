@@ -10,6 +10,8 @@ export interface ComposerToolsProps {
   formatId?: string;
   onFormatting?: () => void;
   busy?: boolean;
+  accept?: string;
+  multiple?: boolean;
   attachmentLabel?: string;
   pickerLabel?: string;
   formattingLabel?: string;
@@ -21,6 +23,8 @@ export function ComposerTools({
   formatId,
   onFormatting,
   busy,
+  accept,
+  multiple = true,
   attachmentLabel = '添加附件',
   pickerLabel = '选择附件',
   formattingLabel = '文本格式',
@@ -31,6 +35,8 @@ export function ComposerTools({
       <WorkspaceFileInput
         ref={picker}
         onFiles={onFiles}
+        accept={accept}
+        multiple={multiple}
         disabled={busy}
         aria-label={pickerLabel}
       />
@@ -49,7 +55,7 @@ export function ComposerTools({
           </WorkspaceAction>
         }
       />
-      <ActionTooltip
+      {onFormatting && <ActionTooltip
         label="文本格式"
         trigger={
           <WorkspaceAction
@@ -64,7 +70,7 @@ export function ComposerTools({
             <Type className="size-4" aria-hidden="true" />
           </WorkspaceAction>
         }
-      />
+      />}
     </>
   );
 }

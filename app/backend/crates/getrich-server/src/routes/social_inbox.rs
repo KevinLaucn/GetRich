@@ -22,9 +22,7 @@ use getrich_core::contracts::{
     SocialInboxWebhookStatus,
 };
 use getrich_db::integration_settings::Provider;
-use getrich_integrations::zernio::{
-    ZernioClient, ZernioReadError, ZernioSendError, valid_zernio_id,
-};
+use getrich_integrations::zernio::{ZernioClient, ZernioReadError, valid_zernio_id};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use uuid::Uuid;
@@ -788,58 +786,76 @@ pub async fn post_reply(
         {
             return Err(invalid());
         }
-        // Serialize with account rebinding and key rotation for this app process.
-        let _guard = admin.zernio_write.lock().await;
-        let Some((_, saved)) = stored(admin).await? else {
+        // A legacy client supplies an account instead of a connection. Resolve it
+        // once, then let Chat Core acquire the writer lock and recheck the revision.
+        let Some((revision, saved)) = stored(admin).await? else {
             return Err(not_found());
         };
         let account = saved
             .inbox_accounts
             .iter()
-            .find(|account| account.id == req.account_id)
+            .find(|a| a.id == req.account_id)
             .ok_or_else(not_found)?;
         if !saved.effective_channel_enabled(account.channel) {
             return Err(json_error(StatusCode::CONFLICT, "integration_disabled"));
         }
-        let client = ZernioClient::with_client(
-            state.http_client.clone(),
-            &saved.api_key,
-            admin.zernio_origin_override.as_deref(),
-        );
-        client
-            .verify_reply_target(account, &req.conversation_id)
+        let store = getrich_db::chat::ChatConnectionStore::new(admin.store.pool().clone());
+        let workspace = store
+            .studio_workspace_id()
             .await
-            .map_err(upstream_problem)?;
-        let key = getrich_integrations::zernio::chat::reply_idempotency_key(
-            &account.id,
-            &req.conversation_id,
-            &request_id.to_string(),
-        );
-        let result = client
-            .send_text_reply(account, &req.conversation_id, text, &key)
-            .await;
-        if matches!(&result, Ok(_) | Err(ZernioSendError::Uncertain)) {
-            crate::chat::service::ChatCoreService::new(&state)
-                .invalidate_zernio_account_cache(&account.id)
-                .await;
-        }
-        match result {
-            Ok(reply) => Ok(json_ok(StatusCode::OK, &reply)),
-            Err(ZernioSendError::WindowClosed) => Err(json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "inbox_reply_window_closed",
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        let lookup = || async {
+            Ok::<_, Response>(
+                store
+                    .list_by_workspace(workspace)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .into_iter()
+                    .find(|c| {
+                        c.provider == getrich_core::chat::ChatProviderKind::Zernio
+                            && c.provider_integration_ref == "zernio"
+                            && c.provider_account_id == account.id
+                    }),
+            )
+        };
+        let connection = match lookup().await? {
+            Some(c) => c,
+            None => {
+                crate::chat::zernio_lifecycle::reconcile_saved_zernio(admin)
+                    .await
+                    .map_err(|_| unavailable())?;
+                lookup().await?.ok_or_else(unavailable)?
+            }
+        };
+        use getrich_core::chat::ChatCoreError;
+        match crate::chat::service::ChatCoreService::new(&state)
+            .send_message(
+                connection.connection_id,
+                (connection.auth_generation, revision),
+                &req.conversation_id,
+                text,
+                None,
+                None,
+                &request_id.to_string(),
+            )
+            .await
+        {
+            Ok(receipt) => Ok(json_ok(
+                StatusCode::OK,
+                &SocialInboxReplyResponse {
+                    conversation_id: receipt.external_thread_key,
+                    message_id: receipt.external_message_id,
+                },
             )),
-            Err(ZernioSendError::NotSent(status @ (401..=403 | 429))) => {
-                Err(upstream_problem(ZernioReadError::Http(status)))
+            Err(ChatCoreError::Unauthorized | ChatCoreError::PermissionDenied) => {
+                Err(upstream_problem(ZernioReadError::Http(403)))
             }
-            Err(ZernioSendError::NotSent(409)) => {
-                Err(json_error(StatusCode::CONFLICT, "inbox_reply_conflict"))
-            }
-            Err(ZernioSendError::NotSent(_)) => Err(json_error(
+            Err(ChatCoreError::TerminalRefused) => Err(json_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "inbox_reply_refused",
             )),
-            Err(ZernioSendError::Uncertain) => Err(reply_uncertain()),
+            Err(err) => Err(super::chat::map_chat_error(err)),
         }
     })
     .await
@@ -915,6 +931,7 @@ mod pagination_tests {
             updated_at: format!("{:08}", 1_000_000 - index * stream_count - stream),
             archived: stream % 2 == 1,
             unread: false,
+            unread_count: None,
         }
     }
 

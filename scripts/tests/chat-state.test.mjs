@@ -24,6 +24,13 @@ test('chat message find treats multiple words as one literal phrase and returns 
   assert.deepEqual(findChatMessageIds(messages.slice(1), 'blue foil'), ['mixed-case']);
 });
 
+test('a linked contact remains searchable by channel name and handle', () => {
+  const record = { channel: 'instagram', status: 'open', from: 'CRM Person', participantName: 'Studio A', handle: 'StudioA123' };
+  for (const value of ['CRM Person', 'studio a', 'studioa123']) {
+    assert.ok(matchesChat(record, 'instagram', 'open', value));
+  }
+});
+
 test('chat example storage preserves saved replies, old state mappings and extra records', () => {
   const original = chatSeed[0];
   const saved = new Map([['fcj-chat', JSON.stringify([
@@ -57,11 +64,11 @@ test('unavailable or corrupt chat demo storage does not pretend to save updates'
 });
 
 test('avatar geometry is stable by normalized email and varies without changing theme colors', async () => {
-  const { chatAvatarTone, chatAvatarGradient } = await import('../../app/frontend/src/components/common/chat-avatar.ts');
-  assert.deepEqual(chatAvatarTone(' Person@Example.com '), chatAvatarTone('person@example.com'));
-  assert.deepEqual(chatAvatarGradient(' Person@Example.com '), chatAvatarGradient('person@example.com'));
+  const { contactAvatarTone, contactAvatarGradient } = await import('../../app/frontend/src/components/common/contact-avatar.ts');
+  assert.deepEqual(contactAvatarTone(' Person@Example.com '), contactAvatarTone('person@example.com'));
+  assert.deepEqual(contactAvatarGradient(' Person@Example.com '), contactAvatarGradient('person@example.com'));
   const shapes = new Set(Array.from({ length: 100 }, (_, index) =>
-    JSON.stringify(chatAvatarGradient(`person${index}@example.com`))));
+    JSON.stringify(contactAvatarGradient(`person${index}@example.com`))));
   assert.equal(shapes.size, 100);
   for (const value of shapes) assert.ok(!value.includes('rgb'));
 });
@@ -92,12 +99,12 @@ test('chat tabs only reflect connected inbox channels and always contain All', (
 });
 
 test('avatar tone is deterministic across views and uses different fixture identities', async () => {
-  const { chatAvatarTone } = await import('../../app/frontend/src/components/common/chat-avatar.ts');
+  const { contactAvatarTone } = await import('../../app/frontend/src/components/common/contact-avatar.ts');
   const { chatIdentity } = await import('../../app/frontend/src/features/chat/chat-state.ts');
   const rows = chatSeed.map(normalizeChat);
-  const tones = rows.map(x => chatAvatarTone(chatIdentity(x)).join('/'));
+  const tones = rows.map(x => contactAvatarTone(chatIdentity(x)).join('/'));
   assert.equal(new Set(tones).size, rows.length);
-  assert.deepEqual(chatAvatarTone(chatIdentity(rows[0])), chatAvatarTone(chatIdentity({ ...rows[0], from: 'New name' })));
+  assert.deepEqual(contactAvatarTone(chatIdentity(rows[0])), contactAvatarTone(chatIdentity({ ...rows[0], from: 'New name' })));
 });
 test('demo conversation precedes local replies and preserves legacy replies', async () => {
   const { chatMessages } = await import('../../app/frontend/src/features/chat/chat-state.ts');

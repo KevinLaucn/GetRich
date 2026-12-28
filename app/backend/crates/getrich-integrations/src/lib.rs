@@ -1,5 +1,6 @@
 pub mod amazon;
 pub mod brand_avatar;
+pub mod chat_media;
 pub mod codex;
 pub mod contact_avatar;
 pub mod etsy;

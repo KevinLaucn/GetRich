@@ -1,6 +1,28 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
 
+export const zChatAttachmentMeta = z.object({
+    byteSize: z.int().gte(0).nullish(),
+    filename: z.string(),
+    height: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    id: z.string(),
+    mediaType: z.string(),
+    thumbnailUrl: z.string().nullish(),
+    url: z.string().nullish(),
+    width: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
+});
+
+export const zChatQuickReply = z.strictObject({
+    payload: z.string(),
+    title: z.string()
+});
+
+export const zChatInteraction = z.strictObject({
+    quickReplies: z.array(zChatQuickReply).optional(),
+    quickReplyPayload: z.string().nullish(),
+    replyToExternalMessageId: z.string().nullish()
+});
+
 export const zCodexRateLimitWindow = z.object({
     resetsAt: z.iso.datetime().nullish(),
     usedPercent: z.number(),
@@ -49,6 +71,17 @@ export const zMailThread = z.strictObject({
 });
 
 export const zMailTranslationProvider = z.enum(['google', 'ai']);
+
+export const zMessageDeliveryStatus = z.enum([
+    'pending',
+    'sending',
+    'accepted',
+    'sent',
+    'delivered',
+    'read',
+    'failed',
+    'unknown'
+]);
 
 export const zProviderHealthState = z.enum([
     'not_installed',

@@ -115,6 +115,13 @@ export const zCrmIdentityInput = z.object({
     linkSource: z.string().nullish()
 });
 
+export const zCrmIdentityKey = z.strictObject({
+    channel: z.string(),
+    externalValue: z.string(),
+    identityScope: z.string().nullish(),
+    integrationAccountId: z.string().nullish()
+});
+
 export const zCrmImportClassificationItem = z.object({
     id: z.string(),
     name: z.string()
@@ -208,6 +215,20 @@ export const zCrmRecordPatchRequest = z.object({
     sourceId: z.string().nullish(),
     starred: z.boolean().nullish(),
     status: z.string().nullish()
+});
+
+export const zCrmResolveIdentitiesRequest = z.strictObject({
+    identities: z.array(zCrmIdentityKey).max(100)
+});
+
+export const zCrmResolvedIdentity = z.object({
+    contactId: z.string(),
+    index: z.int().gte(0),
+    name: z.string()
+});
+
+export const zCrmResolvedIdentities = z.object({
+    matches: z.array(zCrmResolvedIdentity)
 });
 
 export const zCrmSearchHit = z.object({
@@ -337,6 +358,8 @@ export const zCrmLookupIdentityQuery = z.object({
     identityScope: z.string().optional(),
     integrationAccountId: z.string().optional()
 });
+
+export const zCrmResolveIdentitiesBody = zCrmResolveIdentitiesRequest;
 
 export const zCrmImportSnapshotBody = zCrmImportSnapshotRequest;
 

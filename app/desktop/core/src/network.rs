@@ -706,6 +706,7 @@ impl DesktopHttpClient {
         // Only explicit raw-upload routes may use the authenticated binary IPC.
         let (max_bytes, size_error) = match path.split('?').next() {
             Some("/api/mail/drafts/attachments") => (18_000_000, "mail_size_limit"),
+            Some("/api/account/chat/attachments/upload") => (10 * 1024 * 1024, "payload_too_large"),
             Some("/api/account/webdav/files/upload") => {
                 (MAX_WEBDAV_FILE_BYTES, "payload_too_large")
             }
@@ -2469,6 +2470,50 @@ mod tests {
         assert!(resp.body.is_empty());
         let decoded = BASE64.decode(resp.body_base64.unwrap()).unwrap();
         assert_eq!(decoded, payload);
+    }
+
+    #[tokio::test]
+    async fn chat_binary_upload_only_uses_the_named_post_endpoint() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let path = "/api/account/chat/attachments/upload?filename=sample.txt";
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(stream);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with(&format!("POST {path} ")));
+            loop {
+                line.clear();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut buf = [0; 3];
+            socket.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"abc");
+            socket.get_mut().write_all(b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+        });
+        let client = DesktopHttpClient::new().unwrap();
+        let upload = |path: &'static str, data| {
+            client.execute_api_upload_binary(
+                &origin,
+                "POST",
+                path,
+                "application/octet-stream",
+                data,
+            )
+        };
+        assert!(
+            upload("/api/account/chat/attachments/download", vec![1])
+                .await
+                .is_err()
+        );
+        assert!(upload(path, vec![0; 10 * 1024 * 1024 + 1]).await.is_err());
+        assert_eq!(upload(path, b"abc".to_vec()).await.unwrap().status, 201);
+        server.await.unwrap();
     }
 
     #[tokio::test]

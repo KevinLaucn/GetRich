@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 use std::time::Duration;
 
 pub(crate) const META_GRAPH_VERSION: &str = "v22.0";
+const INTERACTIVE_GRAPH_VERSION: &str = "v27.0";
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -281,6 +282,190 @@ pub(crate) fn history_message_fields(
     (direction, text, timestamp, delivery)
 }
 
+fn photo_url(raw: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    let host = url.host_str()?;
+    if raw.len() > 8192
+        || url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.fragment().is_some()
+        || !(host.ends_with(".fbcdn.net")
+            || host.ends_with(".cdninstagram.com")
+            || matches!(
+                host,
+                "fbcdn-profile-a.akamaihd.net" | "lookaside.fbsbx.com" | "lookaside.instagram.com"
+            ))
+        || url
+            .query_pairs()
+            .any(|(key, _)| key.eq_ignore_ascii_case("access_token"))
+    {
+        return None;
+    }
+    Some(url)
+}
+
+async fn profile_photo(url: &str) -> Option<String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+    let _permit = DOWNLOADS.try_acquire().ok()?;
+    let bytes = crate::contact_avatar::download(url, photo_url).await?;
+    Some(format!("data:image/webp;base64,{}", STANDARD.encode(bytes)))
+}
+
+/// Caller verifies the participant belongs to a two-party thread on this account.
+pub(super) async fn peer_profile(
+    http: &reqwest::Client,
+    base: &str,
+    token: &str,
+    peer: &str,
+    instagram: bool,
+) -> Result<getrich_core::contracts::ExternalContactProfile, ChatCoreError> {
+    if !valid_meta_peer_id(peer) {
+        return Err(ChatCoreError::InvalidTarget);
+    }
+    let fields = if instagram {
+        "name,username,profile_pic"
+    } else {
+        "id,first_name,last_name,profile_pic"
+    };
+    let response = http
+        .get(format!("{base}/{INTERACTIVE_GRAPH_VERSION}/{peer}"))
+        .bearer_auth(token)
+        .query(&[("fields", fields)])
+        .send()
+        .await
+        .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let details = read_bounded_json::<MetaGraphErrorEnvelope>(response)
+            .await
+            .ok()
+            .map(|e| e.error);
+        return Err(map_meta_error(status, details));
+    }
+    #[derive(Deserialize)]
+    struct Profile {
+        id: Option<String>,
+        name: Option<String>,
+        first_name: Option<String>,
+        last_name: Option<String>,
+        username: Option<String>,
+        profile_pic: Option<String>,
+    }
+    let profile: Profile = read_bounded_json(response).await?;
+    // Instagram Login's documented payload can omit id. Never substitute a
+    // display name or handle as an identifier.
+    if (!instagram && profile.id.is_none()) || profile.id.as_deref().is_some_and(|id| id != peer) {
+        return Err(ChatCoreError::InvalidTarget);
+    }
+    let clean = |value: String| {
+        let value = value
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect::<String>();
+        (!value.is_empty()).then_some(value)
+    };
+    let display_name = if instagram {
+        profile.name.and_then(clean)
+    } else {
+        clean(
+            [profile.first_name, profile.last_name]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    };
+    let avatar_url = match profile.profile_pic {
+        Some(url) => profile_photo(&url).await,
+        None => None,
+    };
+    Ok(getrich_core::contracts::ExternalContactProfile {
+        external_id: peer.to_owned(),
+        display_name,
+        username: if instagram {
+            profile.username.and_then(clean)
+        } else {
+            None
+        },
+        avatar_url,
+    })
+}
+
+// The documented quote envelope is a sibling of message. Keep existing
+// login, subscriptions and plain sends on their configured Graph version.
+pub(crate) fn send_version(cmd: &getrich_core::chat::SendMessageCommand) -> &'static str {
+    if cmd.interaction.is_some() {
+        INTERACTIVE_GRAPH_VERSION
+    } else {
+        META_GRAPH_VERSION
+    }
+}
+pub(crate) fn send_body(
+    command: &getrich_core::chat::SendMessageCommand,
+    instagram: bool,
+) -> Result<serde_json::Value, ChatCoreError> {
+    let mut body = serde_json::json!({"recipient":{"id":command.external_thread_key},"message":outbound(command,instagram)?});
+    if !instagram {
+        body["messaging_type"] = serde_json::json!("RESPONSE");
+    }
+    if let Some(options) = &command.interaction {
+        if let Some(mid) = &options.reply_to_external_message_id {
+            body["reply_to"] = serde_json::json!({"mid":mid});
+        }
+        if !options.quick_replies.is_empty() {
+            body["message"]["quick_replies"]=serde_json::Value::Array(options.quick_replies.iter()
+                .map(|b|serde_json::json!({"content_type":"text","title":b.title,"payload":b.payload})).collect());
+        }
+    }
+    Ok(body)
+}
+
+pub(crate) fn interaction(
+    reply: &serde_json::Value,
+    chosen: &serde_json::Value,
+) -> Option<getrich_core::chat::ChatInteraction> {
+    getrich_core::chat::ChatInteraction::inbound(
+        reply["mid"].as_str().map(str::to_owned),
+        chosen["payload"].as_str().map(str::to_owned),
+    )
+}
+
+pub(crate) fn outbound(
+    command: &getrich_core::chat::SendMessageCommand,
+    instagram: bool,
+) -> Result<serde_json::Value, ChatCoreError> {
+    if let Some(media) = &command.attachment {
+        if !command.text.is_empty() || (instagram && media.kind == "file") {
+            return Err(ChatCoreError::CapabilityUnsupported("media_combination"));
+        }
+        let url = &media.source.as_ref().ok_or(ChatCoreError::InvalidTarget)?.0;
+        Ok(serde_json::json!({"attachment":{"type":media.kind,"payload":{"url":url}}}))
+    } else {
+        Ok(serde_json::json!({"text":command.text}))
+    }
+}
+
+pub(crate) fn history_media(
+    value: &serde_json::Value,
+) -> Vec<getrich_core::chat::ChatAttachmentMeta> {
+    value
+        .get("data")
+        .unwrap_or(value)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(10)
+        .map(|item| {
+            crate::chat_media::from_history(getrich_core::chat::ChatProviderKind::Meta, item)
+        })
+        .collect()
+}
+
 pub(crate) fn sort_history(items: &mut [getrich_core::chat::ChatMessage]) {
     // Unknown times retain stable provider order after known timestamps.
     items.sort_by(|a, b| match (a.sent_at.is_empty(), b.sent_at.is_empty()) {
@@ -293,6 +478,59 @@ pub(crate) fn sort_history(items: &mut [getrich_core::chat::ChatMessage]) {
 
 #[cfg(test)]
 mod error_contract_tests {
+    #[test]
+    fn profile_photos_require_a_provider_cdn_and_no_credentials() {
+        for raw in [
+            "https://scontent.xx.fbcdn.net/p",
+            "https://a.cdninstagram.com/p",
+        ] {
+            assert!(super::photo_url(raw).is_some());
+        }
+        for raw in [
+            "https://fbcdn.net.invalid/p",
+            "http://a.fbcdn.net/p",
+            "https://a.fbcdn.net:8443/p",
+            "https://user@a.fbcdn.net/p",
+            "https://a.fbcdn.net/?ACCESS_TOKEN=x",
+        ] {
+            assert!(super::photo_url(raw).is_none());
+        }
+    }
+
+    #[test]
+    fn media_envelopes_keep_channel_rules_and_hide_sources() {
+        use getrich_core::chat::{MediaUrl, SendAttachment, SendMessageCommand};
+        let mut cmd = SendMessageCommand {
+            interaction: None,
+            connection_id: uuid::Uuid::new_v4(),
+            external_thread_key: "peer".into(),
+            text: String::new(),
+            idempotency_key: uuid::Uuid::new_v4().to_string(),
+            attachment: None,
+        };
+        let url = "https://fixture.invalid/test";
+        for kind in ["image", "video", "audio", "file"] {
+            cmd.attachment = Some(SendAttachment {
+                id: uuid::Uuid::new_v4(),
+                kind,
+                source: Some(MediaUrl(url.into())),
+            });
+            let payload = serde_json::json!({"attachment":{"type":kind,"payload":{"url":url}}});
+            assert_eq!(super::outbound(&cmd, false).unwrap(), payload);
+            if kind == "file" {
+                assert!(super::outbound(&cmd, true).is_err());
+            } else {
+                assert_eq!(super::outbound(&cmd, true).unwrap(), payload);
+            }
+        }
+        assert!(!format!("{cmd:?}").contains("fixture.invalid"));
+        let list = super::history_media(
+            &serde_json::json!({"data":[{"video_data":{"url":"https://cdninstagram.com/v"}}]}),
+        );
+        assert_eq!(list[0].media_type, "video/mp4");
+        assert!(list[0].source.is_some());
+    }
+
     use super::*;
     use getrich_core::chat::AuthorizationState;
 

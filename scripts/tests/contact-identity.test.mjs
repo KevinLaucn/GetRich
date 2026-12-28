@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  contactBatches,
+  contactIdentityKey,
+  contactIdentityToken,
   linkExampleContact,
   matchingContacts,
   saveExampleNote,
@@ -9,6 +12,37 @@ import {
 import { crmStorageKey, readCRM } from '../../app/frontend/src/services/crm-browser-store.ts';
 import { listDemoContactConversations } from '../../app/frontend/src/services/mock/contact-conversations.ts';
 import { withContactExample } from '../../app/frontend/src/services/mock/contact-directory.ts';
+
+test('CRM and the side panel use scoped, opaque participant keys and bounded batches', () => {
+  const peer = { channel: 'instagram', contact: ' Peer-A ', identityScope: 'meta', integrationAccountId: 'a' };
+  const key = contactIdentityKey(peer);
+  assert.deepEqual(key, {
+    channel: 'instagram', externalValue: 'Peer-A', identityScope: 'meta:a', integrationAccountId: 'a',
+  });
+  for (const change of [{ channel: 'facebook' }, { identityScope: 'zernio' }, { integrationAccountId: 'b' }, { contact: 'peer-a' }]) {
+    assert.notEqual(contactIdentityToken(key), contactIdentityToken(contactIdentityKey({ ...peer, ...change })));
+  }
+  const keys = Array.from({ length: 100 }, (_, i) => contactIdentityKey({ ...peer, contact: String(i) }));
+  const batches = contactBatches([key, ...keys, key, contactIdentityKey({ channel: 'web' })]);
+  assert.deepEqual(batches.map((items) => items.length), [100, 1]);
+  assert.deepEqual(batches, contactBatches([...keys.reverse(), key]));
+});
+
+test('global avatars fall back from manual to authorized provider to initials', async () => {
+  const { resolveContactAvatar, sanitizeAvatarUrl } = await import('../../app/frontend/src/components/common/contact-avatar.ts');
+  const manualAvatarUrl = '/avatar/manual';
+  const providerAvatarUrl = 'https://cdn.example.test/picture';
+  const input = { manualAvatarUrl, providerAvatarUrl, displayName: 'Ada Li' };
+  const failures = {};
+  assert.equal(resolveContactAvatar(input).avatarUrl, manualAvatarUrl);
+  failures[manualAvatarUrl] = true;
+  assert.equal(resolveContactAvatar(input, failures).avatarUrl, providerAvatarUrl);
+  failures[providerAvatarUrl] = true;
+  assert.deepEqual(resolveContactAvatar(input, failures), { avatarUrl: undefined, initials: 'AL' });
+  for (const url of ['//invalid.test', '/\\\\invalid.test', 'https://user@invalid.test', 'https://invalid.test/?ACCESS_TOKEN=x', '/pic?access_token=x']) {
+    assert.equal(sanitizeAvatarUrl(url), undefined);
+  }
+});
 
 const studio = readCRM().contacts.find((item) => item.id === 'demo-chnprint');
 

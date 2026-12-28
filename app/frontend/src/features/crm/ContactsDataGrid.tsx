@@ -8,7 +8,7 @@ import {
   DataGridTableRowSelect,
   DataGridTableRowSelectAll,
 } from '@/components/reui/data-grid/data-grid-table';
-import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { DateTimeText } from '@/components/common/datetime/DateTimeText';
 import { Button } from '@/components/ui/button';

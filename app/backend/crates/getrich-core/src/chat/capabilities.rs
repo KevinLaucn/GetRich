@@ -14,6 +14,28 @@ pub struct ProviderCapabilities {
     pub history_pagination: bool,
     pub image_attachments: bool,
     pub file_attachments: bool,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub audio_attachments: bool,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub video_attachments: bool,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub attachment_max_bytes: u64,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub quote_reply: bool,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub quick_reply_limit: u8,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub mark_seen: bool,
+    /// Additional on-demand profile for a verified conversation participant.
+    #[serde(default)]
+    #[schema(required = false)]
+    pub participant_profile: bool,
     pub read_receipts: bool,
     pub edit_message: bool,
     pub unsend_message: bool,
@@ -41,7 +63,21 @@ pub struct ProviderCapabilities {
     pub unread_counts: bool,
 }
 
+pub const CHAT_FILE_BYTES: usize = 10 * 1024 * 1024;
+
 impl ProviderCapabilities {
+    /// The directory advertises media only when private object storage is available.
+    pub fn enable_media(&mut self, channel: ChatChannel) {
+        if !self.text_reply {
+            return;
+        }
+        self.image_attachments = true;
+        self.video_attachments = true;
+        self.audio_attachments = true;
+        self.file_attachments = channel != ChatChannel::Instagram;
+        self.attachment_max_bytes = CHAT_FILE_BYTES as u64;
+    }
+
     /// 全不支持的最小基线，各 Provider/Channel 仅显式开启真实支持的能力。
     pub const fn none() -> Self {
         Self {
@@ -50,6 +86,13 @@ impl ProviderCapabilities {
             history_pagination: false,
             image_attachments: false,
             file_attachments: false,
+            audio_attachments: false,
+            video_attachments: false,
+            attachment_max_bytes: 0,
+            quote_reply: false,
+            quick_reply_limit: 0,
+            mark_seen: false,
+            participant_profile: false,
             read_receipts: false,
             edit_message: false,
             unsend_message: false,
@@ -88,7 +131,7 @@ pub struct ChatProviderPolicy {
 }
 
 impl ChatProviderPolicy {
-    const fn zernio(reply_window_enforced: bool) -> Self {
+    const fn zernio(channel: ChatChannel) -> Self {
         Self {
             integration_ref: "zernio",
             send_mode: ChatSendMode::UpstreamKey,
@@ -97,7 +140,15 @@ impl ChatProviderPolicy {
             capabilities: ProviderCapabilities {
                 text_reply: true,
                 history_pagination: true,
-                reply_window_enforced,
+                reply_window_enforced: true,
+                read_receipts: true,
+                mark_seen: true,
+                quote_reply: !matches!(channel, ChatChannel::Instagram),
+                quick_reply_limit: if matches!(channel, ChatChannel::Whatsapp) {
+                    3
+                } else {
+                    13
+                },
                 list_archived: true,
                 unread_counts: true,
                 manual_send_reconciliation: true,
@@ -119,6 +170,11 @@ impl ChatProviderPolicy {
             capabilities: ProviderCapabilities {
                 text_reply: true,
                 history_pagination: !instagram,
+                quote_reply: true,
+                quick_reply_limit: 13,
+                read_receipts: true,
+                mark_seen: !instagram,
+                participant_profile: true,
                 unread_counts: !instagram,
                 reply_window_enforced: true,
                 manual_send_reconciliation: true,
@@ -138,6 +194,9 @@ impl ChatProviderPolicy {
                 text_reply: true,
                 history_pagination: true,
                 presence: true,
+                quote_reply: true,
+                quick_reply_limit: 13,
+                read_receipts: true,
                 unread_counts: true,
                 internal_mark_read: true,
                 list_archived: true,
@@ -155,9 +214,11 @@ pub const fn chat_provider_policy(
 ) -> Option<ChatProviderPolicy> {
     match (provider, channel) {
         (ChatProviderKind::Zernio, ChatChannel::Facebook | ChatChannel::Instagram) => {
-            Some(ChatProviderPolicy::zernio(false))
+            Some(ChatProviderPolicy::zernio(channel))
         }
-        (ChatProviderKind::Zernio, ChatChannel::Whatsapp) => Some(ChatProviderPolicy::zernio(true)),
+        (ChatProviderKind::Zernio, ChatChannel::Whatsapp) => {
+            Some(ChatProviderPolicy::zernio(channel))
+        }
         (ChatProviderKind::Meta, ChatChannel::Facebook) => Some(ChatProviderPolicy::meta(false)),
         (ChatProviderKind::Meta, ChatChannel::Instagram) => Some(ChatProviderPolicy::meta(true)),
         (ChatProviderKind::NativeWebsite, ChatChannel::Website) => {

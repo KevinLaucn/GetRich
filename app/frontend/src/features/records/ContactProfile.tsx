@@ -30,7 +30,7 @@ import type { CrmIdentityInput } from '@/generated/api/types.gen';
 import { navigateTo } from '@/lib/browser-navigation';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
 import type { ChatContactContext } from '@/services/chat/contact-context';
-import { linkExampleContact, matchingContacts, saveExampleNote } from '@/services/contact-identity';
+import { type ContactSource as SharedContactSource, contactIdentityKey, linkExampleContact, matchingContacts, saveExampleNote } from '@/services/contact-identity';
 import { crmRows, readCRM, subscribeCRM } from '@/services/crm-browser-store';
 import {
   addCrmIdentityApi,
@@ -47,33 +47,7 @@ import {
 import { ContactChannelContext } from './ContactChannelContext';
 import { ContactThreads } from './ContactThreads';
 
-export interface ExternalContactSummary {
-  name: string;
-  email: string;
-  avatarUrl?: string;
-}
-
-export interface ContactSource {
-  id?: string;
-  name?: string;
-  from?: string;
-  customer?: string;
-  contact?: string;
-  email?: string;
-  channel?: string;
-  note?: string;
-  status?: string;
-  live?: boolean;
-  displayNumber?: string | number;
-  visitorName?: string;
-  visitorId?: string;
-  avatarUrl?: string;
-  avatar?: string;
-  identityScope?: string;
-  integrationAccountId?: string;
-  chatContext?: ChatContactContext;
-  externalContacts?: readonly ExternalContactSummary[];
-}
+export type ContactSource = SharedContactSource & { chatContext?: ChatContactContext };
 
 interface ContactProfileProps {
   source?: ContactSource | null;
@@ -98,7 +72,7 @@ export function ContactProfile({
   const people = source?.externalContacts ?? [];
   const external = people.find((person) => person.email === selectedEmail) ?? people[0];
   const email = external?.email ?? source?.email;
-  const name = external?.name || source?.from || source?.customer || source?.visitorName || email;
+  const name = external?.name || source?.from || source?.customer || email;
   const mode = resolveCrmMode({ dataSource });
   const visible = mode === 'example' ? !source?.live : mode !== 'empty' && source?.live;
   if (!source || !name || !visible) {
@@ -112,13 +86,10 @@ export function ContactProfile({
       </div>
     );
   }
-  const account = source.integrationAccountId;
-  const provider = source.identityScope;
   const identity: CrmIdentityInput = {
-    channel: mail ? 'email' : (source.channel ?? 'web'),
-    externalValue: (mail ? email : (source.contact ?? source.visitorId))?.trim() ?? '',
-    identityScope: provider && account ? provider + ':' + account : undefined,
-    integrationAccountId: account,
+    ...contactIdentityKey(mail
+      ? { channel: 'email', contact: email }
+      : { ...source, channel: source.channel ?? 'web' }),
     displayName: source.chatContext?.handle || name,
     linkSource: mail ? 'mail' : 'chat',
   };
@@ -150,6 +121,7 @@ export function ContactProfile({
           identity.channel,
           identity.externalValue,
           identity.identityScope,
+          source.chatContext?.authorization,
         ])}
         source={source}
         identity={identity}
@@ -206,6 +178,7 @@ function ContactCard({
       identityScope,
       integrationAccountId,
       externalValue,
+      ...(source.chatContext?.authorization ? [source.chatContext.authorization] : []),
     ],
     queryFn: ({ signal }) =>
       lookupCrmIdentityApi(
@@ -244,7 +217,7 @@ function ContactCard({
     <>
       <ContactIdentityHeader
         name={record?.name ?? name}
-        identity={matchedId}
+        identity={matchedId ?? source.avatarIdentity}
         email={currentEmail}
         avatarUrl={avatarUrl}
         identities={record?.identities}

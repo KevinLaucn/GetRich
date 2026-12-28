@@ -1,5 +1,7 @@
 import {
-  requestAccountOperation,
+  requestAccountOperation, requestApi, uploadBinaryApi,
+  type ChatAttachmentMeta, type ChatDownloadData, type ChatUploadData,
+  type ChannelConnection,
   type ChatConnectionConversationsRequest,
   type ChatConnectionMessagesRequest,
   type ChatConnectionSendRequest,
@@ -58,15 +60,121 @@ export async function sendConnectionMessage(body: ChatConnectionSendRequest) {
   return receipt;
 }
 
-// The only implementation of internalMarkRead currently is the native endpoint.
+export function waitForChatChange(cursor: string | undefined, signal: AbortSignal) {
+  return requestAccountOperation('postConnectionChanges', { body: { cursor }, signal });
+}
+
+export async function fetchChatParticipant(connection: ChannelConnection, thread: string, peer: string, signal: AbortSignal) {
+  const profile = await requestAccountOperation('postConnectionParticipant', {
+    body: { ...connectionPrecondition(connection), externalThreadKey: thread },
+    signal,
+  });
+  if (profile.externalId !== peer) throw invalidChatResponse();
+  return profile;
+}
+
+export const connectionPrecondition = (connection: ChannelConnection) => ({
+  connectionId: connection.connectionId,
+  authGeneration: connection.authGeneration,
+  configurationRevision: connection.configurationRevision,
+});
+
+export async function uploadChatAttachment(connection: ChannelConnection, thread: string, file: File) {
+  const query: ChatUploadData['query'] = {
+    ...connectionPrecondition(connection), externalThreadKey: thread, filename: file.name,
+  };
+  return uploadBinaryApi<ChatAttachmentMeta>('chatUpload', query, file, { contentType: 'application/octet-stream' });
+}
+
+export async function downloadChatAttachment(query: ChatDownloadData['query'], signal?: AbortSignal) {
+  const { response } = await requestApi('chatDownload', { query, signal });
+  if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream') {
+    void response.body?.cancel().catch(() => {});
+    throw invalidChatResponse();
+  }
+  const blob = await response.blob();
+  if (!blob.size || blob.size > 10 * 1024 * 1024) throw invalidChatResponse();
+  const type = response.headers.get('x-chat-media-type') ?? '';
+  // A pending remote file may have a misleading suffix. Only the verified
+  // response may choose the download extension or opt into inline playback.
+  const extensions: Record<string, string> = {
+    'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'video/mp4': 'mp4',
+    'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/ogg': 'ogg', 'audio/wav': 'wav',
+    'text/plain': 'txt', 'application/pdf': 'pdf', 'application/zip': 'zip',
+  };
+  if (!Object.hasOwn(extensions, type)) throw invalidChatResponse();
+  const suffix = extensions[type];
+  const verified = blob.slice(0, blob.size, type.startsWith('application/') ? 'application/octet-stream' : type);
+  return { blob: verified, suffix };
+}
+
+interface ChatTarget {
+  connection?: ChannelConnection;
+  id: string;
+  accountId: string;
+}
+
+// The only unscoped target is the old server's legacy inbox. An error on
+// the current protocol must never select another transport.
+export async function sendChatReply(target: ChatTarget, text: string, idempotencyKey: string, attachmentId?: string, interaction?: import('@/services/http-client').ChatInteraction) {
+  if (!target.connection) {
+    if (attachmentId || interaction) throw invalidChatResponse();
+    await requestAccountOperation('socialInboxReply', {
+      body: { accountId: target.accountId, conversationId: target.id, text, idempotencyKey },
+    });
+    return;
+  }
+  const receipt = await sendConnectionMessage({
+    ...connectionPrecondition(target.connection), externalThreadKey: target.id, text, idempotencyKey, attachmentId, interaction,
+  });
+  if (['unknown', 'pending', 'sending'].includes(receipt.deliveryStatus)) {
+    throw Object.assign(new Error('Send is unconfirmed'), { code: 'inbox_reply_unconfirmed' });
+  }
+  if (receipt.deliveryStatus === 'failed') {
+    throw Object.assign(new Error('Send refused'), { code: 'inbox_reply_refused' });
+  }
+  return receipt;
+}
+
+export async function fetchChatHistory(target: ChatTarget, signal: AbortSignal, cursor?: string) {
+  const { connection, id } = target;
+  if (!connection) {
+    return requestAccountOperation('socialInboxMessagesRead', {
+      body: { accountId: target.accountId, conversationId: id, cursor }, signal,
+    });
+  }
+  const page = await fetchConnectionMessages({
+    ...connectionPrecondition(connection), externalThreadKey: id, cursor,
+  }, signal);
+  if (page.items.some((item) => item.provider !== connection.provider || item.channel !== connection.channel)) {
+    throw invalidChatResponse();
+  }
+  return {
+    messages: page.items.filter((item) => item.visibility === 'public').map((message) => ({
+      id: message.externalMessageId, messageId: message.messageId, direction: message.direction,
+      outgoing: message.direction === 'outbound', text: message.deleted ? '消息已删除' : message.text,
+      sentAt: message.sentAt, deliveryStatus: message.deleted ? 'deleted' : message.deliveryStatus,
+      attachments: message.deleted ? [] : message.attachments,
+      interaction: message.deleted ? undefined : message.interaction,
+      canQuote: !message.deleted && message.canQuote, echo: message.echo,
+    })),
+    replyWindow: page.replyWindow,
+    nextCursor: page.hasMore ? page.nextCursor : null,
+  };
+}
+
 export async function markConnectionRead(body: {
   connectionId: string;
   authGeneration: string;
   configurationRevision: string;
   externalThreadKey: string;
   seenMessageId: string;
-}) {
-  return requestAccountOperation('postNativeWebsiteMarkRead', { body });
+}, connection: ChannelConnection) {
+  // Old servers lack both the revision field and the generic mark-read operation.
+  if (connection.changeRevision === undefined && connection.provider === 'native_website') {
+    return requestAccountOperation('postNativeWebsiteMarkRead', { body });
+  }
+  return requestAccountOperation('postConnectionMarkRead', { body });
 }
 
 export async function inspectConnectionSendIntent(body: ChatSendIntentQuery) {

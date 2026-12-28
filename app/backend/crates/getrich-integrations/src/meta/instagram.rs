@@ -184,6 +184,12 @@ struct IgParticipant {
 
 #[derive(Deserialize)]
 struct IgMessage {
+    #[serde(default)]
+    reply_to: serde_json::Value,
+    #[serde(default)]
+    quick_reply: serde_json::Value,
+    #[serde(default)]
+    attachments: serde_json::Value,
     id: String,
     message: Option<String>,
     created_time: Option<String>,
@@ -569,6 +575,7 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
                         .unwrap_or_default(),
                     archived: false,
                     unread_count: 0,
+                    unread_count_known: Some(false),
                     presence: None,
                 })
             })
@@ -578,6 +585,28 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
             next_cursor,
             has_more,
         })
+    }
+
+    async fn participant_profile(
+        &self,
+        auth: &ProviderAuthContext,
+        connection: &ChannelConnection,
+        thread: &str,
+    ) -> Result<getrich_core::contracts::ExternalContactProfile, ChatCoreError> {
+        let account = connection
+            .native_account_ref
+            .as_deref()
+            .unwrap_or(&connection.provider_account_id);
+        self.resolve_peer_conversation(auth, account, thread)
+            .await?;
+        super::client::peer_profile(
+            &self.http,
+            &self.graph_base,
+            &auth.access_token,
+            thread,
+            true,
+        )
+        .await
     }
 
     async fn list_messages(
@@ -604,7 +633,7 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
         // offer detailed retrieval. Older IDs may still exist but querying their
         // details returns a deletion error. Never fabricate older content.
         let fields = format!(
-            "messages.limit({}){{id,message,from,created_time}}",
+            "messages.limit({}){{id,message,from,created_time,attachments}}",
             limit.clamp(1, 20)
         );
         let resp = self
@@ -639,15 +668,24 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
             .data
             .into_iter()
             .map(|m| {
+                let attachments = super::client::history_media(&m.attachments);
                 let (direction, text, sent_at, delivery_status) =
                     super::client::history_message_fields(
                         m.from.as_ref().and_then(|from| from.id.as_deref()),
                         ig_id,
                         external_thread_key,
-                        m.message,
+                        m.message
+                            .or_else(|| (!attachments.is_empty()).then(String::new)),
                         m.created_time,
                     );
                 ChatMessage {
+                    interaction: if direction == getrich_core::chat::MessageDirection::System {
+                        None
+                    } else {
+                        super::client::interaction(&m.reply_to, &m.quick_reply)
+                    },
+                    echo: false,
+                    can_quote: false,
                     connection_id: connection.connection_id,
                     message_id: None,
                     external_message_id: m.id,
@@ -659,12 +697,18 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
                     text,
                     sent_at,
                     delivery_status,
-                    attachments: Vec::new(),
+                    deleted: false,
+                    attachments: if direction == getrich_core::chat::MessageDirection::System {
+                        Vec::new()
+                    } else {
+                        attachments
+                    },
                 }
             })
             .collect();
         super::client::sort_history(&mut items);
         Ok(MessagePage {
+            reply_window: None,
             items,
             next_cursor,
             has_more,
@@ -690,14 +734,12 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
         let resp = self
             .http
             .post(format!(
-                "{}/{META_GRAPH_VERSION}/{ig_id}/messages",
-                self.graph_base
+                "{}/{}/{ig_id}/messages",
+                self.graph_base,
+                super::client::send_version(command)
             ))
             .bearer_auth(&auth.access_token)
-            .json(&serde_json::json!({
-                "recipient": { "id": command.external_thread_key },
-                "message": { "text": command.text }
-            }))
+            .json(&super::client::send_body(command, true)?)
             .send()
             .await
             .map_err(|_| ChatCoreError::UncertainDelivery)?;

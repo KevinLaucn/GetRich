@@ -19,7 +19,7 @@ import { Frame, FramePanel } from '@/components/reui/frame';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
-import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { ContactIdentityHeader } from '@/components/common/ContactIdentityHeader';
 import { WorkspaceNavigationCount } from '@/components/common/WorkspaceNavigation';
 import {

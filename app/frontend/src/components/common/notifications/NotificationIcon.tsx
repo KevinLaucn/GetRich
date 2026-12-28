@@ -9,7 +9,7 @@ import {
   MonitorDown,
   TriangleAlert,
 } from 'lucide-react';
-import { ChatAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import type { NotificationSource, NotificationTone } from './notification-types';
 
 export interface NotificationIconProps {
@@ -44,7 +44,7 @@ export function NotificationIcon({
   if (avatarSrc || channel || email) {
     return (
       <span className="shrink-0 pt-0.5" aria-hidden="true">
-        <ChatAvatar
+        <ContactAvatar
           identity={email || title}
           channel={channel}
           avatarSrc={avatarSrc}

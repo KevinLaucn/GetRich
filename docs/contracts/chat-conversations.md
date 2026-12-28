@@ -10,11 +10,46 @@
 
 管理员绑定以配置版本比较后保存。站内消息读取校验工作区、连接、授权代次、会话及实际账号，拒绝跨账号响应；用加密保存的服务凭据执行限定读取和已支持的回复。停用账号阻止新请求，读取期间变化的配置不得返回旧数据。验签 Webhook 的回执与通知任务一起提交；网站访客消息也与回执和通知同一事务提交，失败不提前承认事件。提交后失效对应连接缓存。旧 Zernio 回执/兼容路由继续承担已有 v2 事件的唯一去重职责，统一入站回执按 Provider、连接授权代次与事件标识隔离。已提交的统一回执重播只重做缓存校正，不重复创建通知；稳定消息通知去重键与授权代次分离，后台任务去重记录覆盖通知摘要清理后的重投。通知只保存必要短摘要，不保存完整原始载荷，实际设备投递遵循 [通知边界](../architecture.md#通知边界)。
 
+## 工作台同步与消息状态
+
+- 迁移 `0168_chat_changes_and_delivery.sql` 为每条连接记录单调递增的 `changeRevision`。站内新消息、有效标读和社媒发送结果或验签事件在原事务内更新。完整正文仍由各自数据源负责。远端状态按工作区、连接、授权代次及会话隔离，保存消息摘要键、状态、删除标识、回执水位、回复时限及加密的互动字段。
+- 提交后通过现有事件总线发出工作区变更提示。浏览器前台 SSE 的 `chat.changed` 只带 `invalidate`。没有前台流时，工作台使用已认证的 `POST /api/account/chat/connections/changes`，首次传空对象取得 `cursor`，之后携带上次的值，最多等待 12 秒。它只比较目录快照，不是消息分页游标。客户端重新拉目录、按变更连接刷新会话及打开的历史，保留前台恢复和定时回源。关闭通知不影响同步。
+- 计数以独立站数据库、Facebook `unread_count` 或 Zernio `unreadCount` 为准，不叠加 Webhook 数量。缺字段及当前 Instagram 直连返回 `unreadCountKnown=false`，兼容数值不可当作零展示。行和联系人显示已知未读消息数，导航统计已加载的未读会话。对方已读回执不改变客服未读数。网站标读不改变会话顺序，已翻页的工作台可在首页请求中通过 `trackedUnread` 分批校对已加载的未读会话，每次最多 1000 个。响应 `unreadCounts` 仅返回当前连接和归档范围内的计数。
+- Facebook 回执按消息 ID 或同一参与者的毫秒时间水位处理，Instagram 已读按 `read.mid`，Zernio 按会话和消息 ID。只对匹配的出站消息合并投递状态，已读不能被迟到的已发送覆盖。删除标记优先，人工核对发送结果不能替代送达证据。
+
+## 引用、快捷回复与已读
+
+先应用 `0170_chat_interactions.sql`。工作台使用连接能力 `quoteReply`、`quickReplyLimit`、`markSeen`、`internalMarkRead` 和每条消息的 `canQuote`。旧服务未给新能力时不开放对应操作。
+
+| 连接 | 发送引用 | 文字快捷选项上限 | 客服已读 | 对方已读依据 |
+| --- | --- | ---: | --- | --- |
+| 独立站 | 同会话可见消息 UUID | 13 | 本地游标 | 访客主动确认 |
+| Meta Facebook | 平台 mid | 13 | mark_seen | read 水位 |
+| Meta Instagram Login | 平台 mid | 13 | 未开启主动回执 | messaging_seen 的 read.mid |
+| Zernio Facebook | 平台消息 ID | 13 | reads | 历史或消息事件 |
+| Zernio Instagram | 不提供 | 13 | reads | 历史或消息事件 |
+| Zernio WhatsApp | 平台消息 ID | 3 | reads | 历史或消息事件 |
+
+- 历史、发送、发送前核对和人工解除共用可选 `interaction`。引用传 `replyToExternalMessageId`，按钮传 `quickReplies: [{title, payload}]`，标题最多 20 字符，载荷最多 256 字节，两者各自唯一。工作台用标题作为载荷，首版只允许文字带选项。服务端按连接和数量复核，禁止跨会话引用、引用已删除消息或以客服身份伪造点选。无互动字段时沿用原有幂等摘要。
+- 对方点选用 `quickReplyPayload`，不得根据同名文字推断。访客 POST `/api/public/website-chat/messages` 时须同时提交原客服消息 ID、选项对应的正文和载荷。访客在消息可见后用同一访客凭据 POST `/api/public/website-chat/mark-read`，请求体为 `{"seenMessageId":"消息 UUID"}`，成功返回 204。只更新该游标及之前的公开客服消息。轮询本身不产生回执。
+- 社媒仅把已在本授权会话公开历史出现过的消息作为引用目标。已验证入站和已受理发送的互动字段与平台原 ID 关联。`echo` 按同一消息合并，不增加入站通知或未读数。未取得历史原文时显示占位，缺少 Webhook 或平台字段的旧消息无法保证回填。独立站回读同一条数据库消息。
+- 客服标读需可见、有焦点且处于底部。远端 `seenMessageId` 取最新入站平台 ID，服务端再读最新页校验，游标过期返回 409。远端按会话标读，校验和平台处理之间仍存在新消息到达的间隙。`receiptSent` 表示平台返回的回执结果，未读数仍以回源为准。
+- 历史页 `replyWindow.state` 为 `unrestricted`、`unknown`、`open` 或 `closed`，已知期限返回 `expiresAtMs`。普通社媒回复按最近可靠客户入站起 24 小时计算，服务端发出前复核。未知时由平台判定。明确超时返回 422，下一次较新的入站可重新开启。客服回显、旧页和重复事件不能延长时限。未启用 HUMAN_AGENT、模板或主动开聊。
+- Provider 字段依据 [Messenger 发送接口](https://developers.facebook.com/docs/graph-api/reference/page/messages/)、[Instagram Login 消息接口](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api)、[Instagram 快捷回复](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/quick-replies) 和 [Zernio v2](https://zernio.com/openapi-v2.json)。Meta 互动发送使用 Graph v27.0，普通收发、授权和订阅版本不变。
+- 本地回归使用隔离 PostgreSQL、模拟上游和浏览器脚本 `--chat-interactions`。上线前用有权限的测试账号逐渠道核对双向引用、点选原始事件、平台外发件回显、跨端标读和超时后再入站。真实账号和外部 Widget 仍需单独验收。
+
 ## 联系人名片
 
-单人社媒会话可返回平台参与者标识 `participantId`。CRM 以渠道、提供方与收件连接组成的 `identityScope`、`integrationAccountId` 和原始参与者标识匹配。连接间的同名账号和相同外部标识相互隔离。群聊或缺少稳定参与者标识时不使用展示名或用户名自动关联。
+单人社媒会话可返回平台参与者标识 `participantId`。CRM 以渠道、提供方与收件连接组成的 `identityScope`、`integrationAccountId` 和原始参与者标识匹配。连接间的同名账号和相同外部标识相互隔离。群聊或缺少稳定参与者标识时不使用展示名或用户名自动关联。右侧联系人随当前会话更新接入方式和已知未读数，授权代次参与卡片和内存查询隔离，不改变 CRM 中已保存的身份。
 
 独立站当前按站点连接和会话关联，不推断跨会话的访客身份。入站 URL、访问页面顺序和设备信息只由示例访客会话提供。页面展示会去除查询参数与片段，忽略凭据、结账等非公开路径。真实模式没有对应采集时隐藏这些字段。
+
+列表和右栏使用同一个 CRM 身份键。真实列表按每批最多 100 个身份调用 `POST /api/account/crm/identities/resolve`。响应 `matches` 只含唯一匹配的输入下标、联系人 ID 和姓名。冲突或未匹配项没有返回值，右栏继续调用单条 lookup 处理详情和人工关联。变更后失效 CRM 查询，不合并实际会话。
+
+- 仅在打开声明 `participantProfile` 的会话时调用 `POST /api/account/chat/connections/participant`，传 `connectionId`、`authGeneration`、`configurationRevision` 和 `externalThreadKey`。返回 `externalId` 及可选的 `displayName`、`username`、`avatarUrl`。资料和历史并行读取，失败时保留会话自带资料和默认头像。
+- Meta 校验双人会话归属后，分别请求 [Messenger 用户资料](https://developers.facebook.com/documentation/business-messaging/messenger-platform/identity/user-profile) 的 `id,first_name,last_name,profile_pic` 或 [Instagram Login 用户资料](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/user-profile) 的 `name,username,profile_pic`。应用权限和用户授权须用真实账号验证。服务端限制图片来源、大小、解码尺寸和重定向，返回 96 像素 WebP 数据地址，按连接和授权版本短时缓存。前端不落盘。
+- Zernio 沿用列表中的参与者及可展示的照片。独立站保留会话范围的默认头像。CRM 已关联时用联系人 ID 确定默认头像，未关联时用渠道和连接内身份。授权变化清除对应的旧查询。
+- 会话列表和消息历史使用 `services/chat/pagination.ts` 跟踪已消费游标。循环游标要求刷新，单次最多连续读取三页空结果，再由用户继续。刷新首屏与已有数据无交集时重新建立分页链。真实账号应验证翻页期间的新消息、切换连接、重新授权及头像权限不足时的行为。
 
 ## Chatwoot 的做法
 
@@ -38,14 +73,28 @@
 
 仅独立站实时聊天有访客在线/离线状态。后端用访客会话的连接/心跳及超时判定，统一处理同一访客的多标签页、断线和重连。不依据最近发信时间、进度状态或已读回执推测状态。社媒或没有可靠状态来源时，不返回 `presence`（或返回 `null`）；前端不画圆点，不等同于离线。
 
-## 独立站访客小部件：图片附件（待接入）
+## 聊天附件
 
-参考 Chatwoot 的[访客端图片气泡](https://github.com/chatwoot/chatwoot/blob/develop/app/javascript/widget/components/ImageBubble.vue)和[附件模型](https://github.com/chatwoot/chatwoot/blob/develop/app/models/attachment.rb)。我们的实现建议：
+按序应用 `0168_chat_changes_and_delivery.sql`、`0169_chat_media.sql`、`0170_chat_interactions.sql`。沿用 [私有 R2 配置](../../config/app.env.example)，要求对象读写和删除权限。旧 `MAIL_R2_*` 凭据也可启用聊天附件，邮件生命周期策略只能覆盖 `mail/`。未配置存储时，连接的 `attachmentMaxBytes` 为 0，文字收发保持可用。配置存在不代表 R2 已通过联调。
 
-- 图片作为公开消息的结构化附件，不塞进富文本或消息事件的 Base64。访客 API 返回经过服务端校验的 `id`、`media_type`、`filename`、`width`、`height`，以及可读取的缩略图与原图地址。校验实际文件类型、字节数和解码尺寸，不信任文件名或前端 MIME；SVG/HTML 不内嵌。
-- 小部件保留图片比例，懒加载缩略图，点开后才加载原图。小屏在小部件 iframe 内用全尺寸预览层，保留关闭按钮、Esc、焦点返回；读取失败时保留文件名与重试入口。通过附件 ID 保持列表与实时更新的图片节点稳定。
-- 缩略图和原图都要校验访客会话与附件归属，签发短期地址或经同源鉴权接口读取。过期可重新申请，不能改用后台附件链接。私人便签及其附件在查询、推送和签发 URL 时都不对访客开放。
-- 接入时用两个独立访客会话实测完整链路：已发图片实时出现、刷新仍可查看、大图可打开、另一访客或未登录者无法取得附件、私人便签从未下发。后台当前的本地文件存储只用于界面验证，不是访客端的文件源。
+| 工作台发送范围 | 图片 | 视频 | 音频 | 文件 |
+| --- | --- | --- | --- | --- |
+| 独立站 | JPEG、PNG、WebP | MP4 | MP3、M4A、Opus Ogg、WAV | PDF、TXT、ZIP |
+| Facebook 官方和 Zernio Facebook | JPEG、PNG | MP4 | MP3、M4A | PDF、TXT、ZIP |
+| Instagram 官方和 Zernio Instagram | JPEG、PNG | MP4 | MP3、M4A | 不发送通用文件 |
+| Zernio WhatsApp | JPEG、PNG | MP4 | MP3、M4A、Opus Ogg | PDF、TXT |
+
+以上是本项目开放的子集。单次一个附件，单件最大 10 MiB，社媒图片最大 5 MiB。独立站可附文字。社媒文字和附件分别提交，发送窗口、账号权限、编码及最终受理以平台响应为准。服务端检查扩展名与内容、限制图片解码尺寸，不转码、不解压、不内嵌文档。工作台图片按可见区域加载，音视频和 TXT 摘要点击预览，PDF 和 ZIP 提供文件卡片下载。
+
+- 后台使用 `POST /api/account/chat/attachments/upload`。查询参数为 `connectionId`、`authGeneration`、`configurationRevision`、`externalThreadKey`、`filename`。请求体为 `application/octet-stream` 原始字节。成功返回 201 和 `ChatAttachmentMeta`。发送时在原请求中传 `attachmentId`，纯附件传空字符串 `text`。发送结果核对接口使用 `attachmentSha`，值为原始字节的 SHA-256 十六进制摘要。同一内容换设备重传仍受未确认发送记录约束。
+- 后台使用 `GET /api/account/chat/attachments/download`，带上述连接三项和 `id`。历史返回结构化附件，地址、存储键及凭据不下发。空 ID 表示当前无法读取。下载为私有、禁止缓存的二进制响应，`X-Chat-Media-Type` 表示经服务端内容校验的类型。上传和下载都在返回前复核连接与配置。
+- 同源访客通过会话响应的 `attachmentMaxBytes` 判断是否能上传。使用 `X-Visitor-Token` 调用 `POST /api/public/website-chat/attachments?filename=...` 和 `GET /api/public/website-chat/attachments?id=...`。首次上传不创建会话。消息提交时关联附件、未读、回执和通知，访客只能读取自己会话内已经关联的公开消息附件。独立站消息附件无自动过期时间。
+- 暂存上传 24 小时后回收。社媒验签入站与历史读取只登记受信来源的加密引用，未取回引用有效期一小时。通过校验的历史附件首次读取后写入 R2，社媒收发缓存保留七天。每五分钟分批处理过期或旧授权缓存。收到删除事件立即拒绝下载。上游已失效、缺少地址、域名未获准或超出格式、大小限制的附件不能保证恢复。
+- 服务端给社媒发送 API 的私有对象读取签名有效期十分钟。浏览器只访问站内 API。协议参考 [Messenger](https://developers.facebook.com/docs/messenger-platform/send-messages/)、[Instagram](https://www.postman.com/meta/instagram/documentation/6yqw8pt/instagram-api)、[Zernio v2](https://zernio.com/openapi-v2.json) 与 [R2 签名链接](https://developers.cloudflare.com/r2/api/s3/presigned-urls/)。
+
+### 上线前验收
+
+用隔离账号逐渠道发送并回收表中各类附件，核对历史分页、重复 Webhook、删除、重新授权、平台原生客户端打开和对端回执。分别模拟 R2 不可用、签名过期、响应丢失、重复提交和两访客交换 ID。确认历史不串号、不重发、不会公开文件或清理独立站原件。使用真实浏览器和 Windows 客户端检查播放、下载、切换账号和多端同步。本地模拟服务和浏览器夹具不代表这些验收已经完成。
 
 ## 接入验收
 
@@ -59,8 +108,8 @@
   - `getrich-db::chat` + `0156_chat_core_connections_and_native.sql`：管理 `facai.chat_connections`（按 `connection_id` 路由并携带 `auth_generation` 隔离）及独立站原生消息权威存储。
   - `getrich-server::chat`：公共 `ChatCoreService` 编排、按 `connection_id` 路由、Redis `CacheStore` 授权代次隔离缓存、跨 Provider 统一 Webhook 规范化入口与独立站原生访客鉴权边界。
 - **接入与状态**：管理员主动启用网站连接；Meta OAuth 采用独立回调和验签入口 `/webhooks/meta/facebook`、`/webhooks/meta/instagram`，授权成功不等于已收到真实 Webhook。仅来自对应授权与连接的已验证事件才能确认投递就绪。真正的授权身份或安全配置变更后更新授权代次，旧请求、缓存及通知不得串线。Meta 复用安全 HTTP 客户端；后台续期及低频授权健康检查区分明确撤销、权限不足与暂时网络错误。真实 Meta 应用权限审核、账号授权、订阅、消息收发及生产推送需要另行验收。 同一已验证 Page/Instagram 业务身份可能同时拥有 Meta 与 Zernio 两条连接；必须保持明确选择的连接发件，不按姓名或相同外部 ID 猜测合并，不在不确定结果后切换 Provider。实际 Conversation Routing、默认接收方和订阅应用需在授权联调时独立检查，原 Zernio 连接应保持可用。
-- **网站访客接入**：当前提供同源轮询式文本聊天 API，不是已经接入外部独立站的 Widget。`POST /api/public/website-chat/session` 获取有期限且绑定连接授权代次的访客凭据，首次成功发送才创建会话；用 `X-Visitor-Token` 调用 `/api/public/website-chat/messages` GET/POST 和 `/heartbeat`，POST 用稳定 UUIDv4 请求键，503/429 可用原键重试。GET 根据 `nextCursor` 翻看更早历史，断线后重新读首页并向后分页直到已有消息 ID，401 需要重新验证访客会话，不得伪造既有身份。心跳在线有效期 90 秒。访客历史读取和凭据续签在事务内再次锁定并核对当前连接授权代次，与停用操作串行。首次申请与有效凭据续签使用独立的进程内预算，既有访客不应被匿名新会话申请耗尽续签额度；应用不信任任意 X-Forwarded-For。当前没有可信终端 IP 的配置及跨实例限流能力，正式启用外站 Widget 前需要可信代理层逐访客防滥用、容量和保留策略验收。外部 Widget 及经验证的跨域部署方式尚未上线，不开放任意 CORS；附件、归档、私人便签、已读回执等尚未有闭环的能力明确禁用。
-- **发送与已读**：统一会话读取、历史和发送要求携带当前 `authGeneration`、`configurationRevision`；前端缓存按代次及版本隔离，但未确认发送请求的 UUID 按稳定连接与线程保留，配置变化不能生成新请求重发。Meta Graph 没有可靠的上游发信幂等接口，数据库 `chat_send_intents` 在实际发送前持久化唯一请求，重放已确认结果、阻止不确定或崩溃中的再次提交。新统一 Zernio 路径也复用外部发送栅栏，仅允许已知支持上游幂等的适配器在同一授权代次下用原请求键安全重试；授权代次变化不能重新提交同一请求。服务端按工作区、稳定连接、会话及正文摘要查找尚无确认结果的历史提交，避免换标签页、换设备或客户端存储丢失后新请求绕过栅栏。客服必须核对原会话并明确确认已发／未发才能解除持久化未确认记录；解除记录并不伪造 Provider 送达或自动再发送。网站内部未读计数通过 `POST /api/account/chat/connections/native-website/mark-read` 精确标记管理员实际看到的消息，保留之后到达的未读消息；这不代表第三方 Provider 的已读回执功能。
+- **网站访客接入**：当前提供同源轮询式文字与附件 API。`POST /api/public/website-chat/session` 获取有期限且绑定连接授权代次的访客凭据，首次成功发送才创建会话；用 `X-Visitor-Token` 调用 `/api/public/website-chat/messages` GET/POST 和 `/heartbeat`，POST 用稳定 UUIDv4 请求键，503/429 可用原键重试。GET 根据 `nextCursor` 翻看更早历史，断线后重新读首页并向后分页直到已有消息 ID，401 需要重新验证访客会话，不得伪造既有身份。心跳在线有效期 90 秒。访客历史读取和凭据续签在事务内再次锁定并核对当前连接授权代次，与停用操作串行。首次申请与有效凭据续签使用独立的进程内预算，既有访客不应被匿名新会话申请耗尽续签额度；应用不信任任意 X-Forwarded-For。当前没有可信终端 IP 的配置及跨实例限流能力，正式启用外站 Widget 前需要可信代理层逐访客防滥用、容量和保留策略验收。外部 Widget 及经验证的跨域部署方式尚未上线，不开放任意 CORS；访客 API 只开放当前访客的公开消息与已读状态，不开放归档和私人便签。
+- **发送与已读**：统一会话读取、历史和发送要求携带当前 `authGeneration`、`configurationRevision`；前端缓存按代次及版本隔离，但未确认发送请求的 UUID 按稳定连接与线程保留，配置变化不能生成新请求重发。Meta Graph 没有可靠的上游发信幂等接口，数据库 `chat_send_intents` 在实际发送前持久化唯一请求，重放已确认结果、阻止不确定或崩溃中的再次提交。Zernio 统一与旧版回复入口共用外部发送栅栏，仅允许已知支持上游幂等的适配器在同一授权代次下用原请求键安全重试；授权代次变化不能重新提交同一请求。服务端按工作区、稳定连接、会话及正文摘要查找尚无确认结果的历史提交，避免换标签页、换设备或客户端存储丢失后新请求绕过栅栏。客服必须核对原会话并明确确认已发／未发才能解除持久化未确认记录；解除记录并不伪造 Provider 送达或自动再发送。具备 `internalMarkRead` 能力的连接（当前仅网站）通过 `POST /api/account/chat/connections/mark-read` 精确标记管理员实际看到的消息，兼容旧的 `/native-website/mark-read` 路径，保留之后到达的未读消息；远端标读按上表的 `markSeen` 能力执行。
 
 - **历史分页与实际能力**：各连接独立翻页与错误显示；首页与已加载历史不重叠时重新建立分页边界，不以旧游标静默跳过中间消息。Meta 不支持 GetRich 归档查询，不重复调用远程活动会话列表；Instagram 按官方最近 20 条可用详情窗口读取，不能承诺完整旧私信回填。现有第三方历史没有被本地代码删除。
 

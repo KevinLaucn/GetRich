@@ -25,6 +25,8 @@ export declare const apiOperationMetadata: {
   readonly "amazonSpApiConfigTest": ApiOperationMetadata;
   readonly "amazonSpApiConfigUpdate": ApiOperationMetadata;
   readonly "authorizeGmail": ApiOperationMetadata;
+  readonly "chatDownload": ApiOperationMetadata;
+  readonly "chatUpload": ApiOperationMetadata;
   readonly "codexLoginCancel": ApiOperationMetadata;
   readonly "codexLoginStart": ApiOperationMetadata;
   readonly "codexLogout": ApiOperationMetadata;
@@ -54,6 +56,7 @@ export declare const apiOperationMetadata: {
   readonly "crmPatchTask": ApiOperationMetadata;
   readonly "crmRemoveIdentity": ApiOperationMetadata;
   readonly "crmReorderClassifications": ApiOperationMetadata;
+  readonly "crmResolveIdentities": ApiOperationMetadata;
   readonly "crmSearchRecords": ApiOperationMetadata;
   readonly "crmSetPrimaryIdentity": ApiOperationMetadata;
   readonly "crmUpdateClassification": ApiOperationMetadata;
@@ -142,13 +145,17 @@ export declare const apiOperationMetadata: {
   readonly "medusaConfigGet": ApiOperationMetadata;
   readonly "medusaConfigTest": ApiOperationMetadata;
   readonly "medusaConfigUpdate": ApiOperationMetadata;
+  readonly "postConnectionChanges": ApiOperationMetadata;
   readonly "postConnectionConversations": ApiOperationMetadata;
+  readonly "postConnectionMarkRead": ApiOperationMetadata;
   readonly "postConnectionMessages": ApiOperationMetadata;
+  readonly "postConnectionParticipant": ApiOperationMetadata;
   readonly "postConnectionResolveSendIntent": ApiOperationMetadata;
   readonly "postConnectionSend": ApiOperationMetadata;
   readonly "postConnectionSendIntent": ApiOperationMetadata;
   readonly "postNativeWebsiteMarkRead": ApiOperationMetadata;
   readonly "postWebsiteHeartbeat": ApiOperationMetadata;
+  readonly "postWebsiteMarkRead": ApiOperationMetadata;
   readonly "postWebsiteMessage": ApiOperationMetadata;
   readonly "postWebsiteSession": ApiOperationMetadata;
   readonly "preferencesRead": ApiOperationMetadata;
@@ -218,6 +225,8 @@ export declare const apiOperationMetadata: {
   readonly "webdavSettingsGet": ApiOperationMetadata;
   readonly "webdavSettingsUpdate": ApiOperationMetadata;
   readonly "webdavUpload": ApiOperationMetadata;
+  readonly "websiteChatDownload": ApiOperationMetadata;
+  readonly "websiteChatUpload": ApiOperationMetadata;
   readonly "workspaceCreateLabel": ApiOperationMetadata;
   readonly "workspaceDeleteLabel": ApiOperationMetadata;
   readonly "workspaceListLabelAssignments": ApiOperationMetadata;

@@ -10,7 +10,7 @@ import {
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
-import { chatPresenceLabel } from '@/components/common/ChatAvatar';
+import { chatPresenceLabel } from '@/components/common/ContactAvatar';
 import { DateTimeText } from '@/components/common/datetime';
 import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { chatChannelNames, type ChatChannelKey } from '@/config/chat-channels';
@@ -55,14 +55,16 @@ function channelRows(channel: ChatChannelKey, source: ContactSource): Row[] {
 export function ContactChannelContext({ source }: { source: ContactSource }) {
   if (!source.channel || !Object.hasOwn(chatChannelNames, source.channel)) return null;
   const channel = source.channel as ChatChannelKey;
-  const { updatedAt, topic, session } = source.chatContext ?? {};
+  const { displayNumber, status: state, updatedAt, topic, session, providerLabel, unreadCount } = source.chatContext ?? {};
   const status =
-    source.status && Object.hasOwn(chatStates, source.status)
-      ? chatStates[source.status as ChatStateKey].name
+    state && Object.hasOwn(chatStates, state)
+      ? chatStates[state as ChatStateKey].name
       : null;
   const rows: Row[] = [
     ...channelRows(channel, source),
-    ['对话编号', Hash, formatChatConversationNumber(source.displayNumber)],
+    ['接入方式', Store, providerLabel],
+    ['未读消息', MessageSquareText, unreadCount !== undefined && unreadCount > 0 ? unreadCount : null],
+    ['对话编号', Hash, formatChatConversationNumber(displayNumber)],
     ['咨询主题', MessageSquareText, topic],
     ['最近更新', Clock3, updatedAt && <DateTimeText value={updatedAt} mode="detail" />],
   ];

@@ -1,5 +1,5 @@
 import { createId } from '../lib/id.ts';
-import type { CrmIdentityInput } from '../generated/api/types.gen.ts';
+import type { CrmIdentityInput, CrmIdentityKey } from '../generated/api/types.gen.ts';
 import {
   contactIdentitiesForRecord,
   normalizeChannelKey,
@@ -8,6 +8,64 @@ import {
   type CrmChannelIdentity,
   type CrmRecord,
 } from './crm-browser-store.ts';
+
+// Shared projection for the record panel. Domains only attach their own context.
+export interface ExternalContactSummary {
+  name: string;
+  email: string;
+  avatarUrl?: string;
+}
+
+export type ContactSource = {
+  id?: string;
+  name?: string;
+  from?: string;
+  customer?: string;
+  contact?: string;
+  email?: string;
+  channel?: string;
+  live?: boolean;
+  avatarUrl?: string;
+  avatar?: string;
+  avatarIdentity?: string;
+  identityScope?: string;
+  integrationAccountId?: string;
+  externalContacts?: readonly ExternalContactSummary[];
+};
+
+type ContactReference = Pick<ContactSource, 'contact' | 'identityScope' | 'integrationAccountId'> & {
+  channel: string;
+};
+
+// One CRM key for bulk resolution, the shared side panel and manual linking.
+// Provider IDs are opaque. A handle or display name must never be an identity.
+export function contactIdentityKey(source: ContactReference): CrmIdentityKey {
+  const { channel, identityScope, integrationAccountId } = source;
+  return {
+    channel,
+    externalValue: (source.contact ?? '').trim(),
+    identityScope: identityScope && integrationAccountId
+      ? identityScope + ':' + integrationAccountId : undefined,
+    integrationAccountId,
+  };
+}
+
+export function contactIdentityToken(key: CrmIdentityKey) {
+  return JSON.stringify([key.channel, key.identityScope, key.integrationAccountId, key.externalValue]);
+}
+
+export function contactBatches(keys: CrmIdentityKey[]) {
+  const unique = new Map<string, CrmIdentityKey>();
+  for (const key of keys) {
+    if (key.externalValue) unique.set(contactIdentityToken(key), key);
+  }
+  const sorted = [...unique.keys()].sort().map((token) => unique.get(token)!);
+  const batches: CrmIdentityKey[][] = [];
+  for (let offset = 0; offset < sorted.length; offset += 100) {
+    batches.push(sorted.slice(offset, offset + 100));
+  }
+  return batches;
+}
 
 export function matchingContacts(records: readonly CrmRecord[], input: CrmIdentityInput) {
   const channel = normalizeChannelKey(input.channel);

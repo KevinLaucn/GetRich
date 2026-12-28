@@ -2,7 +2,7 @@
 
 > 由 Axum 注册和 Rust DTO 生成 OpenAPI，前端 `@hey-api/openapi-ts` 自动生成 SDK、TypeScript 与 Zod；现有分包脚本从同一 OpenAPI 生成操作元数据及按业务域懒加载的 Body、Query、Path、逐状态响应校验器。共享 HTTP 层统一检查真实调用边界。`app/contracts/http/routes.mjs` 从生成元数据派生，仅保留输入标准化、不可表达业务规则及原有错误语义，不再维护完整手写接口 Schema。
 >
-> 公共业务约定：新增第三方集成必须接入统一生命周期契约（`integrationLifecycleList` / `integrationSetEnabled`）并在后端业务/任务/头像入口执行停用门禁；新增联系人头像场景必须复用 `ContactAvatar`（`app/frontend/src/components/common/ChatAvatar.tsx`）与 `resolveContactAvatar`，禁止复制头像组件或缓存实现。
+> 公共业务约定：新增第三方集成必须接入统一生命周期契约（`integrationLifecycleList` / `integrationSetEnabled`）并在后端业务/任务/头像入口执行停用门禁；新增联系人头像场景必须复用 `ContactAvatar`（`app/frontend/src/components/common/ContactAvatar.tsx`）与 `resolveContactAvatar`，禁止复制头像组件或缓存实现。
 
 这个目录收纳契约说明。运行代码留在仓库根目录的 [app/contracts/](../../app/contracts/)，不是第三方连接器。
 

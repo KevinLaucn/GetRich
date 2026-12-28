@@ -43,14 +43,14 @@ export function SearchForm({
     <Button
       id="search"
       type="button"
-      variant="outline"
+      variant={compact ? "ghost" : "outline"}
       size={compact ? "icon" : "default"}
       aria-label="全局搜索"
       aria-keyshortcuts={ariaShortcut(workspaceBindings.search)}
-      className={compact ? "workspace-rail-item" : "w-full justify-start font-normal"}
+      className={compact ? "workspace-rail-item size-(--size-rail-button)" : "w-full justify-start font-normal"}
       onClick={triggerSearch}
     >
-      <SearchIcon aria-hidden="true" className={compact ? "size-4.5 opacity-60" : "size-3.5 opacity-60"} />
+      <SearchIcon aria-hidden="true" className={compact ? "size-(--size-rail-icon)" : "size-3.5 opacity-60"} />
       {!compact && (
         <>
           <span>搜索...</span>
@@ -64,7 +64,7 @@ export function SearchForm({
     <form {...props}>
       {/* Sidebar */}
       <SidebarGroup className="py-0">
-        <SidebarGroupContent className="relative">
+        <SidebarGroupContent className="relative group-data-[collapsible=icon]:flex group-data-[collapsible=icon]:w-8 group-data-[collapsible=icon]:justify-center">
           {compact ? (
             <ActionTooltip
               side="right"

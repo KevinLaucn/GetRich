@@ -42,6 +42,8 @@ pub struct WebsiteSessionRequest {
 #[serde(rename_all = "camelCase")]
 pub struct WebsiteSessionResponse {
     pub visitor_token: String,
+    #[schema(required = false)]
+    pub attachment_max_bytes: u64,
     pub connection_id: Uuid,
     /// No conversation is created simply by opening the widget.
     pub conversation_id: Option<Uuid>,
@@ -51,15 +53,22 @@ pub struct WebsiteSessionResponse {
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WebsiteSendMessageRequest {
+    pub interaction: Option<getrich_core::chat::ChatInteraction>,
     pub text: String,
     pub idempotency_key: String,
+    pub attachment_id: Option<Uuid>,
 }
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WebsitePublicMessage {
+    pub interaction: Option<getrich_core::chat::ChatInteraction>,
+    #[schema(required = false)]
+    pub delivery_status: getrich_core::chat::MessageDeliveryStatus,
     pub id: Uuid,
     pub sender_kind: String,
+    #[schema(required = false)]
+    pub attachments: Vec<getrich_core::chat::ChatAttachmentMeta>,
     pub text: String,
     pub sent_at: String,
 }
@@ -148,8 +157,13 @@ fn store_error(error: sqlx::Error) -> Response {
 fn public_message(msg: WebsiteMessageRow) -> Option<WebsitePublicMessage> {
     (msg.visibility == "visitor" && matches!(msg.sender_kind.as_str(), "staff" | "visitor")).then(
         || WebsitePublicMessage {
+            interaction: msg.interaction,
+            delivery_status: getrich_core::chat::MessageDeliveryStatus::from_storage(
+                &msg.delivery_status,
+            ),
             id: msg.id,
             sender_kind: msg.sender_kind,
+            attachments: Vec::new(),
             text: msg.body_text,
             sent_at: msg.sent_at.to_rfc3339(),
         },
@@ -166,7 +180,8 @@ fn public_message(msg: WebsiteMessageRow) -> Option<WebsitePublicMessage> {
 const WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Operation {
+pub(super) enum Operation {
+    Upload,
     SessionIssue,
     SessionResume,
     Read,
@@ -210,6 +225,7 @@ impl VisitorLimits {
             Operation::SessionResume => (240, Some(6)),
             Operation::Read => (3000, Some(120)),
             Operation::Send => (600, Some(30)),
+            Operation::Upload => (60, Some(6)),
             Operation::Heartbeat => (600, Some(12)),
         };
         let new_bucket = || Bucket {
@@ -264,7 +280,7 @@ fn check_rate(operation: Operation, visitor: Option<Uuid>) -> Result<(), Respons
     }
 }
 
-async fn authenticate(
+pub(super) async fn authenticate(
     state: &AppState,
     headers: &HeaderMap,
     method: &str,
@@ -417,6 +433,11 @@ pub async fn post_website_session(
     json_ok(
         StatusCode::OK,
         &WebsiteSessionResponse {
+            attachment_max_bytes: if crate::chat::media::store(&state).is_ok() {
+                getrich_core::chat::capabilities::CHAT_FILE_BYTES as u64
+            } else {
+                0
+            },
             visitor_token: WebsiteNativeChatAdapter::sign_visitor_token(secret.as_bytes(), &claims),
             connection_id: conn.connection_id,
             conversation_id: conversation.as_ref().map(|c| c.id),
@@ -513,17 +534,29 @@ pub async fn get_website_messages(
     else {
         return unavailable();
     };
+    let has_more = rows.len() > limit;
+    let ids: Vec<_> = rows.iter().map(|m| m.id).collect();
+    let Ok(mut attachments) = getrich_db::chat::media::native(&mut *tx, &conn, &ids).await else {
+        return unavailable();
+    };
     if tx.commit().await.is_err() {
         return unavailable();
     }
-    let has_more = rows.len() > limit;
     rows.truncate(limit);
     let next_cursor = if has_more {
         rows.last().map(|row| encode_cursor(row.sent_at, row.id))
     } else {
         None
     };
-    let messages = rows.into_iter().rev().filter_map(public_message).collect();
+    let messages = rows
+        .into_iter()
+        .rev()
+        .filter_map(public_message)
+        .map(|mut m| {
+            m.attachments = attachments.remove(&m.id).unwrap_or_default();
+            m
+        })
+        .collect();
     json_ok(
         StatusCode::OK,
         &WebsiteMessagesResponse {
@@ -576,7 +609,16 @@ pub async fn post_website_message(
     // Normalize once: the exact same text is persisted, compared on replay, and
     // used for notifications. Outer whitespace is not a different sent payload.
     let message = req.text.trim();
-    if message.is_empty()
+    if req.interaction.as_ref().is_some_and(|options| {
+        options
+            .validate(
+                &conn.capabilities,
+                message,
+                req.attachment_id.is_some(),
+                true,
+            )
+            .is_err()
+    }) || (message.is_empty() && req.attachment_id.is_none())
         || message.chars().count() > 4000
         || message.contains('\0')
         || !valid_idempotency_key(&req.idempotency_key)
@@ -591,7 +633,7 @@ pub async fn post_website_message(
     let Ok(mut tx) = admin.store.pool().begin().await else {
         return unavailable();
     };
-    let (conv, msg, _) = match ChatMessageStore::append_visitor_first_message_within_tx(
+    let (conv, mut msg, inserted) = match ChatMessageStore::append_visitor_first_message_within_tx(
         &mut tx,
         conn.workspace_id,
         conn.connection_id,
@@ -607,10 +649,32 @@ pub async fn post_website_message(
         Err(error) => return store_error(error),
     };
 
+    if let Err(error) =
+        ChatMessageStore::bind_interaction(&mut tx, &msg, inserted, req.interaction.as_ref()).await
+    {
+        return store_error(error);
+    }
+    msg.interaction = req.interaction;
+    let attachments = match getrich_db::chat::media::bind_native(
+        &mut tx,
+        &conn,
+        &msg,
+        inserted,
+        Some(&token_hash),
+        req.attachment_id,
+    )
+    .await
+    {
+        Ok(files) => files,
+        Err(error) => return store_error(error),
+    };
+
     // Message, receipt and durable notification share one transaction; a crash or
     // notification failure cannot leave a committed message without its durable event.
     // Replays repeat the idempotent event in case the original response was lost.
     let event = NormalizedWebhookEvent {
+        event_ms: None,
+        interaction: None,
         provider: ChatProviderKind::NativeWebsite,
         channel: Some(ChatChannel::Website),
         event_id: msg.id.to_string(),
@@ -618,7 +682,12 @@ pub async fn post_website_message(
         external_thread_key: Some(conv.id.to_string()),
         external_message_id: Some(msg.id.to_string()),
         sender_name: conv.visitor_name,
-        message_preview: Some(msg.body_text.chars().take(240).collect()),
+        attachments: Vec::new(),
+        message_preview: Some(if msg.body_text.is_empty() && !attachments.is_empty() {
+            "[附件]".into()
+        } else {
+            msg.body_text.chars().take(240).collect()
+        }),
         kind: NormalizedWebhookEventKind::MessageReceived,
     };
     if process_native_event_within_tx(&state, &mut tx, &conn, event)
@@ -627,14 +696,94 @@ pub async fn post_website_message(
     {
         return unavailable();
     }
-    let Some(message) = public_message(msg) else {
+    let Some(mut message) = public_message(msg) else {
         return unavailable();
     };
+    message.attachments = attachments;
     if tx.commit().await.is_err() {
         return unavailable();
     }
     finish_inbound_event(&state, &conn).await;
     json_ok(StatusCode::OK, &message)
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VisitorRead {
+    pub seen_message_id: Uuid,
+}
+
+#[utoipa::path(post,path="/api/public/website-chat/mark-read",operation_id="postWebsiteMarkRead",
+    request_body=VisitorRead, params(("X-Visitor-Token"=String,Header)),
+    responses((status=204,description="Public staff messages acknowledged")),tag="website-chat")]
+pub async fn post_website_mark_read(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (conn, claims) = match authenticate(&state, &headers, "POST", Operation::Read).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let Ok(req) = parse_json_body::<VisitorRead>(&headers, &body, 1024) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    let Some(admin) = state.integrations.as_ref() else {
+        return unavailable();
+    };
+    let hash = WebsiteNativeChatAdapter::hash_visitor_token(&claims.visitor_id.to_string());
+    let Ok(mut tx) = admin.store.pool().begin().await else {
+        return unavailable();
+    };
+    if let Err(e) = ChatConversationStore::lock_native_connection(
+        &mut tx,
+        conn.workspace_id,
+        conn.connection_id,
+        conn.auth_generation,
+    )
+    .await
+    {
+        return store_error(e);
+    }
+    let conv = match ChatConversationStore::find_by_visitor_token_within_tx(
+        &mut tx,
+        conn.workspace_id,
+        conn.connection_id,
+        &hash,
+    )
+    .await
+    {
+        Ok(Some(c)) => c,
+        Ok(None) => return unauthorized(),
+        Err(e) => return store_error(e),
+    };
+    let changed = match ChatMessageStore::mark_visible_read(
+        &mut tx,
+        conn.workspace_id,
+        conn.connection_id,
+        conv.id,
+        req.seen_message_id,
+        "staff",
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return store_error(e),
+    };
+    if changed
+        && getrich_db::chat::changes::bump(&mut tx, conn.workspace_id, conn.connection_id)
+            .await
+            .is_err()
+    {
+        return unavailable();
+    }
+    if tx.commit().await.is_err() {
+        return unavailable();
+    }
+    if changed {
+        finish_inbound_event(&state, &conn).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 #[utoipa::path(
@@ -726,6 +875,7 @@ mod tests {
     #[test]
     fn public_projection_never_exposes_internal_messages() {
         let mut row = WebsiteMessageRow {
+            interaction: None,
             id: Uuid::new_v4(),
             workspace_id: Uuid::new_v4(),
             conversation_id: Uuid::new_v4(),

@@ -9,6 +9,7 @@ export interface ChatAttachmentEntry {
   size: number;
   type: string;
   file?: File;
+  remote?: import('../../generated/api/types.gen.ts').ChatDownloadData['query'];
   pasted?: boolean;
 }
 

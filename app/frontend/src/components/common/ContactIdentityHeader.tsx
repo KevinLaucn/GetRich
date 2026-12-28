@@ -10,7 +10,7 @@ import {
   AnimatedCollapsibleContent,
 } from '@/components/ui/collapsible';
 import { ActionTooltip } from './ActionTooltip';
-import { ContactAvatar } from './ChatAvatar';
+import { ContactAvatar } from './ContactAvatar';
 import { IntegrationBrand } from './IntegrationBrand';
 import { notify } from './notifications';
 

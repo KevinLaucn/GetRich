@@ -6,6 +6,8 @@
 - `app/desktop/updates`（`getrich-desktop-updates`）：跨平台在线更新状态机、可信更新源（HTTPS 白名单）与 SemVer 防降级校验。
 - `app/desktop/windows/src-tauri`（`getrich-desktop-windows`）：Tauri 2 Windows 入口、受限 Capability、系统托盘、单实例、开机自启动、原生通知、自定义 NSIS 安装模板（`app/desktop/windows/installer/installer.nsi`）及安装钩子（`app/desktop/windows/installer/hooks.nsh`）。
 - `app/frontend/src/lib/platform/`：唯一前端平台适配层，业务页面禁止直接引用 `@tauri-apps/*` 或 `__TAURI_INTERNALS__`。
+- 桌面主窗口使用无系统标题栏的可调整大小窗口。登录、加载和工作台共用 `DesktopTitleBar`，拖动和双击交给 Tauri 的 `data-tauri-drag-region`，窗口按钮通过 `desktopWindow` 请求操作。关闭仍经过 Rust 的 `CloseRequested`，按用户设置退出或隐藏到托盘。网页版不挂载标题栏。
+- 进入工作台后，客户端把主导航开关、后退和前进放到标题栏左侧。主导航开关与快捷键共用 `SidebarProvider`，历史按钮使用当前窗口的浏览记录。网页版保留侧栏原入口。
 
 ## 2. 双目录存储架构（程序与数据分离）
 

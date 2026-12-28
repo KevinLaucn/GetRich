@@ -9,8 +9,9 @@ use getrich_core::contracts::{
     CrmContactDetailResponse, CrmFileDto, CrmFileListResponse, CrmFileUploadRequest,
     CrmIdentityAddResponse, CrmIdentityInput, CrmIdentityLookupResponse, CrmImportSnapshotRequest,
     CrmImportSnapshotResponse, CrmMailListResponse, CrmRecordCreateRequest, CrmRecordDto,
-    CrmRecordPatchRequest, CrmSearchResponse, CrmSnapshotResponse, CrmTaskCreateRequest,
-    CrmTaskDto, CrmTaskListResponse, CrmTaskPatchRequest, EmptyObject,
+    CrmRecordPatchRequest, CrmResolveIdentitiesRequest, CrmResolvedIdentities, CrmSearchResponse,
+    CrmSnapshotResponse, CrmTaskCreateRequest, CrmTaskDto, CrmTaskListResponse,
+    CrmTaskPatchRequest, EmptyObject,
 };
 use getrich_db::crm::{CrmError, CrmStore, MAX_CRM_FILE_BYTES};
 use serde::Deserialize;
@@ -775,6 +776,49 @@ pub async fn crm_lookup_identity(
             query.identity_scope.as_deref().unwrap_or_default(),
             query.integration_account_id.as_deref().unwrap_or_default(),
         )
+        .await
+    {
+        Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/identities/resolve",
+    request_body = CrmResolveIdentitiesRequest,
+    responses(
+        (status = 200, body = CrmResolvedIdentities),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 413, body = ApiErrorResponse),
+        (status = 415, body = ApiErrorResponse),
+        (status = 500, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse)
+    ),
+    operation_id = "crmResolveIdentities"
+)]
+pub async fn crm_resolve_identities(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmResolveIdentitiesRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store
+        .resolve_identities(&session.email, &req.identities)
         .await
     {
         Ok(resp) => json_ok(StatusCode::OK, &resp),

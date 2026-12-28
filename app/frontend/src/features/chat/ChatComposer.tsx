@@ -1,7 +1,10 @@
 import { Skeleton } from '@/components/ui/skeleton';
 import React, { lazy, Suspense, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ariaShortcut, composerBindings, shortcutHint } from '@/lib/shortcuts/bindings';
-import { Send } from 'lucide-react';
+import { ListPlus, Send, X } from 'lucide-react';
+import { Modal } from '@/components/common/Modal';
+import { WorkspaceTextarea } from '@/components/common/WorkspaceField';
+import { DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group';
 import { WorkspaceTabs, WorkspaceTabPanel, WorkspaceTabList, WorkspaceTab } from '@/components/common/WorkspaceTabs';
@@ -17,6 +20,8 @@ export type ChatComposerMode = 'reply' | 'note';
 
 export interface ChatDraft {
   body?: string;
+  replyTo?: string;
+  quickReplies?: string[];
   editorState?: string;
   version?: number;
   imagePending?: boolean;
@@ -35,6 +40,9 @@ export interface ChatComposerProps {
   onMode: (mode: ChatComposerMode) => void;
   canReply: boolean;
   plainText?: boolean;
+  accept?: string;
+  quote?: string;
+  quickReplyLimit?: number;
 }
 
 export function ChatComposer({
@@ -50,8 +58,17 @@ export function ChatComposer({
   onMode,
   canReply,
   plainText = false,
+  accept, quote, quickReplyLimit = 0,
 }: ChatComposerProps) {
   const formatId = useId();
+  const [choices, setChoices] = useState<string>();
+  const labels = (choices ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const invalidChoices = labels.length > quickReplyLimit || new Set(labels).size !== labels.length ||
+    labels.some((label) => Array.from(label).length > 20 || /\p{Cc}/u.test(label));
+  const editor = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (draft.replyTo) editor.current?.focus();
+  }, [draft.replyTo]);
   const [formatting, setFormatting] = useState(false);
   const [pasteReveal, setPasteReveal] = useState<string[]>([]);
   const attachmentTray = useRef<HTMLDivElement | null>(null);
@@ -70,23 +87,64 @@ export function ChatComposer({
 
   function submit(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if (canSend) onSubmit();
+    if (canSend && (canReply || note)) onSubmit();
   }
 
   if (plainText) {
     return (
       <form className="cx-plain-form" onSubmit={submit}>
         <InputGroup className="cx-composer cx-composer-plain">
-          <InputGroupTextarea aria-label="输入回复" placeholder={placeholder} maxLength={4000}
+          {quote && <InputGroupAddon align="block-start">
+            <span className="flex-1 truncate">引用 · {quote}</span>
+            <Button type="button" size="icon-xs" variant="ghost" aria-label="取消引用" disabled={busy}
+              onClick={() => onChange({ replyTo: undefined })}><X aria-hidden="true" /></Button>
+          </InputGroupAddon>}
+          <InputGroupTextarea ref={editor} aria-label="输入回复" placeholder={placeholder} maxLength={4000}
             value={draft.body ?? ''} disabled={busy}
+            onPaste={(event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+              if (!accept || !event.clipboardData.files.length) return;
+              event.preventDefault();
+              pasteFiles(event.clipboardData.files);
+            }}
             onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) => onChange({ body: event.target.value })}
           />
           <InputGroupAddon align="block-end" className="cx-composer-actions justify-end">
+            {(quickReplyLimit > 0 || !!draft.quickReplies?.length) && (
+              <ActionTooltip label="快捷回复选项" trigger={
+                <Button type="button" size="sm" variant="ghost" aria-label="快捷回复选项"
+                  disabled={busy || !!attachments.length} onClick={() => setChoices(draft.quickReplies?.join('\n') ?? '')}>
+                  <ListPlus aria-hidden="true" />{draft.quickReplies?.length || null}
+                </Button>
+              } />
+            )}
+            {accept && <ComposerTools busy={busy || !!attachments.length} accept={accept} multiple={false}
+              onFiles={onFiles} pickerLabel="选择聊天附件" />}
+            {attachments.map((entry) => (
+              <ChatAttachment key={entry.id} entry={entry} disabled={busy} onRemove={onRemove} />
+            ))}
             <Button type="submit" size="sm" aria-label="发送回复" disabled={!canSend || !canReply}>
               <Send aria-hidden="true" /> 发送
             </Button>
           </InputGroupAddon>
         </InputGroup>
+        {choices !== undefined && (
+          <Modal title="快捷回复选项" close={() => setChoices(undefined)} footer={
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={() => setChoices('')}>清空</Button>
+              <Button type="button" disabled={invalidChoices || busy} onClick={() => {
+                onChange({ quickReplies: labels.length ? labels : undefined });
+                setChoices(undefined);
+              }}>应用</Button>
+            </DialogFooter>
+          }>
+            <p className="mb-2 text-sm text-muted-foreground">
+              选项随文字一起发送，供客户点选。每行一个，最多 {quickReplyLimit} 个，每项最多 20 个字符，不能重复。
+            </p>
+            <WorkspaceTextarea aria-label="快捷回复内容" rows={5} value={choices} aria-invalid={invalidChoices}
+              onChange={(event) => setChoices(event.target.value)} />
+            {invalidChoices && <p role="alert" className="text-sm text-destructive">请检查选项数量、长度和重复内容。</p>}
+          </Modal>
+        )}
       </form>
     );
   }

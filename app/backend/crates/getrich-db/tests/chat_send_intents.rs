@@ -313,8 +313,8 @@ async fn upstream_key_retry_requires_same_generation_and_policy() {
     let (a, b) = tokio::join!(store.claim(&intent), store.claim(&intent));
     assert!(matches!(
         (a.unwrap(), b.unwrap()),
-        (ChatSendClaim::Claimed, ChatSendClaim::Uncertain)
-            | (ChatSendClaim::Uncertain, ChatSendClaim::Claimed)
+        (ChatSendClaim::Retrying, ChatSendClaim::Uncertain)
+            | (ChatSendClaim::Uncertain, ChatSendClaim::Retrying)
     ));
     assert!(store.finish(&intent, None, false).await.unwrap());
     connections

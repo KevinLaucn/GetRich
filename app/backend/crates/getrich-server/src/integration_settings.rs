@@ -564,6 +564,7 @@ pub struct VaultwardenUnlockChallenge {
 /// The stored record is authoritative. A watch snapshot fans committed changes
 /// out immediately to the single app's mailbox, ingress and worker modules.
 pub struct IntegrationAdministration {
+    pub chat_media: Option<crate::chat::media::MediaStore>,
     pub store: IntegrationSettingsStore,
     pub vaultwarden_origin: watch::Sender<Option<String>>,
     pub vaultwarden_write: Mutex<()>,
@@ -640,6 +641,7 @@ impl IntegrationAdministration {
         };
         Ok(Self {
             store,
+            chat_media: None,
             vaultwarden_origin: watch::channel(vaultwarden_origin).0,
             vaultwarden_write: Mutex::new(()),
             vaultwarden_unlock: Mutex::new(HashMap::new()),

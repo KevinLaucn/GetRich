@@ -44,6 +44,8 @@
 - 全局日期时间基础设施位于 `app/frontend/src/lib/datetime/`（带 `Intl` 缓存与单一全局时钟），统一公共组件位于 `app/frontend/src/components/common/datetime/`（`DateTimeText`、`DateGroupHeader`），禁止各业务模块自行拼接或重复实例化格式化器。
 - `config/navigation.tsx` 是导航和页面 TAB 的唯一配置，侧栏和应用共同使用。
 - 页面和功能通过 `services` 获取业务数据，不直接绑定 mock 文件路径。邮件种子数据暂存于邮件功能内部。
+- [聊天互动](contracts/chat-conversations.md#引用快捷回复与已读)沿用 Chat Core 发送记录和状态表。Core 校验目标作用域、按钮、幂等内容、回复时限和已读游标。适配器负责各平台的引用字段、快捷回复、回显和回执协议。前端按连接能力及消息状态渲染，禁止用其他连接代发。
+- [聊天附件](contracts/chat-conversations.md#聊天附件)复用 Chat Core、连接权限、原消息事务和私有 R2 的 `chat/v1/` 前缀。独立站保留原件，社媒按需缓存。工作台按连接能力选择文件，经共享二进制接口上传和预览。真实附件不写入示例库、会话存储或持久化查询缓存。
 - 网站消息的样例、旧会话状态兼容和浏览器持久化由 `services/chat-example-store.ts` 负责，真实模式不读取样例消息或访客状态。
 - 颜色和字体值只在 `styles/theme.css` 编辑。功能 CSS 可以定义局部布局变量、引用主题变量，不能另建一套配色。
 - 前端源码不引用后端源码；运行时请求使用 OpenAPI 生成的 SDK，经共享 HTTP 层调用。旧 `app/contracts/http` 仅作兼容检查；后端 `getrich-core` 不导入具体业务模块。
@@ -101,7 +103,7 @@ flowchart LR
 
 ## 通知边界
 
-**当前**：邮件和集成异常已复用统一通知模块的 `notify` 与 `NotificationHost`。Chat 的入站消息可通过 Webhook 创建通知事件，使通知事件与投递任务同事务入队（Webhook 回执独立持久化）；列表刷新回执、事件入队与实际送达是三件事。统一投递目前只枚举已登记的 Web Push 设备，普通生产环境和未登记设备不应承诺站内 Chat 通知；后台 Web Push 仍受[本机开发投递边界](mail-web-push.md)限制。Windows 邮件已通过 `useMailNotifications` 的前台轮询和原生通知桥接处理运行中或托盘后台的邮件提醒；未承诺进程退出后的投递，也不等同于所有业务事件都接入统一原生投递。
+**当前**：邮件和集成异常已复用统一通知模块的 `notify` 与 `NotificationHost`。Chat Core 在原事务中提交入站回执、状态变化及必要的通知任务。提交后通过现有事件总线提示工作台校对连接版本。前台 SSE 和已登录的长轮询共用[聊天同步契约](contracts/chat-conversations.md#工作台同步与消息状态)，不依赖设备推送权限；列表刷新回执、事件入队与实际送达是三件事。统一投递目前只枚举已登记的 Web Push 设备，普通生产环境和未登记设备不应承诺站内 Chat 通知；后台 Web Push 仍受[本机开发投递边界](mail-web-push.md)限制。Windows 邮件已通过 `useMailNotifications` 的前台轮询和原生通知桥接处理运行中或托盘后台的邮件提醒；未承诺进程退出后的投递，也不等同于所有业务事件都接入统一原生投递。
 
 **后续接入规范**：业务提交有稳定 ID、接收人作用域和类型化站内目标的事件；Rust/OpenAPI 定义契约，后端按权限与偏好选择投递和裁剪内容。关闭预览时不发送敏感摘要。可靠执行复用现有 PostgreSQL 队列，只通过引用关联业务数据。前台卡片与同设备系统通知共享事件 ID；前台真正展示后确认，不把推送服务受理当作已经弹窗。保留设备与会话撤销边界。Windows 通过独立展示适配接入，不承诺退出后的投递。界面复用见 [UI 通知规范](ui.md#通知与操作反馈)。
 
@@ -117,7 +119,7 @@ flowchart LR
 - **生产部署边界**：长期运行应用、PostgreSQL 与内部 Redis（`app`、`migrate`、`postgres`、`redis`）；Compose 只管基础设施和启动依赖，宿主机现有反代负责域名和 TLS，PostgreSQL 与 Redis 均不对公网开放。生产业务配置由应用环境配置和数据库管理。见[生产部署](production-https.md)。
 - **Web 登录会话**：有 PostgreSQL 的部署只持久化会话摘要，浏览器仍用 HttpOnly/Secure/SameSite Cookie，最长 8 小时且不滑动续期。更换 App 不丢会话，退出、重新登录和凭据变更都使旧会话失效；Redis 不承担鉴权。没有数据库的独立预览仍使用进程内会话，桌面端保留独立的设备授权。
 - 单一契约链路：`utoipa-axum`（`OpenApiRouter` 同一次注册运行路由与 OpenAPI）→ `app/contracts/openapi.json` → `@hey-api/openapi-ts`（生成 `types.gen.ts`、`sdk.gen.ts` 与 `zod.gen.ts`）→ `app/frontend/src/services/http-client.ts`（禁止手改生成目录）。
-- 集成与头像公共约定：新增第三方集成必须接入统一生命周期契约（`GET /api/account/integrations/lifecycle`、`PATCH /api/account/integrations/{provider}/enabled`）并在后端执行停用门禁；全站联系人头像统一复用 `ContactAvatar`（`app/frontend/src/components/common/ChatAvatar.tsx`）与 `resolveContactAvatar`。
+- 集成与头像公共约定：新增第三方集成必须接入统一生命周期契约（`GET /api/account/integrations/lifecycle`、`PATCH /api/account/integrations/{provider}/enabled`）并在后端执行停用门禁；全站联系人头像统一复用 `ContactAvatar`（`app/frontend/src/components/common/ContactAvatar.tsx`）与 `resolveContactAvatar`。
 - 后台任务与异步队列：统一复用 `getrich_core::contracts::job_queue::JobQueueStore` 契约与 `getrich_db::jobs::BackgroundJobQueue`（PostgreSQL 持久化权威来源），在 `hybrid` 模式下结合 `getrich-infra`（Redis ZSET 延迟唤醒与 Pub/Sub 提示）加快到期任务唤醒，故障时自动回退至 `LISTEN / NOTIFY` 与补偿扫描，禁止业务模块直接引入 `redis` 客户端或自建独立队列，详见 [后台任务](background-jobs.md)。
 - 桌面端隔离边界：当前 Tauri / SQLite 桌面端只复用纯规则或客户端接口，不直连 PostgreSQL，也不持有服务端主密钥或第三方 API 密钥。
 
@@ -130,6 +132,19 @@ flowchart LR
 
 - **核心领域实体**：`Account`（系统登录账号）、`Workspace`（工作区归属）、`Member`（工作区成员）、`Contact`（自然人身份）、`Customer`（客户业务关系）、`Company`（组织主体）、`Integration` / `IntegrationAccount`（集成与授权账号）、`Channel` / `Conversation` / `Message`（通讯渠道与消息）、`Order` / `OrderItem` / `Product` / `SKU` / `Inventory` / `Transaction`（商流与财务，待接入）、`File`（文件资源）、`Job` / `Workflow`（后台任务与自动化）、`AuditEvent`（业务审计）。禁止不同模块定义互相冲突的实体，也不将异构业务塞入单一万能 JSON 表。
 - **统一 ID 与外部身份关联**：保留内部 UUID、HMAC 稳定 ID、临时句柄（`HandleStore`）与外部平台 ID 的作用域边界；外部实体唯一性必须由 `workspace + provider + integrationAccount + externalId` 共同限定。跨平台联系人合并仅限已验证邮箱、标准化电话、平台用户 ID 或显式人工关联，严禁仅凭姓名、相似用户名或相同头像自动合并；联系人身份与客户业务关系保持分离且支持可审计的解除关联。
+
+### 联系人、头像与 Chat Core 边界
+
+| 归属 | 负责的能力 | 实现入口 |
+| --- | --- | --- |
+| 全局技术服务 | 认证、工作区与会话隔离、OpenAPI 与 HTTP、任务、事件、缓存、私有 R2、列表与分页控件 | `getrich-infra`、`lib/query-client.ts`、`services/http-client`、`lib/list` |
+| 全局联系人与 CRM | 身份映射、唯一匹配、冲突、人工关联和解除、备注、客户资料 | `getrich-db/src/crm.rs`、`services/contact-identity.ts`、`hooks/useContactProfiles.ts` |
+| 全局头像和资料面板 | 统一头像来源优先级、失败回退和身份色，邮件与聊天共用联系人面板。各来源独立授权 | `getrich-integrations/src/contact_avatar.rs`、`components/common/ContactAvatar.tsx`、`features/records/ContactProfile.tsx` |
+| Chat Core | 按连接路由会话、参与者、历史、收发、附件、已读与未读、实时变更。每个连接和会话独立维护游标 | `getrich-server/src/chat`、`services/chat`、`features/chat/useSocialInbox.ts` |
+| 各渠道适配器 | 平台授权、会话归属核验、参与者字段、媒体地址和平台限制。独立站以本地会话为准 | `getrich-integrations/src/meta`、`getrich-integrations/src/zernio`、独立站适配器 |
+| Chat 页面 | 会话选择、筛选、消息展示、编辑器、把选中参与者和会话上下文交给右栏 | `ChatWorkspace.tsx`、`useChatParticipants.ts` |
+
+全局共享联系人 ID 与头像展示规则。平台照片受原连接授权限制，不写进 CRM 正式资料，也不复制到其他渠道。邮箱照片沿用邮箱授权与私有缓存。联系人关联变化不改变聊天路由、消息翻译键、原会话或发送目标。详见[联系人名片](contracts/chat-conversations.md#联系人名片)。
 
 ## 架构决策记录（ADR 摘要）与依赖治理
 
@@ -175,7 +190,7 @@ flowchart LR
 
 ## 统一业务通知底座规范
 
-- **公共前端通知模块（`components/common/notifications/`）**：站内所有 Toast 反馈、邮件/私信前台卡片、同步进度、授权/健康告警与桌面更新提醒均统一收敛至 `app/frontend/src/components/common/notifications/`（对外暴露 `notify` 与 `NotificationHost`），复用 `Sonner` 作为唯一调度宿主、`theme.css` 语义令牌与公共 `Button` / `ChatAvatar`；架构门禁禁止业务层直接引入 `sonner`。
+- **公共前端通知模块（`components/common/notifications/`）**：站内所有 Toast 反馈、邮件/私信前台卡片、同步进度、授权/健康告警与桌面更新提醒均统一收敛至 `app/frontend/src/components/common/notifications/`（对外暴露 `notify` 与 `NotificationHost`），复用 `Sonner` 作为唯一调度宿主、`theme.css` 语义令牌与公共 `Button` / `ContactAvatar`；架构门禁禁止业务层直接引入 `sonner`。
 - **事件与反馈分离**：保存成功、同步完成、操作失败等界面反馈仅通过 `notify` 在本地展示，不入库、不发系统通知；新邮件、新私信、系统健康告警与任务提醒等业务事件统一写入 `facai.notification_events` 并在同一 PostgreSQL 事务内入队至 `facai.background_jobs`（`queue = 'notifications'`），业务模块禁止自建通知卡片、直接调用系统通知或另建队列。
 - **契约、安全裁剪与去重**：统一通知契约由 `getrich-core` 定义（`WorkspaceNotificationEvent`、`NotificationTarget`、`NotificationDeliveryAdapter`），经 OpenAPI 生成前端 TypeScript/Zod/SDK；客户端按类型化目标映射站内路由，绝不信任外部跳转 URL。后台按接收主体、来源开关、免打扰（跨午夜按设备时区）与预览偏好裁剪载荷后投递；关闭预览时，发往前台 SSE 或 Web Push 的载荷均不得包含发件人、标题或正文摘要。同一浏览器设备通过前台 SSE + 2s ACK + Service Worker IndexedDB 账本实现前后台去重，应用聚焦时仅展示站内卡片不再发系统通知；Windows 邮件提醒通过平台适配的原生通知调用实现，尚未将所有统一业务事件接入原生 `NotificationDeliveryAdapter`。
 

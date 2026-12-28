@@ -21,6 +21,21 @@ export function chatCapabilities(connection: ChannelConnection) {
   };
 }
 
+export function chatFileAccept(connection?: ChannelConnection): string {
+  if (!connection?.capabilities.attachmentMaxBytes) return '';
+  const { channel, capabilities } = connection;
+  const native = channel === 'website';
+  return [
+    capabilities.imageAttachments && (native ? '.png,.jpg,.jpeg,.webp' : '.png,.jpg,.jpeg'),
+    capabilities.videoAttachments && '.mp4',
+    capabilities.audioAttachments && '.mp3,.m4a',
+    capabilities.audioAttachments && (native || channel === 'whatsapp') && '.ogg,.opus',
+    capabilities.audioAttachments && native && '.wav',
+    capabilities.fileAttachments && channel !== 'instagram' && '.pdf,.txt',
+    capabilities.fileAttachments && (native || channel === 'facebook') && '.zip',
+  ].filter(Boolean).join(',');
+}
+
 export function chatProviderLabel(provider: ChatProviderKind): string {
   switch (provider) {
     case 'zernio': return 'Zernio';

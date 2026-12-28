@@ -209,6 +209,35 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "chatDownload": {
+    "method": "GET",
+    "path": "/api/account/chat/attachments/download",
+    "transport": "binary",
+    "bodyRequired": false,
+    "bodyContentTypes": [],
+    "queryTypes": {
+      "connectionId": "string",
+      "authGeneration": "string",
+      "configurationRevision": "string",
+      "id": "string"
+    }
+  },
+  "chatUpload": {
+    "method": "POST",
+    "path": "/api/account/chat/attachments/upload",
+    "transport": "upload",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/octet-stream"
+    ],
+    "queryTypes": {
+      "connectionId": "string",
+      "authGeneration": "string",
+      "configurationRevision": "string",
+      "externalThreadKey": "string",
+      "filename": "string"
+    }
+  },
   "codexLoginCancel": {
     "method": "POST",
     "path": "/api/account/integrations/codex/login/cancel",
@@ -501,6 +530,15 @@ export const apiOperationMetadata = {
   "crmReorderClassifications": {
     "method": "POST",
     "path": "/api/account/crm/classifications/reorder",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "crmResolveIdentities": {
+    "method": "POST",
+    "path": "/api/account/crm/identities/resolve",
     "transport": "json",
     "bodyRequired": true,
     "bodyContentTypes": [
@@ -1408,6 +1446,15 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "postConnectionChanges": {
+    "method": "POST",
+    "path": "/api/account/chat/connections/changes",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
   "postConnectionConversations": {
     "method": "POST",
     "path": "/api/account/chat/connections/conversations",
@@ -1417,9 +1464,27 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "postConnectionMarkRead": {
+    "method": "POST",
+    "path": "/api/account/chat/connections/mark-read",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
   "postConnectionMessages": {
     "method": "POST",
     "path": "/api/account/chat/connections/messages",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "postConnectionParticipant": {
+    "method": "POST",
+    "path": "/api/account/chat/connections/participant",
     "transport": "json",
     "bodyRequired": true,
     "bodyContentTypes": [
@@ -1465,6 +1530,15 @@ export const apiOperationMetadata = {
   "postWebsiteHeartbeat": {
     "method": "POST",
     "path": "/api/public/website-chat/heartbeat",
+    "transport": "empty",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "postWebsiteMarkRead": {
+    "method": "POST",
+    "path": "/api/public/website-chat/mark-read",
     "transport": "empty",
     "bodyRequired": true,
     "bodyContentTypes": [
@@ -2122,6 +2196,28 @@ export const apiOperationMetadata = {
       "directory": "string",
       "filename": "string",
       "overwrite": "boolean"
+    }
+  },
+  "websiteChatDownload": {
+    "method": "GET",
+    "path": "/api/public/website-chat/attachments",
+    "transport": "binary",
+    "bodyRequired": false,
+    "bodyContentTypes": [],
+    "queryTypes": {
+      "id": "string"
+    }
+  },
+  "websiteChatUpload": {
+    "method": "POST",
+    "path": "/api/public/website-chat/attachments",
+    "transport": "upload",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/octet-stream"
+    ],
+    "queryTypes": {
+      "filename": "string"
     }
   },
   "workspaceCreateLabel": {

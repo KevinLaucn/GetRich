@@ -6,8 +6,10 @@
 //!   第三方 Provider（Zernio / Meta）继续按需读取上游，不强制全量归档第三方消息正文。
 //! - `receipts`：跨 Provider Webhook 幂等回执存储。
 
+pub mod changes;
 pub mod connections;
 pub mod conversations;
+pub mod media;
 pub mod messages;
 pub mod receipts;
 

@@ -5,11 +5,12 @@ use getrich_core::contracts::{
     CrmClassificationCreateRequest, CrmClassificationDto, CrmClassificationReorderRequest,
     CrmClassificationUpdateRequest, CrmCommunicationItemDto, CrmContactDetailResponse, CrmFileDto,
     CrmFileListResponse, CrmFileUploadRequest, CrmIdentityAddResponse,
-    CrmIdentityConflictCandidate, CrmIdentityInput, CrmIdentityLookupResponse,
+    CrmIdentityConflictCandidate, CrmIdentityInput, CrmIdentityKey, CrmIdentityLookupResponse,
     CrmImportSnapshotRequest, CrmImportSnapshotResponse, CrmMailListResponse, CrmMailThreadItem,
-    CrmRecordCreateRequest, CrmRecordDto, CrmRecordPatchRequest, CrmSearchHit, CrmSearchResponse,
-    CrmSnapshotResponse, CrmTaskCreateRequest, CrmTaskDto, CrmTaskListResponse,
-    CrmTaskPatchRequest, MailContact, MailThread,
+    CrmRecordCreateRequest, CrmRecordDto, CrmRecordPatchRequest, CrmResolvedIdentities,
+    CrmResolvedIdentity, CrmSearchHit, CrmSearchResponse, CrmSnapshotResponse,
+    CrmTaskCreateRequest, CrmTaskDto, CrmTaskListResponse, CrmTaskPatchRequest, MailContact,
+    MailThread,
 };
 use getrich_core::task_contracts::{
     CreateTaskLinkInput, CreateTaskRequest, TaskActionType, TaskLinkEntityType, TaskOriginType,
@@ -1120,6 +1121,79 @@ impl CrmStore {
             exact_contact_id,
             has_conflict,
         })
+    }
+
+    /// Resolve presentation data for a list without loading each contact's detail.
+    pub async fn resolve_identities(
+        &self,
+        subject: &str,
+        identities: &[CrmIdentityKey],
+    ) -> Result<CrmResolvedIdentities, CrmError> {
+        if identities.len() > 100 {
+            return Err(CrmError::InvalidInput("too_many_identities".into()));
+        }
+        if identities.is_empty() {
+            return Ok(CrmResolvedIdentities { matches: vec![] });
+        }
+        let mut channels = Vec::with_capacity(identities.len());
+        let mut values = Vec::with_capacity(identities.len());
+        let mut scopes = Vec::with_capacity(identities.len());
+        let mut accounts = Vec::with_capacity(identities.len());
+        for key in identities {
+            let scope = key.identity_scope.as_deref().unwrap_or_default().trim();
+            let account = key
+                .integration_account_id
+                .as_deref()
+                .unwrap_or_default()
+                .trim();
+            if [&key.channel, &key.external_value, scope, account]
+                .iter()
+                .any(|value| value.contains('\0'))
+            {
+                return Err(CrmError::InvalidInput("invalid_identity".into()));
+            }
+            channels.push(key.channel.trim().to_lowercase());
+            values.push(scoped_identity_value(
+                &key.channel,
+                &key.external_value,
+                scope,
+            ));
+            scopes.push(scope);
+            accounts.push(account);
+        }
+
+        // Use the same workspace selection as resolve_workspace_id without creating
+        // a workspace on a read. Ordinality preserves duplicate inputs and gaps.
+        let rows = sqlx::query_as::<_, (i64, String, String)>(
+            "SELECT k.n - 1, min(c.id::text), min(c.name)
+             FROM unnest($2::text[], $3::text[], $4::text[], $5::text[])
+                  WITH ORDINALITY AS k(channel, value, scope, account, n)
+             JOIN facai.contact_identities i
+               ON i.channel = k.channel AND i.identity_scope = k.scope
+              AND i.integration_account_id = k.account
+              AND (CASE WHEN k.scope = '' AND k.channel = 'email'
+                        THEN lower(btrim(i.external_value)) ELSE i.external_value END) = k.value
+             JOIN facai.contacts c ON c.workspace_id = i.workspace_id AND c.id = i.contact_id
+             WHERE c.account_subject = $1 AND k.value <> ''
+               AND i.workspace_id = (SELECT id FROM facai.workspaces ORDER BY created_at ASC LIMIT 1)
+             GROUP BY k.n HAVING count(DISTINCT c.id) = 1 ORDER BY k.n",
+        )
+        .bind(subject)
+        .bind(channels)
+        .bind(values)
+        .bind(scopes)
+        .bind(accounts)
+        .fetch_all(&self.pool)
+        .await?;
+        let matches = rows
+            .into_iter()
+            .map(|(index, contact_id, name)| CrmResolvedIdentity {
+                index: index as usize,
+                contact_id,
+                name,
+            })
+            .collect();
+        Ok(CrmResolvedIdentities { matches })
     }
 
     pub async fn add_identity(
@@ -2635,5 +2709,27 @@ fn sanitize_mime(mime: &str, filename: &str) -> String {
         "application/zip".to_string()
     } else {
         "application/octet-stream".to_string()
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::scoped_identity_value;
+
+    #[test]
+    fn scoped_lookup_preserves_provider_keys_and_normalizes_unscoped_values() {
+        assert_eq!(
+            scoped_identity_value("whatsapp", " User.A-12 ", "zernio:inbox"),
+            "User.A-12"
+        );
+        assert_eq!(scoped_identity_value("whatsapp", "+1 (234)", ""), "+1234");
+        assert_eq!(
+            scoped_identity_value("email", " A@Example.test ", ""),
+            "a@example.test"
+        );
+        assert_eq!(
+            scoped_identity_value("email", " A@Example.test ", "external"),
+            "A@Example.test"
+        );
     }
 }

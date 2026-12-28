@@ -7,6 +7,8 @@
 //! - `website`：独立站原生实时聊天权威实现与访客会话鉴权边界。
 
 pub mod inbound;
+mod interaction;
+pub mod media;
 pub mod routing;
 pub mod service;
 pub mod website;

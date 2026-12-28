@@ -5,7 +5,7 @@ import { mailNotificationContent, recoveredMailSummaryContent } from '../../../.
 import { appQueryClient, broadcastQueryInvalidation, queryKeys, getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope, readSessionAuxiliaryStorage, sessionAuxiliaryStorageKey, subscribeCacheScope, writeSessionAuxiliaryStorage } from '@/lib/query-client';
 import { invalidatePagedListHeads } from '@/lib/list/head-refresh';
 import { invalidateTaskQueries } from '@/lib/task-cache';
-import { invalidateChatNotification, setChatTransportHealth } from '@/services/chat/cache';
+import { invalidateChatNotification, requestChatSync, setChatTransportHealth } from '@/services/chat/cache';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
   acknowledgeForegroundMail,
@@ -453,7 +453,10 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       if (push !== next) baselines.clear();
       push = next;
       if (usesWebAccountApi && isMailForeground()) {
-        stream ??= watchForegroundNotifications(onMail, onNotification, signal, (open) => setChatTransportHealth(scopeKey, open));
+        stream ??= watchForegroundNotifications(onMail, onNotification, signal, (open) => {
+          setChatTransportHealth(scopeKey, open);
+          if (open) requestChatSync();
+        }, requestChatSync);
       } else if (stream) {
         stream();
         stream = undefined;

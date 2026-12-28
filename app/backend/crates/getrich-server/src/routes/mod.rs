@@ -1,6 +1,7 @@
 pub mod account;
 pub mod agent;
 pub mod chat;
+mod chat_media;
 pub mod codex;
 pub mod commerce_integrations;
 pub mod crm;
@@ -112,6 +113,10 @@ pub fn build_openapi_router(
         // Keep the existing authenticated download's unavailable-account
         // response (503) even when account APIs are otherwise disabled.
         .routes(routes!(crm::crm_download_file))
+        .routes(routes!(
+            chat_media::guest_upload,
+            chat_media::guest_download
+        ))
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(website_chat::post_website_session))
@@ -127,6 +132,7 @@ pub fn build_openapi_router(
         )
         .merge(
             OpenApiRouter::new()
+                .routes(routes!(website_chat::post_website_mark_read))
                 .routes(routes!(website_chat::post_website_heartbeat))
                 .layer(DefaultBodyLimit::max(website_chat::HEARTBEAT_BODY_LIMIT)),
         );
@@ -233,10 +239,15 @@ pub fn build_openapi_router(
             .routes(routes!(chat::get_connections))
             .routes(routes!(chat::put_native_website))
             .routes(routes!(chat::post_native_website_mark_read))
+            .routes(routes!(chat::post_connection_mark_read))
+            .routes(routes!(chat::post_connection_changes))
             .routes(routes!(chat::get_connection_capabilities))
             .routes(routes!(chat::post_connection_conversations))
             .routes(routes!(chat::post_connection_messages))
+            .routes(routes!(chat::post_connection_participant))
             .routes(routes!(chat::post_connection_send))
+            .routes(routes!(chat_media::upload))
+            .routes(routes!(chat_media::download))
             .routes(routes!(chat::post_connection_send_intent))
             .routes(routes!(chat::post_connection_resolve_send_intent))
             .routes(routes!(
@@ -281,6 +292,7 @@ pub fn build_openapi_router(
                 labels::set_label_assignments
             ))
             .routes(routes!(crm::crm_lookup_identity))
+            .routes(routes!(crm::crm_resolve_identities))
             .routes(routes!(crm::crm_add_identity))
             .routes(routes!(crm::crm_remove_identity))
             .routes(routes!(crm::crm_set_primary_identity))

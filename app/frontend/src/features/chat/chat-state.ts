@@ -51,6 +51,9 @@ export interface ChatHistoryInputMessage {
 }
 
 export interface ChatDisplayMessage extends ChatTimeResult {
+  canQuote?: boolean;
+  interaction?: import('@/services/http-client').ChatInteraction | null;
+  echo?: boolean;
   id: string;
   author: string;
   text?: string;
@@ -71,6 +74,8 @@ export function matchesChat(
     status: string;
     name?: string;
     from?: string;
+    participantName?: string;
+    handle?: string;
     body?: string;
     topic?: string;
   },
@@ -81,7 +86,7 @@ export function matchesChat(
   return (
     (channel === 'all' || record.channel === channel) &&
     record.status === status &&
-    [record.name, record.from, record.body, record.topic]
+    [record.name, record.from, record.body, record.topic, record.participantName, record.handle]
       .join(' ')
       .toLowerCase()
       .includes(query.trim().toLowerCase())

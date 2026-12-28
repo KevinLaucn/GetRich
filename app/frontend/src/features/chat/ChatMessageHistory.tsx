@@ -9,7 +9,7 @@ import React, {
 import { VirtualList } from '@/components/list/VirtualList';
 import { useListVirtualizer } from '@/hooks/list/useListVirtualizer';
 import { LIST_DEFAULTS, type VirtualListRow } from '@/lib/list';
-import { CheckCheck, Languages } from 'lucide-react';
+import { CheckCheck, Languages, Reply } from 'lucide-react';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { Button } from '@/components/ui/button';
@@ -27,7 +27,7 @@ import {
 import { cleanRichHtml } from '@/components/editor/safe-rich-html';
 import { chatReadReceipt, type ChatDisplayMessage } from './chat-state';
 import { chatDayHeadings, groupChatMessages } from './chat-grouping';
-import { ChatAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { ChatAttachment } from './ChatAttachment';
 import demoOperatorAvatar from './assets/demo-operator.png?inline';
 
@@ -106,11 +106,13 @@ function ChatMessageMeta({
   message,
   channel,
   last,
+  onQuote,
   translation,
 }: {
   message: ChatDisplayMessage;
   channel: string;
   last: boolean;
+  onQuote?: (id: string) => void;
   translation?: ReturnType<typeof useTextTranslation>;
 }) {
   const receipt = last ? chatReadReceipt(channel, message) : null;
@@ -128,12 +130,20 @@ function ChatMessageMeta({
     deleted: '已删除',
   };
   const delivery =
-    last && message.author === 'operator' && message.status ? labels[message.status] : undefined;
-  if (!message.label && !receipt && !delivery && !translation?.available) return null;
+    message.author === 'operator' && message.status &&
+    (last || ['failed', 'unknown', 'pending', 'sending', 'accepted', 'read', 'delivered'].includes(message.status))
+      ? labels[message.status] : undefined;
+  if (!onQuote && !message.echo && !message.label && !receipt && !delivery && !translation?.available) return null;
   return (
     <div className="cx-bubble-meta">
       {message.label && <time dateTime={message.dateTime}>{message.label}</time>}
       {translation && <ChatMessageTranslateAction translation={translation} />}
+      {onQuote && <ActionTooltip label="引用回复" trigger={
+        <Button type="button" variant="ghost" size="icon-xs" aria-label="引用回复" onClick={() => onQuote(message.id)}>
+          <Reply aria-hidden="true" />
+        </Button>
+      } />}
+      {message.echo && <span data-chat-echo>平台回显</span>}
       <ChatReadReceipt state={receipt} />
       {delivery && <span>{delivery}</span>}
     </div>
@@ -146,12 +156,14 @@ function ChatHistoryMessage({
   last,
   contact,
   identity,
+  avatarIdentity,
   channel,
   avatarUrl,
   example,
   preferences,
   preferencesLoading,
   refreshPreferences,
+  onQuote, quote,
   searchActive = false,
 }: {
   message: ChatDisplayMessage;
@@ -159,12 +171,15 @@ function ChatHistoryMessage({
   last: boolean;
   contact: string;
   identity: string;
+  avatarIdentity?: string;
   channel: string;
   avatarUrl?: string;
   example: boolean;
   preferences?: TranslationPreferences;
   preferencesLoading: boolean;
   refreshPreferences: () => void;
+  onQuote?: (id: string) => void;
+  quote?: string;
   searchActive?: boolean;
 }) {
   const own = message.author === 'operator';
@@ -189,7 +204,8 @@ function ChatHistoryMessage({
     preferencesLoading,
     refreshPreferences,
   });
-  const showMeta = last || translation.available;
+  const showMeta = last || translation.available || !!onQuote || message.echo ||
+    (own && (message.status === 'failed' || message.status === 'read'));
   const searchHighlight = searchActive ? ' rounded-md ring-2 ring-inset ring-ring' : '';
   if (system) {
     return (
@@ -204,8 +220,8 @@ function ChatHistoryMessage({
         className={own ? 'justify-end bg-transparent' : 'justify-start bg-transparent'}
       >
         {last && (
-          <ChatAvatar
-            identity={own ? operatorIdentity : identity}
+          <ContactAvatar
+            identity={own ? operatorIdentity : (avatarIdentity ?? identity)}
             providerAvatarUrl={!own ? avatarUrl : undefined}
             displayName={!own ? contact : undefined}
             avatarSrc={own && example ? demoOperatorAvatar : undefined}
@@ -221,6 +237,8 @@ function ChatHistoryMessage({
             {note ? '私人便签' : own ? '我' : contact}
           </MessageHeader>
         )}
+        {quote && <span className="max-w-full truncate text-xs text-muted-foreground">引用 · {quote}</span>}
+        {!own && message.interaction?.quickReplyPayload && <span className="text-xs text-muted-foreground">客户已选择快捷回复</span>}
         {hasText && (
           <Bubble className="max-w-full" variant={own ? 'tinted' : 'muted'} align={align}>
             <BubbleContent
@@ -234,6 +252,14 @@ function ChatHistoryMessage({
               ) : (
                 <ChatText message={message} />
               )}
+              {!!message.interaction?.quickReplies?.length && (
+                <div className="flex flex-wrap gap-1" aria-label="快捷回复选项">
+                  {message.interaction.quickReplies.map(({ title }) =>
+                    <Button key={title} type="button" size="sm" variant="outline" className="max-w-full" disabled>
+                      <span className="truncate">{title}</span>
+                    </Button>)}
+                </div>
+              )}
               {translation.error && (
                 <p role="alert" className="text-xs text-destructive">
                   {translation.error}
@@ -245,6 +271,7 @@ function ChatHistoryMessage({
                   channel={channel}
                   last={last}
                   translation={translation}
+                  onQuote={onQuote}
                 />
               )}
             </BubbleContent>
@@ -260,6 +287,7 @@ function ChatHistoryMessage({
               channel={channel}
               last={last}
               translation={translation}
+              onQuote={onQuote}
             />
           </div>
         )}
@@ -269,11 +297,13 @@ function ChatHistoryMessage({
 }
 
 export interface ChatMessageHistoryProps {
+  onQuote?: (id: string) => void;
   messages: ChatDisplayMessage[];
   scrollElementRef: RefObject<HTMLDivElement | null>;
   refreshing: boolean;
   contact: string;
   identity: string;
+  avatarIdentity?: string;
   channel: string;
   avatarUrl?: string;
   example?: boolean;
@@ -292,10 +322,12 @@ type HistoryItem = {
 
 export const ChatMessageHistory = React.memo(function ChatMessageHistory({
   messages,
+  onQuote,
   scrollElementRef,
   refreshing,
   contact,
   identity,
+  avatarIdentity,
   channel,
   avatarUrl,
   example = true,
@@ -305,6 +337,7 @@ export const ChatMessageHistory = React.memo(function ChatMessageHistory({
   const translationPrefs = useTranslationPreferences(
     !example && messages.some((message) => Boolean(message.text || message.richHtml)),
   );
+  const originals = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
   const groups = useMemo(() => groupChatMessages(messages), [messages]);
   const headings = useMemo(() => chatDayHeadings(groups), [groups]);
   const isVirtualized = messages.length >= LIST_DEFAULTS.virtualizeThreshold;
@@ -458,14 +491,20 @@ export const ChatMessageHistory = React.memo(function ChatMessageHistory({
   }, [firstId, isVirtualized, keyToIndex, lastId, refreshing, scrollElementRef, virtualizer]);
 
   function renderMessage({ message, first, last }: HistoryItem) {
+    const target = message.interaction?.replyToExternalMessageId;
+    const original = target ? originals.get(target) : undefined;
     return (
       <ChatHistoryMessage
         key={message.id}
+        onQuote={message.canQuote && message.status !== 'deleted' ? onQuote : undefined}
+        quote={target ? (!original ? '原消息未加载' : original.status === 'deleted'
+          ? '原消息已删除' : original.text || '附件') : undefined}
         message={message}
         first={first}
         last={last}
         contact={contact}
         identity={identity}
+        avatarIdentity={avatarIdentity}
         channel={channel}
         avatarUrl={avatarUrl}
         example={example}

@@ -2,7 +2,7 @@ import { Edit3, Play } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { DateTimeText } from '@/components/common/datetime';
 import type { RoutineRule } from '@/services/mock/routine-fixtures';
 

@@ -113,7 +113,7 @@ npx shadcn@latest add @reui/accordion
 - 真实邮箱使用已授权的 Gmail，本地邮箱 UUID 与 Gmail 原始 Thread ID 标识线程，列表与正文按归档覆盖情况优先读取本地；外链图片、跟踪、附件和原文按[邮箱接入说明](gmail-mail.md)与[邮件归档契约](contracts/mail-archive.md)处理。演示模式不请求外部邮箱，不把示例资料当作真实数据。
 - 写信、回复和转发复用共用编辑器和现有弹窗。真实邮件的草稿异步保存在本机；支持的真实发信走服务端授权和任务状态，受理不等于已发出。不把演示模式的定时发送界面当成生产能力。
 - 列表分页与滚动恢复参见[共享列表规范](architecture.md)。行菜单、键盘快捷键和详情操作共用已有配置，具体能力由真实账号权限和当前视图决定。
-- Chat 真实模式接入已绑定的 Zernio 渠道，支持分页读会话与现有会话纯文本回复；独立站访客聊天仍未接入。Webhook 回执用于刷新列表，不表示 Chat 已有系统通知。详见[会话契约](contracts/chat-conversations.md)与[通知边界](architecture.md#通知边界)。
+- Chat 通过 Chat Core 按连接接入独立站、Facebook、Instagram 和 Zernio，按渠道能力展示会话、历史、回复和附件。联系人匹配与头像展示复用全局组件。运行 `node scripts/browser/chat-workspace-unified.mjs --chat-profiles` 检查跨连接身份隔离、按需读取头像和权限降级。脚本使用隔离浏览器与模拟接口，真实平台另行验收。详见[会话契约](contracts/chat-conversations.md)与[通知边界](architecture.md#通知边界)。
 - 用开启账号 API 的隔离构建（`FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1`）及非 4178 的回环预览，设置 `GETRICH_PREVIEW_URL` 后运行 `node scripts/browser/mail-thread-preload.mjs`（深分页用 `--deep-list-only`）、`node scripts/browser/tasks-search.mjs`。这些脚本用模拟数据校验邮件只在打开后读取详情，以及待办快速输入、中文组词、取消旧请求和筛选隔离；不访问生产或真实邮箱。 同一预览运行 `node scripts/browser/settings-sections.mjs`，验证设置按子页拆包、慢加载时可继续导航、桌面只读取当前子项，以及首次打开招财 AI 前不请求其服务目录或历史。 同一用例验证设置不读取 CRM 快照，输入后才发起轻量客户搜索，并覆盖旧搜索取消、错误提示和公司详情跳转。
 
 邮件界面专项回归：`mail-thread-preload.mjs --deep-list-only` 校验被动只拉首屏与手动刷新已加载深页，`--cursor-expiry-only` 校验过期只恢复一次，`--list-search-large` 校验 2,500 行只渲染视口且不在搜索时重复解析全量日期。 `mail-reader.mjs --async-compose-source` 验证原文慢或失败时仍能编辑、不能误发，以及可以中止转发附件；`--body-before-media` 与 `--visible-read-only` 验证媒体按槽更新及可见已读。草稿使用同一隔离构建，指定 `GETRICH_BROWSER_BASE_URL` 后运行 `mail-local-drafts.mjs --draft-index` 校验迁移、编辑与发送隔离。

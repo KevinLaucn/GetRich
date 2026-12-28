@@ -9,7 +9,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { MailComposeIdentity } from './MailComposeIdentity';
-import { ChatAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 
 export interface MailAccountMenuOption {
   id: string;
@@ -68,7 +68,7 @@ export function MailAccountMenu({
         {sidebar ? (
           <>
             <b aria-hidden="true">
-              <ChatAvatar
+              <ContactAvatar
                 identity={selected.email}
                 initials={selected.initial}
                 avatarSrc={selected.avatarUrl ?? undefined}

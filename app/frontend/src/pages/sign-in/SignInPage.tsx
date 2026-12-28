@@ -123,7 +123,8 @@ export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
 
   return (
     <main
-      className={`shell-page-background relative isolate grid min-h-svh place-items-center overflow-clip px-4 py-8 ${SHELL_TOKENS}`}
+      data-slot="sign-in"
+      className={`relative isolate grid min-h-svh place-items-center overflow-clip px-4 py-8 ${SHELL_TOKENS}`}
     >
       <PageWash />
       <section

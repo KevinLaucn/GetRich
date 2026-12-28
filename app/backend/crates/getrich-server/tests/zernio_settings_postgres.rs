@@ -114,16 +114,750 @@ async fn request(
         .unwrap();
     assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
     let status = result.status();
-    let body = to_bytes(result.into_body(), 24 * 1024)
+    // A full page includes 50 scoped connection records.
+    let max_bytes = if path == "/api/account/chat/connections/conversations" {
+        64 * 1024
+    } else {
+        24 * 1024
+    };
+    let body = to_bytes(result.into_body(), max_bytes)
         .await
         .unwrap_or_else(|error| panic!("{method} {path} ({status}): {error}"));
     let value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     (status, value)
 }
 
-#[tokio::test]
+async fn assert_social_delivery(app: &Router, cookie: Option<&str>) {
+    let directory = || async {
+        let (code, directory) = request(
+            app,
+            "GET",
+            "/api/account/chat/connections",
+            cookie,
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        directory["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["provider"] == "zernio")
+            .unwrap()
+            .clone()
+    };
+    let wa = directory().await;
+    let body = json!({"connectionId":wa["connectionId"], "authGeneration":wa["authGeneration"],
+        "configurationRevision":wa["configurationRevision"],"externalThreadKey":"wa-receipts"});
+    let participant = "/api/account/chat/connections/participant";
+    let resolve = "/api/account/crm/identities/resolve";
+    let batch = json!({"identities":[{"channel":"instagram","externalValue":"unknown",
+        "identityScope":"zernio:fixture", "integrationAccountId":"fixture"}]});
+    for (path, input) in [(participant, body.clone()), (resolve, batch.clone())] {
+        let (code, _) = request(app, "POST", path, None, ORIGIN, input).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+    let (code, empty) = request(app, "POST", resolve, cookie, ORIGIN, batch).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(empty, json!({"matches":[]}));
+    let (code, _) = request(app, "POST", participant, cookie, ORIGIN, body.clone()).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let mut stale = body.clone();
+    stale["authGeneration"] = json!(uuid::Uuid::new_v4());
+    assert_eq!(
+        request(app, "POST", participant, cookie, ORIGIN, stale)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+
+    let mut revision = wa["changeRevision"].as_i64().unwrap();
+    let mut file_id = None::<String>;
+    for (event, kind, changed, status) in [
+        ("ev-read", "message.read", true, "read"),
+        ("ev-read", "message.read", false, "read"),
+        ("ev-late", "message.sent", true, "read"),
+        ("ev-repeat", "message.sent", false, "read"),
+        ("ev-delete", "message.deleted", true, "deleted"),
+    ] {
+        let payload = json!({"id":event, "apiVersion":2, "type":kind,
+            "data":{"object":{"id":"wa-new","direction":"outgoing","accountId":"wa-1",
+              "platform":"whatsapp","conversationId":"wa-receipts"}}});
+        assert_eq!(
+            deliver_social(app, event, payload, 0, false).await,
+            StatusCode::NO_CONTENT
+        );
+        if changed {
+            revision += 1;
+        }
+        assert_eq!(directory().await["changeRevision"], revision);
+        let (code, page) = request(
+            app,
+            "POST",
+            "/api/account/chat/connections/messages",
+            cookie,
+            ORIGIN,
+            body.clone(),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let message = &page["items"][0];
+        assert_eq!(message["externalMessageId"], "wa-new");
+        assert!(!page.to_string().contains("cdn.whatsapp.net"));
+        if status != "deleted" {
+            let file = &message["attachments"][0];
+            let id = file["id"].as_str().unwrap();
+            assert_eq!(file["mediaType"], "image/jpeg");
+            assert!(!id.is_empty());
+            assert_eq!(file_id.get_or_insert_with(|| id.to_owned()), id);
+        } else {
+            assert_eq!(message["attachments"], json!([]));
+            let path = format!(
+                "/api/account/chat/attachments/download?connectionId={}&authGeneration={}&configurationRevision={}&id={}",
+                wa["connectionId"].as_str().unwrap(),
+                wa["authGeneration"].as_str().unwrap(),
+                wa["configurationRevision"].as_str().unwrap(),
+                file_id.as_deref().unwrap()
+            );
+            assert_eq!(
+                binary(app, &path, cookie, None, None).await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        if status == "deleted" {
+            assert_eq!(message["deleted"], true);
+            assert_eq!(message["text"], "");
+        } else {
+            assert_eq!(message["deliveryStatus"], status);
+            assert_eq!(message["echo"], matches!(event, "ev-late" | "ev-repeat"));
+        }
+    }
+    let mut wa = body.clone();
+    wa["externalThreadKey"] = json!("wa-interactions");
+    let messages = "/api/account/chat/connections/messages";
+    let payload = json!({"id":"tap","apiVersion":2,"type":"message.received","data":{
+        "metadata":{"quickReply":{"payload":"selection"},"replyTo":"wamid.parent"},
+        "object":{"id":"wa-new","accountId":"wa-1","platform":"whatsapp","conversationId":"wa-interactions",
+        "sentAt":chrono::Utc::now().to_rfc3339(),"direction":"incoming"}}});
+    for _ in 0..2 {
+        assert_eq!(
+            deliver_social(app, "tap", payload.clone(), 0, false).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let (_, with_tap) = request(app, "POST", messages, cookie, ORIGIN, wa.clone()).await;
+    let tap = with_tap["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["externalMessageId"] == "wa-new")
+        .unwrap();
+    assert_eq!(
+        tap["interaction"],
+        json!({"quickReplyPayload":"selection","replyToExternalMessageId":"wamid.parent"})
+    );
+    let mut mark = body;
+    mark["seenMessageId"] = json!(uuid::Uuid::new_v4());
+    let (code, _) = request(
+        app,
+        "POST",
+        "/api/account/chat/connections/mark-read",
+        cookie,
+        ORIGIN,
+        mark,
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT);
+}
+
+async fn assert_legacy_replay(app: &Router, cookie: Option<&str>, key: &str) {
+    let (_, directory) = request(
+        app,
+        "GET",
+        "/api/account/chat/connections",
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    let wa = directory["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["provider"] == "zernio")
+        .unwrap();
+    let body = json!({"connectionId":wa["connectionId"], "authGeneration":wa["authGeneration"],
+        "configurationRevision":wa["configurationRevision"],"externalThreadKey":"wa-thread",
+        "text":"private fixture reply", "idempotencyKey":key});
+    let (status, result) = request(
+        app,
+        "POST",
+        "/api/account/chat/connections/send",
+        cookie,
+        ORIGIN,
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["externalMessageId"], "wa-reply-fixture");
+    let mut conflict = body;
+    conflict["text"] = json!("changed payload");
+    assert_eq!(
+        request(
+            app,
+            "POST",
+            "/api/account/chat/connections/send",
+            cookie,
+            ORIGIN,
+            conflict
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+}
+
+async fn visitor_messages(app: &Router, token: &str, body: Option<Value>) -> Value {
+    let request = Request::builder()
+        .method(if body.is_some() { "POST" } else { "GET" })
+        .uri("/api/public/website-chat/messages")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header("x-visitor-token", token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(
+            body.map(|value| Body::from(value.to_string()))
+                .unwrap_or_default(),
+        )
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap()).unwrap()
+}
+
+async fn binary(
+    app: &Router,
+    path: &str,
+    cookie: Option<&str>,
+    token: Option<&str>,
+    data: Option<&'static str>,
+) -> (StatusCode, bytes::Bytes) {
+    let mut b = Request::builder()
+        .method(if data.is_some() { "POST" } else { "GET" })
+        .uri(path)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::CONTENT_TYPE, "application/octet-stream");
+    if let Some(cookie) = cookie {
+        b = b.header(header::COOKIE, cookie);
+    }
+    if let Some(token) = token {
+        b = b.header("x-visitor-token", token);
+    }
+    let response = app
+        .clone()
+        .oneshot(b.body(Body::from(data.unwrap_or_default())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    if data.is_none() && status == StatusCode::OK {
+        assert_eq!(response.headers()["x-chat-media-type"], "text/plain");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+    }
+    (status, to_bytes(response.into_body(), 16384).await.unwrap())
+}
+
+async fn assert_chat_media(
+    app: &Router,
+    cookie: Option<&str>,
+    token: &str,
+    site: Value,
+    wa: Value,
+) {
+    let guest = "/api/public/website-chat/attachments";
+    let account = "/api/account/chat/attachments";
+    let send = "/api/account/chat/connections/send";
+    let query = |t: &Value| {
+        format!(
+            "connectionId={}&authGeneration={}&configurationRevision={}",
+            t["connectionId"].as_str().unwrap(),
+            t["authGeneration"].as_str().unwrap(),
+            t["configurationRevision"].as_str().unwrap()
+        )
+    };
+    let (status, _) = binary(
+        app,
+        &format!("{guest}?filename=fake.png"),
+        None,
+        Some(token),
+        Some("not a raster"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, raw) = binary(
+        app,
+        &format!("{guest}?filename=visitor.txt"),
+        None,
+        Some(token),
+        Some("hello visitor"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{raw:?}");
+    let file: Value = serde_json::from_slice(&raw).unwrap();
+    let id = file["id"].as_str().unwrap();
+    let read_guest = format!("{guest}?id={id}");
+    assert_eq!(
+        binary(app, &read_guest, None, Some(token), None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let body = json!({"idempotencyKey":uuid::Uuid::new_v4(),"text":"","attachmentId":id});
+    let msg = visitor_messages(app, token, Some(body.clone())).await;
+    assert_eq!(msg["attachments"][0], file);
+    assert_eq!(visitor_messages(app, token, Some(body)).await, msg);
+    let (_, second) = request(
+        app,
+        "POST",
+        "/api/public/website-chat/session",
+        None,
+        ORIGIN,
+        json!({"visitorName":"Other"}),
+    )
+    .await;
+    assert_eq!(
+        binary(
+            app,
+            &read_guest,
+            None,
+            Some(second["visitorToken"].as_str().unwrap()),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let read = format!("{account}/download?{}&id={id}", query(&site));
+    assert_eq!(
+        binary(app, &read, cookie, None, None).await.1,
+        "hello visitor"
+    );
+    assert_eq!(
+        binary(
+            app,
+            &format!("{account}/download?{}&id={id}", query(&wa)),
+            cookie,
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let mut wa = wa;
+    wa["externalThreadKey"] = json!("wa-thread");
+    for (native, mut target) in [(true, site), (false, wa)] {
+        let upload = format!(
+            "{account}/upload?{}&externalThreadKey={}&filename=staff.txt",
+            query(&target),
+            target["externalThreadKey"].as_str().unwrap()
+        );
+        let (status, raw) = binary(app, &upload, cookie, None, Some("staff file")).await;
+        assert_eq!(status, StatusCode::CREATED, "{raw:?}");
+        let attachment: Value = serde_json::from_slice(&raw).unwrap();
+        assert!(!raw.windows(5).any(|w| w == b"https"));
+        target["text"] = json!("");
+        target["idempotencyKey"] = json!(uuid::Uuid::new_v4());
+        target["attachmentId"] = attachment["id"].clone();
+        for _ in 0..2 {
+            let (status, receipt) =
+                request(app, "POST", send, cookie, ORIGIN, target.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{receipt}");
+            assert!(!receipt.to_string().contains("X-Amz-"));
+        }
+        let id = attachment["id"].as_str().unwrap();
+        if native {
+            let history = visitor_messages(app, token, None).await;
+            assert!(
+                history["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["attachments"][0] == attachment)
+            );
+            assert_eq!(
+                binary(app, &format!("{guest}?id={id}"), None, Some(token), None)
+                    .await
+                    .1,
+                "staff file"
+            );
+        }
+        target["idempotencyKey"] = json!(uuid::Uuid::new_v4());
+        assert!(
+            !request(app, "POST", send, cookie, ORIGIN, target)
+                .await
+                .0
+                .is_success()
+        );
+    }
+}
+
+async fn guest_action(app: &Router, token: &str, action: &str, body: Value) -> StatusCode {
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/public/website-chat/{action}"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header("x-visitor-token", token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+async fn assert_chat_interactions(
+    app: &Router,
+    cookie: Option<&str>,
+    token: &str,
+    mut staff: Value,
+    visitor: &Value,
+    mut wa: Value,
+) {
+    let send = "/api/account/chat/connections/send";
+    let messages = "/api/account/chat/connections/messages";
+    let mark = "/api/account/chat/connections/mark-read";
+    let choices = json!([{"title":"同意","payload":"yes"},{"title":"拒绝","payload":"no"}]);
+    staff["interaction"] = json!({"replyToExternalMessageId":visitor["id"],"quickReplies":choices});
+    staff["text"] = json!("确认吗");
+    staff["idempotencyKey"] = json!(uuid::Uuid::new_v4());
+    let (code, receipt) = request(app, "POST", send, cookie, ORIGIN, staff.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{receipt:?}");
+    let id = &receipt["externalMessageId"];
+    let public = visitor_messages(app, token, None).await;
+    let offered = public["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == *id)
+        .unwrap();
+    assert_eq!(offered["interaction"], staff["interaction"]);
+    assert_ne!(offered["deliveryStatus"], "read");
+    staff["interaction"]["quickReplies"][0]["payload"] = json!("changed");
+    assert_eq!(
+        request(app, "POST", send, cookie, ORIGIN, staff).await.0,
+        StatusCode::CONFLICT
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            guest_action(app, token, "mark-read", json!({"seenMessageId":id})).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let history = visitor_messages(app, token, None).await;
+    assert!(
+        history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == *id && m["deliveryStatus"] == "read")
+    );
+    let mut selection = json!({"idempotencyKey":uuid::Uuid::new_v4(),"text":"同意",
+        "interaction":{"replyToExternalMessageId":id,"quickReplyPayload":"no"}});
+    assert_eq!(
+        guest_action(app, token, "messages", selection.clone()).await,
+        StatusCode::CONFLICT
+    );
+    selection["interaction"]["quickReplyPayload"] = json!("yes");
+    let chosen = visitor_messages(app, token, Some(selection.clone())).await;
+    assert_eq!(chosen["interaction"], selection["interaction"]);
+    assert_eq!(chosen, visitor_messages(app, token, Some(selection)).await);
+
+    wa["externalThreadKey"] = json!("wa-interactions");
+    let (code, page) = request(app, "POST", messages, cookie, ORIGIN, wa.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{page:?}");
+    assert_eq!(page["replyWindow"]["state"], "open");
+    assert_eq!(page["items"][0]["canQuote"], true);
+    let cursor = request(
+        app,
+        "POST",
+        "/api/account/chat/connections/changes",
+        cookie,
+        ORIGIN,
+        json!({}),
+    )
+    .await
+    .1;
+    let mut seen = wa.clone();
+    seen["seenMessageId"] = json!("wa-new");
+    let (code, ack) = request(app, "POST", mark, cookie, ORIGIN, seen).await;
+    assert_eq!(code, StatusCode::OK, "{ack:?}");
+    assert_eq!(ack["receiptSent"], true);
+    assert_ne!(
+        request(
+            app,
+            "POST",
+            "/api/account/chat/connections/changes",
+            cookie,
+            ORIGIN,
+            json!({})
+        )
+        .await
+        .1,
+        cursor
+    );
+    let mut msg = wa.clone();
+    msg["idempotencyKey"] = json!(uuid::Uuid::new_v4());
+    msg["text"] = json!("确认吗");
+    msg["interaction"] = json!({"replyToExternalMessageId":"wa-new","quickReplies":choices});
+    let (code, accepted) = request(app, "POST", send, cookie, ORIGIN, msg.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{accepted:?}");
+    assert_eq!(accepted["externalMessageId"], "wamid.reply");
+    let (_, page) = request(app, "POST", messages, cookie, ORIGIN, wa.clone()).await;
+    assert!(
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["externalMessageId"] == "wamid.reply"
+                && m["interaction"] == msg["interaction"])
+    );
+    msg["interaction"]["quickReplies"][0]["title"] = json!("其他");
+    assert_eq!(
+        request(app, "POST", send, cookie, ORIGIN, msg.clone())
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    msg["idempotencyKey"] = json!(uuid::Uuid::new_v4());
+    msg["externalThreadKey"] = json!("wa-never-observed");
+    let (code, rejected) = request(app, "POST", send, cookie, ORIGIN, msg).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(rejected["error"], "chat_quote_unavailable");
+    wa["externalThreadKey"] = json!("wa-closed");
+    // First request reached the provider with an unknown result. Learning
+    // that the window closed must not turn it into a definite refusal.
+    let mut uncertain = wa.clone();
+    uncertain["text"] = json!("ambiguous");
+    uncertain["idempotencyKey"] = json!(uuid::Uuid::new_v4());
+    assert_eq!(
+        request(app, "POST", send, cookie, ORIGIN, uncertain.clone())
+            .await
+            .1["error"],
+        "inbox_reply_unconfirmed"
+    );
+    let (_, page) = request(app, "POST", messages, cookie, ORIGIN, wa.clone()).await;
+    assert_eq!(page["replyWindow"]["state"], "closed");
+    assert_eq!(
+        request(app, "POST", send, cookie, ORIGIN, uncertain)
+            .await
+            .1["error"],
+        "inbox_reply_unconfirmed"
+    );
+    wa["text"] = json!("do not send");
+    wa["idempotencyKey"] = json!(uuid::Uuid::new_v4());
+    let (code, error) = request(app, "POST", send, cookie, ORIGIN, wa).await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error["error"], "inbox_reply_window_closed");
+}
+
+async fn assert_chat_sync(app: &Router, cookie: Option<&str>, directory: &Value) {
+    let rows = directory["connections"].as_array().unwrap();
+    let target = |provider: &str| {
+        let row = rows.iter().find(|c| c["provider"] == provider).unwrap();
+        json!({"connectionId":row["connectionId"],"authGeneration":row["authGeneration"],
+            "configurationRevision":row["configurationRevision"]})
+    };
+    let list = "/api/account/chat/connections/conversations";
+    let changes = "/api/account/chat/connections/changes";
+    let mut wa = target("zernio");
+    wa["limit"] = json!(50);
+    let (code, page) = request(app, "POST", list, cookie, ORIGIN, wa).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(page["items"][0]["unreadCount"], 5);
+    assert_eq!(page["items"][0]["participantId"], "fixture-peer");
+    assert_eq!(page["items"][0]["unreadCountKnown"], true);
+
+    let (code, session) = request(
+        app,
+        "POST",
+        "/api/public/website-chat/session",
+        None,
+        ORIGIN,
+        json!({"visitorName":"Fixture"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let token = session["visitorToken"].as_str().unwrap();
+    let post = json!({"text":"访客消息","idempotencyKey":uuid::Uuid::new_v4()});
+    let (_, cursor) = request(app, "POST", changes, cookie, ORIGIN, json!({})).await;
+    assert!(cursor["cursor"].is_string());
+    assert!(
+        !request(app, "POST", changes, None, ORIGIN, json!({}))
+            .await
+            .0
+            .is_success()
+    );
+    let stream = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/account/mail-push/foreground")
+                .header(header::HOST, HOST)
+                .header(header::ORIGIN, ORIGIN)
+                .header(
+                    header::COOKIE,
+                    format!(
+                        "{}; getrich_push_device={}",
+                        cookie.unwrap(),
+                        uuid::Uuid::new_v4()
+                    ),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    let mut events = stream.into_body().into_data_stream();
+    let (wake, sent) = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        tokio::join!(
+            request(app, "POST", changes, cookie, ORIGIN, cursor.clone()),
+            visitor_messages(app, token, Some(post.clone()))
+        )
+    })
+    .await
+    .expect("committed visitor message did not wake a second client");
+    assert_eq!(wake.0, StatusCode::OK);
+    assert_ne!(wake.1, cursor);
+    use futures::StreamExt;
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while let Some(frame) = events.next().await {
+            let frame = frame.unwrap();
+            let text = std::str::from_utf8(&frame).unwrap();
+            if text.contains("chat.changed") {
+                assert!(text.contains("invalidate"));
+                assert!(!text.contains("访客消息"));
+                return;
+            }
+        }
+        panic!("foreground stream disconnected");
+    })
+    .await
+    .expect("missing chat refresh on the shared SSE stream");
+    drop(events);
+    assert_eq!(sent, visitor_messages(app, token, Some(post)).await);
+    assert_eq!(
+        request(app, "POST", changes, cookie, ORIGIN, json!({}))
+            .await
+            .1,
+        wake.1
+    );
+    let site = target("native_website");
+    let (_, page) = request(app, "POST", list, cookie, ORIGIN, site.clone()).await;
+    let row = &page["items"][0];
+    assert_eq!(row["unreadCount"], 1);
+    let mut mark = site.clone();
+    mark["externalThreadKey"] = row["externalThreadKey"].clone();
+    mark["seenMessageId"] = sent["id"].clone();
+    let (code, result) = request(
+        app,
+        "POST",
+        "/api/account/chat/connections/mark-read",
+        cookie,
+        ORIGIN,
+        mark,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(result["unreadCount"], 0);
+    let mut tracked = site.clone();
+    let id = row["conversationId"].as_str().unwrap();
+    tracked["trackedUnread"] = json!([id, uuid::Uuid::new_v4()]);
+    let (code, snapshot) = request(app, "POST", list, cookie, ORIGIN, tracked).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(snapshot["unreadCounts"], json!({(id): 0}));
+    let new_cursor = request(app, "POST", changes, cookie, ORIGIN, json!({}))
+        .await
+        .1;
+    assert_ne!(new_cursor, wake.1);
+    let mut send = site;
+    send["externalThreadKey"] = row["externalThreadKey"].clone();
+    send["text"] = json!("客服回复");
+    send["idempotencyKey"] = json!(uuid::Uuid::new_v4());
+    for _ in 0..2 {
+        assert_eq!(
+            request(
+                app,
+                "POST",
+                "/api/account/chat/connections/send",
+                cookie,
+                ORIGIN,
+                send.clone()
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
+    assert_ne!(
+        new_cursor,
+        request(app, "POST", changes, cookie, ORIGIN, json!({}))
+            .await
+            .1
+    );
+    let public = visitor_messages(app, token, None).await;
+    assert_eq!(public["messages"].as_array().unwrap().len(), 2);
+    assert!(
+        public["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["text"] == "客服回复")
+    );
+    Box::pin(assert_chat_media(
+        app,
+        cookie,
+        token,
+        send.clone(),
+        target("zernio"),
+    ))
+    .await;
+    Box::pin(assert_chat_interactions(
+        app,
+        cookie,
+        token,
+        send,
+        &sent,
+        target("zernio"),
+    ))
+    .await;
+}
+
+#[test]
 #[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
-async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only() {
+fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only() {
+    // The combined in-process HTTP fixture drives multiple routers on the
+    // test thread. Keep its large debug futures off the default libtest stack.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run_provider_fixture())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn run_provider_fixture() {
     let url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL").expect("fixture database URL");
     let parsed = Url::parse(&url).unwrap();
     assert_eq!(parsed.host_str(), Some("127.0.0.1"));
@@ -142,7 +876,23 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
     let sent_replies = Arc::new(Mutex::new(HashMap::<String, String>::new()));
     let fixture_sends = sent_replies.clone();
 
+    let objects = Arc::new(Mutex::new(HashMap::<String, bytes::Bytes>::new()));
+    let stored = objects.clone();
     let fixture = Router::new()
+        .route("/fixture-bucket/{*key}",axum::routing::any(move |method:axum::http::Method,headers:HeaderMap,Path(key):Path<String>,body:bytes::Bytes|{
+            let objects=objects.clone();
+            async move{
+                assert!(key.starts_with("chat/v1/"));
+                assert!(headers[header::AUTHORIZATION].to_str().unwrap().starts_with("AWS4-HMAC-SHA256 "));
+                let mut objects=objects.lock().await;
+                match method {
+                    axum::http::Method::PUT=>{objects.insert(key,body);bytes::Bytes::new()},
+                    axum::http::Method::GET=>objects[&key].clone(),
+                    axum::http::Method::DELETE=>{objects.remove(&key);bytes::Bytes::new()},
+                    _=>panic!("unexpected R2 method")
+                }
+            }
+        }))
         .route(
             "/gmail/v1/users/me/profile",
             get(|headers: HeaderMap| async move {
@@ -199,7 +949,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
                     json!({"id":if active && index == 0 { "wa-thread".to_owned() } else { format!("wa-{status}-{index}") },
                       "accountId":"wa-1","platform":"whatsapp","status":status,
                       "participantName":"Fixture customer","updatedTime":timestamp.to_rfc3339(),
-                      "lastMessage":"Real fixture preview","unreadCount":1})
+                      "lastMessage":"Real fixture preview","unreadCount":5,"participantId":"fixture-peer"})
                 }).collect();
                 Json(json!({"data":data,"pagination":{"hasMore":end < 55,"nextCursor":(end < 55).then(|| end.to_string())},"meta":{"accountsFailed":0}}))
             }),
@@ -220,16 +970,40 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
                 async move {
                     assert!(bearer(&headers, ZERNIO_KEY));
                     assert_eq!(body["accountId"], "wa-1");
+                    if body["conversationId"] == "wa-closed" && body["message"] == "ambiguous" {
+                        return (StatusCode::BAD_GATEWAY, Json(json!({})));
+                    }
+                    if body["conversationId"] == "wa-interactions" {
+                        assert_eq!(body["replyTo"],"wa-new");
+                        assert_eq!(body["quickReplies"],json!([{"title":"同意","payload":"yes"},{"title":"拒绝","payload":"no"}]));
+                        return (StatusCode::OK,Json(json!({"conversationId":"wa-interactions","messageId":"wamid.reply"})));
+                    }
                     assert_eq!(body["conversationId"], "wa-thread");
                     let idempotency = headers["idempotency-key"].to_str().unwrap().to_owned();
                     assert_eq!(idempotency.len(), 64);
                     if body["message"] == "window closed" {
                         return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"template_required"}})));
                     }
+                    if let Some(url)=body["attachmentUrl"].as_str() {
+                        assert_eq!(body["attachmentType"],"file");
+                        assert!(body.get("message").is_none());
+                        assert!(url.contains("/fixture-bucket/chat/v1/") && url.contains("X-Amz-Expires=600") && url.contains("X-Amz-Signature="));
+                        return (StatusCode::OK,Json(json!({"conversationId":"wa-thread","messageId":"wa-media"})));
+                    }
                     assert_eq!(body["message"], "private fixture reply");
                     let id = recorded.lock().await.entry(idempotency).or_insert("wa-reply-fixture".to_owned()).clone();
                     (StatusCode::OK, Json(json!({"conversationId":"wa-thread","messageId":id})))
                 }
+            }),
+        )
+        .route(
+            "/v2/conversations/{id}/reads",
+            post(|headers: HeaderMap, Path(id): Path<String>, Query(query): Query<HashMap<String,String>>| async move {
+                assert!(bearer(&headers, ZERNIO_KEY));
+                assert_eq!(id,"wa-interactions");
+                assert_eq!(query["accountId"],"wa-1");
+                assert_eq!(query["sendReceipt"],"true");
+                Json(json!({"conversationId":id,"markedCount":1,"receiptSent":true}))
             }),
         )
         .route(
@@ -240,13 +1014,23 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
                 assert_eq!(query["sort"], "sent-desc");
                 let deliberately_wrong = id == "wrong-scope-thread";
                 let older = query.contains_key("cursor");
-                let data = json!([{
+                let mut data = json!([{
                     "id": if older { "wa-old" } else { "wa-new" },
                     "accountId": if deliberately_wrong { "unbound" } else { "wa-1" },
-                    "conversationId":id,"platform":"whatsapp","direction":"incoming",
+                    "conversationId":id,"platform":"whatsapp","direction":if id == "wa-receipts" {"outgoing"} else {"incoming"},
+                    "deliveryStatus":"sent",
+                    "attachments":if id=="wa-receipts"{json!([{"type":"image","url":"https://cdn.whatsapp.net/p?fixture=secret"}])}else{json!([])},
                     "message": if older { "Older fixture message" } else { "Actual fixture text" },
-                    "createdAt":"2026-12-15T19:59:00Z"
+                    "createdAt":if id=="wa-interactions" || id=="wa-thread" {
+                        chrono::Utc::now().to_rfc3339()
+                    } else if id=="wa-closed" { (chrono::Utc::now()-chrono::Duration::hours(25)).to_rfc3339() } else { "2026-12-15T19:59:00Z".to_owned() }
                 }]);
+                if id=="wa-interactions" {
+                    assert_eq!(query["include"],"metadata");
+                    data.as_array_mut().unwrap().push(json!({"id":"wamid.reply","accountId":"wa-1",
+                        "conversationId":id,"platform":"whatsapp","direction":"outgoing","deliveryStatus":"sent",
+                        "message":"确认吗","createdAt":chrono::Utc::now().to_rfc3339()}));
+                }
                 Json(json!({"data":data,"pagination":{"hasMore":!older,"nextCursor":if older { None } else { Some("older-cursor") }}}))
             }),
         );
@@ -302,6 +1086,16 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         .unwrap();
     admin.zernio_origin_override = Some(format!("{mock}/v2"));
     admin.gmail_origin_override = Some(mock.clone());
+    admin.chat_media = Some(getrich_server::chat::media::MediaStore::new(
+        getrich_server::r2_storage::SharedR2Config {
+            endpoint: mock.clone(),
+            bucket: "fixture-bucket".into(),
+            region: "auto".into(),
+            access_key_id: "fixture".into(),
+            secret_access_key: "fixture".into(),
+            request_timeout: std::time::Duration::from_secs(3),
+        },
+    ));
     // Keep the same live settings receiver as the production mail workers.
     let _gmail_settings_receiver = admin.gmail.subscribe();
     let gmail_store = getrich_db::gmail::PostgresGmailStore::new(pool.clone(), crypto.clone());
@@ -326,7 +1120,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         sessions: Some(sessions),
         prefs_store: None,
         mail_translation: None,
-        crm_store: None,
+        crm_store: Some(getrich_db::crm::CrmStore::new(pool.clone())),
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
         http_client: getrich_integrations::http_client_builder().build().unwrap(),
@@ -968,6 +1762,15 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         before, unchanged,
         "failed provider read must not retire its binding"
     );
+    Box::pin(assert_chat_sync(&app, cookie, &directory)).await;
+    // Exercise the same bounded sweeper as production. Only the expiring
+    // social cache can disappear, never the two native message attachments.
+    assert_eq!(stored.lock().await.len(), 3);
+    assert_eq!(sqlx::query("UPDATE facai.chat_attachments SET expires_at=now()-interval '1 minute' WHERE send_request IS NOT NULL")
+        .execute(&pool).await.unwrap().rows_affected(),1);
+    getrich_server::chat::media::cleanup(&state).await.unwrap();
+    assert_eq!(stored.lock().await.len(), 2);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM facai.chat_attachments WHERE message_id IS NOT NULL AND expires_at IS NULL").fetch_one(&pool).await.unwrap(),2);
     let (code, inbox) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(inbox["conversations"][0]["preview"], "Real fixture preview");
@@ -1192,6 +1995,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
             expected
         );
     }
+    Box::pin(assert_social_delivery(&app, cookie)).await;
     let (_, after_event) =
         request(&app, "GET", SOCIAL_HOOK_STATUS, cookie, ORIGIN, Value::Null).await;
     assert!(
@@ -1235,6 +2039,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
             assert_eq!(reply["error"], "inbox_reply_window_closed");
         }
     }
+    Box::pin(assert_legacy_replay(&app, cookie, &send_key)).await;
     assert_eq!(sent_replies.lock().await.len(), 1);
     for (account_id, id, cursor, expected, code) in [
         (
@@ -1495,7 +2300,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         })
         .await
         .unwrap();
-    let payload = json!({"object":"page","entry":[{"id":"100","messaging":[{"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"fixture-meta-1","text":"hello"}}]}]}).to_string();
+    let payload = json!({"object":"page","entry":[{"id":"100","messaging":[{"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"fixture-meta-1","text":"hello","attachments":[{"type":"image","payload":{"url":"https://scontent.fbcdn.net/image?id=private"}}]}}]}]}).to_string();
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(payload.as_bytes());
     let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
@@ -1567,6 +2372,9 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         .bind(&event_key).fetch_one(&pool).await.unwrap(), 1);
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.chat_webhook_receipts WHERE event_id='message:100:fixture-meta-1'")
         .fetch_one(&pool).await.unwrap(), 2);
+    let sources:Vec<String>=sqlx::query_scalar("SELECT sealed_source FROM facai.chat_attachments WHERE thread_key='200' AND sealed_source IS NOT NULL")
+        .fetch_all(&pool).await.unwrap();
+    assert!(!sources.is_empty() && sources.iter().all(|s| !s.contains("fbcdn.net")));
     // A provider batch with an opaque very long message ID, malformed item,
     // embedded NUL preview and valid trailing event must not poison delivery.
     let send_meta_batch = |messages: serde_json::Value| {

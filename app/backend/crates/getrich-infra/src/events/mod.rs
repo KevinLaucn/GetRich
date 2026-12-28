@@ -7,6 +7,7 @@ pub enum InfraSignal {
     QueueDue { queue: String },
     JobCompleted { queue: String, job_id: String },
     MailInvalidated { scope: String },
+    ChatChanged { workspace_id: String },
     NotificationReady { workspace_id: String },
 }
 

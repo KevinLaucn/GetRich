@@ -322,7 +322,7 @@ pub async fn handle_request(
         "'self'"
     };
     let csp = format!(
-        "default-src 'self'; img-src 'self' data: blob: https:; script-src {script_src}; style-src 'self'; connect-src {connect_src}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob:; script-src {script_src}; style-src 'self'; connect-src {connect_src}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     );
 
     let not_modified = headers

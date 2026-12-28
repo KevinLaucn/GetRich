@@ -9,6 +9,17 @@ use crate::validation::{
     is_valid_currency_code, is_valid_time, normalize_login_email,
 };
 
+/// Ephemeral presentation returned by an authorized external directory.
+/// The external ID has meaning only within the source account.
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalContactProfile {
+    pub external_id: String,
+    pub display_name: Option<String>,
+    pub username: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
 pub const MAX_BLOCKED_SENDERS: usize = 500;
 pub const PREFERENCES_PATCH_BODY_LIMIT: usize =
     MAX_BLOCKED_SENDERS * (6 * (254 + 128 + 64) + 64) + 8192;
@@ -1459,6 +1470,8 @@ pub struct SocialInboxConversation {
     pub updated_at: String,
     pub archived: bool,
     pub unread: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_count: Option<u64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1492,6 +1505,12 @@ pub struct SocialInboxMessageQuery {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SocialInboxMessage {
+    #[serde(skip)]
+    pub attachments: Vec<crate::chat::ChatAttachmentMeta>,
+    #[serde(skip)]
+    pub media_unavailable: bool,
+    #[serde(skip)]
+    pub interaction: Option<crate::chat::ChatInteraction>,
     pub id: String,
     pub text: String,
     pub sent_at: Option<String>,

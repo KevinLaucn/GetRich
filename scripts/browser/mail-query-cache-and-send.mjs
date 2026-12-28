@@ -887,6 +887,24 @@ regression: try {
     console.log('Sidebar order, Gmail partition endpoints, Important badge and custom All Mail view verified.');
     break regression;
   }
+  if (process.argv.includes('--contact-avatars')) {
+    const selector = '.mx-account-trigger[aria-label*="alice@example.com"] [data-slot=avatar]';
+    const card = 'document.querySelector(' + JSON.stringify(selector) + ')';
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate(card + "?.querySelector('img')?.naturalWidth === 1")) break;
+      await wait(50);
+    }
+    assert.equal(await evaluate(card + "?.querySelector('img')?.naturalWidth"), 1);
+    assert.equal(await evaluate(card + "?.querySelector('img')?.referrerPolicy"), 'no-referrer');
+    await evaluate(card + ".closest('button').click()");
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate("document.querySelectorAll('[role=menu] [data-slot=avatar]').length >= 2")) break;
+      await wait(50);
+    }
+    assert.ok(await evaluate("document.querySelectorAll('[role=menu] [data-slot=avatar]').length >= 2"));
+    console.log('Mail account and switcher use shared contact avatars.');
+    break regression;
+  }
   if (process.argv.includes('--row-layout')) {
     async function waitFor(expression) {
       for (let n = 0; n < 100; n++) {

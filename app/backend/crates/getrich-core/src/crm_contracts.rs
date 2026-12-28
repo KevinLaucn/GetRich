@@ -92,6 +92,38 @@ pub struct CrmIdentityLookupResponse {
     pub has_conflict: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CrmIdentityKey {
+    pub channel: String,
+    pub external_value: String,
+    pub identity_scope: Option<String>,
+    pub integration_account_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CrmResolveIdentitiesRequest {
+    #[schema(max_items = 100)]
+    pub identities: Vec<CrmIdentityKey>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CrmResolvedIdentity {
+    /// Zero-based position in the submitted identities array.
+    pub index: usize,
+    pub contact_id: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CrmResolvedIdentities {
+    /// Missing and ambiguous keys are omitted. An entry never authorizes a merge.
+    pub matches: Vec<CrmResolvedIdentity>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CrmIdentityAddResponse {

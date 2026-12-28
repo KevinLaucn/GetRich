@@ -202,6 +202,11 @@
   --space-workspace-pane-inset-compact: var(--space-workspace-list-inset);
   --size-workspace-toolbar: 3.625rem;
   --size-workspace-toolbar-compact: calc(var(--spacing) * 10);
+  --size-desktop-titlebar: calc(var(--spacing) * 8);
+  --size-rail-icon: calc(var(--spacing) * 4.5);
+  --size-rail-button: calc(var(--spacing) * 9);
+  /* Match the stroke of the mail sidebar's 15px Lucide icons at the default 18px rail size. */
+  --stroke-rail-icon: calc(2px * 15 / 18);
   --size-workspace-tab: 220px;
   --size-workspace-tab-height: 44px;
   --size-workspace-tab-height-compact: 36px;
@@ -271,11 +276,10 @@
   --color-fill-hover: color-mix(in srgb, var(--palette-mauve-100) 20%, transparent);
   --surface-row-hover: color-mix(in srgb, var(--palette-neutral-400) 8%, var(--palette-white));
   --surface-row-current: color-mix(in srgb, var(--palette-neutral-400) 16%, var(--palette-white));
-  --surface-rail-hover: color-mix(in srgb, var(--palette-neutral-400) 14%, var(--palette-white));
-  --surface-rail-current: color-mix(in srgb, var(--palette-neutral-400) 22%, var(--palette-white));
-  /* Optical compensation for thin glyphs on the tinted left rail only. */
+  --surface-rail-hover: color-mix(in srgb, var(--color-brand-blue) 7%, transparent);
+  --surface-rail-current: color-mix(in srgb, var(--color-brand-blue) 14%, transparent);
   --color-rail-icon: color-mix(in srgb, var(--color-text) 96%, var(--palette-white));
-  --color-rail-icon-current: color-mix(in srgb, var(--workspace-nav-active-ink) 96%, var(--palette-white));
+  --color-rail-icon-current: color-mix(in srgb, var(--color-brand-blue) 74%, var(--foreground));
   --color-action: var(--color-brand-blue);
   --color-on-action: var(--palette-white);
   --color-accent: var(--color-brand-blue-soft);
@@ -371,7 +375,7 @@
   --shell-pastel-lilac: 206 195 255;
   --shell-pastel-blue: 169 222 250;
   --shell-pastel-green: 191 249 211;
-  --shell-pastel-opacity: 0.35;
+  --shell-pastel-opacity: 0.16;
   --shell-pastel-edge-stop: 75%;
   --shell-page-background:
     radial-gradient(ellipse at 0% 0%, rgb(var(--shell-pastel-violet) / var(--shell-pastel-opacity)), transparent var(--shell-pastel-edge-stop)),
@@ -493,6 +497,20 @@
   --invert-foreground: var(--color-zinc-50);
 }
 
+[data-slot='sidebar'][data-collapsible='icon']:not(.desktop-window *) {
+  --sidebar-width-icon: calc(var(--spacing) * 10);
+}
+
+.desktop-window[data-platform='windows'] {
+  --size-desktop-titlebar: var(--size-workspace-toolbar-compact);
+}
+
+.desktop-window[data-platform='windows'] [data-slot='sidebar'][data-collapsible='icon'] {
+  --size-rail-icon: calc(var(--spacing) * 4);
+  --size-rail-button: calc(var(--spacing) * 8);
+  --sidebar-width-icon: var(--size-rail-button);
+}
+
 /* Keep bottom-right Sonner notifications clear of the fixed right context toolbar. */
 :root:has([data-slot='right-context-toolbar']) {
   --workspace-toast-right: calc(var(--workspace-corner-right) + 3.5rem);
@@ -560,10 +578,10 @@
   --color-fill-hover: color-mix(in srgb, var(--palette-neutral-800) 30%, transparent);
   --surface-row-hover: color-mix(in srgb, var(--palette-white) 6%, var(--palette-neutral-900));
   --surface-row-current: color-mix(in srgb, var(--palette-white) 11%, var(--palette-neutral-900));
-  --surface-rail-hover: color-mix(in srgb, var(--palette-white) 9%, var(--palette-neutral-900));
-  --surface-rail-current: color-mix(in srgb, var(--palette-white) 14%, var(--palette-neutral-900));
+  --surface-rail-hover: color-mix(in srgb, var(--color-brand-blue) 10%, transparent);
+  --surface-rail-current: color-mix(in srgb, var(--color-brand-blue) 19%, transparent);
   --color-rail-icon: var(--color-text);
-  --color-rail-icon-current: var(--workspace-nav-active-ink);
+  --color-rail-icon-current: var(--color-brand-blue-soft);
   --color-mail-thread-hover: var(--color-fill-hover);
   --color-action: var(--color-brand-blue);
   --color-on-action: #1b2028;

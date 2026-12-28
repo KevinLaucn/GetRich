@@ -1,3 +1,4 @@
+import type { ContactSource } from '../contact-identity';
 import type { ChannelConnection, SocialInboxConversation } from '../http-client';
 
 export interface WebsiteVisit {
@@ -17,13 +18,26 @@ export interface WebsiteVisitorSession {
 }
 
 export interface ChatContactContext {
+  displayNumber?: number;
+  status?: string;
   handle?: string;
+  providerLabel?: string;
+  authorization?: string;
+  unreadCount?: number;
   account?: string;
   updatedAt?: string;
   presence?: WebsiteVisitorSession['presence'];
   session?: WebsiteVisitorSession;
   topic?: string;
 }
+
+export type ChatContactSelection = ContactSource & {
+  id: string;
+  channel: string;
+  from: string;
+  live: boolean;
+  chatContext: ChatContactContext;
+};
 
 type InboxParticipant = Pick<SocialInboxConversation, 'id' | 'accountId' | 'participantId'> & {
   connection?: Pick<ChannelConnection, 'connectionId' | 'provider' | 'channel'>;

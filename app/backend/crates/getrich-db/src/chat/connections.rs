@@ -43,6 +43,7 @@ struct ConnectionRow {
     connection_state: String,
     auth_generation: Uuid,
     configuration_revision: Uuid,
+    change_revision: i64,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -65,6 +66,7 @@ impl<'r> FromRow<'r, PgRow> for ConnectionRow {
             connection_state: row.try_get("connection_state")?,
             auth_generation: row.try_get("auth_generation")?,
             configuration_revision: row.try_get("configuration_revision")?,
+            change_revision: row.try_get("change_revision")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
         })
@@ -186,6 +188,7 @@ impl TryFrom<ConnectionRow> for ChannelConnection {
             connection_state: parse_conn_state(&row.connection_state)?,
             auth_generation: row.auth_generation,
             configuration_revision: row.configuration_revision,
+            change_revision: row.change_revision,
             capabilities,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -212,7 +215,10 @@ impl ChatConnectionStore {
             "SELECT connection_id, workspace_id, account_subject, channel, provider,
                     provider_integration_ref, provider_account_id, native_account_ref,
                     display_name, avatar_url, enabled, authorization_state, connection_state,
-                    auth_generation, configuration_revision, created_at, updated_at
+                    auth_generation, configuration_revision, created_at, updated_at,
+                    COALESCE((SELECT revision FROM facai.chat_connection_changes cc
+                        WHERE cc.workspace_id=chat_connections.workspace_id
+                        AND cc.connection_id=chat_connections.connection_id), 0) AS change_revision
              FROM facai.chat_connections
              WHERE workspace_id = $1
              ORDER BY created_at ASC, connection_id ASC",
@@ -232,7 +238,10 @@ impl ChatConnectionStore {
             "SELECT connection_id, workspace_id, account_subject, channel, provider,
                     provider_integration_ref, provider_account_id, native_account_ref,
                     display_name, avatar_url, enabled, authorization_state, connection_state,
-                    auth_generation, configuration_revision, created_at, updated_at
+                    auth_generation, configuration_revision, created_at, updated_at,
+                    COALESCE((SELECT revision FROM facai.chat_connection_changes cc
+                        WHERE cc.workspace_id=chat_connections.workspace_id
+                        AND cc.connection_id=chat_connections.connection_id), 0) AS change_revision
              FROM facai.chat_connections
              WHERE workspace_id = $1 AND connection_id = $2",
         )
@@ -304,7 +313,10 @@ impl ChatConnectionStore {
              RETURNING connection_id, workspace_id, account_subject, channel, provider,
                        provider_integration_ref, provider_account_id, native_account_ref,
                        display_name, avatar_url, enabled, authorization_state, connection_state,
-                       auth_generation, configuration_revision, created_at, updated_at",
+                       auth_generation, configuration_revision, created_at, updated_at,
+                    COALESCE((SELECT revision FROM facai.chat_connection_changes cc
+                        WHERE cc.workspace_id=chat_connections.workspace_id
+                        AND cc.connection_id=chat_connections.connection_id), 0) AS change_revision",
         )
         .bind(input.workspace_id)
         .bind(input.account_subject)
@@ -326,7 +338,10 @@ impl ChatConnectionStore {
                 "SELECT connection_id, workspace_id, account_subject, channel, provider,
                         provider_integration_ref, provider_account_id, native_account_ref,
                         display_name, avatar_url, enabled, authorization_state, connection_state,
-                        auth_generation, configuration_revision, created_at, updated_at
+                        auth_generation, configuration_revision, created_at, updated_at,
+                    COALESCE((SELECT revision FROM facai.chat_connection_changes cc
+                        WHERE cc.workspace_id=chat_connections.workspace_id
+                        AND cc.connection_id=chat_connections.connection_id), 0) AS change_revision
                  FROM facai.chat_connections
                  WHERE workspace_id = $1 AND provider_integration_ref = $2 AND provider_account_id = $3",
             )

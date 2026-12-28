@@ -1,6 +1,6 @@
 use getrich_core::contracts::{
     CrmBulkPatchRequest, CrmClassificationCreateRequest, CrmFileUploadRequest, CrmIdentityInput,
-    CrmImportClassificationItem, CrmImportRecordItem, CrmImportSnapshotRequest,
+    CrmIdentityKey, CrmImportClassificationItem, CrmImportRecordItem, CrmImportSnapshotRequest,
     CrmRecordCreateRequest, CrmRecordPatchRequest, CrmTaskCreateRequest, CrmTaskPatchRequest,
 };
 use getrich_db::crm::{CrmError, CrmStore};
@@ -244,6 +244,40 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
             assert!(rec.identities.iter().any(|i| i.external_value == peer));
         }
     }
+
+    // Never pick a conflicting contact, reuse a peer across scopes, or leak another owner's match.
+    let key = |peer: &str, account: &str| CrmIdentityKey {
+        channel: "whatsapp".into(),
+        external_value: peer.into(),
+        identity_scope: (!account.is_empty()).then(|| format!("zernio:{account}")),
+        integration_account_id: (!account.is_empty()).then(|| account.into()),
+    };
+    let batch = [
+        key("+1 212 555 0199", ""),
+        key("peer-A123", "connection-a"),
+        key("peer-a123", "connection-a"),
+        key("peer-A123", "connection-b"),
+        key("peer-A123", "connection-a"),
+    ];
+    let matches = store
+        .resolve_identities(subject, &batch)
+        .await
+        .unwrap()
+        .matches;
+    assert_eq!(matches.iter().map(|m| m.index).collect::<Vec<_>>(), [1, 4]);
+    assert!(
+        matches
+            .iter()
+            .all(|m| m.contact_id == contact.id && m.name == contact.name)
+    );
+    assert!(
+        store
+            .resolve_identities(foreign_subject, &batch)
+            .await
+            .unwrap()
+            .matches
+            .is_empty()
+    );
 
     // Optimistic concurrency conflict check.
     let updated = store

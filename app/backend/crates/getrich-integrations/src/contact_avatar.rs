@@ -1,5 +1,5 @@
-//! Download only an already authorized Google profile photo and normalize it
-//! to a bounded raster. Never send the mailbox's access token to image hosts.
+//! Bounded contact photos. Providers retain authorization and host policies.
+//! Image hosts never receive the provider's bearer token.
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, imageops::FilterType};
 use std::{io::Cursor, time::Duration};
 
@@ -52,7 +52,38 @@ pub fn is_normalized_avatar(bytes: &[u8]) -> bool {
 }
 
 pub async fn download_google_avatar(raw: &str) -> Option<Vec<u8>> {
-    let mut url = reqwest::Url::parse(&crate::gmail::sanitize_https_avatar_url(raw)?).ok()?;
+    download(raw, |value| {
+        reqwest::Url::parse(&crate::gmail::sanitize_https_avatar_url(value)?).ok()
+    })
+    .await
+}
+
+/// A browser display URL is never sufficient authority for a server download.
+pub(crate) fn display_url(raw: Option<String>) -> Option<String> {
+    let trimmed = raw?.trim().to_owned();
+    if trimmed.len() > 2048
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    let url = reqwest::Url::parse(&trimmed).ok()?;
+    (url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !url
+            .query_pairs()
+            .any(|(k, _)| k.eq_ignore_ascii_case("access_token")))
+    .then_some(trimmed)
+}
+
+pub(crate) async fn download(
+    raw: &str,
+    validate: fn(&str) -> Option<reqwest::Url>,
+) -> Option<Vec<u8>> {
+    let mut url = validate(raw)?;
     let bytes = tokio::time::timeout(Duration::from_secs(6), async {
         for redirects in 0..=2 {
             let (_, client) = crate::outbound::resolve_pinned_https_client(
@@ -74,8 +105,7 @@ pub async fn download_google_avatar(raw: &str) -> Option<Vec<u8>> {
                 let next = url
                     .join(response.headers().get("location")?.to_str().ok()?)
                     .ok()?;
-                url = reqwest::Url::parse(&crate::gmail::sanitize_https_avatar_url(next.as_str())?)
-                    .ok()?;
+                url = validate(next.as_str())?;
                 continue;
             }
             if response.status() != reqwest::StatusCode::OK

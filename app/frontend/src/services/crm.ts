@@ -28,6 +28,7 @@ import type {
   CrmIdentityAddResponse,
   CrmIdentityInput,
   CrmIdentityLookupResponse,
+  CrmIdentityKey,
   CrmListAddressMailData,
   CrmLookupIdentityData,
   CrmMailListResponse,
@@ -195,6 +196,10 @@ export async function reorderCrmClassificationsApi(
     body: { kind, ids },
   });
   await invalidateCrmQueries();
+}
+
+export function resolveCrmIdentitiesApi(identities: CrmIdentityKey[], signal?: AbortSignal) {
+  return requestAccountOperation('crmResolveIdentities', { body: { identities }, signal });
 }
 
 export async function lookupCrmIdentityApi(

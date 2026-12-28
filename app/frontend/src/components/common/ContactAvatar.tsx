@@ -1,21 +1,19 @@
 import React, { useState } from 'react';
 import type { ComponentPropsWithoutRef, ComponentType } from 'react';
 import { User } from 'lucide-react';
-import './chat-avatar.css';
+import './contact-avatar.css';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { IntegrationBrand } from '@/components/common/IntegrationBrand';
 import { Avatar, AvatarBadge, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { chatChannelIcons, type ChatChannel } from './ChatChannelIcons';
-import { chatAvatarGradient, chatAvatarTone, resolveContactAvatar } from './chat-avatar';
+import { contactAvatarGradient, contactAvatarTone, resolveContactAvatar } from './contact-avatar';
 import { cn } from '@/lib/utils';
 
-export type ChatAvatarSize = 'sm' | 'default' | 'lg';
+export type ContactAvatarSize = 'sm' | 'default' | 'lg';
 export type ChatPresence = keyof typeof chatPresenceLabel;
 
-const loadedAvatarUrls = new Set<string>();
-
 const TypedAvatar = Avatar as ComponentType<
-  ComponentPropsWithoutRef<'span'> & { size?: ChatAvatarSize }
+  ComponentPropsWithoutRef<'span'> & { size?: ContactAvatarSize }
 >;
 const TypedAvatarImage = AvatarImage as ComponentType<
   ComponentPropsWithoutRef<'img'> & {
@@ -29,10 +27,10 @@ const TypedAvatarBadge = AvatarBadge as ComponentType<
 
 export const chatPresenceLabel = { online: '在线', offline: '离线' } as const;
 
-export interface ChatAvatarProps {
+export interface ContactAvatarProps {
   identity?: string | number | null;
   channel?: ChatChannel | string | null;
-  size?: ChatAvatarSize;
+  size?: ContactAvatarSize;
   avatarSrc?: string | null;
   manualAvatarUrl?: string | null;
   providerAvatarUrl?: string | null;
@@ -45,7 +43,13 @@ export interface ChatAvatarProps {
   className?: string;
 }
 
-export function ChatAvatar({
+export function ContactAvatar(props: ContactAvatarProps) {
+  // Reset image failures with the source, without retaining URLs across sessions.
+  const { manualAvatarUrl, providerAvatarUrl, avatarSrc } = props;
+  return <AvatarContent key={JSON.stringify([manualAvatarUrl, providerAvatarUrl, avatarSrc])} {...props} />;
+}
+
+function AvatarContent({
   identity,
   channel,
   size,
@@ -59,11 +63,11 @@ export function ChatAvatar({
   avatarPending = false,
   coloredChannel = false,
   className,
-}: ChatAvatarProps) {
+}: ContactAvatarProps) {
   const [loadedUrls, setLoadedUrls] = useState<Record<string, true>>({});
   const [failedUrls, setFailedUrls] = useState<Record<string, true>>({});
   const stableIdentity = identity ?? email ?? displayName;
-  const [first, second, highlight] = chatAvatarTone(stableIdentity);
+  const [first, second, highlight] = contactAvatarTone(stableIdentity);
   const resolved = resolveContactAvatar({
     manualAvatarUrl,
     providerAvatarUrl,
@@ -71,11 +75,10 @@ export function ChatAvatar({
     displayName,
     email,
     initials,
-  });
-  const activeUrl =
-    resolved.avatarUrl && !failedUrls[resolved.avatarUrl] ? resolved.avatarUrl : undefined;
+  }, failedUrls);
+  const activeUrl = resolved.avatarUrl;
   const isImageLoading =
-    Boolean(activeUrl) && !loadedAvatarUrls.has(activeUrl!) && !loadedUrls[activeUrl!];
+    Boolean(activeUrl) && !loadedUrls[activeUrl!];
   const isPending = Boolean((avatarPending && !activeUrl) || isImageLoading);
   const Channel =
     channel && Object.hasOwn(chatChannelIcons, channel)
@@ -89,19 +92,18 @@ export function ChatAvatar({
     <TypedAvatar aria-hidden="true" className={cn('cx-avatar', className)} size={size}>
       {activeUrl && (
         <TypedAvatarImage
+          key={activeUrl}
           src={activeUrl}
           alt=""
           referrerPolicy="no-referrer"
           onLoadingStatusChange={(status) => {
             if (status === 'loaded') {
-              loadedAvatarUrls.add(activeUrl);
               setLoadedUrls((prev) => (prev[activeUrl] ? prev : { ...prev, [activeUrl]: true }));
             } else if (status === 'error') {
               setFailedUrls((prev) => (prev[activeUrl] ? prev : { ...prev, [activeUrl]: true }));
             }
           }}
           onLoad={() => {
-            loadedAvatarUrls.add(activeUrl);
             setLoadedUrls((prev) => (prev[activeUrl] ? prev : { ...prev, [activeUrl]: true }));
           }}
           onError={() =>
@@ -117,7 +119,7 @@ export function ChatAvatar({
           data-avatar-first={first}
           data-avatar-second={second}
           data-avatar-light={highlight}
-          style={chatAvatarGradient(stableIdentity)}
+          style={contactAvatarGradient(stableIdentity)}
         >
           {resolved.initials || <User className="size-3.5 opacity-80" aria-hidden="true" />}
         </TypedAvatarFallback>
@@ -146,5 +148,3 @@ export function ChatAvatar({
     </TypedAvatar>
   );
 }
-
-export const ContactAvatar = ChatAvatar;

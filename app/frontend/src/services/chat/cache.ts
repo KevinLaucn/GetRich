@@ -42,6 +42,22 @@ export function chatPollingInterval(connectionId: string): number {
   return chatTransportOpen() && Date.now() - (lastNotification.get(connectionId) ?? 0) < 5 * 60_000
     ? 90_000 : 30_000;
 }
+// Coalesce local, Redis and foreground hints. Re-fetch the directory first so
+// only connections whose authoritative revisions moved refresh their data.
+let pendingDirectory: { memory: string; timer: ReturnType<typeof setTimeout> } | undefined;
+export function requestChatSync() {
+  const scope = getActiveCacheScopeKey();
+  const memory = getMemoryCacheScope();
+  if (!scope || pendingDirectory?.memory === memory) return;
+  clearTimeout(pendingDirectory?.timer);
+  const timer = setTimeout(() => {
+    pendingDirectory = undefined;
+    if (memory !== getMemoryCacheScope()) return;
+    void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.connections(scope) });
+  }, 80);
+  pendingDirectory = { memory, timer };
+}
+
 export function broadcastChatDirectoryChange() {
   const scope = getActiveCacheScopeKey();
   if (!scope) return;

@@ -9,6 +9,7 @@ pub enum CachePolicyId {
     MailInboxFirstPage,
     MailThreadFirstPage,
     MailDraftSummary,
+    ContactProfile,
     ChatInboxFirstPage,
 }
 
@@ -58,6 +59,12 @@ impl CachePolicy {
             CachePolicyId::MailDraftSummary => Self {
                 id,
                 domain: "mail_draft_summary",
+                ttl: Duration::from_secs(300),
+                jitter_pct: 10,
+            },
+            CachePolicyId::ContactProfile => Self {
+                id,
+                domain: "contact_profile",
                 ttl: Duration::from_secs(300),
                 jitter_pct: 10,
             },

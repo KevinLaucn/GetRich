@@ -76,7 +76,35 @@ audit: try {
   const partialProviderAudit = process.argv.includes('--partial-provider');
   const gapAudit = process.argv.includes('--non-overlap');
   const draftIdentityAudit = process.argv.includes('--draft-identity');
-  const providerLabelsAudit = process.argv.includes('--provider-labels');
+  const interactionAudit = process.argv.includes('--chat-interactions');
+  const mediaAudit = process.argv.includes('--chat-media');
+  const uploads = [];
+  let failFirstUpload = true;
+  let videoBytes;
+  const silence = Buffer.alloc(844);
+  silence.write('RIFF');
+  silence.writeUInt32LE(silence.length - 8, 4);
+  silence.write('WAVEfmt ', 8);
+  silence.writeUInt32LE(16, 16);
+  silence.writeUInt16LE(1, 20);
+  silence.writeUInt16LE(1, 22);
+  silence.writeUInt32LE(8000, 24);
+  silence.writeUInt32LE(16000, 28);
+  silence.writeUInt16LE(2, 32);
+  silence.writeUInt16LE(16, 34);
+  silence.write('data', 36);
+  silence.writeUInt32LE(800, 40);
+  const mediaFiles = [
+    ['photo.png', 'image/png'], ['note.txt', 'text/plain'], ['voice.wav', 'audio/wav'], ['clip.mp4', 'video/mp4'],
+  ].map(([filename, mediaType], index) => ({ filename, mediaType, id: '77777777-7777-4777-8777-77777777777' + index }));
+  const profileAudit = process.argv.includes('--chat-profiles');
+  const profileBatches = [];
+  const fixturePhoto = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const syncAudit = process.argv.includes('--chat-sync');
+  let changeRevision = 0;
+  const olderWebsiteId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const contactScopes = [];
+  const providerLabelsAudit = process.argv.includes('--provider-labels') || profileAudit || syncAudit || mediaAudit || interactionAudit;
   const legacyCapabilitiesAudit = process.argv.includes('--legacy-capabilities');
   const providerUnavailableAudit = process.argv.includes('--provider-unavailable');
   const providerAudit = process.argv.includes('--provider-connections') || partialProviderAudit || gapAudit ||
@@ -101,6 +129,7 @@ audit: try {
   let metaAuthGeneration = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const connectionFixture = () => responses.map(([connectionId, provider, channel, displayName], index) => ({
     connectionId, provider, channel, displayName,
+    ...(syncAudit ? { changeRevision: index === 0 ? Math.min(changeRevision, 2) : Number(index === 2 && changeRevision > 2) } : {}),
     accountSubject: null, workspaceId: '99999999-9999-4999-8999-999999999999',
     providerAccountId: 'same-account', providerIntegrationRef: provider,
     nativeAccountRef: index === 0 || index === 1 ? 'verified-same-business' : null,
@@ -109,8 +138,12 @@ audit: try {
     connectionState: index === 4 || (index === 2 && nativeDisabled) || (providerUnavailableAudit && index === 1) ? 'disabled' : 'connected',
     createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
     capabilities: {
+      ...(profileAudit ? { participantProfile: provider === 'meta' } : {}),
       textReply: index !== 3, historyPagination: index !== 1,
       archiveConversation: false, editMessage: false, fileAttachments: false, imageAttachments: false,
+      ...(interactionAudit ? { quoteReply: index !== 0, quickReplyLimit: 13, markSeen: index === 0 } : {}),
+      ...(mediaAudit ? { imageAttachments: true, audioAttachments: true, videoAttachments: true,
+        fileAttachments: channel !== 'instagram', attachmentMaxBytes: 10485760 } : {}),
       initiateConversation: false, internalNotes: false, presence: index === 2, readReceipts: false,
       replyWindowEnforced: provider === 'meta', unsendMessage: false,
       ...(!legacyCapabilitiesAudit ? {
@@ -185,6 +218,51 @@ audit: try {
     if (path === '/api/account/chat/connections') return providerAudit
       ? reply(200, { connections: connectionFixture(), ...(!legacyCapabilitiesAudit ? { unavailableProviders: providerUnavailableAudit ? ['meta'] : [] } : {}) })
       : reply(404, { error: 'not_found' });
+    if (path.endsWith('/crm/identities/resolve')) {
+      const { identities } = JSON.parse(request.postData);
+      profileBatches.push(identities);
+      const matches = profileAudit ? identities.flatMap((key, index) =>
+        key.identityScope === 'zernio:' + responses[0][0] && key.externalValue === 'shared-person'
+          ? [{ index, contactId: 'crm-fixture', name: 'Linked visitor' }] : []) : [];
+      return reply(200, { matches });
+    }
+    if ((syncAudit || profileAudit) && path.endsWith('/crm/identities/lookup')) {
+      contactScopes.push([url.searchParams.get('identityScope'), url.searchParams.get('integrationAccountId')]);
+      if (profileAudit && url.searchParams.get('integrationAccountId') === responses[0][0]) {
+        return reply(200, { exactContactId: 'crm-fixture', matches: [], hasConflict: false });
+      }
+      return reply(200, { matches: [], hasConflict: false });
+    }
+    if (syncAudit && path.endsWith('/chat/connections/changes')) {
+      const { cursor } = JSON.parse(request.postData);
+      if (cursor === String(changeRevision)) await wait(200);
+      return reply(200, { cursor: String(changeRevision) });
+    }
+    if (mediaAudit && path.startsWith('/api/account/chat/attachments/')) {
+      const q = Object.fromEntries(url.searchParams);
+      const connection = connectionFixture().find((row) => row.connectionId === q.connectionId);
+      assert.equal(connection?.authGeneration, q.authGeneration);
+      assert.equal(connection?.configurationRevision, q.configurationRevision);
+      if (path.endsWith('/upload')) {
+        assert.equal(q.externalThreadKey, 'same-thread');
+        assert.equal(new Headers(request.headers).get('content-type'), 'application/octet-stream');
+        if (failFirstUpload) {
+          failFirstUpload = false;
+          return reply(503, { error: 'storage_unavailable' });
+        }
+        uploads.push(q);
+        return reply(201, { ...mediaFiles.find((row) => row.filename === q.filename), byteSize: 7 });
+      }
+      const media = mediaFiles.find((row) => row.id === q.id);
+      const binary = media.mediaType === 'image/png'
+        ? 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAwUBAScY42YAAAAASUVORK5CYII='
+        : media.mediaType === 'audio/wav' ? silence.toString('base64')
+        : media.mediaType === 'video/mp4' ? videoBytes
+        : Buffer.from('fixture note body').toString('base64');
+      return call('Fetch.fulfillRequest', { requestId, responseCode: 200, body: binary,
+        responseHeaders: [{ name: 'content-type', value: 'application/octet-stream' },
+          { name: 'x-chat-media-type', value: media.mediaType }] });
+    }
     if (providerAudit && path.startsWith('/api/account/chat/connections/')) {
       const body = request.postData ? JSON.parse(request.postData) : {};
       unifiedRequests.push({ path, body });
@@ -192,6 +270,10 @@ audit: try {
       if (!connection?.enabled) return reply(409, { error: 'integration_disabled' });
       if (body.authGeneration !== connection.authGeneration || body.configurationRevision !== connection.configurationRevision) {
         return reply(409, { error: 'stale_connection_revision' });
+      }
+      if (path.endsWith('/participant') && profileAudit) {
+        if (connection.channel === 'facebook') return reply(403, { error: 'permission_missing' });
+        return reply(200, { externalId: 'shared-person', displayName: 'Meta visitor', username: 'scoped_handle', avatarUrl: fixturePhoto });
       }
       if (path.endsWith('/conversations')) {
         if (partialProviderAudit) {
@@ -218,12 +300,19 @@ audit: try {
         return reply(200, { items: [{
           connectionId: connection.connectionId, provider: connection.provider, channel: connection.channel,
           externalAccountId: connection.providerAccountId, externalThreadKey,
+          ...(syncAudit && body.cursor && connection.provider === 'native_website' ? { conversationId: olderWebsiteId } : {}),
           archived: Boolean(body.archived), participantName: connection.displayName + ' ' + externalThreadKey,
           lastMessagePreview: 'preview ' + connection.displayName,
-          unreadCount: body.archived || (connection.provider === 'native_website' && nativeRead) ? 0 : 1,
+          unreadCount: body.archived || (connection.provider === 'native_website' && nativeRead) ? 0 :
+            syncAudit && connection.provider === 'zernio' ? 5 + changeRevision : 1,
+          ...(profileAudit ? { participantId: 'shared-person',
+            participantAvatar: connection.provider === 'zernio' ? 'data:image/png;base64,AA==' : null } : {}),
+          ...(syncAudit ? { participantUsername: connection.provider + '-fixture-' + connection.changeRevision,
+            participantId: 'shared-person', unreadCountKnown: connection.provider !== 'meta' } : {}),
           presence: connection.provider === 'native_website' ? 'online' : null,
           updatedAt: body.cursor ? '2025-01-01T00:00:00Z' : '2026-01-01T00:00:00Z',
         }], hasMore: !body.archived && !body.cursor,
+        ...(body.trackedUnread?.includes(olderWebsiteId) ? { unreadCounts: { [olderWebsiteId]: 0 } } : {}),
         nextCursor: !body.archived && !body.cursor ? connection.connectionId + '-tail' : null });
       }
       if (path.endsWith('/messages') && gapAudit) {
@@ -237,14 +326,32 @@ audit: try {
           attachments: [], deliveryStatus: 'delivered', direction: 'inbound', visibility: 'public',
         }], hasMore: Boolean(page[1]), nextCursor: page[1] });
       }
+      if (interactionAudit && path.endsWith('/messages')) {
+        const common = { connectionId: connection.connectionId, provider: connection.provider, channel: connection.channel,
+          externalThreadKey: body.externalThreadKey, attachments: [], visibility: 'public', canQuote: connection.capabilities.quoteReply };
+        return reply(200, { items: [
+          { ...common, externalMessageId: 'prompt', direction: 'outbound', text: '需要帮助吗', deliveryStatus: 'read',
+            sentAt: '2026-01-01T00:00:00Z', echo: true, interaction: { quickReplies: [{ title: '需要', payload: 'yes' }] } },
+          { ...common, externalMessageId: 'selection', direction: 'inbound', text: '需要', deliveryStatus: 'delivered',
+            sentAt: '2026-01-01T00:00:01Z', interaction: { replyToExternalMessageId: 'prompt', quickReplyPayload: 'yes' } },
+        ], hasMore: false, nextCursor: null,
+        replyWindow: connection.provider === 'meta' && chatReplyRequests.length ? { state: 'closed' }
+          : { state: 'open', expiresAtMs: Date.now() + 60000 } });
+      }
       if (path.endsWith('/messages')) return reply(200, { items: [{
         connectionId: connection.connectionId, channel: connection.channel, provider: connection.provider,
         externalThreadKey: body.externalThreadKey, externalMessageId: 'same-message',
         messageId: connection.provider === 'native_website' ? '66666666-6666-4666-8666-666666666666' : null,
-        text: 'History from ' + connection.displayName, attachments: [], deliveryStatus: 'delivered',
-        direction: 'inbound', visibility: 'public', sentAt: '2026-01-01T00:00:00Z',
+        text: 'History from ' + connection.displayName + (syncAudit ? ' v' + connection.changeRevision : ''),
+        attachments: mediaAudit && connection.channel === 'website' ? mediaFiles : [], deliveryStatus: syncAudit && connection.changeRevision === 1 ? 'read' : 'delivered',
+        direction: syncAudit ? 'outbound' : 'inbound', visibility: 'public', sentAt: '2026-01-01T00:00:00Z',
       }], hasMore: false, nextCursor: null });
       if (path.endsWith('/mark-read')) {
+        if (interactionAudit) {
+          assert.equal(body.connectionId, responses[0][0]);
+          assert.equal(body.seenMessageId, 'selection');
+          return reply(200, { receiptSent: true });
+        }
         assert.equal(body.connectionId, responses[2][0]);
         assert.equal(body.seenMessageId, '66666666-6666-4666-8666-666666666666');
         nativeRead = true;
@@ -369,6 +476,229 @@ audit: try {
     const meta = responses[1][0];
     await call('Page.navigate', { url: BASE_URL + (draftIdentityAudit
       ? '/app/chat?conversation=' + encodeURIComponent(meta + ':same-thread') : '/app/chat') });
+    if (profileAudit) {
+      const row = (index) => 'document.querySelector(' + JSON.stringify('[data-chat-row-key="' + responses[index][0] + ':same-thread"]') + ')';
+      const calls = () => unifiedRequests.filter(({ path }) => path.endsWith('/participant'));
+      await until(row(0) + "?.innerText.includes('Linked visitor')");
+      assert.equal(calls().length, 0, 'loading the list must not fan out to Meta');
+      assert.ok(!await evaluate(row(1) + ".innerText.includes('Linked visitor')"));
+      assert.ok(profileBatches.every(batch => batch.length > 0 && batch.length <= 100));
+      const keys = profileBatches.flat();
+      assert.ok(keys.some(key => key.identityScope === 'meta:' + meta && key.externalValue === 'shared-person'));
+      assert.ok(keys.some(key => key.identityScope === 'website-conversation:' + responses[2][0] && key.externalValue === 'same-thread'));
+      await evaluate(row(1) + '.click()');
+      await until("document.querySelector('.cx-visitor')?.innerText.includes('Meta visitor')");
+      await evaluate("document.querySelector('button[aria-label=联系人信息]').click()");
+      await until("document.querySelector('[aria-label=对话信息]')?.innerText.includes('scoped_handle')");
+      const photo = 'img[src="' + fixturePhoto + '"]';
+      await until('document.querySelectorAll(' + JSON.stringify(photo) + ').length >= 2');
+      await until('document.querySelector(' + JSON.stringify('[aria-label=联系人资料] ' + photo) + ')?.naturalWidth === 1');
+      assert.equal(calls().length, 1);
+      assert.equal(calls()[0].body.connectionId, meta);
+      await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+      await until(row(1) + '?.querySelector(' + JSON.stringify(photo) + ')?.naturalWidth === 1');
+      await evaluate(row(3) + '.click()');
+      await until("document.querySelector('.cx-visitor')?.innerText.includes('Read-only Meta')");
+      await until("document.querySelector('.cx-thread')?.innerText.length > 0");
+      assert.equal(calls().length, 2);
+      assert.ok(!await evaluate("document.querySelector('[aria-label=对话信息]')?.innerText.includes('scoped_handle')"));
+      await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+      await until(row(0) + "?.querySelector('.cx-avatar-gradient')?.innerText === 'LV'");
+      const avatarStyle = await evaluate(row(0) + ".querySelector('.cx-avatar-gradient').getAttribute('style')");
+      await evaluate(row(0) + '.click()');
+      await until("document.querySelector('[aria-label=联系人资料] .cx-avatar-gradient')?.innerText === 'LV'");
+      assert.equal(await evaluate("document.querySelector('[aria-label=联系人资料] .cx-avatar-gradient').getAttribute('style')"), avatarStyle);
+      assert.equal(calls().length, 2);
+      console.log('Scoped CRM matching, on-demand profile, shared avatar, and picture/permission fallback passed.');
+      break audit;
+    }
+    if (interactionAudit) {
+      chatReplyFail = false;
+      const type = async (label, value) => evaluate(`(() => {
+        const el = document.querySelector('textarea[aria-label="${label}"]');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      const openRow = async (index) => {
+        const row = JSON.stringify('[data-chat-row-key="' + responses[index][0] + ':same-thread"]');
+        await until('!!document.querySelector(' + row + ')');
+        await evaluate('document.querySelector(' + row + ').click()');
+        await until("document.body.innerText.includes('客户已选择快捷回复') && document.body.innerText.includes('引用 · 需要帮助吗')");
+      };
+      await openRow(0);
+      await until("!!document.querySelector('[data-chat-echo]') && !!document.querySelector('[aria-label=快捷回复选项][type=button]')");
+      assert.equal(await evaluate("document.querySelectorAll('[aria-label=引用回复]').length"), 0);
+      if (!await evaluate('document.hasFocus()')) assert.ok(!unifiedRequests.some((r) => r.path.endsWith('/mark-read')));
+      await call('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await evaluate("window.dispatchEvent(new Event('focus'))");
+      for (let i = 0; i < 60 && !unifiedRequests.some((r) => r.path.endsWith('/mark-read')); i++) await wait(50);
+      assert.ok(unifiedRequests.some((r) => r.path.endsWith('/mark-read')));
+      await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+      await openRow(1);
+      await evaluate("Array.from(document.querySelectorAll('[aria-label=引用回复]')).at(-1).click()");
+      await until("!!document.querySelector('[aria-label=取消引用]')");
+      await type('输入回复', '请选择');
+      await evaluate("document.querySelector('button[aria-label=快捷回复选项]').click()");
+      await until("!!document.querySelector('[aria-label=快捷回复内容]')");
+      await type('快捷回复内容', '确定\n确定');
+      await until("document.querySelector('[aria-label=快捷回复内容]').getAttribute('aria-invalid') === 'true'");
+      await type('快捷回复内容', '确定\n取消');
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b => b.textContent === '应用').click()");
+      await until("!document.querySelector('[aria-label=快捷回复内容]')");
+      await evaluate("document.querySelector('button[aria-label=发送回复]').click()");
+      await until("document.body.innerText.includes('普通回复时限已过')");
+      const expected = { replyToExternalMessageId: 'selection',
+        quickReplies: ['确定', '取消'].map((title) => ({ title, payload: title })) };
+      assert.deepEqual(chatReplyRequests[0]?.interaction, expected);
+      assert.deepEqual(unifiedRequests.find((r) => r.path.endsWith('/send-intent')).body.interaction, expected);
+      await type('输入回复', 'blocked');
+      assert.ok(await evaluate("document.querySelector('button[aria-label=发送回复]').disabled"));
+      assert.equal(chatReplyRequests.length, 1);
+      console.log('Chat interactions verified selection, quote eligibility, reply buttons, receipt cursor, echo and closed window.');
+      break audit;
+    }
+    if (mediaAudit) {
+      chatReplyFail = false;
+      const input = "document.querySelector('input[aria-label=选择聊天附件]')";
+      const send = "document.querySelector('button[aria-label=发送回复]')";
+      for (const [index, fileIndex] of [[2, 1], [1, 0], [0, 3]]) {
+        const row = JSON.stringify('[data-chat-row-key="' + responses[index][0] + ':same-thread"]');
+        await until('!!document.querySelector(' + row + ')');
+        await evaluate('document.querySelector(' + row + ').click()');
+        await until(input + ' && !' + input + '.disabled && ' + input + '.accept.includes(".pdf") === ' + (index === 2));
+        if (index === 2) {
+          await until("document.querySelector('[data-chat-image] img')?.naturalWidth === 1");
+          await until("document.body.innerText.includes('voice.wav') && document.body.innerText.includes('clip.mp4')");
+          await evaluate("document.querySelector('[aria-label=\"预览 note.txt\"]').click()");
+          await until("document.body.innerText.includes('fixture note body')");
+          await evaluate("document.querySelector('[aria-label=\"预览 voice.wav\"]').click()");
+          await until("document.querySelector('audio[controls]')?.readyState > 0");
+          // Use Chromium's own silent canvas recorder for a decodable local fixture.
+          videoBytes = await evaluate(`(async () => {
+            if (!MediaRecorder.isTypeSupported('video/mp4')) return null;
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const stream = canvas.captureStream(10);
+            const recorder = new MediaRecorder(stream, { mimeType: 'video/mp4' });
+            const result = new Promise(resolve => { recorder.ondataavailable = e => resolve(e.data); });
+            recorder.start();
+            ctx.fillRect(0,0,32,32);
+            await new Promise(resolve => setTimeout(resolve, 250));
+            ctx.clearRect(0,0,32,32);
+            await new Promise(resolve => setTimeout(resolve, 180));
+            recorder.stop();
+            const data = new Uint8Array(await (await result).arrayBuffer());
+            stream.getTracks().forEach(track => track.stop());
+            return btoa(String.fromCharCode(...data));
+          })()`);
+          if (videoBytes) {
+            await evaluate("document.querySelector('[aria-label=\"预览 clip.mp4\"]').click()");
+            await until("document.querySelector('video[controls]')?.videoWidth === 32");
+            console.log('Decoded an MP4 from the authenticated chat download.');
+          }
+        }
+        const file = mediaFiles[fileIndex];
+        await evaluate(`(() => {
+          const picker = ${input};
+          const transfer = new DataTransfer();
+          transfer.items.add(new File(['fixture'], ${JSON.stringify(file.filename)}, { type: ${JSON.stringify(file.mediaType)} }));
+          picker.files = transfer.files;
+          picker.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await until('!' + send + '.disabled');
+        if (index === 2) {
+          await evaluate(send + '.click()');
+          await until("document.body.innerText.includes('附件上传失败')");
+          assert.equal(chatReplyRequests.length, 0);
+          assert.equal(uploads.length, 0);
+          chatReplyFail = true;
+          await evaluate(send + '.click()');
+          await until("document.body.innerText.includes('发送结果未确认')");
+          assert.equal(uploads.length, 1);
+          chatReplyFail = false;
+        }
+        await evaluate(send + '.click()');
+        await until(input + ' && !' + input + '.disabled');
+        assert.equal(uploads.at(-1)?.filename, file.filename);
+        assert.equal(chatReplyRequests.at(-1)?.attachmentId, file.id);
+        assert.equal(chatReplyRequests.at(-1)?.connectionId, responses[index][0]);
+        assert.equal(chatReplyRequests.at(-1)?.text, '');
+        assert.ok(!JSON.stringify(chatReplyRequests.at(-1)).includes('fixture'));
+        await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+        if (index !== 2) assert.match(unifiedRequests.filter((r) => r.path.endsWith('/send-intent')).at(-1).body.attachmentSha, /^[a-f0-9]{64}$/);
+      }
+      assert.equal(uploads.length, 3);
+      assert.equal(chatReplyRequests.length, 4);
+      assert.equal(chatReplyRequests[0].idempotencyKey, chatReplyRequests[1].idempotencyKey);
+      assert.equal(chatReplyRequests[0].attachmentId, chatReplyRequests[1].attachmentId);
+      console.log('Chat media validated scoped binary transfers, image and text previews, platform file filters and attachment-only sends.');
+      break audit;
+    }
+    if (syncAudit) {
+      const select = async (id) => {
+        const selector = JSON.stringify('[data-chat-row-key="' + id + ':same-thread"]');
+        await until('!!document.querySelector(' + selector + ')');
+        await evaluate('document.querySelector(' + selector + ').click()');
+      };
+      const panel = 'document.querySelector(\'[aria-label="对话信息"]\')?.innerText';
+      await select(responses[0][0]);
+      await until("!!document.querySelector('button[aria-label=联系人信息]')");
+      await evaluate("document.querySelector('button[aria-label=联系人信息]').click()");
+      await until(panel + "?.includes('zernio-fixture-0')");
+      await until("document.querySelector('.cx-thread')?.innerText.includes('已送达')");
+      assert.ok(await evaluate(panel + "?.includes('Zernio')"));
+      assert.ok(await evaluate(panel + "?.includes('5')"));
+      // Separate React and query clients with the same account, no push
+      // permissions. Both use the HTTP bridge and see one provider event.
+      await evaluate(`(() => {
+        const peer = document.createElement('iframe');
+        peer.id = 'second-desk';
+        peer.src = '/app/chat?conversation=' + encodeURIComponent('${responses[0][0]}:same-thread');
+        document.body.append(peer);
+        return true;
+      })()`);
+      const otherThread = "document.querySelector('#second-desk')?.contentDocument?.querySelector('.cx-thread')?.innerText";
+      await until(otherThread + "?.includes('已送达')");
+      const reads = () => unifiedRequests.filter(({body,path}) => body.connectionId === meta && path.endsWith('/conversations')).length;
+      const before = reads();
+      changeRevision++;
+      await until(panel + "?.includes('zernio-fixture-1')");
+      await until("document.querySelector('.cx-thread')?.innerText.includes('已读')");
+      await until(otherThread + "?.includes('已读')");
+      assert.ok(await evaluate(panel + "?.includes('6')"));
+      changeRevision++;
+      await until("document.querySelector('.cx-thread')?.innerText.includes(' v2')");
+      assert.ok(await evaluate("document.querySelector('.cx-thread')?.innerText.includes('已读')"),
+        'a delayed history must not demote the earlier read receipt');
+      await until(otherThread + "?.includes(' v2')");
+      assert.ok(await evaluate(otherThread + "?.includes('已读')"));
+      assert.equal(reads(), before, 'change must not refresh the other account');
+      await evaluate("document.querySelector('#second-desk').remove()");
+      await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+      await select(meta);
+      await until(panel + "?.includes('meta-fixture-0')");
+      assert.ok(await evaluate(panel + "?.includes('Meta 官方')"));
+      assert.ok(!await evaluate(panel + "?.includes('zernio-fixture')"));
+      assert.ok(!await evaluate(panel + "?.includes('未读消息')"));
+      await until("document.querySelector('.cx-thread')?.innerText.includes('已送达')");
+      assert.deepEqual(contactScopes.filter(([scope], index) =>
+        index === 0 || scope !== contactScopes[index - 1][0]), [
+        ['zernio:' + responses[0][0], responses[0][0]], ['meta:' + meta, meta],
+      ]);
+      await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+      const more = "[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='加载更多')";
+      await until('!!' + more);
+      await evaluate(more + ".click()");
+      const oldRow = `document.querySelector('[data-chat-row-key="${responses[2][0]}:old-thread"]')`;
+      await until(oldRow + "?.classList.contains('cx-unread')");
+      changeRevision++;
+      await until(oldRow + "?.classList.contains('cx-unread') === false");
+      assert.ok(unifiedRequests.some(({body}) => body.connectionId === responses[2][0] &&
+        body.trackedUnread?.includes(olderWebsiteId)));
+      console.log('Two workspaces sync receipts and contacts, including older unread rows, without cross-connection refresh.');
+      break audit;
+    }
     if (providerUnavailableAudit) {
       await until("document.body.innerText.includes('部分连接暂时无法读取（Meta 官方）')");
       assert.ok(await evaluate(`!!document.querySelector('[data-chat-row-key="' + ${JSON.stringify(responses[3][0])} + ':same-thread"]')`));

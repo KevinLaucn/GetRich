@@ -6,6 +6,7 @@ import { useToolsSettings } from '@/features/tools/useToolsSettings';
 import { useWebDavSettings } from '@/features/webdav/useWebDavSettings';
 import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 import { AppShell } from '@/components/blocks/app-shell/components/app-shell';
+import { TitleBarNavigationHost } from './Providers';
 import { NotificationHost, notify } from '@/components/common/notifications';
 import { OptionalFeatureBoundary } from '@/components/common/OptionalFeatureBoundary';
 import { Tooltip } from '@base-ui/react/tooltip';
@@ -163,6 +164,7 @@ function AssistantPanelModel({available,openAlert}:{
 }
 
 function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: endSession }: AppProps) {
+  const navigationHost = useContext(TitleBarNavigationHost);
   const vaultEnabled = Boolean(useVaultwardenOrigin());
   const sendQueue = useMailSendQueue();
   function onSignOut(): Promise<void> | void {
@@ -460,6 +462,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
       )}
       <div className="reui-app">
         <AppShell
+          navigationHost={navigationHost}
           active={route}
           vaultEnabled={vaultEnabled}
           toolsEnabled={toolsEnabled}

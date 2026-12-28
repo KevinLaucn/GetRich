@@ -107,6 +107,12 @@ struct FbParticipant {
 
 #[derive(Deserialize)]
 struct FbMessage {
+    #[serde(default)]
+    reply_to: serde_json::Value,
+    #[serde(default)]
+    quick_reply: serde_json::Value,
+    #[serde(default)]
+    attachments: serde_json::Value,
     id: String,
     message: Option<String>,
     created_time: Option<String>,
@@ -495,6 +501,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
                         .unwrap_or_default(),
                     archived: false,
                     unread_count: c.unread_count.unwrap_or(0),
+                    unread_count_known: Some(c.unread_count.is_some()),
                     presence: None,
                 })
             })
@@ -504,6 +511,28 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
             next_cursor,
             has_more,
         })
+    }
+
+    async fn participant_profile(
+        &self,
+        auth: &ProviderAuthContext,
+        connection: &ChannelConnection,
+        thread: &str,
+    ) -> Result<getrich_core::contracts::ExternalContactProfile, ChatCoreError> {
+        let account = connection
+            .native_account_ref
+            .as_deref()
+            .unwrap_or(&connection.provider_account_id);
+        self.resolve_peer_conversation(auth, account, thread)
+            .await?;
+        super::client::peer_profile(
+            &self.http,
+            &self.graph_base,
+            &auth.access_token,
+            thread,
+            false,
+        )
+        .await
     }
 
     async fn list_messages(
@@ -523,7 +552,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
             .await?;
         let limit_str = limit.clamp(1, 50).to_string();
         let mut query = vec![
-            ("fields", "id,message,from,created_time"),
+            ("fields", "id,message,from,created_time,attachments"),
             ("limit", &limit_str),
         ];
         if let Some(after) = cursor.filter(|c| !c.is_empty()) {
@@ -563,15 +592,24 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
             .data
             .into_iter()
             .map(|m| {
+                let attachments = super::client::history_media(&m.attachments);
                 let (direction, text, sent_at, delivery_status) =
                     super::client::history_message_fields(
                         m.from.as_ref().and_then(|from| from.id.as_deref()),
                         page_id,
                         external_thread_key,
-                        m.message,
+                        m.message
+                            .or_else(|| (!attachments.is_empty()).then(String::new)),
                         m.created_time,
                     );
                 ChatMessage {
+                    interaction: if direction == getrich_core::chat::MessageDirection::System {
+                        None
+                    } else {
+                        super::client::interaction(&m.reply_to, &m.quick_reply)
+                    },
+                    echo: false,
+                    can_quote: false,
                     connection_id: connection.connection_id,
                     message_id: None,
                     external_message_id: m.id,
@@ -583,16 +621,56 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
                     text,
                     sent_at,
                     delivery_status,
-                    attachments: Vec::new(),
+                    deleted: false,
+                    attachments: if direction == getrich_core::chat::MessageDirection::System {
+                        Vec::new()
+                    } else {
+                        attachments
+                    },
                 }
             })
             .collect();
         super::client::sort_history(&mut items);
         Ok(MessagePage {
+            reply_window: None,
             items,
             next_cursor,
             has_more,
         })
+    }
+
+    async fn mark_seen(
+        &self,
+        auth: &ProviderAuthContext,
+        connection: &ChannelConnection,
+        thread: &str,
+    ) -> Result<bool, ChatCoreError> {
+        let page = connection
+            .native_account_ref
+            .as_deref()
+            .unwrap_or(&connection.provider_account_id);
+        if !super::client::valid_meta_peer_id(page) || !super::client::valid_meta_peer_id(thread) {
+            return Err(ChatCoreError::InvalidTarget);
+        }
+        let response = self
+            .http
+            .post(format!(
+                "{}/{META_GRAPH_VERSION}/{page}/messages",
+                self.graph_base
+            ))
+            .bearer_auth(&auth.access_token)
+            .json(&serde_json::json!({"recipient":{"id":thread},"sender_action":"mark_seen"}))
+            .send()
+            .await
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+        if !response.status().is_success() {
+            return Err(ChatCoreError::UpstreamUnavailable);
+        }
+        let result: serde_json::Value = read_bounded_json(response).await?;
+        if result["recipient_id"].as_str() != Some(thread) {
+            return Err(ChatCoreError::UpstreamUnavailable);
+        }
+        Ok(true)
     }
 
     async fn send_message(
@@ -615,15 +693,12 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
         let resp = self
             .http
             .post(format!(
-                "{}/{META_GRAPH_VERSION}/{page_id}/messages",
-                self.graph_base
+                "{}/{}/{page_id}/messages",
+                self.graph_base,
+                super::client::send_version(command)
             ))
             .bearer_auth(&auth.access_token)
-            .json(&serde_json::json!({
-                "messaging_type": "RESPONSE",
-                "recipient": { "id": command.external_thread_key },
-                "message": { "text": command.text }
-            }))
+            .json(&super::client::send_body(command, false)?)
             .send()
             .await
             .map_err(|_| ChatCoreError::UncertainDelivery)?;

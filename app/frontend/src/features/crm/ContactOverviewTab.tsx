@@ -22,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { Badge } from '@/components/reui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
-import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { DateTimeText } from '@/components/common/datetime/DateTimeText';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { WorkspaceTextarea } from '@/components/common/WorkspaceField';

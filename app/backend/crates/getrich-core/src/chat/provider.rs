@@ -58,6 +58,25 @@ pub trait ChatProviderAdapter: Send + Sync {
         limit: usize,
     ) -> Result<MessagePage, ChatCoreError>;
 
+    async fn participant_profile(
+        &self,
+        _auth: &ProviderAuthContext,
+        _connection: &ChannelConnection,
+        _thread: &str,
+    ) -> Result<crate::contracts::ExternalContactProfile, ChatCoreError> {
+        Err(ChatCoreError::CapabilityUnsupported("participant_profile"))
+    }
+
+    /// True only when the upstream acknowledged a recipient-facing receipt.
+    async fn mark_seen(
+        &self,
+        _auth: &ProviderAuthContext,
+        _connection: &ChannelConnection,
+        _thread: &str,
+    ) -> Result<bool, ChatCoreError> {
+        Err(ChatCoreError::CapabilityUnsupported("mark_seen"))
+    }
+
     /// 在指定会话发送消息（内部应先校验会话归属与权限，并透传幂等键）。
     async fn send_message(
         &self,

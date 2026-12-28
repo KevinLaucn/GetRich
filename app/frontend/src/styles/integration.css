@@ -1,6 +1,6 @@
 /* ReUI owns the frame; the existing business views fill its content slots. */
 @layer components {
-  .shell-page-background {
+  #root {
     background: var(--shell-page-background);
   }
 
@@ -80,6 +80,49 @@
       var(--border-rainbow-soft);
     background-origin: border-box;
     background-clip: padding-box, border-box;
+  }
+}
+
+/* Narrow only the Web rail's outer gutters, leaving the button column intact. */
+[data-slot='sidebar'][data-collapsible='icon']:not(.desktop-window *) [data-slot='sidebar-container'] {
+  padding-inline: var(--spacing);
+}
+
+/* The workspace and its fixed navigation both fill the space below the window controls. */
+.desktop-window {
+  --desktop-content-height: calc(100svh - var(--size-desktop-titlebar));
+}
+
+.desktop-window > :is([data-slot='sign-in'], [data-slot='page-loading']) {
+  min-height: var(--desktop-content-height);
+}
+
+.desktop-window [data-slot='sidebar-wrapper'],
+.desktop-window [data-slot='sidebar-container'] {
+  height: var(--desktop-content-height);
+}
+
+.desktop-window [data-slot='sidebar-container'] {
+  top: var(--size-desktop-titlebar);
+  padding-block: var(--space-workspace-edge);
+}
+
+.desktop-window[data-platform='windows'] [data-slot='sidebar'][data-collapsible='icon'] {
+  /* The inset sidebar already reserves a gutter on both sides of its icon width. */
+  [data-slot='sidebar-container'] {
+    padding-inline: 0;
+  }
+
+  [data-slot='sidebar-header'] {
+    padding-block: 0;
+  }
+
+  .workspace-rail-nav {
+    padding: var(--spacing) calc(var(--spacing) * 2);
+  }
+
+  .workspace-rail-nav [data-slot='sidebar-menu'] {
+    gap: calc(var(--spacing) * 1.5);
   }
 }
 

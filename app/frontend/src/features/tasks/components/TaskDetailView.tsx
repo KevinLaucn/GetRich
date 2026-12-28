@@ -30,7 +30,7 @@ import {
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { DateTimeText } from '@/components/common/datetime';
-import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { mailThreadPath } from '@/config/page-paths';
 import { navigateTo } from '@/lib/browser-navigation';
 import type {

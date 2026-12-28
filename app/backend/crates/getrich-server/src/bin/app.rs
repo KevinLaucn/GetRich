@@ -248,7 +248,7 @@ async fn main() {
     let pixel_pool = optional_role_pool(DbRole::MailPixel, pixel_host.is_some()).await;
     let webhook_pool = optional_role_pool(DbRole::WebhookIngress, managed).await;
     let worker_pool = optional_role_pool(DbRole::MailSyncWorker, managed).await;
-    let integrations = if let Some(store) = integration_store {
+    let mut integrations = if let Some(store) = integration_store {
         Some(
             IntegrationAdministration::new(
                 store,
@@ -266,6 +266,10 @@ async fn main() {
         None
     };
 
+    if let Some(admin) = integrations.as_mut() {
+        admin.chat_media = getrich_server::r2_storage::SharedR2Config::from_env()
+            .map(getrich_server::chat::media::MediaStore::new);
+    }
     let sessions = if config.production_admin {
         Some(Arc::new(
             AccountSessionStore::new(
@@ -545,6 +549,7 @@ async fn main() {
         });
     }
     let _infra_jobs = getrich_server::infra_jobs::start(&state, stop_rx.clone());
+    getrich_server::chat::media::start_cleanup(&state, stop_rx.clone());
     let _notification_worker = notifications::start(&state, stop_rx.clone());
     let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());
     let _instagram_token_worker =

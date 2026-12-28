@@ -29,7 +29,7 @@ import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { addressKey, mailRecipients } from './mail-recipients';
-import { ChatAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import type { MailAccountMenuOption } from './MailAccountMenu';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -259,7 +259,7 @@ function MailThreadCard({
             >
               <span className="mx-thread-sender">
                 {isOwn ? (
-                  <ChatAvatar
+                  <ContactAvatar
                     identity={senderAddress}
                     initials={initials}
                     avatarSrc={message.avatarUrl ?? undefined}
@@ -644,7 +644,7 @@ export function MailThreadDraftCards({
               aria-label={`回复…（邮箱：${replyIdentity.email}）`}
               onClick={onQuickReply}
             >
-              <ChatAvatar
+              <ContactAvatar
                 identity={replyIdentity.email}
                 initials={replyIdentity.initial}
                 avatarSrc={replyIdentity.avatarUrl}

@@ -229,6 +229,31 @@ impl ChatConversationStore {
         .await
     }
 
+    /// Marking read deliberately doesn't change last_message_at. Reconcile
+    /// loaded unread rows beyond the first page without scanning their history.
+    pub async fn website_unread_counts(
+        &self,
+        workspace: Uuid,
+        connection: Uuid,
+        archived: bool,
+        conversations: &[Uuid],
+    ) -> Result<std::collections::BTreeMap<String, u64>, sqlx::Error> {
+        let rows = sqlx::query_as::<_, (Uuid, i32)>(
+            "SELECT id, unread_count FROM facai.chat_conversations
+             WHERE workspace_id=$1 AND connection_id=$2 AND (status='resolved')=$3 AND id=ANY($4)",
+        )
+        .bind(workspace)
+        .bind(connection)
+        .bind(archived)
+        .bind(conversations)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, count)| (id.to_string(), count.max(0) as u64))
+            .collect())
+    }
+
     /// Keyset pagination returns at most limit+1 rows in newest-first order.
     pub async fn list_website_conversations(
         &self,

@@ -964,6 +964,8 @@ export const queryKeys = {
       ['social', 'connectionInbox', scope, ...(connectionId ? [connectionId] : [])] as const,
     connectionInbox: (scope: string, connectionId: string, identity: string, archived: boolean, memoryScope: string) =>
       ['social', 'connectionInbox', scope, connectionId, identity, archived, memoryScope] as const,
+    participantScope: (scope: string, connectionId?: string) =>
+      ['social', 'participant', scope, ...(connectionId ? [connectionId] : [])] as const,
     connectionMessagesScope: (scope: string, connectionId?: string, thread?: string) =>
       ['social', 'connectionMessages', scope, ...(connectionId ? [connectionId] : []), ...(thread ? [thread] : [])] as const,
     connectionMessages: (scope: string, connectionId: string, thread: string, identity: string, memoryScope: string) =>

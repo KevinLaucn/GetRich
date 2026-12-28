@@ -335,6 +335,7 @@ export type ChannelConnection = {
     authorizationState: AuthorizationState;
     avatarUrl?: string | null;
     capabilities: ProviderCapabilities;
+    changeRevision?: number;
     channel: ChatChannel;
     configurationRevision: string;
     connectionId: string;
@@ -373,6 +374,14 @@ export type ChatAttachmentMeta = {
     width?: number | null;
 };
 
+export type ChatChangeRequest = {
+    cursor?: string | null;
+};
+
+export type ChatChangeResponse = {
+    cursor: string;
+};
+
 /**
  * 业务渠道标识（消息实际来自哪个业务渠道）。
  *
@@ -387,12 +396,19 @@ export type ChatConnectionConversationsRequest = {
     connectionId: string;
     cursor?: string | null;
     limit?: number | null;
+    /**
+     * Already loaded unread conversations, for connections with internal mark-read.
+     */
+    trackedUnread?: Array<string>;
 };
 
 export type ChatConnectionConversationsResponse = {
     hasMore: boolean;
     items: Array<ChatConversation>;
     nextCursor?: string | null;
+    unreadCounts?: {
+        [key: string]: number;
+    };
 };
 
 export type ChatConnectionMessagesRequest = {
@@ -408,14 +424,17 @@ export type ChatConnectionMessagesResponse = {
     hasMore: boolean;
     items: Array<ChatMessage>;
     nextCursor?: string | null;
+    replyWindow?: null | ReplyWindow;
 };
 
 export type ChatConnectionSendRequest = {
+    attachmentId?: string | null;
     authGeneration: string;
     configurationRevision: string;
     connectionId: string;
     externalThreadKey: string;
     idempotencyKey: string;
+    interaction?: null | ChatInteraction;
     text: string;
 };
 
@@ -454,7 +473,21 @@ export type ChatConversation = {
     presence?: null | PresenceStatus;
     provider: ChatProviderKind;
     unreadCount: number;
+    /**
+     * None on pre-upgrade cached rows. An unavailable count is never a confirmed zero.
+     */
+    unreadCountKnown?: boolean | null;
     updatedAt: string;
+};
+
+/**
+ * A button offered to the recipient and a selection returned by the
+ * recipient are different events. Selection is accepted only on inbound paths.
+ */
+export type ChatInteraction = {
+    quickReplies?: Array<ChatQuickReply>;
+    quickReplyPayload?: string | null;
+    replyToExternalMessageId?: string | null;
 };
 
 /**
@@ -462,12 +495,16 @@ export type ChatConversation = {
  */
 export type ChatMessage = {
     attachments: Array<ChatAttachmentMeta>;
+    canQuote?: boolean;
     channel: ChatChannel;
     connectionId: string;
+    deleted?: boolean;
     deliveryStatus: MessageDeliveryStatus;
     direction: MessageDirection;
+    echo?: boolean;
     externalMessageId: string;
     externalThreadKey: string;
+    interaction?: null | ChatInteraction;
     messageId?: string | null;
     provider: ChatProviderKind;
     sentAt: string;
@@ -475,16 +512,30 @@ export type ChatMessage = {
     visibility: MessageVisibility;
 };
 
+export type ChatParticipantRequest = {
+    authGeneration: string;
+    configurationRevision: string;
+    connectionId: string;
+    externalThreadKey: string;
+};
+
 /**
  * 接入服务商标识（通过什么接入方式访问渠道）。
  */
 export type ChatProviderKind = 'native_website' | 'meta' | 'zernio';
 
+export type ChatQuickReply = {
+    payload: string;
+    title: string;
+};
+
 export type ChatResolveSendIntentRequest = {
+    attachmentSha?: string | null;
     authGeneration: string;
     configurationRevision: string;
     connectionId: string;
     externalThreadKey: string;
+    interaction?: null | ChatInteraction;
     requestId: string;
     resolution: ChatSendIntentResolution;
     text: string;
@@ -495,10 +546,12 @@ export type ChatResolveSendIntentResponse = {
 };
 
 export type ChatSendIntentQuery = {
+    attachmentSha?: string | null;
     authGeneration: string;
     configurationRevision: string;
     connectionId: string;
     externalThreadKey: string;
+    interaction?: null | ChatInteraction;
     requestId?: string | null;
     text: string;
 };
@@ -741,6 +794,13 @@ export type CrmIdentityInput = {
     linkSource?: string | null;
 };
 
+export type CrmIdentityKey = {
+    channel: string;
+    externalValue: string;
+    identityScope?: string | null;
+    integrationAccountId?: string | null;
+};
+
 export type CrmIdentityLookupResponse = {
     exactContactId?: string | null;
     hasConflict: boolean;
@@ -845,6 +905,26 @@ export type CrmRecordPatchRequest = {
     sourceId?: string | null;
     starred?: boolean | null;
     status?: string | null;
+};
+
+export type CrmResolveIdentitiesRequest = {
+    identities: Array<CrmIdentityKey>;
+};
+
+export type CrmResolvedIdentities = {
+    /**
+     * Missing and ambiguous keys are omitted. An entry never authorizes a merge.
+     */
+    matches: Array<CrmResolvedIdentity>;
+};
+
+export type CrmResolvedIdentity = {
+    contactId: string;
+    /**
+     * Zero-based position in the submitted identities array.
+     */
+    index: number;
+    name: string;
 };
 
 export type CrmSearchHit = {
@@ -1027,6 +1107,17 @@ export type EtsyVerifyResponse = {
     refreshed: boolean;
     shops: Array<EtsyShopInfo>;
     state: string;
+};
+
+/**
+ * Ephemeral presentation returned by an authorized external directory.
+ * The external ID has meaning only within the source account.
+ */
+export type ExternalContactProfile = {
+    avatarUrl?: string | null;
+    displayName?: string | null;
+    externalId: string;
+    username?: string | null;
 };
 
 export type FedExConfigurationResponse = {
@@ -2194,7 +2285,8 @@ export type NativeWebsiteMarkReadRequest = {
 };
 
 export type NativeWebsiteMarkReadResponse = {
-    unreadCount: number;
+    receiptSent?: boolean;
+    unreadCount?: number | null;
 };
 
 export type NotificationKind = 'mail_new' | 'chat_message' | 'task_reminder';
@@ -2232,6 +2324,8 @@ export type PresenceStatus = 'online' | 'offline';
  */
 export type ProviderCapabilities = {
     archiveConversation: boolean;
+    attachmentMaxBytes?: number;
+    audioAttachments?: boolean;
     editMessage: boolean;
     fileAttachments: boolean;
     historyPagination: boolean;
@@ -2250,7 +2344,14 @@ export type ProviderCapabilities = {
      * The server supports explicit durable-send reconciliation.
      */
     manualSendReconciliation?: boolean;
+    markSeen?: boolean;
+    /**
+     * Additional on-demand profile for a verified conversation participant.
+     */
+    participantProfile?: boolean;
     presence: boolean;
+    quickReplyLimit?: number;
+    quoteReply?: boolean;
     readReceipts: boolean;
     /**
      * Known provider-specific bound on available message history.
@@ -2263,6 +2364,7 @@ export type ProviderCapabilities = {
      */
     unreadCounts?: boolean;
     unsendMessage: boolean;
+    videoAttachments?: boolean;
 };
 
 export type ProviderHealth = {
@@ -2321,6 +2423,13 @@ export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | '
 export type RemoteImagesMode = 'manual' | 'always' | 'never';
 
 export type ReplyMode = 'reply' | 'replyAll';
+
+export type ReplyWindow = {
+    expiresAtMs?: number | null;
+    state: ReplyWindowState;
+};
+
+export type ReplyWindowState = 'unrestricted' | 'unknown' | 'open' | 'closed';
 
 export type SessionResponse = {
     email: string;
@@ -2489,6 +2598,7 @@ export type SocialInboxConversation = {
     participantUsername?: string | null;
     preview: string;
     unread: boolean;
+    unreadCount?: number | null;
     updatedAt: string;
 };
 
@@ -2802,6 +2912,10 @@ export type VaultwardenUpdateRequest = {
     vaultEmail?: string | null;
 };
 
+export type VisitorRead = {
+    seenMessageId: string;
+};
+
 export type WebDavActivityItemDto = {
     appName: string;
     byteSize?: number | null;
@@ -2960,14 +3074,19 @@ export type WebsiteMessagesResponse = {
 };
 
 export type WebsitePublicMessage = {
+    attachments?: Array<ChatAttachmentMeta>;
+    deliveryStatus?: MessageDeliveryStatus;
     id: string;
+    interaction?: null | ChatInteraction;
     senderKind: string;
     sentAt: string;
     text: string;
 };
 
 export type WebsiteSendMessageRequest = {
+    attachmentId?: string | null;
     idempotencyKey: string;
+    interaction?: null | ChatInteraction;
     text: string;
 };
 
@@ -2977,6 +3096,7 @@ export type WebsiteSessionRequest = {
 };
 
 export type WebsiteSessionResponse = {
+    attachmentMaxBytes?: number;
     connectionId: string;
     /**
      * No conversation is created simply by opening the widget.
@@ -3511,6 +3631,50 @@ export type AgentUsageReadResponses = {
 
 export type AgentUsageReadResponse = AgentUsageReadResponses[keyof AgentUsageReadResponses];
 
+export type ChatDownloadData = {
+    body?: never;
+    path?: never;
+    query: {
+        connectionId: string;
+        authGeneration: string;
+        configurationRevision: string;
+        id: string;
+    };
+    url: '/api/account/chat/attachments/download';
+};
+
+export type ChatDownloadResponses = {
+    200: Array<number>;
+};
+
+export type ChatDownloadResponse = ChatDownloadResponses[keyof ChatDownloadResponses];
+
+export type ChatUploadData = {
+    body: Blob | File;
+    path?: never;
+    query: {
+        connectionId: string;
+        authGeneration: string;
+        configurationRevision: string;
+        externalThreadKey: string;
+        filename: string;
+    };
+    url: '/api/account/chat/attachments/upload';
+};
+
+export type ChatUploadErrors = {
+    /**
+     * Attachment exceeds limit
+     */
+    413: unknown;
+};
+
+export type ChatUploadResponses = {
+    201: ChatAttachmentMeta;
+};
+
+export type ChatUploadResponse = ChatUploadResponses[keyof ChatUploadResponses];
+
 export type GetConnectionsData = {
     body?: never;
     path?: never;
@@ -3524,6 +3688,19 @@ export type GetConnectionsResponses = {
 
 export type GetConnectionsResponse = GetConnectionsResponses[keyof GetConnectionsResponses];
 
+export type PostConnectionChangesData = {
+    body: ChatChangeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/changes';
+};
+
+export type PostConnectionChangesResponses = {
+    200: ChatChangeResponse;
+};
+
+export type PostConnectionChangesResponse = PostConnectionChangesResponses[keyof PostConnectionChangesResponses];
+
 export type PostConnectionConversationsData = {
     body: ChatConnectionConversationsRequest;
     path?: never;
@@ -3536,6 +3713,19 @@ export type PostConnectionConversationsResponses = {
 };
 
 export type PostConnectionConversationsResponse = PostConnectionConversationsResponses[keyof PostConnectionConversationsResponses];
+
+export type PostConnectionMarkReadData = {
+    body: NativeWebsiteMarkReadRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/mark-read';
+};
+
+export type PostConnectionMarkReadResponses = {
+    200: NativeWebsiteMarkReadResponse;
+};
+
+export type PostConnectionMarkReadResponse = PostConnectionMarkReadResponses[keyof PostConnectionMarkReadResponses];
 
 export type PostConnectionMessagesData = {
     body: ChatConnectionMessagesRequest;
@@ -3575,6 +3765,19 @@ export type PostNativeWebsiteMarkReadResponses = {
 };
 
 export type PostNativeWebsiteMarkReadResponse = PostNativeWebsiteMarkReadResponses[keyof PostNativeWebsiteMarkReadResponses];
+
+export type PostConnectionParticipantData = {
+    body: ChatParticipantRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/participant';
+};
+
+export type PostConnectionParticipantResponses = {
+    200: ExternalContactProfile;
+};
+
+export type PostConnectionParticipantResponse = PostConnectionParticipantResponses[keyof PostConnectionParticipantResponses];
 
 export type PostConnectionSendData = {
     body: ChatConnectionSendRequest;
@@ -4128,6 +4331,31 @@ export type CrmLookupIdentityResponses = {
 };
 
 export type CrmLookupIdentityResponse = CrmLookupIdentityResponses[keyof CrmLookupIdentityResponses];
+
+export type CrmResolveIdentitiesData = {
+    body: CrmResolveIdentitiesRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/identities/resolve';
+};
+
+export type CrmResolveIdentitiesErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    413: ApiErrorResponse;
+    415: ApiErrorResponse;
+    500: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type CrmResolveIdentitiesError = CrmResolveIdentitiesErrors[keyof CrmResolveIdentitiesErrors];
+
+export type CrmResolveIdentitiesResponses = {
+    200: CrmResolvedIdentities;
+};
+
+export type CrmResolveIdentitiesResponse = CrmResolveIdentitiesResponses[keyof CrmResolveIdentitiesResponses];
 
 export type CrmImportSnapshotData = {
     body: CrmImportSnapshotRequest;
@@ -6502,7 +6730,7 @@ export type PushForegroundData = {
 
 export type PushForegroundResponses = {
     /**
-     * Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; ready/ping are comments
+     * Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; chat.changed carries the literal invalidate; ready/ping are comments
      */
     200: ForegroundNotificationItem;
 };
@@ -9047,6 +9275,49 @@ export type MailWebhookStatusResponses = {
 
 export type MailWebhookStatusResponse2 = MailWebhookStatusResponses[keyof MailWebhookStatusResponses];
 
+export type WebsiteChatDownloadData = {
+    body?: never;
+    headers: {
+        'X-Visitor-Token': string;
+    };
+    path?: never;
+    query: {
+        id: string;
+    };
+    url: '/api/public/website-chat/attachments';
+};
+
+export type WebsiteChatDownloadResponses = {
+    200: Array<number>;
+};
+
+export type WebsiteChatDownloadResponse = WebsiteChatDownloadResponses[keyof WebsiteChatDownloadResponses];
+
+export type WebsiteChatUploadData = {
+    body: Blob | File;
+    headers: {
+        'X-Visitor-Token': string;
+    };
+    path?: never;
+    query: {
+        filename: string;
+    };
+    url: '/api/public/website-chat/attachments';
+};
+
+export type WebsiteChatUploadErrors = {
+    /**
+     * Attachment exceeds limit
+     */
+    413: unknown;
+};
+
+export type WebsiteChatUploadResponses = {
+    201: ChatAttachmentMeta;
+};
+
+export type WebsiteChatUploadResponse = WebsiteChatUploadResponses[keyof WebsiteChatUploadResponses];
+
 export type PostWebsiteHeartbeatData = {
     body: WebsiteHeartbeatRequest;
     headers: {
@@ -9079,6 +9350,25 @@ export type PostWebsiteHeartbeatResponses = {
 };
 
 export type PostWebsiteHeartbeatResponse = PostWebsiteHeartbeatResponses[keyof PostWebsiteHeartbeatResponses];
+
+export type PostWebsiteMarkReadData = {
+    body: VisitorRead;
+    headers: {
+        'X-Visitor-Token': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/public/website-chat/mark-read';
+};
+
+export type PostWebsiteMarkReadResponses = {
+    /**
+     * Public staff messages acknowledged
+     */
+    204: void;
+};
+
+export type PostWebsiteMarkReadResponse = PostWebsiteMarkReadResponses[keyof PostWebsiteMarkReadResponses];
 
 export type GetWebsiteMessagesData = {
     body?: never;

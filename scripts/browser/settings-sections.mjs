@@ -108,6 +108,12 @@ try {
   if(assistantIsolation){await call('Runtime.enable');socket.addEventListener('message',({data})=>{const m=JSON.parse(data);if(m.method==='Runtime.exceptionThrown')console.info('BROWSER_FIXTURE_ERROR',m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);});}
   await call('Network.enable');
   await call('Network.setBlockedURLs', { urls: [origin + '/api/*', 'https://*/*'] });
+  if (accountOnly) {
+    // Exercise Windows in both modes so browser sessions keep the regular navigation sizes.
+    await call('Emulation.setUserAgentOverride', {
+      userAgent: (await evaluate('navigator.userAgent')).replace(/\([^)]+\)/, '(Windows NT 10.0; Win64; x64)'),
+    });
+  }
   const measureOnly = process.env.GETRICH_SETTINGS_MEASURE_ONLY === '1';
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `{
     // In Vite development the initial module graph can exceed Chromium's default 250 resource entries.
@@ -403,7 +409,14 @@ try {
       return Promise.resolve(Response.json(body, { status }));
     };
     if (isDesktop) {
+      let maximized = false;
       window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+        if (command === 'plugin:window|is_maximized') return maximized;
+        if (command === 'plugin:window|toggle_maximize') {
+          maximized = !maximized;
+          window.dispatchEvent(new Event('resize'));
+          return;
+        }
         if (command === 'desktop_bootstrap_state') return { activeServer: server, activeAccount: [server, email] };
         if (command === 'desktop_restore_session') return true;
         if (command === 'desktop_http_request') {
@@ -1097,6 +1110,81 @@ try {
     const undo = option('撤销发送');
     await navigate('/app/settings/mail' + modeQuery);
     await until(heading('发送设置'));
+    const titleBar = 'document.querySelector("[aria-label=窗口标题栏]")';
+    assert.equal(await evaluate(`Boolean(${titleBar})`), desktopAccountOnly);
+    const backgrounds = await evaluate(`(() => {
+      const html = document.documentElement;
+      const wasDark = html.classList.contains('dark');
+      try {
+        return [false, true].map(dark => {
+          html.classList.toggle('dark', dark);
+          const root = document.getElementById('root');
+          const base = getComputedStyle(root);
+          const layers = [...document.querySelectorAll('.desktop-window, [data-slot=sidebar-wrapper], [data-slot=sidebar-inner]')];
+          return {
+            gradient: base.backgroundImage.includes('radial-gradient'),
+            unobstructed: layers.every(layer => {
+              const style = getComputedStyle(layer);
+              return style.backgroundImage === 'none' && style.backgroundColor === 'rgba(0, 0, 0, 0)';
+            }),
+          };
+        });
+      } finally {
+        html.classList.toggle('dark', wasDark);
+      }
+    })()`);
+    assert.deepEqual(backgrounds, [
+      {gradient:true, unobstructed:true},
+      {gradient:false, unobstructed:true},
+    ], 'web and desktop must expose the same app background in both themes');
+    const railTrigger = 'document.querySelector("[data-slot=sidebar-container] [data-sidebar=trigger]")';
+    assert.equal(await evaluate(`Boolean(${railTrigger})`), !desktopAccountOnly);
+    const railSizes = () => evaluate(`['[data-slot=sidebar-gap]', '.workspace-rail-route',
+      '.workspace-rail-route svg', '#search svg'].map(selector =>
+      document.querySelector(selector).getBoundingClientRect().width)`);
+    assert.deepEqual(await railSizes(), desktopAccountOnly ? [48, 32, 16, 16] : [56, 36, 18, 18]);
+    const outerMargins = await evaluate(`(() => {
+      const panel = document.querySelector('[data-slot=sidebar-inset]').getBoundingClientRect();
+      const top = ${titleBar}?.getBoundingClientRect().bottom ?? 0;
+      return [panel.top - top, innerWidth - panel.right, innerHeight - panel.bottom];
+    })()`);
+    assert.deepEqual(outerMargins, [12, 12, 12], 'workspace margins start below the title bar');
+    if (desktopAccountOnly) {
+      const control = label => `${titleBar}.querySelector("button[aria-label=${label}]")`;
+      assert.equal(await evaluate(`${titleBar}.getBoundingClientRect().height`), 40);
+      const brandEnd = await evaluate(`${titleBar}.querySelector('[data-slot=desktop-brand]').getBoundingClientRect().right`);
+      const navButtons = await evaluate(`[...${titleBar}.querySelectorAll('button')].slice(0, 3)
+        .map(button => {
+          const {x, width} = button.getBoundingClientRect();
+          return [x - ${brandEnd}, width, button.querySelector('svg').getBoundingClientRect().width];
+        })`);
+      assert.deepEqual(navButtons, [[12, 28, 16], [48, 28, 16], [84, 28, 16]]);
+      assert.ok(await evaluate(`['[data-slot=desktop-brand] img', '.workspace-rail-route', '#search', '[aria-label=账户菜单]'].every(selector => {
+        const {x, width} = document.querySelector(selector).getBoundingClientRect();
+        return x + width / 2 === 24;
+      })`), 'sidebar controls must line up with the leading brand icon');
+      assert.ok(await evaluate(`['sidebar-wrapper','sidebar-container'].every(slot => {
+        const bounds = document.querySelector('[data-slot=' + slot + ']').getBoundingClientRect();
+        return bounds.top === ${titleBar}.getBoundingClientRect().bottom && bounds.bottom === innerHeight;
+      })`), 'workspace and fixed navigation must fit below the title bar');
+      await evaluate(`${control('展开主导航')}.click()`);
+      await until('!!document.querySelector("[data-slot=sidebar][data-state=expanded]")');
+      await evaluate(`${control('收起主导航')}.click()`);
+      await until('!!document.querySelector("[data-slot=sidebar][data-state=collapsed]")');
+      assert.ok(await evaluate(`${control('后退')}.disabled && ${control('前进')}.disabled`));
+      await click('通知');
+      await until(`location.pathname === '/app/settings/notifications' && !${control('后退')}.disabled`);
+      await evaluate(`${control('后退')}.click()`);
+      await until(`location.pathname === '/app/settings/mail' && !${control('前进')}.disabled`);
+      await evaluate(`${control('前进')}.click()`);
+      await until(`location.pathname === '/app/settings/notifications' && ${control('前进')}.disabled`);
+      await evaluate(`${control('后退')}.click()`);
+      await until(heading('发送设置'));
+      await evaluate(`${control('最大化')}.click()`);
+      await until(`Boolean(${control('还原')})`);
+      await evaluate(`${control('还原')}.click()`);
+      await until(`Boolean(${control('最大化')})`);
+    }
     await until(`${undo}?.textContent.includes('10 秒') && !${undo}.disabled`);
     for (const label of ['默认发件账户','默认回复方式','默认发送动作','加载外链图片']) {
       assert.equal(await evaluate(`Boolean(${option(label)}) && !${option(label)}.disabled`), true, label);
@@ -1141,6 +1229,17 @@ try {
     assert.equal(await evaluate(undo + '?.disabled'), true);
     assert.deepEqual(await evaluate('settingsPreferenceWrites'), []);
     if (webAccountOnly) await verifyLabelDialog();
+    if (desktopAccountOnly) {
+      await call('Emulation.setUserAgentOverride', {
+        userAgent: (await evaluate('navigator.userAgent')).replace(/\([^)]+\)/, '(Macintosh; Intel Mac OS X 10_15_7)'),
+      });
+      await navigate('/app/settings/mail' + modeQuery);
+      await until(heading('发送设置'));
+      assert.equal(await evaluate(`${titleBar}.getBoundingClientRect().height`), 32);
+      assert.ok(await evaluate(`${titleBar}.querySelector('[aria-label=前进]').getBoundingClientRect().right <
+        ${titleBar}.querySelector('[data-slot=desktop-brand]').getBoundingClientRect().left`));
+      assert.deepEqual(await railSizes(), [64, 36, 18, 18]);
+    }
     console.info((desktopAccountOnly ? 'Desktop' : 'Web') + ' mail and notification settings: non-default server values, enabled controls, exactly one PATCH per change, reload persistence, admin/member boundary, denied write and failed-read lock.' + (desktopAccountOnly ? ' No Web SSE.' : ''));
     process.exitCode = 0;
   } else {

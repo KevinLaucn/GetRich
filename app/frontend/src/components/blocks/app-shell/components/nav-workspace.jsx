@@ -107,7 +107,7 @@ export function NavWorkspace({
         <DropdownMenu>
           <DropdownMenuTrigger
             className="-ml-1 bg-transparent pr-0! group-data-[collapsible=icon]:ml-0! group-data-[collapsible=icon]:justify-center"
-            render={<SidebarMenuButton className="workspace-rail-item rounded-(--radius-row)" aria-label="账户菜单" />}
+            render={<SidebarMenuButton className="workspace-rail-item" aria-label="账户菜单" />}
           >
             <Avatar className="size-6 shrink-0">
               {operatorProfile?.avatar && <AvatarImage src={operatorProfile.avatar} alt="" />}

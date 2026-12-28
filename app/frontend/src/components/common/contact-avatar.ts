@@ -5,9 +5,9 @@ import type { CSSProperties } from 'react';
 const tones = ['rose', 'amber', 'teal', 'blue', 'violet', 'mint', 'mauve'] as const;
 const positions = ['top', 'right', 'bottom', 'left'] as const;
 
-export type ChatAvatarTone = (typeof tones)[number];
-export type ChatAvatarPosition = (typeof positions)[number];
-export type ChatAvatarGradientStyle = CSSProperties &
+export type ContactAvatarTone = (typeof tones)[number];
+export type ContactAvatarPosition = (typeof positions)[number];
+export type ContactAvatarGradientStyle = CSSProperties &
   Record<'--avatar-angle' | '--avatar-stop' | '--avatar-x' | '--avatar-y', string>;
 
 function identityHash(identity?: string | number | null): number {
@@ -18,16 +18,16 @@ function identityHash(identity?: string | number | null): number {
   return index >>> 0;
 }
 
-export function chatAvatarTone(
+export function contactAvatarTone(
   identity?: string | number | null,
-): [ChatAvatarTone, ChatAvatarTone, ChatAvatarPosition] {
+): [ContactAvatarTone, ContactAvatarTone, ContactAvatarPosition] {
   const hash = identityHash(identity);
   const first = hash % tones.length;
   const second = (first + 1 + (Math.floor(hash / tones.length) % (tones.length - 1))) % tones.length;
   return [tones[first], tones[second], positions[(hash >>> 13) % positions.length]];
 }
 
-export function chatAvatarGradient(identity?: string | number | null): ChatAvatarGradientStyle {
+export function contactAvatarGradient(identity?: string | number | null): ContactAvatarGradientStyle {
   const hash = identityHash(identity);
   return {
     '--avatar-angle': `${hash % 360}deg`,
@@ -42,12 +42,16 @@ const ASCII_WORD_RE = /^[A-Za-z0-9]+$/;
 
 export function sanitizeAvatarUrl(rawUrl?: string | null): string | undefined {
   const trimmed = String(rawUrl ?? '').trim();
-  if (!trimmed) return undefined;
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+  if (trimmed.startsWith('/') && !/^\/[\\/]/.test(trimmed)) {
+    const params = new URL(trimmed, 'https://local.invalid').searchParams;
+    return Array.from(params.keys()).some((key) => key.toLowerCase() === 'access_token') ? undefined : trimmed;
+  }
   if (trimmed.startsWith('blob:') || trimmed.startsWith('data:image/')) return trimmed;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:') return parsed.toString();
+    if (parsed.protocol === 'https:' && !parsed.username && !parsed.password &&
+        !Array.from(parsed.searchParams.keys()).some((key) => key.toLowerCase() === 'access_token')) return parsed.toString();
   } catch {
     return undefined;
   }
@@ -104,11 +108,10 @@ export function resolveContactAvatar(input: {
   displayName?: string | null;
   email?: string | null;
   initials?: string | null;
-}): ContactAvatarResolution {
-  const avatarUrl =
-    sanitizeAvatarUrl(input.manualAvatarUrl) ??
-    sanitizeAvatarUrl(input.providerAvatarUrl) ??
-    sanitizeAvatarUrl(input.avatarSrc);
+}, failed: Readonly<Record<string, true>> = {}): ContactAvatarResolution {
+  const avatarUrl = [input.manualAvatarUrl, input.providerAvatarUrl, input.avatarSrc]
+    .map(sanitizeAvatarUrl)
+    .find((url) => url && !failed[url]);
   const explicitInitials = String(input.initials ?? '').trim();
   const initials = explicitInitials
     ? Array.from(explicitInitials).slice(0, 2).join('')

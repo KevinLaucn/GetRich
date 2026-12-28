@@ -23,6 +23,8 @@ pub struct ChatSendIntent<'a> {
 #[derive(Debug)]
 pub enum ChatSendClaim {
     Claimed,
+    /// The same authorized upstream key is retrying a prior uncertain send.
+    Retrying,
     Accepted(SendMessageReceipt),
     Uncertain,
     Conflict,
@@ -109,7 +111,7 @@ impl ChatSendIntentStore {
                 .execute(&mut *tx).await?.rows_affected();
                 tx.commit().await?;
                 return Ok(if changed == 1 {
-                    ChatSendClaim::Claimed
+                    ChatSendClaim::Retrying
                 } else {
                     ChatSendClaim::Uncertain
                 });
@@ -261,6 +263,9 @@ impl ChatSendIntentStore {
         .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.external_thread_key).bind(intent.request_id)
         .bind(intent.content_digest).bind(resolution)
         .execute(&mut *tx).await?;
+        if result.rows_affected() == 1 {
+            super::changes::bump(&mut tx, intent.workspace_id, intent.connection_id).await?;
+        }
         tx.commit().await?;
         Ok(result.rows_affected() == 1)
     }
@@ -272,6 +277,19 @@ impl ChatSendIntentStore {
         receipt: Option<&SendMessageReceipt>,
         definitely_refused: bool,
     ) -> Result<bool, sqlx::Error> {
+        self.finish_with_media(intent, receipt, definitely_refused, None, None, None)
+            .await
+    }
+
+    pub async fn finish_with_media(
+        &self,
+        intent: &ChatSendIntent<'_>,
+        receipt: Option<&SendMessageReceipt>,
+        definitely_refused: bool,
+        media: Option<(Uuid, Vec<u8>)>,
+        sealed: Option<&str>,
+        closed_at: Option<i64>,
+    ) -> Result<bool, sqlx::Error> {
         let status = if receipt.is_some() {
             "accepted"
         } else if definitely_refused {
@@ -279,6 +297,7 @@ impl ChatSendIntentStore {
         } else {
             "uncertain"
         };
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "UPDATE facai.chat_send_intents SET status=$7, receipt=$8, updated_at=clock_timestamp()
              WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3 AND external_thread_key=$4
@@ -286,7 +305,52 @@ impl ChatSendIntentStore {
             .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.auth_generation)
             .bind(intent.external_thread_key).bind(intent.request_id).bind(intent.content_digest)
             .bind(status).bind(receipt.map(Json))
-            .execute(&self.pool).await?;
+            .execute(&mut *tx).await?;
+        if result.rows_affected() == 1
+            && let Some(ms) = closed_at
+        {
+            sqlx::query("INSERT INTO facai.chat_delivery_watermarks AS w(workspace_id,connection_id,auth_generation,thread_hash,window_closed_ms)
+                VALUES ($1,$2,$3,$4,$5) ON CONFLICT(workspace_id,connection_id,auth_generation,thread_hash)
+                DO UPDATE SET window_closed_ms=GREATEST(w.window_closed_ms,EXCLUDED.window_closed_ms)")
+                .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.auth_generation).bind(super::changes::key(intent.external_thread_key)).bind(ms)
+                .execute(&mut *tx).await?;
+            if status == "refused" {
+                super::changes::bump(&mut tx, intent.workspace_id, intent.connection_id).await?;
+            }
+        }
+        if result.rows_affected() == 1 && status != "refused" {
+            if let (Some(data), Some(mid)) = (
+                sealed,
+                receipt.and_then(|r| r.external_message_id.as_deref()),
+            ) {
+                super::changes::store_interaction(
+                    &mut tx,
+                    (
+                        intent.workspace_id,
+                        intent.connection_id,
+                        intent.auth_generation,
+                    ),
+                    intent.external_thread_key,
+                    mid,
+                    data,
+                    true,
+                )
+                .await?;
+            }
+            if let Some((id, mid)) = media {
+                // A fast echo may already have registered the same upstream ID.
+                // In that case keep its authoritative row and let staging expire.
+                sqlx::query("UPDATE facai.chat_attachments a SET remote_mid_hash=$6, send_request=$7, expires_at=now()+interval '7 days'
+                    WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3 AND thread_key=$4 AND id=$5
+                    AND remote_mid_hash IS NULL AND NOT retiring AND NOT EXISTS (
+                      SELECT 1 FROM facai.chat_attachments b WHERE b.workspace_id=$1 AND b.connection_id=$2
+                      AND b.auth_generation=$3 AND b.thread_key=$4 AND b.remote_mid_hash=$6 AND b.part=0)")
+                    .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.auth_generation).bind(intent.external_thread_key)
+                    .bind(id).bind(mid).bind(intent.request_id).execute(&mut *tx).await?;
+            }
+            super::changes::bump(&mut tx, intent.workspace_id, intent.connection_id).await?;
+        }
+        tx.commit().await?;
         Ok(result.rows_affected() == 1)
     }
 }

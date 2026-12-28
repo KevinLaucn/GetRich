@@ -1061,7 +1061,7 @@ pub async fn post_push_ack(
     get,
     path = "/api/account/mail-push/foreground",
     operation_id = "pushForeground",
-    responses((status = 200, description = "Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; ready/ping are comments", body = ForegroundNotificationItem, content_type = "text/event-stream"))
+    responses((status = 200, description = "Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; chat.changed carries the literal invalidate; ready/ping are comments", body = ForegroundNotificationItem, content_type = "text/event-stream"))
 )]
 pub async fn get_push_foreground(
     State(state): State<Arc<AppState>>,
@@ -1089,6 +1089,21 @@ pub async fn get_push_foreground(
         .register(dev_str.clone(), session_tok.clone())
         .await;
     let sessions = state.sessions.clone();
+    let mut changes = state.infra.subscribe_signals();
+    let chat_workspace = if sessions
+        .as_ref()
+        .is_some_and(|s| s.is_super_admin(&_session.email))
+        && let Some(admin) = &state.integrations
+    {
+        getrich_db::chat::ChatConnectionStore::new(admin.store.pool().clone())
+            .studio_workspace_id()
+            .await
+            .ok()
+            .flatten()
+            .map(|id| id.to_string())
+    } else {
+        None
+    };
     let push_hub = foreground;
 
     let stream = async_stream::stream! {
@@ -1106,6 +1121,20 @@ pub async fn get_push_foreground(
                         break;
                     }
                     yield Ok(Event::default().comment("ping"));
+                }
+                hint = changes.recv(), if chat_workspace.is_some() => {
+                    match hint {
+                        Ok(getrich_infra::InfraSignal::ChatChanged { workspace_id })
+                            if Some(&workspace_id) == chat_workspace.as_ref() => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        _ => continue,
+                    }
+                    let Some(sessions) = sessions.as_ref() else { break; };
+                    if !sessions.get_session(&session_tok).await.is_some_and(|session| sessions.is_super_admin(&session.email)) {
+                        break;
+                    }
+                    yield Ok(Event::default().event("chat.changed").data("invalidate"));
                 }
                 msg = rx.recv() => {
                     match msg {

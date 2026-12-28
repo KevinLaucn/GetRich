@@ -18,6 +18,34 @@ pub use error::{ZernioReadError, ZernioSendError};
 use getrich_core::contracts::SocialInboxChannel;
 
 /// 校验 Zernio 资源 ID（仅允许 ASCII 字母数字、`-` 与 `_`，长度不超过 160）。
+// v2 Message.id is the platform ID. It may include punctuation (e.g. wamid.).
+// It is never interpolated into an API path without separate path validation.
+pub(crate) fn interaction(
+    value: &serde_json::Value,
+) -> Option<getrich_core::chat::ChatInteraction> {
+    let field = |paths: &[&str]| {
+        paths
+            .iter()
+            .find_map(|p| value.pointer(p).and_then(|v| v.as_str()).map(str::to_owned))
+    };
+    getrich_core::chat::ChatInteraction::inbound(
+        field(&[
+            "/replyTo",
+            "/replyTo/id",
+            "/replyTo/messageId",
+            "/reply_to/mid",
+            "/context/id",
+        ]),
+        field(&[
+            "/quickReply/payload",
+            "/quick_reply/payload",
+            "/quickReplyPayload",
+            "/interactive/button_reply/id",
+            "/button/payload",
+        ]),
+    )
+}
+
 pub fn valid_zernio_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 160
@@ -52,19 +80,7 @@ pub(crate) fn compact(text: Option<String>, limit: usize) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn safe_picture_url(raw: Option<String>) -> Option<String> {
-    let trimmed = raw?.trim().to_owned();
-    if trimmed.is_empty()
-        || trimmed.len() > 2048
-        || trimmed
-            .chars()
-            .any(|ch| ch.is_control() || ch.is_whitespace())
-    {
-        return None;
-    }
-    let parsed = reqwest::Url::parse(&trimmed).ok()?;
-    (parsed.scheme() == "https" && parsed.host_str().is_some()).then_some(trimmed)
-}
+pub(crate) use crate::contact_avatar::display_url as safe_picture_url;
 
 pub(crate) fn timestamp(value: &str) -> Option<String> {
     chrono::DateTime::parse_from_rfc3339(value)

@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import { ChatAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -51,7 +51,7 @@ export function MailContactIdentityMenu({
           />
         }
       >
-        <ChatAvatar
+        <ContactAvatar
           identity={email || name}
           initials={initials}
           avatarSrc={avatarUrl ?? undefined}
@@ -67,7 +67,7 @@ export function MailContactIdentityMenu({
       >
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center gap-2 px-2 py-2">
-            <ChatAvatar
+            <ContactAvatar
               identity={email || name}
               initials={initials}
               avatarSrc={avatarUrl ?? undefined}

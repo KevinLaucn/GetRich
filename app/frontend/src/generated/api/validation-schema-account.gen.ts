@@ -1,6 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
-import { zEmptyObject, zMailTranslationProvider, zShippingCustomsDeclaration, zShippingDimensionUnit, zShippingEnvironment, zShippingWeightUnit } from './validation-schema-common.gen.ts';
+import { zChatAttachmentMeta, zChatInteraction, zEmptyObject, zMailTranslationProvider, zMessageDeliveryStatus, zShippingCustomsDeclaration, zShippingDimensionUnit, zShippingEnvironment, zShippingWeightUnit } from './validation-schema-common.gen.ts';
 import { zForegroundMailEvent, zWorkspaceNotificationEvent } from './validation-schema-core.gen.ts';
 
 export const zBlockedSender = z.strictObject({
@@ -177,12 +177,19 @@ export const zToolsSettingsUpdateRequest = z.strictObject({
     revision: z.string().nullish()
 });
 
+export const zVisitorRead = z.strictObject({
+    seenMessageId: z.uuid()
+});
+
 export const zWebsiteHeartbeatRequest = z.object({
     presence: z.string()
 });
 
 export const zWebsitePublicMessage = z.object({
+    attachments: z.array(zChatAttachmentMeta).optional(),
+    deliveryStatus: zMessageDeliveryStatus.optional(),
     id: z.uuid(),
+    interaction: zChatInteraction.nullish(),
     senderKind: z.string(),
     sentAt: z.string(),
     text: z.string()
@@ -197,7 +204,9 @@ export const zWebsiteMessagesResponse = z.object({
 });
 
 export const zWebsiteSendMessageRequest = z.object({
+    attachmentId: z.uuid().nullish(),
     idempotencyKey: z.string(),
+    interaction: zChatInteraction.nullish(),
     text: z.string()
 });
 
@@ -207,6 +216,7 @@ export const zWebsiteSessionRequest = z.object({
 });
 
 export const zWebsiteSessionResponse = z.object({
+    attachmentMaxBytes: z.int().gte(0).optional(),
     connectionId: z.uuid(),
     conversationId: z.uuid().nullish(),
     displayNumber: z.int().nullish(),
@@ -305,7 +315,17 @@ export const zShippingToolQuoteRatesBody = zShippingToolQuoteRequest;
 
 export const zTranslationTextRunBody = zTextTranslationRequest;
 
+export const zWebsiteChatDownloadQuery = z.object({
+    id: z.uuid()
+});
+
+export const zWebsiteChatUploadQuery = z.object({
+    filename: z.string()
+});
+
 export const zPostWebsiteHeartbeatBody = zWebsiteHeartbeatRequest;
+
+export const zPostWebsiteMarkReadBody = zVisitorRead;
 
 export const zGetWebsiteMessagesQuery = z.object({
     cursor: z.string().optional(),

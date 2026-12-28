@@ -17,6 +17,7 @@ pub struct WebsiteMessageRow {
     pub sender_kind: String,
     pub visibility: String,
     pub body_text: String,
+    pub interaction: Option<getrich_core::chat::ChatInteraction>,
     pub delivery_status: String,
     pub sent_at: DateTime<Utc>,
 }
@@ -31,6 +32,11 @@ impl<'r> FromRow<'r, PgRow> for WebsiteMessageRow {
             sender_kind: row.try_get("sender_kind")?,
             visibility: row.try_get("visibility")?,
             body_text: row.try_get("body_text")?,
+            interaction: row
+                .try_get::<Option<sqlx::types::Json<getrich_core::chat::ChatInteraction>>, _>(
+                    "interaction",
+                )?
+                .map(|j| j.0),
             delivery_status: row.try_get("delivery_status")?,
             sent_at: row.try_get("sent_at")?,
         })
@@ -148,7 +154,7 @@ impl ChatMessageStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn append_within_tx(
+    pub async fn append_within_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         workspace_id: Uuid,
         conversation_id: Uuid,
@@ -181,7 +187,7 @@ impl ChatMessageStore {
                WHERE client_idempotency_key IS NOT NULL
              DO NOTHING
              RETURNING id, workspace_id, conversation_id, connection_id, sender_kind, visibility,
-                       body_text, delivery_status, sent_at",
+                       body_text, delivery_status, interaction, sent_at",
         )
         .bind(workspace_id)
         .bind(conversation_id)
@@ -196,7 +202,7 @@ impl ChatMessageStore {
         let Some(row) = row else {
             let existing: WebsiteMessageRow = sqlx::query_as(
                 "SELECT id, workspace_id, conversation_id, connection_id, sender_kind, visibility,
-                        body_text, delivery_status, sent_at
+                        body_text, delivery_status, interaction, sent_at
                  FROM facai.chat_messages
                  WHERE workspace_id = $1 AND conversation_id = $2 AND connection_id = $3
                    AND sender_kind = $4 AND visibility = $5 AND client_idempotency_key = $6",
@@ -218,7 +224,11 @@ impl ChatMessageStore {
         };
 
         if visibility == "visitor" {
-            let preview: String = body_text.trim().chars().take(240).collect();
+            let preview: String = if body_text.is_empty() {
+                "[附件]".into()
+            } else {
+                body_text.trim().chars().take(240).collect()
+            };
             let is_visitor = sender_kind == "visitor";
             sqlx::query(
                 "UPDATE facai.chat_conversations
@@ -240,6 +250,7 @@ impl ChatMessageStore {
             .execute(&mut **tx)
             .await?;
         }
+        super::changes::bump(tx, workspace_id, connection_id).await?;
         Ok((row, true))
     }
 
@@ -263,8 +274,8 @@ impl ChatMessageStore {
             expected_auth_generation,
         )
         .await?;
-        sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM facai.chat_conversations
+        let prior = sqlx::query_scalar::<_, i32>(
+            "SELECT unread_count FROM facai.chat_conversations
              WHERE workspace_id=$1 AND connection_id=$2 AND id=$3 FOR UPDATE",
         )
         .bind(workspace_id)
@@ -300,8 +311,84 @@ impl ChatMessageStore {
         .bind(seen_message_id)
         .fetch_one(&mut *tx)
         .await?;
+        let changed = Self::mark_visible_read(
+            &mut tx,
+            workspace_id,
+            connection_id,
+            conversation_id,
+            seen_message_id,
+            "visitor",
+        )
+        .await?;
+        if unread != prior || changed {
+            super::changes::bump(&mut tx, workspace_id, connection_id).await?;
+        }
         tx.commit().await?;
         Ok(unread.max(0) as u64)
+    }
+
+    /// Caller holds the connection and conversation locks. Never infer a read
+    /// from polling. A cursor cannot acknowledge newer arrivals or notes.
+    pub async fn mark_visible_read(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        workspace: Uuid,
+        connection: Uuid,
+        conversation: Uuid,
+        seen: Uuid,
+        sender: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let at:DateTime<Utc>=sqlx::query_scalar("SELECT sent_at FROM facai.chat_messages
+          WHERE workspace_id=$1 AND connection_id=$2 AND conversation_id=$3 AND id=$4 AND visibility='visitor' AND sender_kind IN ('visitor','staff')")
+            .bind(workspace).bind(connection).bind(conversation).bind(seen).fetch_one(&mut **tx).await?;
+        let updated=sqlx::query("UPDATE facai.chat_messages SET delivery_status='read'
+          WHERE workspace_id=$1 AND connection_id=$2 AND conversation_id=$3 AND visibility='visitor' AND sender_kind=$4
+            AND (sent_at,id)<=($5,$6) AND delivery_status IN ('accepted','sent','delivered')")
+            .bind(workspace).bind(connection).bind(conversation).bind(sender).bind(at).bind(seen).execute(&mut **tx).await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
+    pub async fn bind_interaction(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        msg: &WebsiteMessageRow,
+        inserted: bool,
+        data: Option<&getrich_core::chat::ChatInteraction>,
+    ) -> Result<(), sqlx::Error> {
+        let conflict = || sqlx::Error::Protocol("chat idempotency key payload conflict".into());
+        if !inserted {
+            if msg.interaction.as_ref() != data {
+                return Err(conflict());
+            }
+            return Ok(());
+        }
+        let Some(data) = data else { return Ok(()) };
+        if let Some(target) = &data.reply_to_external_message_id {
+            let id = Uuid::parse_str(target).map_err(|_| conflict())?;
+            let (sender,options)=sqlx::query_as::<_,(String,Option<sqlx::types::Json<getrich_core::chat::ChatInteraction>>)>(
+              "SELECT sender_kind,interaction FROM facai.chat_messages WHERE workspace_id=$1 AND connection_id=$2 AND conversation_id=$3
+              AND id=$4 AND id<>$5 AND visibility='visitor' AND sender_kind IN ('visitor','staff')")
+              .bind(msg.workspace_id).bind(msg.connection_id).bind(msg.conversation_id).bind(id).bind(msg.id)
+              .fetch_optional(&mut **tx).await?.ok_or_else(conflict)?;
+            if let Some(choice) = &data.quick_reply_payload
+                && (sender != "staff"
+                    || msg.sender_kind != "visitor"
+                    || !options.is_some_and(|v| {
+                        v.quick_replies
+                            .iter()
+                            .any(|b| b.payload == *choice && b.title == msg.body_text)
+                    }))
+            {
+                return Err(conflict());
+            }
+        }
+        sqlx::query(
+            "UPDATE facai.chat_messages SET interaction=$3 WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(msg.workspace_id)
+        .bind(msg.id)
+        .bind(sqlx::types::Json(data))
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
     }
 
     /// Read scoped newest-first messages; visitor reads never include internal notes.
@@ -360,7 +447,7 @@ impl ChatMessageStore {
     ) -> Result<Vec<WebsiteMessageRow>, sqlx::Error> {
         sqlx::query_as(
             "SELECT id, workspace_id, conversation_id, connection_id, sender_kind, visibility,
-                    body_text, delivery_status, sent_at
+                    body_text, delivery_status, interaction, sent_at
              FROM facai.chat_messages
              WHERE workspace_id = $1 AND connection_id = $2 AND conversation_id = $3
                AND ($4 OR visibility = 'visitor')

@@ -7,7 +7,9 @@
 
 pub mod capabilities;
 pub mod error;
+pub mod interaction;
 pub mod models;
+pub use interaction::{ChatInteraction, ChatQuickReply, ReplyWindow, ReplyWindowState};
 pub mod provider;
 
 pub use capabilities::{
@@ -16,8 +18,9 @@ pub use capabilities::{
 pub use error::ChatCoreError;
 pub use models::{
     AuthorizationState, ChannelConnection, ChatAttachmentMeta, ChatChannel, ChatConversation,
-    ChatMessage, ChatProviderKind, ConnectionState, ConversationPage, MessageDeliveryStatus,
-    MessageDirection, MessagePage, MessageVisibility, NormalizedWebhookEvent,
-    NormalizedWebhookEventKind, PresenceStatus, SendMessageCommand, SendMessageReceipt,
+    ChatMessage, ChatProviderKind, ConnectionState, ConversationPage, MediaUrl,
+    MessageDeliveryStatus, MessageDirection, MessagePage, MessageVisibility,
+    NormalizedWebhookEvent, NormalizedWebhookEventKind, PresenceStatus, SendAttachment,
+    SendMessageCommand, SendMessageReceipt,
 };
 pub use provider::{ChatProviderAdapter, ProviderAuthContext};

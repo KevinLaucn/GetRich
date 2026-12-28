@@ -80,12 +80,18 @@ struct RawEvent {
 
 #[derive(Deserialize)]
 struct EventData {
+    #[serde(default)]
+    metadata: serde_json::Value,
     object: Option<MessageScope>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MessageScope {
+    sent_at: Option<String>,
+    created_at: Option<String>,
+    #[serde(default)]
+    metadata: serde_json::Value,
     account_id: String,
     platform: Option<String>,
     #[serde(alias = "messageId")]
@@ -94,6 +100,8 @@ struct MessageScope {
     direction: Option<String>,
     sender_name: Option<String>,
     sender_username: Option<String>,
+    #[serde(default)]
+    attachments: serde_json::Value,
     #[serde(alias = "message", alias = "body")]
     text: Option<String>,
 }
@@ -130,6 +138,8 @@ pub fn parse_webhook_event(
     if event.kind == "webhook.test" || (event.test && is_message_event(&event.kind)) {
         return Ok(Some(NormalizedWebhookEvent {
             provider: ChatProviderKind::Zernio,
+            interaction: None,
+            event_ms: None,
             channel: None,
             event_id: event.id,
             provider_account_id: None,
@@ -137,16 +147,15 @@ pub fn parse_webhook_event(
             external_message_id: None,
             sender_name: None,
             message_preview: None,
+            attachments: Vec::new(),
             kind: NormalizedWebhookEventKind::WebhookTest,
         }));
     }
     if !is_message_event(&event.kind) {
         return Ok(None);
     }
-    let object = event
-        .data
-        .and_then(|d| d.object)
-        .ok_or(ZernioWebhookParseError)?;
+    let data = event.data.ok_or(ZernioWebhookParseError)?;
+    let object = data.object.ok_or(ZernioWebhookParseError)?;
     // An explicitly unsupported platform must not be treated as an absent hint.
     if object
         .platform
@@ -203,9 +212,27 @@ pub fn parse_webhook_event(
         event_id: event.id,
         provider_account_id: Some(object.account_id),
         external_thread_key: object.conversation_id.filter(|s| valid_zernio_id(s)),
-        external_message_id: object.id.filter(|s| valid_zernio_id(s)),
+        external_message_id: object
+            .id
+            .filter(|s| s.len() <= 1024 && getrich_core::chat::interaction::bounded(s, 1024)),
+        event_ms: object
+            .sent_at
+            .as_deref()
+            .or(object.created_at.as_deref())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.timestamp_millis()),
+        interaction: super::interaction(&data.metadata)
+            .or_else(|| super::interaction(&object.metadata)),
         sender_name,
         message_preview,
+        attachments: object
+            .attachments
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(10)
+            .map(|part| crate::chat_media::from_history(ChatProviderKind::Zernio, part))
+            .collect(),
         kind,
     }))
 }

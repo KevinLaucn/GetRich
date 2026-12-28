@@ -3,7 +3,7 @@ import { AlertCircle, Mail, MessagesSquare, PackageCheck, RefreshCw, Sparkles, U
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { DateTimeText } from '@/components/common/datetime';
 import type { TaskOriginType, TaskRecord, TaskStatus } from '@/services/tasks';
 import {

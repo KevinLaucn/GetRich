@@ -114,6 +114,14 @@ export const zChatAttachmentMeta = z.object({
     width: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
 });
 
+export const zChatChangeRequest = z.object({
+    cursor: z.string().nullish()
+});
+
+export const zChatChangeResponse = z.object({
+    cursor: z.string()
+});
+
 /**
  * 业务渠道标识（消息实际来自哪个业务渠道）。
  *
@@ -132,7 +140,8 @@ export const zChatConnectionConversationsRequest = z.object({
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
     cursor: z.string().nullish(),
-    limit: z.int().gte(0).nullish()
+    limit: z.int().gte(0).nullish(),
+    trackedUnread: z.array(z.uuid()).max(1000).optional()
 });
 
 export const zChatConnectionMessagesRequest = z.object({
@@ -144,13 +153,11 @@ export const zChatConnectionMessagesRequest = z.object({
     limit: z.int().gte(0).nullish()
 });
 
-export const zChatConnectionSendRequest = z.object({
+export const zChatParticipantRequest = z.object({
     authGeneration: z.uuid(),
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
-    externalThreadKey: z.string(),
-    idempotencyKey: z.string(),
-    text: z.string()
+    externalThreadKey: z.string()
 });
 
 /**
@@ -162,15 +169,43 @@ export const zChatProviderKind = z.enum([
     'zernio'
 ]);
 
+export const zChatQuickReply = z.object({
+    payload: z.string(),
+    title: z.string()
+});
+
+/**
+ * A button offered to the recipient and a selection returned by the
+ * recipient are different events. Selection is accepted only on inbound paths.
+ */
+export const zChatInteraction = z.object({
+    quickReplies: z.array(zChatQuickReply).optional(),
+    quickReplyPayload: z.string().nullish(),
+    replyToExternalMessageId: z.string().nullish()
+});
+
+export const zChatConnectionSendRequest = z.object({
+    attachmentId: z.uuid().nullish(),
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    externalThreadKey: z.string(),
+    idempotencyKey: z.string(),
+    interaction: zChatInteraction.nullish(),
+    text: z.string()
+});
+
 export const zChatResolveSendIntentResponse = z.object({
     resolved: z.boolean()
 });
 
 export const zChatSendIntentQuery = z.object({
+    attachmentSha: z.string().nullish(),
     authGeneration: z.uuid(),
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
     externalThreadKey: z.string(),
+    interaction: zChatInteraction.nullish(),
     requestId: z.uuid().nullish(),
     text: z.string()
 });
@@ -178,10 +213,12 @@ export const zChatSendIntentQuery = z.object({
 export const zChatSendIntentResolution = z.enum(['user_confirmed_sent', 'user_confirmed_not_sent']);
 
 export const zChatResolveSendIntentRequest = z.object({
+    attachmentSha: z.string().nullish(),
     authGeneration: z.uuid(),
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
     externalThreadKey: z.string(),
+    interaction: zChatInteraction.nullish(),
     requestId: z.uuid(),
     resolution: zChatSendIntentResolution,
     text: z.string()
@@ -449,6 +486,13 @@ export const zCrmIdentityInput = z.object({
     linkSource: z.string().nullish()
 });
 
+export const zCrmIdentityKey = z.object({
+    channel: z.string(),
+    externalValue: z.string(),
+    identityScope: z.string().nullish(),
+    integrationAccountId: z.string().nullish()
+});
+
 export const zCrmImportClassificationItem = z.object({
     id: z.string(),
     name: z.string()
@@ -542,6 +586,20 @@ export const zCrmRecordPatchRequest = z.object({
     sourceId: z.string().nullish(),
     starred: z.boolean().nullish(),
     status: z.string().nullish()
+});
+
+export const zCrmResolveIdentitiesRequest = z.object({
+    identities: z.array(zCrmIdentityKey).max(100)
+});
+
+export const zCrmResolvedIdentity = z.object({
+    contactId: z.string(),
+    index: z.int().gte(0),
+    name: z.string()
+});
+
+export const zCrmResolvedIdentities = z.object({
+    matches: z.array(zCrmResolvedIdentity)
 });
 
 export const zCrmSearchHit = z.object({
@@ -673,6 +731,17 @@ export const zEtsyVerifyResponse = z.object({
     refreshed: z.boolean(),
     shops: z.array(zEtsyShopInfo),
     state: z.string()
+});
+
+/**
+ * Ephemeral presentation returned by an authorized external directory.
+ * The external ID has meaning only within the source account.
+ */
+export const zExternalContactProfile = z.object({
+    avatarUrl: z.string().nullish(),
+    displayName: z.string().nullish(),
+    externalId: z.string(),
+    username: z.string().nullish()
 });
 
 export const zForegroundMailEvent = z.object({
@@ -1839,23 +1908,21 @@ export const zMessageVisibility = z.enum(['public', 'internal']);
  */
 export const zChatMessage = z.object({
     attachments: z.array(zChatAttachmentMeta),
+    canQuote: z.boolean().optional(),
     channel: zChatChannel,
     connectionId: z.uuid(),
+    deleted: z.boolean().optional(),
     deliveryStatus: zMessageDeliveryStatus,
     direction: zMessageDirection,
+    echo: z.boolean().optional(),
     externalMessageId: z.string(),
     externalThreadKey: z.string(),
+    interaction: zChatInteraction.nullish(),
     messageId: z.uuid().nullish(),
     provider: zChatProviderKind,
     sentAt: z.string(),
     text: z.string(),
     visibility: zMessageVisibility
-});
-
-export const zChatConnectionMessagesResponse = z.object({
-    hasMore: z.boolean(),
-    items: z.array(zChatMessage),
-    nextCursor: z.string().nullish()
 });
 
 export const zMetaIntegrationConfigurationResponse = z.object({
@@ -1890,11 +1957,12 @@ export const zNativeWebsiteMarkReadRequest = z.object({
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
     externalThreadKey: z.string(),
-    seenMessageId: z.uuid()
+    seenMessageId: z.string()
 });
 
 export const zNativeWebsiteMarkReadResponse = z.object({
-    unreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    receiptSent: z.boolean().optional(),
+    unreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 
 export const zNotificationKind = z.enum([
@@ -1932,13 +2000,15 @@ export const zChatConversation = z.object({
     presence: zPresenceStatus.nullish(),
     provider: zChatProviderKind,
     unreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    unreadCountKnown: z.boolean().nullish(),
     updatedAt: z.string()
 });
 
 export const zChatConnectionConversationsResponse = z.object({
     hasMore: z.boolean(),
     items: z.array(zChatConversation),
-    nextCursor: z.string().nullish()
+    nextCursor: z.string().nullish(),
+    unreadCounts: z.record(z.string(), z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })).optional()
 });
 
 /**
@@ -1948,6 +2018,8 @@ export const zChatConnectionConversationsResponse = z.object({
  */
 export const zProviderCapabilities = z.object({
     archiveConversation: z.boolean(),
+    attachmentMaxBytes: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).optional(),
+    audioAttachments: z.boolean().optional(),
     editMessage: z.boolean(),
     fileAttachments: z.boolean(),
     historyPagination: z.boolean(),
@@ -1957,13 +2029,18 @@ export const zProviderCapabilities = z.object({
     internalNotes: z.boolean(),
     listArchived: z.boolean().optional(),
     manualSendReconciliation: z.boolean().optional(),
+    markSeen: z.boolean().optional(),
+    participantProfile: z.boolean().optional(),
     presence: z.boolean(),
+    quickReplyLimit: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    quoteReply: z.boolean().optional(),
     readReceipts: z.boolean(),
     recentHistoryLimit: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     replyWindowEnforced: z.boolean(),
     textReply: z.boolean(),
     unreadCounts: z.boolean().optional(),
-    unsendMessage: z.boolean()
+    unsendMessage: z.boolean(),
+    videoAttachments: z.boolean().optional()
 });
 
 /**
@@ -1978,6 +2055,7 @@ export const zChannelConnection = z.object({
     authorizationState: zAuthorizationState,
     avatarUrl: z.string().nullish(),
     capabilities: zProviderCapabilities,
+    changeRevision: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).optional(),
     channel: zChatChannel,
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
@@ -2210,6 +2288,25 @@ export const zMailPreferencesPatch = z.object({
     taskNotificationsEnabled: z.boolean().optional()
 });
 
+export const zReplyWindowState = z.enum([
+    'unrestricted',
+    'unknown',
+    'open',
+    'closed'
+]);
+
+export const zReplyWindow = z.object({
+    expiresAtMs: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    state: zReplyWindowState
+});
+
+export const zChatConnectionMessagesResponse = z.object({
+    hasMore: z.boolean(),
+    items: z.array(zChatMessage),
+    nextCursor: z.string().nullish(),
+    replyWindow: zReplyWindow.nullish()
+});
+
 export const zSessionResponse = z.object({
     email: z.string(),
     isSuperAdmin: z.boolean(),
@@ -2432,6 +2529,7 @@ export const zSocialInboxConversation = z.object({
     participantUsername: z.string().nullish(),
     preview: z.string(),
     unread: z.boolean(),
+    unreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
     updatedAt: z.string()
 });
 
@@ -2954,6 +3052,10 @@ export const zVaultwardenUpdateRequest = z.object({
     vaultEmail: z.string().nullish()
 });
 
+export const zVisitorRead = z.object({
+    seenMessageId: z.uuid()
+});
+
 export const zWebDavActivityOutcome = z.enum([
     'succeeded',
     'failed',
@@ -3113,7 +3215,10 @@ export const zWebsiteHeartbeatRequest = z.object({
 });
 
 export const zWebsitePublicMessage = z.object({
+    attachments: z.array(zChatAttachmentMeta).optional(),
+    deliveryStatus: zMessageDeliveryStatus.optional(),
     id: z.uuid(),
+    interaction: zChatInteraction.nullish(),
     senderKind: z.string(),
     sentAt: z.string(),
     text: z.string()
@@ -3128,7 +3233,9 @@ export const zWebsiteMessagesResponse = z.object({
 });
 
 export const zWebsiteSendMessageRequest = z.object({
+    attachmentId: z.uuid().nullish(),
     idempotencyKey: z.string(),
+    interaction: zChatInteraction.nullish(),
     text: z.string()
 });
 
@@ -3138,6 +3245,7 @@ export const zWebsiteSessionRequest = z.object({
 });
 
 export const zWebsiteSessionResponse = z.object({
+    attachmentMaxBytes: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).optional(),
     connectionId: z.uuid(),
     conversationId: z.uuid().nullish(),
     displayNumber: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
@@ -3535,11 +3643,40 @@ export const zAgentMessagesListResponse = zAgentMessageListResponse;
  */
 export const zAgentUsageReadResponse = zAgentUsageSummaryResponse;
 
+export const zChatDownloadQuery = z.object({
+    connectionId: z.uuid(),
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    id: z.uuid()
+});
+
+export const zChatDownloadResponse = z.array(z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }));
+
+export const zChatUploadBody = z.string();
+
+export const zChatUploadQuery = z.object({
+    connectionId: z.uuid(),
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    externalThreadKey: z.string(),
+    filename: z.string()
+});
+
+export const zChatUploadResponse = zChatAttachmentMeta;
+
 export const zGetConnectionsResponse = zChatConnectionsResponse;
+
+export const zPostConnectionChangesBody = zChatChangeRequest;
+
+export const zPostConnectionChangesResponse = zChatChangeResponse;
 
 export const zPostConnectionConversationsBody = zChatConnectionConversationsRequest;
 
 export const zPostConnectionConversationsResponse = zChatConnectionConversationsResponse;
+
+export const zPostConnectionMarkReadBody = zNativeWebsiteMarkReadRequest;
+
+export const zPostConnectionMarkReadResponse = zNativeWebsiteMarkReadResponse;
 
 export const zPostConnectionMessagesBody = zChatConnectionMessagesRequest;
 
@@ -3552,6 +3689,10 @@ export const zPutNativeWebsiteConnectionResponse = zChannelConnection;
 export const zPostNativeWebsiteMarkReadBody = zNativeWebsiteMarkReadRequest;
 
 export const zPostNativeWebsiteMarkReadResponse = zNativeWebsiteMarkReadResponse;
+
+export const zPostConnectionParticipantBody = zChatParticipantRequest;
+
+export const zPostConnectionParticipantResponse = zExternalContactProfile;
 
 export const zPostConnectionSendBody = zChatConnectionSendRequest;
 
@@ -3694,6 +3835,10 @@ export const zCrmLookupIdentityQuery = z.object({
 });
 
 export const zCrmLookupIdentityResponse = zCrmIdentityLookupResponse;
+
+export const zCrmResolveIdentitiesBody = zCrmResolveIdentitiesRequest;
+
+export const zCrmResolveIdentitiesResponse = zCrmResolvedIdentities;
 
 export const zCrmImportSnapshotBody = zCrmImportSnapshotRequest;
 
@@ -4211,7 +4356,7 @@ export const zPushSubscribeBody = zPushSubscribeRequest;
 export const zPushSubscribeResponse = zEmptyObject;
 
 /**
- * Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; ready/ping are comments
+ * Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; chat.changed carries the literal invalidate; ready/ping are comments
  */
 export const zPushForegroundResponse = zForegroundNotificationItem;
 
@@ -5129,6 +5274,28 @@ export const zMailWebhookStatusQuery = z.object({
  */
 export const zMailWebhookStatusResponse2 = zMailWebhookStatusResponse;
 
+export const zWebsiteChatDownloadHeaders = z.object({
+    'X-Visitor-Token': z.string()
+});
+
+export const zWebsiteChatDownloadQuery = z.object({
+    id: z.uuid()
+});
+
+export const zWebsiteChatDownloadResponse = z.array(z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }));
+
+export const zWebsiteChatUploadBody = z.string();
+
+export const zWebsiteChatUploadHeaders = z.object({
+    'X-Visitor-Token': z.string()
+});
+
+export const zWebsiteChatUploadQuery = z.object({
+    filename: z.string()
+});
+
+export const zWebsiteChatUploadResponse = zChatAttachmentMeta;
+
 export const zPostWebsiteHeartbeatBody = zWebsiteHeartbeatRequest;
 
 export const zPostWebsiteHeartbeatHeaders = z.object({
@@ -5136,6 +5303,17 @@ export const zPostWebsiteHeartbeatHeaders = z.object({
 });
 
 export const zPostWebsiteHeartbeatResponse = z.void();
+
+export const zPostWebsiteMarkReadBody = zVisitorRead;
+
+export const zPostWebsiteMarkReadHeaders = z.object({
+    'X-Visitor-Token': z.string()
+});
+
+/**
+ * Public staff messages acknowledged
+ */
+export const zPostWebsiteMarkReadResponse = z.void();
 
 export const zGetWebsiteMessagesHeaders = z.object({
     'X-Visitor-Token': z.string()

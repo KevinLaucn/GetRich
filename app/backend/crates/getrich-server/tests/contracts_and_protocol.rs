@@ -397,6 +397,7 @@ async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
     assert_eq!(res.status(), StatusCode::OK);
     let csp = res.headers()["content-security-policy"].to_str().unwrap();
     assert!(csp.contains("img-src 'self' data: blob: https:;"));
+    assert!(csp.contains("media-src 'self' blob:;"));
     assert!(csp.contains("script-src 'self';"));
     assert_eq!(
         res.headers().get("x-content-type-options").unwrap(),
@@ -669,6 +670,7 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         picture_cache: Default::default(),
     });
     let admin = IntegrationAdministration {
+        chat_media: None,
         store: IntegrationSettingsStore::new(pool, crypto.clone()),
         vaultwarden_origin: watch::channel(None).0,
         vaultwarden_write: Mutex::default(),

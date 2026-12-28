@@ -1,5 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
+import { zChatAttachmentMeta, zChatInteraction, zMessageDeliveryStatus } from './validation-schema-common.gen.ts';
 import { zChatChannel, zSocialInboxAccount, zSocialInboxChannel } from './validation-schema-core.gen.ts';
 
 export const zAuthorizationState = z.enum([
@@ -11,15 +12,12 @@ export const zAuthorizationState = z.enum([
     'unavailable'
 ]);
 
-export const zChatAttachmentMeta = z.object({
-    byteSize: z.int().gte(0).nullish(),
-    filename: z.string(),
-    height: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
-    id: z.string(),
-    mediaType: z.string(),
-    thumbnailUrl: z.string().nullish(),
-    url: z.string().nullish(),
-    width: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
+export const zChatChangeRequest = z.strictObject({
+    cursor: z.string().nullish()
+});
+
+export const zChatChangeResponse = z.object({
+    cursor: z.string()
 });
 
 export const zChatConnectionConversationsRequest = z.object({
@@ -28,7 +26,8 @@ export const zChatConnectionConversationsRequest = z.object({
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
     cursor: z.string().nullish(),
-    limit: z.int().gte(0).nullish()
+    limit: z.int().gte(0).nullish(),
+    trackedUnread: z.array(z.uuid()).max(1000).optional()
 });
 
 export const zChatConnectionMessagesRequest = z.object({
@@ -40,13 +39,11 @@ export const zChatConnectionMessagesRequest = z.object({
     limit: z.int().gte(0).nullish()
 });
 
-export const zChatConnectionSendRequest = z.object({
+export const zChatParticipantRequest = z.strictObject({
     authGeneration: z.uuid(),
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
-    externalThreadKey: z.string(),
-    idempotencyKey: z.string(),
-    text: z.string()
+    externalThreadKey: z.string()
 });
 
 export const zChatProviderKind = z.enum([
@@ -55,15 +52,28 @@ export const zChatProviderKind = z.enum([
     'zernio'
 ]);
 
+export const zChatConnectionSendRequest = z.object({
+    attachmentId: z.uuid().nullish(),
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    externalThreadKey: z.string(),
+    idempotencyKey: z.string(),
+    interaction: zChatInteraction.nullish(),
+    text: z.string()
+});
+
 export const zChatResolveSendIntentResponse = z.object({
     resolved: z.boolean()
 });
 
 export const zChatSendIntentQuery = z.object({
+    attachmentSha: z.string().nullish(),
     authGeneration: z.uuid(),
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
     externalThreadKey: z.string(),
+    interaction: zChatInteraction.nullish(),
     requestId: z.uuid().nullish(),
     text: z.string()
 });
@@ -71,10 +81,12 @@ export const zChatSendIntentQuery = z.object({
 export const zChatSendIntentResolution = z.enum(['user_confirmed_sent', 'user_confirmed_not_sent']);
 
 export const zChatResolveSendIntentRequest = z.object({
+    attachmentSha: z.string().nullish(),
     authGeneration: z.uuid(),
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
     externalThreadKey: z.string(),
+    interaction: zChatInteraction.nullish(),
     requestId: z.uuid(),
     resolution: zChatSendIntentResolution,
     text: z.string()
@@ -101,16 +113,12 @@ export const zConnectionState = z.enum([
     'pending_verification'
 ]);
 
-export const zMessageDeliveryStatus = z.enum([
-    'pending',
-    'sending',
-    'accepted',
-    'sent',
-    'delivered',
-    'read',
-    'failed',
-    'unknown'
-]);
+export const zExternalContactProfile = z.object({
+    avatarUrl: z.string().nullish(),
+    displayName: z.string().nullish(),
+    externalId: z.string(),
+    username: z.string().nullish()
+});
 
 export const zChatConnectionSendResponse = z.object({
     deliveryStatus: zMessageDeliveryStatus,
@@ -129,23 +137,21 @@ export const zMessageVisibility = z.enum(['public', 'internal']);
 
 export const zChatMessage = z.object({
     attachments: z.array(zChatAttachmentMeta),
+    canQuote: z.boolean().optional(),
     channel: zChatChannel,
     connectionId: z.uuid(),
+    deleted: z.boolean().optional(),
     deliveryStatus: zMessageDeliveryStatus,
     direction: zMessageDirection,
+    echo: z.boolean().optional(),
     externalMessageId: z.string(),
     externalThreadKey: z.string(),
+    interaction: zChatInteraction.nullish(),
     messageId: z.uuid().nullish(),
     provider: zChatProviderKind,
     sentAt: z.string(),
     text: z.string(),
     visibility: zMessageVisibility
-});
-
-export const zChatConnectionMessagesResponse = z.object({
-    hasMore: z.boolean(),
-    items: z.array(zChatMessage),
-    nextCursor: z.string().nullish()
 });
 
 export const zNativeWebsiteConnectionUpdateRequest = z.object({
@@ -157,11 +163,12 @@ export const zNativeWebsiteMarkReadRequest = z.object({
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
     externalThreadKey: z.string(),
-    seenMessageId: z.uuid()
+    seenMessageId: z.string()
 });
 
 export const zNativeWebsiteMarkReadResponse = z.object({
-    unreadCount: z.int().gte(0)
+    receiptSent: z.boolean().optional(),
+    unreadCount: z.int().gte(0).nullish()
 });
 
 export const zPresenceStatus = z.enum(['online', 'offline']);
@@ -183,17 +190,21 @@ export const zChatConversation = z.object({
     presence: zPresenceStatus.nullish(),
     provider: zChatProviderKind,
     unreadCount: z.int().gte(0),
+    unreadCountKnown: z.boolean().nullish(),
     updatedAt: z.string()
 });
 
 export const zChatConnectionConversationsResponse = z.object({
     hasMore: z.boolean(),
     items: z.array(zChatConversation),
-    nextCursor: z.string().nullish()
+    nextCursor: z.string().nullish(),
+    unreadCounts: z.record(z.string(), z.int().gte(0)).optional()
 });
 
 export const zProviderCapabilities = z.object({
     archiveConversation: z.boolean(),
+    attachmentMaxBytes: z.int().gte(0).optional(),
+    audioAttachments: z.boolean().optional(),
     editMessage: z.boolean(),
     fileAttachments: z.boolean(),
     historyPagination: z.boolean(),
@@ -203,13 +214,18 @@ export const zProviderCapabilities = z.object({
     internalNotes: z.boolean(),
     listArchived: z.boolean().optional(),
     manualSendReconciliation: z.boolean().optional(),
+    markSeen: z.boolean().optional(),
+    participantProfile: z.boolean().optional(),
     presence: z.boolean(),
+    quickReplyLimit: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    quoteReply: z.boolean().optional(),
     readReceipts: z.boolean(),
     recentHistoryLimit: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     replyWindowEnforced: z.boolean(),
     textReply: z.boolean(),
     unreadCounts: z.boolean().optional(),
-    unsendMessage: z.boolean()
+    unsendMessage: z.boolean(),
+    videoAttachments: z.boolean().optional()
 });
 
 export const zChannelConnection = z.object({
@@ -218,6 +234,7 @@ export const zChannelConnection = z.object({
     authorizationState: zAuthorizationState,
     avatarUrl: z.string().nullish(),
     capabilities: zProviderCapabilities,
+    changeRevision: z.int().optional(),
     channel: zChatChannel,
     configurationRevision: z.uuid(),
     connectionId: z.uuid(),
@@ -236,6 +253,25 @@ export const zChannelConnection = z.object({
 export const zChatConnectionsResponse = z.object({
     connections: z.array(zChannelConnection),
     unavailableProviders: z.array(zChatProviderKind).optional()
+});
+
+export const zReplyWindowState = z.enum([
+    'unrestricted',
+    'unknown',
+    'open',
+    'closed'
+]);
+
+export const zReplyWindow = z.object({
+    expiresAtMs: z.int().nullish(),
+    state: zReplyWindowState
+});
+
+export const zChatConnectionMessagesResponse = z.object({
+    hasMore: z.boolean(),
+    items: z.array(zChatMessage),
+    nextCursor: z.string().nullish(),
+    replyWindow: zReplyWindow.nullish()
 });
 
 export const zSocialInboxChannelUpdateRequest = z.strictObject({
@@ -262,6 +298,7 @@ export const zSocialInboxConversation = z.object({
     participantUsername: z.string().nullish(),
     preview: z.string(),
     unread: z.boolean(),
+    unreadCount: z.int().gte(0).nullish(),
     updatedAt: z.string()
 });
 
@@ -318,13 +355,34 @@ export const zSocialInboxWebhookStatus = z.object({
     lastTestAt: z.string().nullish()
 });
 
+export const zChatDownloadQuery = z.object({
+    connectionId: z.uuid(),
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    id: z.uuid()
+});
+
+export const zChatUploadQuery = z.object({
+    connectionId: z.uuid(),
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    externalThreadKey: z.string(),
+    filename: z.string()
+});
+
+export const zPostConnectionChangesBody = zChatChangeRequest;
+
 export const zPostConnectionConversationsBody = zChatConnectionConversationsRequest;
+
+export const zPostConnectionMarkReadBody = zNativeWebsiteMarkReadRequest;
 
 export const zPostConnectionMessagesBody = zChatConnectionMessagesRequest;
 
 export const zPutNativeWebsiteConnectionBody = zNativeWebsiteConnectionUpdateRequest;
 
 export const zPostNativeWebsiteMarkReadBody = zNativeWebsiteMarkReadRequest;
+
+export const zPostConnectionParticipantBody = zChatParticipantRequest;
 
 export const zPostConnectionSendBody = zChatConnectionSendRequest;
 

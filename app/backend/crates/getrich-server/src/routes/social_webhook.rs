@@ -1,7 +1,8 @@
 use crate::{
     auth::resolve_allowed_origin,
+    chat::inbound::{InboundSource, apply_received_event},
     integration_settings::SavedZernioSettings,
-    state::{AppState, notification_subject, push_encryption_workspace},
+    state::AppState,
 };
 use axum::{
     Router,
@@ -13,11 +14,9 @@ use axum::{
 };
 use getrich_core::chat::NormalizedWebhookEventKind;
 use getrich_db::integration_settings::Provider;
-use getrich_db::notifications::UnifiedNotificationStore;
 use getrich_integrations::zernio::webhook::{
     parse_webhook_event, signing_key, valid_secret as zernio_valid_secret, verify_webhook_signature,
 };
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub(super) const WEBHOOK_PATH: &str = "/webhooks/zernio";
@@ -89,7 +88,7 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
         Err(_) => return StatusCode::BAD_REQUEST,
     };
 
-    let (account_id, inbound_notification) = match event.kind {
+    let (account_id, binding) = match event.kind {
         NormalizedWebhookEventKind::WebhookTest => (None, None),
         _ => {
             let Some(ref raw_account_id) = event.provider_account_id else {
@@ -105,70 +104,15 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
             if !saved.effective_channel_enabled(bound.channel) {
                 return StatusCode::NO_CONTENT;
             }
-            if let Some(ch) = event.channel
-                && ch.as_str()
-                    != match bound.channel {
-                        getrich_core::contracts::SocialInboxChannel::Instagram => "instagram",
-                        getrich_core::contracts::SocialInboxChannel::Facebook => "facebook",
-                        getrich_core::contracts::SocialInboxChannel::Whatsapp => "whatsapp",
-                    }
-            {
+            let channel = match bound.channel {
+                getrich_core::contracts::SocialInboxChannel::Instagram => "instagram",
+                getrich_core::contracts::SocialInboxChannel::Facebook => "facebook",
+                getrich_core::contracts::SocialInboxChannel::Whatsapp => "whatsapp",
+            };
+            if event.channel.is_some_and(|ch| ch.as_str() != channel) {
                 return StatusCode::NO_CONTENT;
             }
-
-            let notif = if event.kind == NormalizedWebhookEventKind::MessageReceived {
-                state
-                    .sessions
-                    .as_deref()
-                    .and_then(|s| s.super_admin_email())
-                    .map(|admin_email| {
-                        let stable_msg_id = event.external_message_id.as_deref().unwrap_or(id);
-                        let event_key = hex::encode(Sha256::digest(
-                            format!("chat:{}:{stable_msg_id}", bound.id).as_bytes(),
-                        ))[..32]
-                            .to_owned();
-                        let channel_str = match bound.channel {
-                            getrich_core::contracts::SocialInboxChannel::Instagram => "instagram",
-                            getrich_core::contracts::SocialInboxChannel::Facebook => "facebook",
-                            getrich_core::contracts::SocialInboxChannel::Whatsapp => "whatsapp",
-                        };
-                        let (target_type, target_payload) =
-                            match event.external_thread_key.as_deref() {
-                                Some(cid) => (
-                                    "chat_conversation".to_owned(),
-                                    serde_json::json!({
-                                        "accountId": bound.id,
-                                        "conversationId": cid,
-                                        "channel": channel_str,
-                                    }),
-                                ),
-                                None => (
-                                    "chat_inbox".to_owned(),
-                                    serde_json::json!({ "channel": channel_str }),
-                                ),
-                            };
-                        getrich_db::notifications::NewNotificationEvent {
-                            event_key,
-                            kind: "chat_message".to_owned(),
-                            workspace_scope: push_encryption_workspace(&state.config).to_owned(),
-                            recipient_subject: notification_subject(&state.config, admin_email),
-                            source_account_id: bound.id.clone(),
-                            channel: Some(channel_str.to_owned()),
-                            target_type,
-                            target_payload,
-                            sender_label: event.sender_name.as_deref().map(|text| {
-                                text.chars().filter(|c| *c != '\0').take(120).collect()
-                            }),
-                            title_label: Some(bound.label.clone()),
-                            preview_snippet: event.message_preview.as_deref().map(|text| {
-                                text.chars().filter(|c| *c != '\0').take(240).collect()
-                            }),
-                        }
-                    })
-            } else {
-                None
-            };
-            (Some(raw_account_id.clone()), notif)
+            (Some(raw_account_id.clone()), Some((bound, channel)))
         }
     };
 
@@ -184,7 +128,7 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
     if !matches!(current, Ok(Some(_))) {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
-    if sqlx::query(
+    let Ok(receipt) = sqlx::query(
         "INSERT INTO facai.social_inbox_webhook_receipts (hook_generation,event_id,account_id)
          VALUES ($1,$2,$3) ON CONFLICT (hook_generation,event_id) DO NOTHING",
     )
@@ -193,10 +137,9 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
     .bind(account_id.as_deref())
     .execute(&mut *tx)
     .await
-    .is_err()
-    {
+    else {
         return StatusCode::SERVICE_UNAVAILABLE;
-    }
+    };
     // Read the migrated projection only when it exists. The authenticated,
     // revision-locked Zernio settings above remain authoritative even before
     // a legacy account has been projected into chat_connections.
@@ -219,21 +162,25 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
     } else {
         None
     };
-    if let (Some(_), Some(mut event)) = (state.notifications.as_ref(), inbound_notification) {
-        // This metadata is internal delivery authority, never part of the old
-        // wire target. Old clients still receive accountId/conversationId.
-        event.target_payload["zernioFence"] = match connection {
-            Some((_, connection_id, auth_generation)) => serde_json::json!({
-                "revision":revision, "connectionId":connection_id, "authGeneration":auth_generation
-            }),
-            None => serde_json::json!({"revision":revision}),
-        };
-        if UnifiedNotificationStore::enqueue_event_within_tx(&mut tx, &event)
-            .await
-            .is_err()
-        {
-            return StatusCode::SERVICE_UNAVAILABLE;
-        }
+    // Keep the original v2 receipt namespace across upgrades. Only the winning
+    // transaction may project an event or enqueue its legacy notification.
+    if receipt.rows_affected() == 1
+        && let Some((account, channel)) = binding
+        && apply_received_event(
+            &state,
+            &mut tx,
+            &event,
+            InboundSource::Zernio {
+                account,
+                channel,
+                revision,
+                projection: connection,
+            },
+        )
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE;
     }
     if tx.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE;

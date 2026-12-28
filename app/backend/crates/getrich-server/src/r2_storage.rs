@@ -176,6 +176,42 @@ impl SharedR2Config {
         format!("{}/{}/{}", self.endpoint, self.bucket, encoded_key)
     }
 
+    /// Read-only bearer URL for an upstream messaging API. Never expose it
+    /// through chat JSON or log it. It cannot list or write bucket objects.
+    pub fn presign_chat_get(&self, key: &str, now: DateTime<Utc>) -> String {
+        let date = now.format("%Y%m%d").to_string();
+        let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let scope = format!("{date}/{}/s3/aws4_request", self.region);
+        let credential = format!("{}/{scope}", self.access_key_id);
+        let query = canonical_query_string(&[
+            ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
+            ("X-Amz-Credential", &credential),
+            ("X-Amz-Date", &timestamp),
+            ("X-Amz-Expires", "600"),
+            ("X-Amz-SignedHeaders", "host"),
+        ]);
+        let uri = format!("/{}/{}", self.bucket, aws_uri_encode(key, false));
+        let canonical = format!(
+            "GET\n{uri}\n{query}\nhost:{}\n\nhost\nUNSIGNED-PAYLOAD",
+            self.host_header()
+        );
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{}",
+            sha256_hex(canonical.as_bytes())
+        );
+        let signature = self.signature(&date, &to_sign);
+        format!("{}{uri}?{query}&X-Amz-Signature={signature}", self.endpoint)
+    }
+
+    fn signature(&self, date: &str, string_to_sign: &str) -> String {
+        let secret = format!("AWS4{}", self.secret_access_key);
+        let k_date = hmac_sha256(secret.as_bytes(), date.as_bytes());
+        let k_region = hmac_sha256(&k_date, self.region.as_bytes());
+        let k_service = hmac_sha256(&k_region, b"s3");
+        let k_signing = hmac_sha256(&k_service, b"aws4_request");
+        hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()))
+    }
+
     /// Sign an S3/R2 request with AWS Signature Version 4.
     /// `object_key`: `None` for bucket-level calls (like `ListObjectsV2`), or `Some(key)` for object calls.
     /// `extra_signed_headers`: optional lowercase headers that will be included in the signature AND returned.
@@ -228,12 +264,7 @@ impl SharedR2Config {
             sha256_hex(canonical_request.as_bytes())
         );
 
-        let k_secret = format!("AWS4{}", self.secret_access_key);
-        let k_date = hmac_sha256(k_secret.as_bytes(), date_stamp.as_bytes());
-        let k_region = hmac_sha256(&k_date, self.region.as_bytes());
-        let k_service = hmac_sha256(&k_region, b"s3");
-        let k_signing = hmac_sha256(&k_service, b"aws4_request");
-        let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+        let signature = self.signature(&date_stamp, &string_to_sign);
 
         let authorization = format!(
             "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",

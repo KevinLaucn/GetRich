@@ -12,7 +12,7 @@ import {
 import { Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { DateTimeText } from '@/components/common/datetime';
 import type { TaskRecord, TaskStatus, TaskSummaryResponse } from '@/services/tasks';
 import { useTaskBoardColumn } from '../hooks/useTasks';

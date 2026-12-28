@@ -98,6 +98,9 @@ pub struct ChannelConnection {
     /// 授权代次，密钥轮换或重新授权时递增，使旧代次缓存与事件立即失效。
     pub auth_generation: Uuid,
     pub configuration_revision: Uuid,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub change_revision: i64,
     pub capabilities: ProviderCapabilities,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -136,6 +139,51 @@ pub enum MessageDeliveryStatus {
     Unknown,
 }
 
+impl MessageDeliveryStatus {
+    /// Stable order persisted in chat_message_state. A failure supersedes a
+    /// submission, but cannot undo positive delivery or read evidence.
+    pub const fn evidence(self) -> i16 {
+        match self {
+            Self::Unknown => 0,
+            Self::Pending => 1,
+            Self::Sending => 2,
+            Self::Accepted => 3,
+            Self::Sent => 4,
+            Self::Failed => 5,
+            Self::Delivered => 6,
+            Self::Read => 7,
+        }
+    }
+
+    pub fn merge(&mut self, evidence: i16) {
+        if evidence > self.evidence() {
+            *self = match evidence {
+                1 => Self::Pending,
+                2 => Self::Sending,
+                3 => Self::Accepted,
+                4 => Self::Sent,
+                5 => Self::Failed,
+                6 => Self::Delivered,
+                7 => Self::Read,
+                _ => return,
+            };
+        }
+    }
+
+    pub fn from_storage(value: &str) -> Self {
+        match value {
+            "pending" => Self::Pending,
+            "sending" => Self::Sending,
+            "accepted" => Self::Accepted,
+            "sent" => Self::Sent,
+            "failed" => Self::Failed,
+            "delivered" => Self::Delivered,
+            "read" => Self::Read,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// 仅独立站原生实时聊天使用的在线状态。社媒或未知来源保持 `None`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -156,6 +204,26 @@ pub struct ChatAttachmentMeta {
     pub height: Option<u32>,
     pub url: Option<String>,
     pub thumbnail_url: Option<String>,
+    /// Only provider adapters and Chat Core exchange temporary source URLs.
+    #[serde(skip)]
+    pub source: Option<MediaUrl>,
+    #[serde(skip)]
+    pub external_only: bool,
+}
+
+#[derive(Clone)]
+pub struct MediaUrl(pub String);
+impl std::fmt::Debug for MediaUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[private media]")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SendAttachment {
+    pub id: Uuid,
+    pub kind: &'static str,
+    pub source: Option<MediaUrl>,
 }
 
 /// 统一会话模型。
@@ -183,6 +251,9 @@ pub struct ChatConversation {
     pub updated_at: String,
     pub archived: bool,
     pub unread_count: u64,
+    /// None on pre-upgrade cached rows. An unavailable count is never a confirmed zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_count_known: Option<bool>,
     pub presence: Option<PresenceStatus>,
 }
 
@@ -190,6 +261,13 @@ pub struct ChatConversation {
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
+    pub interaction: Option<super::ChatInteraction>,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub echo: bool,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub can_quote: bool,
     pub connection_id: Uuid,
     pub message_id: Option<Uuid>,
     pub external_message_id: String,
@@ -202,6 +280,9 @@ pub struct ChatMessage {
     pub sent_at: String,
     pub delivery_status: MessageDeliveryStatus,
     pub attachments: Vec<ChatAttachmentMeta>,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub deleted: bool,
 }
 
 /// 分页查询会话结果。
@@ -215,6 +296,7 @@ pub struct ConversationPage {
 /// 分页查询消息结果。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MessagePage {
+    pub reply_window: Option<super::ReplyWindow>,
     pub items: Vec<ChatMessage>,
     pub next_cursor: Option<String>,
     pub has_more: bool,
@@ -223,10 +305,12 @@ pub struct MessagePage {
 /// 发送消息命令。
 #[derive(Clone, Debug)]
 pub struct SendMessageCommand {
+    pub interaction: Option<super::ChatInteraction>,
     pub connection_id: Uuid,
     pub external_thread_key: String,
     pub text: String,
     pub idempotency_key: String,
+    pub attachment: Option<SendAttachment>,
 }
 
 /// 发送消息回执。
@@ -243,6 +327,10 @@ pub enum NormalizedWebhookEventKind {
     WebhookTest,
     MessageReceived,
     MessageDeliveryUpdated(MessageDeliveryStatus),
+    DeliveryWatermark {
+        status: MessageDeliveryStatus,
+        through_ms: i64,
+    },
     MessageEdited,
     MessageDeleted,
 }
@@ -251,6 +339,8 @@ pub enum NormalizedWebhookEventKind {
 /// 不包含完整原始厂商载荷，仅携带公共业务编排所需最小字段。
 #[derive(Clone, Debug)]
 pub struct NormalizedWebhookEvent {
+    pub interaction: Option<super::ChatInteraction>,
+    pub event_ms: Option<i64>,
     pub provider: ChatProviderKind,
     pub channel: Option<ChatChannel>,
     pub event_id: String,
@@ -259,5 +349,6 @@ pub struct NormalizedWebhookEvent {
     pub external_message_id: Option<String>,
     pub sender_name: Option<String>,
     pub message_preview: Option<String>,
+    pub attachments: Vec<ChatAttachmentMeta>,
     pub kind: NormalizedWebhookEventKind,
 }

@@ -446,6 +446,10 @@ audit: try {
         await check(`document.querySelector(${JSON.stringify(aside)})?.getBoundingClientRect().width<1`);
         const before=await measure();
         assert.equal(before.border,0);
+        const edge = width >= 768 ? 12 : 0;
+        near(width-before.frame.right,edge,'outer right margin');
+        near(900-before.frame.bottom,edge,'outer bottom margin');
+        if (width >= 768) near(before.frame.top,edge,'outer top margin');
         near(before.rail.top,before.frame.top,'rail top');
         near(before.rail.bottom,before.frame.bottom,'rail bottom');
         near(before.rail.right,before.frame.right,'rail right');
@@ -491,6 +495,7 @@ audit: try {
     const next = '[data-sidebar="menu-button"][aria-label="运营总览"]';
     const sidebar = '[data-slot="sidebar"][data-collapsible="icon"]';
     await check(`!!document.querySelector(${JSON.stringify(sidebar)}) && document.querySelector(${JSON.stringify(active)})?.getAttribute('aria-current') === 'page'`);
+    await check(`!!document.querySelector('[aria-label="邮箱导航"] [aria-current="page"] svg')`);
     const inspect = () => evaluate(`(() => {
       const b = document.querySelector(${JSON.stringify(active)}), icon = b.querySelector('svg');
       const mail = document.querySelector('[aria-label="邮箱导航"] [aria-current="page"]');
@@ -506,24 +511,27 @@ audit: try {
       };
       return { width: i.width, button: a.width, offset: Math.abs(i.left+i.width/2-a.left-a.width/2),
         current: s.backgroundColor, mail: getComputedStyle(mail).backgroundColor,
+        currentFill: expectedColor('--surface-rail-current'), hoverFill: expectedColor('--surface-rail-hover'),
+        mailCurrent: expectedColor('--surface-row-current'), mailHover: expectedColor('--surface-row-hover'),
+        controlRadius: s.getPropertyValue('--radius-control').trim(), rowRadius: s.getPropertyValue('--radius-row').trim(),
         shadow: s.boxShadow, transition: s.transitionDuration, radius: s.borderTopLeftRadius,
         weight: s.fontWeight, stroke: parseFloat(getComputedStyle(icon).strokeWidth) * i.width / 24, mailStroke: parseFloat(getComputedStyle(mail.querySelector('svg')).strokeWidth) * mail.querySelector('svg').getBoundingClientRect().width / 24, color: getComputedStyle(icon).color, otherColor: getComputedStyle(document.querySelector(${JSON.stringify(next)}).querySelector('svg')).color,
         railCurrentInk: expectedColor('--color-rail-icon-current'), railInk: expectedColor('--color-rail-icon'), labelColor: getComputedStyle(b.querySelector('span')).color, mailColor: getComputedStyle(mail).color, mailIcon: getComputedStyle(mail.querySelector('svg')).color, otherMailColor: getComputedStyle(otherMail).color, mailRadius: getComputedStyle(mail).borderTopLeftRadius };
     })()`);
     const metrics = await inspect();
     assert.ok(Math.abs(metrics.width - 18) < 0.1 && Math.abs(metrics.button - 36) < 0.1 && metrics.offset < 1, JSON.stringify(metrics));
-    const contrast = (rail, mail) => {
-      const channel = color => Number(color.match(/color\(srgb ([\d.]+)/)?.[1]);
-      const difference = channel(rail) - channel(mail);
-      assert.ok(theme === 'dark' ? difference > 0.015 && difference < 0.08 : difference < -0.015 && difference > -0.08, JSON.stringify({rail, mail, difference}));
-    };
-    contrast(metrics.current, metrics.mail);
-    assert.equal(metrics.radius, metrics.mailRadius);
+    assert.equal(metrics.current, metrics.currentFill);
+    assert.equal(metrics.mail, metrics.mailCurrent);
+    assert.equal(metrics.radius, metrics.controlRadius);
+    assert.equal(metrics.mailRadius, metrics.rowRadius);
+    const alpha = fill => Number(fill.match(/\/ ([\d.]+)\)$/)?.[1]);
+    assert.ok(alpha(metrics.hoverFill) > 0 && alpha(metrics.hoverFill) < alpha(metrics.currentFill) &&
+      alpha(metrics.currentFill) < 1, 'the tint must let the shell gradient through and get stronger on selection');
     assert.equal(metrics.shadow, 'none');
     assert.equal(metrics.weight, '400');
     assert.ok(Math.abs(metrics.stroke - metrics.mailStroke) < 0.025, JSON.stringify(metrics));
     assert.equal(metrics.color, metrics.railCurrentInk);
-    if (theme === 'dark') assert.equal(metrics.color, metrics.mailIcon);
+    assert.notEqual(metrics.color, metrics.railInk);
     assert.equal(metrics.labelColor, metrics.mailColor);
     assert.equal(metrics.otherColor, metrics.railInk);
     if (theme === 'dark') assert.equal(metrics.otherColor, metrics.otherMailColor);
@@ -534,7 +542,40 @@ audit: try {
       return evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).backgroundColor`);
     };
     const mailFolder = '[aria-label="邮箱导航"] [data-workspace-row="收藏"]';
+    const toggle = '[data-slot=sidebar-inner] [data-sidebar=trigger]';
+    const search = '#search';
+    const railControl = selector => evaluate(`(() => {
+      const button = document.querySelector(${JSON.stringify(selector)});
+      const icon = button.querySelector('svg');
+      const b = button.getBoundingClientRect(), i = icon.getBoundingClientRect();
+      const s = getComputedStyle(button), glyph = getComputedStyle(icon);
+      return {
+        x: b.x + b.width / 2, width: b.width, height: b.height, radius: s.borderRadius,
+        iconX: i.x + i.width / 2, iconSize: i.width, stroke: glyph.strokeWidth,
+        ink: glyph.color, opacity: s.opacity, iconOpacity: glyph.opacity,
+        fill: s.backgroundColor, shadow: s.boxShadow,
+      };
+    })()`);
+    const resting = await railControl(next);
+    assert.equal(await evaluate("document.querySelector('[data-slot=sidebar-gap]').getBoundingClientRect().width"), 56);
+    assert.equal(resting.x, 28, 'the Web controls stay centered in the collapsed rail');
+    assert.equal(resting.fill, 'rgba(0, 0, 0, 0)');
+    assert.deepEqual(await railControl(toggle), resting);
+    assert.deepEqual(await railControl(search), resting);
+    assert.equal(await hover(active), metrics.currentFill, 'hover must preserve the current route');
+    assert.equal(await hover(toggle), metrics.hoverFill);
+    const hovered = await railControl(toggle);
     const railHover = await hover(next);
+    assert.equal(railHover, metrics.hoverFill);
+    assert.deepEqual(await railControl(next), hovered);
+    const highlightGap = await evaluate(`(() => {
+      const [first, second] = document.querySelectorAll('.workspace-rail-route');
+      const a = getComputedStyle(first), b = getComputedStyle(second);
+      if (a.backgroundClip !== 'padding-box' || b.backgroundClip !== 'padding-box') return 0;
+      return second.getBoundingClientRect().top - first.getBoundingClientRect().bottom
+        + parseFloat(a.borderBottomWidth) + parseFloat(b.borderTopWidth);
+    })()`);
+    assert.equal(highlightGap, 6, 'adjacent hovered and selected highlights must remain separated');
     const tooltipMetrics = async (label, side) => {
       await check(`[...document.querySelectorAll('[data-slot=tooltip-content][data-open]')].some(el=>el.textContent.includes(${JSON.stringify(label)}))`);
       const m = await evaluate(`(() => {
@@ -553,9 +594,9 @@ audit: try {
       return m;
     };
     const generic = await tooltipMetrics('运营总览', 'right');
-    const search = '#search';
     assert.equal(await evaluate("document.querySelector('#search').innerText.trim()"), '', 'Collapsed search must not paint inline text');
-    await hover(search);
+    assert.equal(await hover(search), railHover);
+    assert.deepEqual(await railControl(search), hovered);
     const searchHint = await tooltipMetrics('全局搜索', 'right');
     assert.equal(searchHint.fill, generic.fill);
     await check("!![...document.querySelectorAll('[data-slot=tooltip-content][data-open]')].find(el => el.textContent.includes('全局搜索'))?.querySelector('kbd')");
@@ -564,7 +605,7 @@ audit: try {
     await key('Escape', 'Escape', 27);
     await check("![...document.querySelectorAll('[role=dialog][data-open]')].find(el=>el.textContent.includes('全局搜索'))");
 
-    contrast(railHover, await hover(mailFolder));
+    assert.equal(await hover(mailFolder), metrics.mailHover);
     const tool = '[aria-label="展开上下文面板"]';
     await hover(tool);
     const action = await tooltipMetrics('展开面板', 'left');
@@ -574,9 +615,10 @@ audit: try {
     await evaluate("document.querySelector('[data-slot=sidebar-inner] [data-sidebar=trigger]').click()");
     await check("!!document.querySelector('[data-slot=sidebar][data-state=expanded]')");
     const expanded = await inspect();
-    contrast(expanded.current, expanded.mail);
+    assert.equal(expanded.current, metrics.currentFill);
+    assert.equal(expanded.mail, metrics.mailCurrent);
     assert.equal(expanded.color, expanded.railCurrentInk);
-    if (theme === 'dark') assert.equal(expanded.color, expanded.mailIcon);
+    assert.equal(expanded.mailIcon, metrics.mailIcon);
     assert.equal(expanded.labelColor, expanded.mailColor);
     assert.equal(expanded.otherColor, expanded.railInk);
     if (theme === 'dark') assert.equal(expanded.otherColor, expanded.otherMailColor);
@@ -586,7 +628,7 @@ audit: try {
     await check(`!!document.querySelector(${JSON.stringify(sidebar)})`);
     await evaluate(`document.querySelector(${JSON.stringify(next)}).click()`);
     await check("location.pathname === '/app/home'");
-    console.log('Default collapsed rail, icon geometry, mail hover/active parity, expand and navigation:', JSON.stringify(metrics));
+    console.log('Shared rail geometry, hover and selection, mail rows, expand and navigation:', JSON.stringify(metrics));
     break audit;
   }
   if (readErrorWidthAudit) {

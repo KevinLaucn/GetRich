@@ -38,6 +38,10 @@ export function isDesktopRuntime(): boolean {
   return getTauriInternals() !== null;
 }
 
+export function isWindowsDesktopRuntime(): boolean {
+  return isDesktopRuntime() && navigator.userAgent.includes('Windows NT');
+}
+
 async function invokeDesktop<T>(
   cmd: string,
   args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
@@ -49,6 +53,14 @@ async function invokeDesktop<T>(
   }
   return internals.invoke<T>(cmd, args, options);
 }
+
+export const desktopWindow = {
+  isMaximized: (): Promise<boolean> => invokeDesktop<boolean>('plugin:window|is_maximized'),
+  minimize: (): Promise<void> => invokeDesktop<void>('plugin:window|minimize'),
+  toggleMaximize: (): Promise<void> => invokeDesktop<void>('plugin:window|toggle_maximize'),
+  // CloseRequested saves window geometry and honors the user's minimize-to-tray setting.
+  close: (): Promise<void> => invokeDesktop<void>('plugin:window|close'),
+};
 
 export function getActiveDesktopServer(): string | null {
   try {

@@ -44,7 +44,7 @@ export function PageWash() {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 top-0 hidden h-[900px] opacity-(--shell-wash-opacity) dark:block"
+      className="pointer-events-none fixed inset-0 hidden overflow-clip opacity-(--shell-wash-opacity) dark:block"
     >
       {BLOBS.map((blob) => (
         <span
