@@ -44,7 +44,7 @@ struct MockR2State {
     fail_copy_for_key_substring: Option<String>,
     fail_delete_for_key: Option<String>,
     signed_requests: usize,
-    fail_next_read_for_key: Option<String>,
+    fail_next_read_for_key: Option<(String, StatusCode)>,
     fail_next_list_for_prefix: Option<String>,
 }
 
@@ -192,9 +192,11 @@ async fn mock_get_or_head_object(
     let decoded_key = percent_decode_str(&key);
     let mut guard = state.lock().await;
     guard.signed_requests += 1;
-    if guard.fail_next_read_for_key.as_deref() == Some(decoded_key.as_str()) {
-        guard.fail_next_read_for_key = None;
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    if let Some((_, status)) = guard
+        .fail_next_read_for_key
+        .take_if(|(key, _)| *key == decoded_key)
+    {
+        return status.into_response();
     }
     let Some(obj) = guard.objects.get(&decoded_key).cloned() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -528,7 +530,8 @@ async fn copy_and_move_do_not_overwrite_when_destination_lookup_fails() {
 
     for move_entry in [false, true] {
         for overwrite in [false, true] {
-            r2_state.lock().await.fail_next_read_for_key = Some(target_key.clone());
+            r2_state.lock().await.fail_next_read_for_key =
+                Some((target_key.clone(), StatusCode::INTERNAL_SERVER_ERROR));
             let result = if move_entry {
                 backend
                     .move_entry(workspace_id, "/source", "/target", overwrite, &roots)
@@ -582,7 +585,10 @@ async fn copy_and_move_do_not_overwrite_when_destination_lookup_fails() {
             assert!(guard.fail_next_list_for_prefix.is_none());
             assert!(guard.objects.contains_key(&dir_prefix));
             assert!(!guard.objects.contains_key(&dir_file_key));
-            assert_eq!(guard.objects[&child_key].bytes.as_slice(), b"directory data");
+            assert_eq!(
+                guard.objects[&child_key].bytes.as_slice(),
+                b"directory data"
+            );
             assert_eq!(guard.objects[&source_key].bytes.as_slice(), b"source data");
         }
     }
@@ -654,7 +660,10 @@ async fn webdav_router_preserves_copy_move_targets_after_failed_lookup() {
     });
     let dist = temp_dist_with_spa_marker();
     let (router, backend) = build_test_app(dist.clone(), auth, endpoint);
-    backend.create_directory(workspace_id, "/dir", &["/"]).await.unwrap();
+    backend
+        .create_directory(workspace_id, "/dir", &["/"])
+        .await
+        .unwrap();
     let files = [
         ("/source", "source data"),
         ("/target", "old target"),
@@ -662,7 +671,14 @@ async fn webdav_router_preserves_copy_move_targets_after_failed_lookup() {
     ];
     for (path, content) in files {
         backend
-            .put_file(workspace_id, path, None, Bytes::from_static(content.as_bytes()), PutConditions::default(), &["/"])
+            .put_file(
+                workspace_id,
+                path,
+                None,
+                Bytes::from_static(content.as_bytes()),
+                PutConditions::default(),
+                &["/"],
+            )
             .await
             .unwrap();
     }
@@ -687,16 +703,25 @@ async fn webdav_router_preserves_copy_move_targets_after_failed_lookup() {
                 if dst == "/dir" {
                     state.lock().await.fail_next_list_for_prefix = Some(key(dst, true));
                 } else {
-                    state.lock().await.fail_next_read_for_key = Some(key(dst, false));
+                    state.lock().await.fail_next_read_for_key =
+                        Some((key(dst, false), StatusCode::INTERNAL_SERVER_ERROR));
                 }
                 let status = request(method, dst, overwrite).await.unwrap().status();
-                assert!(status.is_server_error(), "{method} {dst} {overwrite:?} returned {status}");
+                assert!(
+                    status.is_server_error(),
+                    "{method} {dst} {overwrite:?} returned {status}"
+                );
                 let r2 = state.lock().await;
-                assert!(r2.fail_next_list_for_prefix.is_none() && r2.fail_next_read_for_key.is_none());
+                assert!(
+                    r2.fail_next_list_for_prefix.is_none() && r2.fail_next_read_for_key.is_none()
+                );
                 assert_eq!(r2.objects.len(), files.len() + 1);
                 assert!(r2.objects.contains_key(&key("/dir", true)));
                 for (path, content) in files {
-                    assert_eq!(r2.objects[&key(path, false)].bytes.as_slice(), content.as_bytes());
+                    assert_eq!(
+                        r2.objects[&key(path, false)].bytes.as_slice(),
+                        content.as_bytes()
+                    );
                 }
             }
             assert_eq!(
@@ -704,13 +729,53 @@ async fn webdav_router_preserves_copy_move_targets_after_failed_lookup() {
                 StatusCode::PRECONDITION_FAILED
             );
         }
+        // The target can appear between the DAV check and the R2 backend check.
+        // Overwrite: F must reach the second check even after a genuine miss.
+        state.lock().await.fail_next_read_for_key =
+            Some((key("/target", false), StatusCode::NOT_FOUND));
+        assert!(
+            request(method, "/target", Some("F"))
+                .await
+                .unwrap()
+                .status()
+                .is_client_error()
+        );
+        assert_eq!(
+            request(method, "/target", Some("invalid"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let r2 = state.lock().await;
+        assert!(r2.fail_next_read_for_key.is_none());
+        assert_eq!(
+            r2.objects[&key("/target", false)].bytes.as_slice(),
+            b"old target"
+        );
+        assert_eq!(
+            r2.objects[&key("/source", false)].bytes.as_slice(),
+            b"source data"
+        );
     }
-    assert_eq!(request("COPY", "/copy", Some("F")).await.unwrap().status(), StatusCode::CREATED);
-    assert_eq!(request("MOVE", "/target", Some("T")).await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        request("COPY", "/copy", Some("F")).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        request("MOVE", "/target", Some("T"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
     let r2 = state.lock().await;
     assert!(!r2.objects.contains_key(&key("/source", false)));
     for path in ["/copy", "/target"] {
-        assert_eq!(r2.objects[&key(path, false)].bytes.as_slice(), b"source data");
+        assert_eq!(
+            r2.objects[&key(path, false)].bytes.as_slice(),
+            b"source data"
+        );
     }
     server_handle.abort();
     let _ = std::fs::remove_dir_all(dist);

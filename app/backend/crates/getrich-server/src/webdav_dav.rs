@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future;
 use std::io::SeekFrom;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -450,6 +451,9 @@ impl DavFile for R2DavFile {
 struct ScopedR2DavFs {
     backend: Arc<dyn WebDavObjectBackend>,
     credential: AuthenticatedDavCredential,
+    overwrite: bool,
+    // Shared by the DAV filesystem clones of a single COPY/MOVE request.
+    lookup_failed: Option<Arc<AtomicBool>>,
 }
 
 impl ScopedR2DavFs {
@@ -464,11 +468,17 @@ impl ScopedR2DavFs {
     }
 
     fn require_write(&self) -> FsResult<()> {
-        if self.credential.permission.can_write() {
-            Ok(())
-        } else {
-            Err(FsError::Forbidden)
+        if !self.credential.permission.can_write() {
+            return Err(FsError::Forbidden);
         }
+        if self
+            .lookup_failed
+            .as_ref()
+            .is_some_and(|failed| failed.load(Ordering::Acquire))
+        {
+            return Err(FsError::GeneralFailure);
+        }
+        Ok(())
     }
 }
 
@@ -607,7 +617,19 @@ impl DavFileSystem for ScopedR2DavFs {
     }
 
     fn symlink_metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
-        self.metadata(path)
+        Box::pin(async move {
+            let result = self.metadata(path).await;
+            // dav-server 0.12 treats every failed destination lookup as absent.
+            // Preserve a failed preflight through all later write callbacks,
+            // including recursive COPY, even if a second R2 lookup would succeed.
+            if let Some(failed) = &self.lookup_failed
+                && let Err(error) = &result
+                && !matches!(error, FsError::NotFound)
+            {
+                failed.store(true, Ordering::Release);
+            }
+            result
+        })
     }
 
     fn create_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
@@ -666,7 +688,13 @@ impl DavFileSystem for ScopedR2DavFs {
             }
             let roots = [self.credential.root_path.as_str()];
             self.backend
-                .move_entry(self.credential.workspace_id, &src, &dst, true, &roots)
+                .move_entry(
+                    self.credential.workspace_id,
+                    &src,
+                    &dst,
+                    self.overwrite,
+                    &roots,
+                )
                 .await
                 .map(|_| ())
                 .map_err(map_storage_error)
@@ -687,7 +715,13 @@ impl DavFileSystem for ScopedR2DavFs {
             }
             let roots = [self.credential.root_path.as_str()];
             self.backend
-                .copy_entry(self.credential.workspace_id, &src, &dst, true, &roots)
+                .copy_entry(
+                    self.credential.workspace_id,
+                    &src,
+                    &dst,
+                    self.overwrite,
+                    &roots,
+                )
                 .await
                 .map(|_| ())
                 .map_err(map_storage_error)
@@ -1008,9 +1042,26 @@ pub async fn handle_dav_request(State(state): State<Arc<AppState>>, req: Request
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
 
+    let copy_move = matches!(method_str.as_str(), "COPY" | "MOVE");
+    let overwrite = if copy_move {
+        let mut flags = req.headers().get_all("overwrite").iter();
+        match (flags.next().map(HeaderValue::as_bytes), flags.next()) {
+            (None | Some(b"T"), None) => true,
+            (Some(b"F"), None) => false,
+            _ => {
+                let mut res = StatusCode::BAD_REQUEST.into_response();
+                apply_dav_security_headers(&mut res);
+                return res;
+            }
+        }
+    } else {
+        false
+    };
     let fs = ScopedR2DavFs {
         backend: Arc::clone(&runtime.backend),
         credential: credential.clone(),
+        overwrite,
+        lookup_failed: copy_move.then(|| Arc::new(AtomicBool::new(false))),
     };
     let dav_handler = DavConfig::new()
         .strip_prefix("/dav")
