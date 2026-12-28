@@ -10,7 +10,7 @@ import { readMailThread, readMailRawMessage } from '@/services/integrations/mail
 import { mailFolderRoutes } from './mail-location';
 import { resolveMailBlockSender, type ResolvedBlockSender } from './mail-block-sender';
 import { type LiveMailComposerSpec } from './LiveMailComposer';
-import { dayKey, mailClock } from './mail-time';
+export { dateFields } from './mail-time';
 import { type MailThreadRevision } from './mail-read-queries';
 import type { BaseThread, BlockedSender, MailMessageDetail, MailSendRequest, MailThread, Mailbox } from '@/services/http-client';
 
@@ -72,12 +72,6 @@ export const liveViews = new Map<string, string>(
     .filter((entry): entry is [string, string, string] => Boolean(entry[1]))
     .map(([name, view]) => [name, view]),
 );
-
-export const dateFields = (timestamp?: number | null): { date?: string; clock?: string } => {
-  if (!timestamp) return {};
-  const instant = new Date(timestamp * 1000);
-  return { date: dayKey(instant), clock: mailClock(instant) };
-};
 
 export const subject = (item: { subject?: string | null }): string => item.subject || '（无主题）';
 

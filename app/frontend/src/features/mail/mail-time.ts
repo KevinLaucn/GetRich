@@ -26,6 +26,13 @@ const groupLabels: Record<DateBucketKey, string> = {
   older: '更早',
 };
 
+// Provider and draft projections supply Unix seconds. Keep the instant until rendering.
+export function dateFields(timestamp?: number | null): Pick<MailTimestampInput, 'date'> {
+  if (timestamp == null) return {};
+  const instant = new Date(timestamp * 1000);
+  return Number.isNaN(instant.getTime()) ? {} : { date: instant.toISOString() };
+}
+
 const clockPattern = /^(?:[01]?\d|2[0-3]):[0-5]\d$/;
 
 function normalizedIso(message: MailTimestampInput): string | null {
