@@ -12,6 +12,7 @@ export { dayAt, dayKey, monthAt };
 export type DateBucketKey = 'today' | 'yesterday' | 'week' | 'month' | 'previous' | 'older';
 
 export interface MailTimestampInput {
+  instant?: string;
   date?: string | null;
   clock?: string | null;
   time?: string | null;
@@ -27,15 +28,16 @@ const groupLabels: Record<DateBucketKey, string> = {
 };
 
 // Provider and draft projections supply Unix seconds. Keep the instant until rendering.
-export function dateFields(timestamp?: number | null): Pick<MailTimestampInput, 'date'> {
+export function dateFields(timestamp?: number | null): Pick<MailTimestampInput, 'date' | 'instant'> {
   if (timestamp == null) return {};
   const instant = new Date(timestamp * 1000);
-  return Number.isNaN(instant.getTime()) ? {} : { date: instant.toISOString() };
+  return Number.isNaN(instant.getTime()) ? {} : { date: dayKey(instant), instant: instant.toISOString() };
 }
 
 const clockPattern = /^(?:[01]?\d|2[0-3]):[0-5]\d$/;
 
 function normalizedIso(message: MailTimestampInput): string | null {
+  if (message.instant) return message.instant;
   if (!message.date) return null;
   if (!parseDateTime(message.date)) return null;
   const clock =

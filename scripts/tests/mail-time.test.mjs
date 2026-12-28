@@ -55,9 +55,10 @@ test('list dates use time only today and calendar dates on other days', () => {
 test('live mail retains the provider instant across display preferences', () => {
   const prefs = getDateTimePreferences();
   const iso = '2026-12-16T16:04:37.000Z';
-  const message = dateFields(Date.parse(iso) / 1000);
   try {
     setDateTimePreferences({ locale: 'zh-CN', timeZone: 'Asia/Shanghai', timeFormat: '24h' });
+    const message = dateFields(Date.parse(iso) / 1000);
+    assert.equal(message.date, '2026-12-17');
     assert.deepEqual(mailListTimestamp(message, new Date(iso)), { text: '00:04', dateTime: iso });
     assert.equal(mailDetailedTimestamp(message).text, '2026年12月17日 星期四 00:04:37 (UTC+08:00)');
 
@@ -76,5 +77,5 @@ test('live mail retains the provider instant across display preferences', () => 
 
   assert.deepEqual(dateFields(null), {});
   assert.deepEqual(dateFields(Number.NaN), {});
-  assert.equal(dateFields(0).date, '1970-01-01T00:00:00.000Z');
+  assert.equal(dateFields(0).instant, '1970-01-01T00:00:00.000Z');
 });
