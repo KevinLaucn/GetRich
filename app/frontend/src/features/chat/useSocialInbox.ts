@@ -198,7 +198,7 @@ export function socialInboxError(error: unknown): string {
   return '暂时无法读取聊天渠道，请重试。';
 }
 
-export function socialReplyFailure(error: unknown): { message: string; definitelyNotSent: boolean } {
+export function socialReplyFailure(error: unknown, provider?: ChatProviderKind): { message: string; definitelyNotSent: boolean } {
   const { code } = (error ?? {}) as Partial<ApiContractError>;
   const definitelyNotSent = [
     'chat_quote_unavailable',
@@ -218,6 +218,9 @@ export function socialReplyFailure(error: unknown): { message: string; definitel
     'integration_disabled',
   ].includes(code ?? '');
   if (code === 'invalid_request') return { message: '回复格式不符合要求，请检查文字、引用和快捷回复后再发送。', definitelyNotSent };
+  if (provider === 'wechat_ilink' && code === 'inbox_reply_window_closed') {
+    return { message: '微信回复窗口已关闭，请用绑定的微信再发一条消息。', definitelyNotSent };
+  }
   const message = definitelyNotSent || code === 'inbox_reply_conflict'
     ? socialInboxError(error)
     : socialInboxError({ code: 'inbox_reply_unconfirmed' });

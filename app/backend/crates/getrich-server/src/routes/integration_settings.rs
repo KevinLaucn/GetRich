@@ -985,6 +985,10 @@ pub async fn get_lifecycle_list(
             Err(_) => return unavailable(),
         };
         integrations.push(super::vaultwarden::lifecycle_summary(&vault));
+        match crate::wechat_bot::status(admin.store.pool()).await {
+            Ok(bot) => integrations.push(super::wechat_bot::summary(&bot)),
+            Err(_) => return unavailable(),
+        }
         let gmail_row = match admin
             .store
             .read::<SavedGmailSettings>(Provider::Gmail)
@@ -1191,6 +1195,7 @@ pub async fn patch_integration_enabled(
 
     match provider_id.as_str() {
         "vaultwarden" => super::vaultwarden::toggle_enabled(&state, &headers, &uri, req).await,
+        "wechat-bot" => super::wechat_bot::toggle(&state, &headers, &uri, req).await,
         "gmail" => {
             let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
                 Ok(value) => value,

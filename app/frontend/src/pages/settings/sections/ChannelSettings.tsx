@@ -55,7 +55,7 @@ const channelDirectory: Array<{
   {
     id: 'wechat',
     name: chatChannelNames.wechat,
-    purpose: '连接微信客服或公众号，统一接待消息咨询。',
+    purpose: '通过微信 Bot 收发绑定账号的私聊文本和指令。',
   },
 ];
 
@@ -192,7 +192,7 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     <div className="@container grid min-w-0 gap-4">
       {needsZernioSetup ? (
         <SettingsGroup id="zernio-channel-connection" title="社媒渠道" icon={PlugZap}>
-          <SettingsRow title="Zernio" description="选择 Zernio 接入时，先配置该服务；Meta 官方和独立站可单独配置。">
+          <SettingsRow title="Zernio" description="使用 Zernio 接入的渠道需先配置此服务。">
             <Button
               type="button"
               size="sm"
@@ -249,27 +249,29 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
               />
             );
           }
-          if (!channel.zernio || !isSocialInboxChannel(channel.id)) {
+          if (channel.id === 'wechat') {
+            const accounts = connections.filter((item) => item.provider === 'wechat_ilink');
+            const available = accounts.filter((item) => item.enabled &&
+              item.authorizationState === 'authorized' && item.connectionState === 'connected');
+            const unavailable = connectionsError || unavailableProviders.includes('wechat_ilink');
+            const status = unavailable ? 'error' : available.length ? 'healthy' :
+              accounts.some((item) => item.authorizationState === 'expired') ? 'auth_expired' :
+              accounts.some((item) => item.enabled) ? 'unverified' : accounts.length ? 'disabled' : 'not_connected';
             return (
               <IntegrationCard
                 key={channel.id}
-                app={{
-                  ...channel,
-                  connectionStatus: 'unimplemented',
-                }}
-                statusLabel="暂未接入"
-                statusDetail="尚未开放"
+                app={{ ...channel, connectionStatus: status }}
+                statusLabel={connectionsLoading ? '正在读取' : undefined}
+                statusDetail={!managed ? '仅管理员可配置' : unavailable ? '无法读取微信账号'
+                  : accounts.length ? `${available.length} / ${accounts.length} 个账号可用` : '在集成中扫码绑定'}
                 connectionControls={
-                  <>
-                    <Button size="sm" type="button" variant="outline" disabled>
-                      连接
-                    </Button>
-                    <Switch disabled checked={false} aria-label={`启用 Zernio ${channel.name}`} />
-                  </>
+                  <Button size="sm" type="button" variant="outline" disabled={!managed}
+                    onClick={() => navigateTo(integrationSettingsPath('wechat-bot'))}>配置微信 Bot</Button>
                 }
               />
             );
           }
+          if (!channel.zernio || !isSocialInboxChannel(channel.id)) return null;
 
           const channelId = channel.id;
           const metaConnections = connections.filter(

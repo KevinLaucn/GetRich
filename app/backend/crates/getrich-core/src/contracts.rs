@@ -715,6 +715,92 @@ pub struct IntegrationToggleResponse {
     pub integration: IntegrationLifecycleSummary,
 }
 
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WechatBotStatus {
+    pub enabled: bool,
+    pub revision: uuid::Uuid,
+    pub accounts: Vec<WechatBotAccount>,
+    pub protocol_version: String,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WechatBotAccount {
+    pub connection_id: uuid::Uuid,
+    pub display_name: String,
+    pub owner_hint: String,
+    pub enabled: bool,
+    pub state: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WechatBotLogin {
+    pub id: uuid::Uuid,
+    pub state: String,
+    pub qr_data_url: Option<String>,
+    pub owner_hint: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum WechatBotBindRequest {
+    Add(WechatBotAddRequest),
+    Reauthorize(WechatBotReauthorizeRequest),
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WechatBotAddRequest {
+    pub display_name: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WechatBotReauthorizeRequest {
+    pub connection_id: uuid::Uuid,
+    pub revision: uuid::Uuid,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WechatBotPollRequest {
+    pub id: uuid::Uuid,
+    pub pin: Option<String>,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WechatBotCancelRequest {
+    pub id: uuid::Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct WechatBotCancelled {
+    pub ok: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WechatBotManageRequest {
+    pub connection_id: uuid::Uuid,
+    pub revision: uuid::Uuid,
+    pub action: WechatBotAction,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WechatBotAction {
+    Enable,
+    Disable,
+    Unbind,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IntegrationCredential {

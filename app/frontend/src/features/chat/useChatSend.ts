@@ -213,7 +213,7 @@ export function useChatSend({
         else inbox?.refresh();
       } catch (error: unknown) {
         if (!isCurrent()) return;
-        const failure = socialReplyFailure(error);
+        const failure = socialReplyFailure(error, liveRow.connection?.provider);
         const code = (error as { code?: string } | null)?.code;
         if ((code === 'inbox_reply_window_closed' || code === 'chat_quote_unavailable') && liveRow.connection) {
           refreshChatConnection(liveRow.connection.connectionId, liveRow.id);

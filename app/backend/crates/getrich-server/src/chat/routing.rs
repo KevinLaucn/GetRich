@@ -1,4 +1,5 @@
 use super::website::WebsiteNativeChatAdapter;
+use super::wechat::WechatChatAdapter;
 use crate::integration_settings::{
     SavedMetaFacebookSettings, SavedMetaInstagramSettings, SavedZernioSettings,
 };
@@ -50,6 +51,7 @@ pub async fn lock_connection_writer<'a>(
     Ok(match connection.provider {
         ChatProviderKind::Zernio => Some(admin.zernio_write.lock().await),
         ChatProviderKind::Meta => Some(admin.meta_write.lock().await),
+        ChatProviderKind::WechatIlink => Some(crate::wechat_bot::WECHAT_WRITE.lock().await),
         ChatProviderKind::NativeWebsite => None,
     })
 }
@@ -96,7 +98,9 @@ pub async fn resolve_connection_authority(
                 ChatChannel::Facebook => SocialInboxChannel::Facebook,
                 ChatChannel::Instagram => SocialInboxChannel::Instagram,
                 ChatChannel::Whatsapp => SocialInboxChannel::Whatsapp,
-                ChatChannel::Website => return Err(ChatCoreError::InvalidTarget),
+                ChatChannel::Website | ChatChannel::Wechat => {
+                    return Err(ChatCoreError::InvalidTarget);
+                }
             };
             if !saved
                 .inbox_accounts
@@ -186,6 +190,9 @@ pub async fn resolve_connection_authority(
                 Some(revision),
             ))
         }
+        (ChatProviderKind::WechatIlink, ChatChannel::Wechat) => {
+            crate::wechat_bot::authority(state, connection).await
+        }
         (ChatProviderKind::NativeWebsite, ChatChannel::Website)
             if connection.provider_integration_ref == "native_website"
                 && connection.provider_account_id == "default" =>
@@ -232,6 +239,10 @@ pub async fn resolve_adapter_and_auth(
         (ChatProviderKind::Meta, ChatChannel::Instagram) => Arc::new(
             MetaInstagramChatAdapter::with_client(meta_http_client()?, None),
         ),
+        (ChatProviderKind::WechatIlink, ChatChannel::Wechat) => Arc::new(WechatChatAdapter::new(
+            admin.store.pool().clone(),
+            state.crypto.clone().ok_or(ChatCoreError::Unauthorized)?,
+        )),
         (ChatProviderKind::NativeWebsite, ChatChannel::Website) => {
             Arc::new(WebsiteNativeChatAdapter::new(admin.store.pool().clone()))
         }

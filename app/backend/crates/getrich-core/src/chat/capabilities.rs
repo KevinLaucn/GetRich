@@ -68,7 +68,7 @@ pub const CHAT_FILE_BYTES: usize = 10 * 1024 * 1024;
 impl ProviderCapabilities {
     /// The directory advertises media only when private object storage is available.
     pub fn enable_media(&mut self, channel: ChatChannel) {
-        if !self.text_reply {
+        if !self.text_reply || !channel.supports_media() {
             return;
         }
         self.image_attachments = true;
@@ -184,6 +184,22 @@ impl ChatProviderPolicy {
         }
     }
 
+    const fn wechat() -> Self {
+        Self {
+            integration_ref: "wechat-bot",
+            send_mode: ChatSendMode::DurableFence,
+            integration_revision_visible: false,
+            cache_remote_inbox: false,
+            capabilities: ProviderCapabilities {
+                text_reply: true,
+                history_pagination: true,
+                reply_window_enforced: true,
+                manual_send_reconciliation: true,
+                ..ProviderCapabilities::none()
+            },
+        }
+    }
+
     const fn website() -> Self {
         Self {
             integration_ref: "native_website",
@@ -221,6 +237,7 @@ pub const fn chat_provider_policy(
         }
         (ChatProviderKind::Meta, ChatChannel::Facebook) => Some(ChatProviderPolicy::meta(false)),
         (ChatProviderKind::Meta, ChatChannel::Instagram) => Some(ChatProviderPolicy::meta(true)),
+        (ChatProviderKind::WechatIlink, ChatChannel::Wechat) => Some(ChatProviderPolicy::wechat()),
         (ChatProviderKind::NativeWebsite, ChatChannel::Website) => {
             Some(ChatProviderPolicy::website())
         }
@@ -232,6 +249,26 @@ pub const fn chat_provider_policy(
 mod policy_tests {
     use super::*;
     use crate::chat::{ChatChannel, ChatProviderKind};
+
+    #[test]
+    fn wechat_has_local_history_and_fenced_text_replies_only() {
+        let provider = ChatProviderKind::WechatIlink;
+        let policy = chat_provider_policy(provider, ChatChannel::Wechat).unwrap();
+        assert_eq!(serde_json::to_value(provider).unwrap(), "wechat_ilink");
+        assert_eq!(serde_json::to_value(ChatChannel::Wechat).unwrap(), "wechat");
+        assert_eq!(policy.integration_ref, "wechat-bot");
+        assert_eq!(policy.send_mode, ChatSendMode::DurableFence);
+        assert!(!policy.cache_remote_inbox);
+        let caps = policy.capabilities;
+        assert!(caps.manual_send_reconciliation && caps.text_reply && caps.reply_window_enforced);
+        assert!(caps.history_pagination && !caps.initiate_conversation);
+        assert!(!caps.image_attachments && !caps.file_attachments && !caps.read_receipts);
+        let mut with_storage = caps;
+        with_storage.enable_media(ChatChannel::Wechat);
+        assert_eq!(with_storage, caps);
+        assert!(chat_provider_policy(ChatProviderKind::Zernio, ChatChannel::Wechat).is_none());
+        assert!(chat_provider_policy(provider, ChatChannel::Whatsapp).is_none());
+    }
 
     #[test]
     fn policy_separates_native_upstream_and_durable_reply_modes() {

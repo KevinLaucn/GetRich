@@ -17,6 +17,13 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Sending and reconciling a reply must use the same thread and authorization snapshot.
+pub struct ReplyTarget<'a> {
+    pub connection_id: Uuid,
+    pub expected: (Uuid, Uuid),
+    pub external_thread_key: &'a str,
+}
+
 /// 公共 Chat Core 业务编排服务。
 ///
 /// 负责：
@@ -134,6 +141,7 @@ impl<'a> ChatCoreService<'a> {
         if !super::meta_lifecycle::project_meta_directory(admin, &mut rows).await {
             unavailable.push(ChatProviderKind::Meta);
         }
+        super::wechat::project_directory(&mut rows);
         if admin.chat_media.is_some() {
             for c in &mut rows {
                 c.capabilities.enable_media(c.channel);
@@ -509,7 +517,10 @@ impl<'a> ChatCoreService<'a> {
             for (msg, secret) in page.items.iter_mut().zip(secrets) {
                 super::interaction::restore(self.state, scope, external_thread_key, msg, secret);
             }
-            if cursor.is_none()
+            // iLink retains history across reauthorization. Only the poller can
+            // confirm a fresh reply context for the current authorization.
+            if connection.provider != ChatProviderKind::WechatIlink
+                && cursor.is_none()
                 && let Some(ms) = page
                     .items
                     .iter()
@@ -542,9 +553,11 @@ impl<'a> ChatCoreService<'a> {
     /// No message text is persisted; only the trimmed content digest is used.
     pub async fn inspect_send_intent(
         &self,
-        connection_id: Uuid,
-        expected: (Uuid, Uuid),
-        external_thread_key: &str,
+        ReplyTarget {
+            connection_id,
+            expected,
+            external_thread_key,
+        }: ReplyTarget<'_>,
         text: &str,
         attachment_sha: Option<&str>,
         interaction: Option<&ChatInteraction>,
@@ -609,9 +622,11 @@ impl<'a> ChatCoreService<'a> {
     /// Record ONLY an explicit operator decision; never send or fabricate provider receipt.
     pub async fn resolve_send_intent(
         &self,
-        connection_id: Uuid,
-        expected: (Uuid, Uuid),
-        external_thread_key: &str,
+        ReplyTarget {
+            connection_id,
+            expected,
+            external_thread_key,
+        }: ReplyTarget<'_>,
         text: &str,
         attachment_sha: Option<&str>,
         interaction: Option<&ChatInteraction>,
@@ -667,9 +682,11 @@ impl<'a> ChatCoreService<'a> {
 
     pub async fn send_message(
         &self,
-        connection_id: Uuid,
-        expected: (Uuid, Uuid),
-        external_thread_key: &str,
+        ReplyTarget {
+            connection_id,
+            expected,
+            external_thread_key,
+        }: ReplyTarget<'_>,
         text: &str,
         attachment_id: Option<Uuid>,
         interaction: Option<&ChatInteraction>,

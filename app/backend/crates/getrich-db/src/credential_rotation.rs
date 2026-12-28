@@ -22,6 +22,7 @@ pub struct RotationReport {
     pub gmail_tokens: usize,
     pub vault_passwords: usize,
     pub webdav_passwords: usize,
+    pub wechat_secrets: usize,
     pub push_subscriptions: usize,
     pub already_current: bool,
 }
@@ -219,7 +220,7 @@ pub async fn rotate_credentials(
     sqlx::query(
         "LOCK TABLE facai.credential_key_state, facai.integration_settings, facai.integration_oauth_intents,
         facai.gmail_oauth_credentials, facai.gmail_oauth_pending_states, facai.vaultwarden_connection,
-        facai.webdav_credentials, facai.mail_push_subscriptions, facai.users IN ACCESS EXCLUSIVE MODE NOWAIT",
+        facai.webdav_credentials, facai.wechat_bot_accounts, facai.mail_push_subscriptions, facai.users IN ACCESS EXCLUSIVE MODE NOWAIT",
     )
     .execute(&mut *tx)
     .await?;
@@ -403,6 +404,43 @@ pub async fn rotate_credentials(
             .fetch_one(&mut *tx)
             .await?;
             verify_written(written, &next, target, &context, "webdav_credentials")?;
+        }
+    }
+    let wechat: Vec<(Uuid, Uuid, Uuid, String, Option<String>)> = sqlx::query_as(
+        "SELECT workspace_id, connection_id, credential_id, encrypted_token, encrypted_context
+         FROM facai.wechat_bot_accounts",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (workspace, connection, credential, token, reply) in wechat {
+        let binding = crate::wechat_bot::WechatBinding::new(workspace, connection, credential);
+        for (context, sealed, column) in [
+            (binding.token(), Some(token), "encrypted_token"),
+            (binding.context(), reply, "encrypted_context"),
+        ] {
+            let Some(sealed) = sealed else { continue };
+            report.wechat_secrets += 1;
+            if let Some(next) = transformed(
+                &sealed,
+                &context,
+                source,
+                target,
+                verify_only,
+                "wechat_bot_accounts",
+            )? && execute
+            {
+                let written = sqlx::query_scalar(&format!(
+                    "UPDATE facai.wechat_bot_accounts SET {column}=$1
+                     WHERE connection_id=$2 AND credential_id=$3 AND {column}=$4 RETURNING {column}"
+                ))
+                .bind(&next)
+                .bind(connection)
+                .bind(credential)
+                .bind(sealed)
+                .fetch_one(&mut *tx)
+                .await?;
+                verify_written(written, &next, target, &context, "wechat_bot_accounts")?;
+            }
         }
     }
     let push:Vec<(Uuid,Option<String>,String)>=sqlx::query_as(

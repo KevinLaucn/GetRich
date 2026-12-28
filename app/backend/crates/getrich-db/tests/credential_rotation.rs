@@ -64,6 +64,18 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
     let gmail_ctx = context("gmail-oauth-tokens", &ws_s, &acct_s);
     let vault_ctx = context("vaultwarden-master-password", "studio", &vault_s);
     let push_ctx = context("mail-web-push", "production-admin", &device_s);
+    let bot = Uuid::new_v4();
+    let grant = Uuid::new_v4();
+    let wechat = getrich_db::wechat_bot::WechatBinding::new(ws, bot, grant);
+    sqlx::query("INSERT INTO facai.chat_connections(workspace_id,connection_id,channel,provider,provider_integration_ref,provider_account_id,display_name)
+        VALUES ($1,$2,'wechat','wechat_ilink','wechat-bot','fixture-bot','Fixture')")
+        .bind(ws).bind(bot).execute(&mut owner).await.unwrap();
+    sqlx::query("INSERT INTO facai.wechat_bot_accounts(workspace_id,connection_id,credential_id,owner_id,encrypted_token,encrypted_context)
+        VALUES ($1,$2,$3,'fixture-peer',$4,$5)")
+        .bind(ws).bind(bot).bind(grant)
+        .bind(old.encrypt("synthetic bot", &wechat.token()).unwrap())
+        .bind(old.encrypt("synthetic context", &wechat.context()).unwrap())
+        .execute(&mut owner).await.unwrap();
     let integration_sealed = old
         .encrypt("synthetic integration", &integration_ctx)
         .unwrap();
@@ -229,6 +241,24 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
         .await
         .unwrap();
     assert_eq!(executed, dry);
+    assert_eq!(executed.wechat_secrets, 2);
+    let (bot_token, reply_context): (String, String) = sqlx::query_as(
+        "SELECT encrypted_token,encrypted_context
+        FROM facai.wechat_bot_accounts WHERE connection_id=$1",
+    )
+    .bind(bot)
+    .fetch_one(&mut owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        new.decrypt(&bot_token, &wechat.token()).unwrap(),
+        "synthetic bot"
+    );
+    assert_eq!(
+        new.decrypt(&reply_context, &wechat.context()).unwrap(),
+        "synthetic context"
+    );
+    assert!(new.decrypt(&bot_token, &wechat.context()).is_err());
     let rotated = webdav_state(&mut owner, credential.id).await;
     assert_eq!(rotated.0, initial.0);
     assert!(rotated.1 == initial.1 && rotated.2 != initial.2);

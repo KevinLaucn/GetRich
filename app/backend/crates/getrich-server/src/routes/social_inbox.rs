@@ -831,9 +831,11 @@ pub async fn post_reply(
         use getrich_core::chat::ChatCoreError;
         match crate::chat::service::ChatCoreService::new(&state)
             .send_message(
-                connection.connection_id,
-                (connection.auth_generation, revision),
-                &req.conversation_id,
+                crate::chat::service::ReplyTarget {
+                    connection_id: connection.connection_id,
+                    expected: (connection.auth_generation, revision),
+                    external_thread_key: &req.conversation_id,
+                },
                 text,
                 None,
                 None,

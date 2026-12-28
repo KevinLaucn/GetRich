@@ -131,7 +131,8 @@ export const zChatChannel = z.enum([
     'website',
     'facebook',
     'instagram',
-    'whatsapp'
+    'whatsapp',
+    'wechat'
 ]);
 
 export const zChatConnectionConversationsRequest = z.object({
@@ -166,7 +167,8 @@ export const zChatParticipantRequest = z.object({
 export const zChatProviderKind = z.enum([
     'native_website',
     'meta',
-    'zernio'
+    'zernio',
+    'wechat_ilink'
 ]);
 
 export const zChatQuickReply = z.object({
@@ -3252,6 +3254,70 @@ export const zWebsiteSessionResponse = z.object({
     visitorToken: z.string()
 });
 
+export const zWechatBotAccount = z.object({
+    connectionId: z.uuid(),
+    displayName: z.string(),
+    enabled: z.boolean(),
+    ownerHint: z.string(),
+    state: z.string()
+});
+
+export const zWechatBotAction = z.enum([
+    'enable',
+    'disable',
+    'unbind'
+]);
+
+export const zWechatBotAddRequest = z.object({
+    displayName: z.string()
+});
+
+export const zWechatBotCancelRequest = z.object({
+    id: z.uuid()
+});
+
+export const zWechatBotCancelled = z.object({
+    ok: z.boolean()
+});
+
+export const zWechatBotLogin = z.object({
+    id: z.uuid(),
+    ownerHint: z.string().nullish(),
+    qrDataUrl: z.string().nullish(),
+    state: z.string()
+});
+
+export const zWechatBotManageRequest = z.object({
+    action: zWechatBotAction,
+    connectionId: z.uuid(),
+    revision: z.uuid()
+});
+
+export const zWechatBotPollRequest = z.object({
+    confirm: z.boolean().optional(),
+    id: z.uuid(),
+    pin: z.string().nullish()
+});
+
+export const zWechatBotReauthorizeRequest = z.object({
+    connectionId: z.uuid(),
+    revision: z.uuid()
+});
+
+export const zWechatBotBindRequest = z.union([
+    zWechatBotAddRequest,
+    zWechatBotReauthorizeRequest
+]);
+
+export const zWechatBotStatus = z.object({
+    accounts: z.array(zWechatBotAccount),
+    enabled: z.boolean(),
+    latestVersion: z.string().nullish(),
+    protocolVersion: z.string(),
+    revision: z.uuid(),
+    updateAvailable: z.boolean()
+});
+
 export const zWorkspaceLabelAssignmentSetRequest = z.object({
     entityRef: z.string(),
     entityType: zLabelEntityType,
@@ -4218,6 +4284,24 @@ export const zVaultwardenConfigTestResponse = zVaultwardenTestResponse;
 export const zVaultwardenUnlockBody = zVaultwardenUnlockRequestWritable;
 
 export const zVaultwardenUnlockResponse2 = zVaultwardenUnlockResponse;
+
+export const zWechatBotStatusResponse = zWechatBotStatus;
+
+export const zWechatBotBindStartBody = zWechatBotBindRequest;
+
+export const zWechatBotBindStartResponse = zWechatBotLogin;
+
+export const zWechatBotBindCancelBody = zWechatBotCancelRequest;
+
+export const zWechatBotBindCancelResponse = zWechatBotCancelled;
+
+export const zWechatBotBindPollBody = zWechatBotPollRequest;
+
+export const zWechatBotBindPollResponse = zWechatBotLogin;
+
+export const zWechatBotManageBody = zWechatBotManageRequest;
+
+export const zWechatBotManageResponse = zWechatBotStatus;
 
 /**
  * YunTu configuration summary

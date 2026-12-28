@@ -1,7 +1,7 @@
 use super::account::parse_json_body;
 use super::integration_settings::require_admin;
 use super::{json_error, json_ok};
-use crate::chat::service::ChatCoreService;
+use crate::chat::service::{ChatCoreService, ReplyTarget};
 use crate::state::AppState;
 use axum::{
     body::Bytes,
@@ -357,9 +357,11 @@ pub async fn post_connection_send_intent(
     let service = ChatCoreService::new(&state);
     match service
         .inspect_send_intent(
-            req.connection_id,
-            (req.auth_generation, req.configuration_revision),
-            &req.external_thread_key,
+            ReplyTarget {
+                connection_id: req.connection_id,
+                expected: (req.auth_generation, req.configuration_revision),
+                external_thread_key: &req.external_thread_key,
+            },
             req.text.trim(),
             req.attachment_sha.as_deref(),
             req.interaction.as_ref(),
@@ -426,9 +428,11 @@ pub async fn post_connection_resolve_send_intent(
     match tokio::time::timeout(
         Duration::from_secs(25),
         service.resolve_send_intent(
-            req.connection_id,
-            (req.auth_generation, req.configuration_revision),
-            &req.external_thread_key,
+            ReplyTarget {
+                connection_id: req.connection_id,
+                expected: (req.auth_generation, req.configuration_revision),
+                external_thread_key: &req.external_thread_key,
+            },
             req.text.trim(),
             req.attachment_sha.as_deref(),
             req.interaction.as_ref(),
@@ -781,9 +785,11 @@ pub async fn post_connection_send(
     match tokio::time::timeout(
         Duration::from_secs(25),
         service.send_message(
-            req.connection_id,
-            (req.auth_generation, req.configuration_revision),
-            &req.external_thread_key,
+            ReplyTarget {
+                connection_id: req.connection_id,
+                expected: (req.auth_generation, req.configuration_revision),
+                external_thread_key: &req.external_thread_key,
+            },
             req.text.trim(),
             req.attachment_id,
             req.interaction.as_ref(),

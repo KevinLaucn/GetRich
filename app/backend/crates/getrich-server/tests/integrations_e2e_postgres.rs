@@ -490,7 +490,7 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
 
     let crypto =
         CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
-    let store = IntegrationSettingsStore::new(pool.clone(), crypto);
+    let store = IntegrationSettingsStore::new(pool.clone(), crypto.clone());
     let mut admin = IntegrationAdministration::new(store, false, false, false)
         .await
         .unwrap();
@@ -510,7 +510,7 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
 
     let state = Arc::new(AppState {
         config,
-        crypto: None,
+        crypto: Some(crypto),
         sessions: Some(sessions),
         prefs_store: None,
         mail_translation: None,
@@ -534,6 +534,52 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
         webdav: Arc::new(getrich_server::webdav_dav::WebDavRuntime::disabled()),
     });
     let app = build_router(state.clone());
+    // Do not request a real QR from a fixture. Validate the administrative boundary
+    // and that a forged confirmation cannot introduce a credential.
+    let wechat = "/api/account/integrations/wechat-bot";
+    assert_eq!(
+        req_json(&app, "GET", wechat, None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (st, headers, status) = req_json(&app, "GET", wechat, cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(status["accounts"], json!([]));
+    assert_eq!(status["enabled"], false);
+    let unknown = uuid::Uuid::new_v4();
+    for (body, expected) in [
+        (json!({"connectionId":unknown}), StatusCode::BAD_REQUEST),
+        (
+            json!({"displayName":"other","connectionId":unknown,"revision":status["revision"]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"connectionId":unknown,"revision":status["revision"]}),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (st, _, _) =
+            req_json(&app, "POST", &format!("{wechat}/bind"), cookie, Some(body)).await;
+        assert_eq!(st, expected);
+    }
+    let (st, _, _) = req_json(
+        &app,
+        "POST",
+        &format!("{wechat}/bind/poll"),
+        cookie,
+        Some(json!({"id":uuid::Uuid::new_v4(),"confirm":true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::GONE);
+    let (st, _, _) = req_json(
+        &app,
+        "POST",
+        &format!("{wechat}/bind"),
+        cookie,
+        Some(json!({"displayName":" ","botToken":"forged"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     // Optional password service is absent initially, and saving a disabled
     // configuration cannot contact a deliberately nonexistent external host.
     let vault_path = "/api/account/integrations/vaultwarden";
@@ -2876,6 +2922,7 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
     for expected in [
         "gmail",
         "zernio",
+        "wechat-bot",
         "openai-codex",
         "vaultwarden",
         "frankfurter",

@@ -48,15 +48,14 @@ impl ChatInteraction {
                 return Err(invalid);
             }
         }
-        if let Some(payload) = &self.quick_reply_payload {
-            if !guest
+        if let Some(payload) = &self.quick_reply_payload
+            && (!guest
                 || !bounded(payload, 256)
                 || self.reply_to_external_message_id.is_none()
                 || media
-                || text.is_empty()
-            {
-                return Err(invalid);
-            }
+                || text.is_empty())
+        {
+            return Err(invalid);
         }
         if !self.quick_replies.is_empty() {
             if guest

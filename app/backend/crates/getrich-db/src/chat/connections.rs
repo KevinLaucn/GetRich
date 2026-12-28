@@ -83,6 +83,7 @@ fn parse_channel(raw: &str) -> Result<ChatChannel, sqlx::Error> {
         "facebook" => Ok(ChatChannel::Facebook),
         "instagram" => Ok(ChatChannel::Instagram),
         "whatsapp" => Ok(ChatChannel::Whatsapp),
+        "wechat" => Ok(ChatChannel::Wechat),
         _ => Err(invalid_connection()),
     }
 }
@@ -92,6 +93,7 @@ fn parse_provider(raw: &str) -> Result<ChatProviderKind, sqlx::Error> {
         "native_website" => Ok(ChatProviderKind::NativeWebsite),
         "meta" => Ok(ChatProviderKind::Meta),
         "zernio" => Ok(ChatProviderKind::Zernio),
+        "wechat_ilink" => Ok(ChatProviderKind::WechatIlink),
         _ => Err(invalid_connection()),
     }
 }
@@ -505,5 +507,8 @@ mod tests {
         assert!(checked_stored_policy("zernio", "website", "zernio").is_err());
         assert!(checked_stored_policy("meta", "facebook", "meta-instagram").is_err());
         assert!(checked_stored_policy("meta", "facebook", "meta-facebook").is_ok());
+        assert!(checked_stored_policy("wechat_ilink", "wechat", "wechat-bot").is_ok());
+        assert!(checked_stored_policy("wechat_ilink", "wechat", "zernio").is_err());
+        assert!(checked_stored_policy("wechat_ilink", "whatsapp", "wechat-bot").is_err());
     }
 }

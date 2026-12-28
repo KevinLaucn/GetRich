@@ -11,6 +11,7 @@ pub struct ChatMessageStore {
 #[derive(Clone, Debug)]
 pub struct WebsiteMessageRow {
     pub id: Uuid,
+    pub external_id: Option<String>,
     pub workspace_id: Uuid,
     pub conversation_id: Uuid,
     pub connection_id: Option<Uuid>,
@@ -26,6 +27,7 @@ impl<'r> FromRow<'r, PgRow> for WebsiteMessageRow {
     fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("id")?,
+            external_id: row.try_get("external_id")?,
             workspace_id: row.try_get("workspace_id")?,
             conversation_id: row.try_get("conversation_id")?,
             connection_id: row.try_get("connection_id")?,
@@ -186,7 +188,7 @@ impl ChatMessageStore {
              ON CONFLICT (workspace_id, connection_id, conversation_id, sender_kind, visibility, client_idempotency_key)
                WHERE client_idempotency_key IS NOT NULL
              DO NOTHING
-             RETURNING id, workspace_id, conversation_id, connection_id, sender_kind, visibility,
+             RETURNING id, external_id, workspace_id, conversation_id, connection_id, sender_kind, visibility,
                        body_text, delivery_status, interaction, sent_at",
         )
         .bind(workspace_id)
@@ -201,7 +203,7 @@ impl ChatMessageStore {
 
         let Some(row) = row else {
             let existing: WebsiteMessageRow = sqlx::query_as(
-                "SELECT id, workspace_id, conversation_id, connection_id, sender_kind, visibility,
+                "SELECT id, external_id, workspace_id, conversation_id, connection_id, sender_kind, visibility,
                         body_text, delivery_status, interaction, sent_at
                  FROM facai.chat_messages
                  WHERE workspace_id = $1 AND conversation_id = $2 AND connection_id = $3
@@ -446,7 +448,7 @@ impl ChatMessageStore {
         limit: i64,
     ) -> Result<Vec<WebsiteMessageRow>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT id, workspace_id, conversation_id, connection_id, sender_kind, visibility,
+            "SELECT id, external_id, workspace_id, conversation_id, connection_id, sender_kind, visibility,
                     body_text, delivery_status, interaction, sent_at
              FROM facai.chat_messages
              WHERE workspace_id = $1 AND connection_id = $2 AND conversation_id = $3

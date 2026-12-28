@@ -18,5 +18,6 @@ pub mod push;
 pub mod tasks;
 pub mod web_sessions;
 pub mod webdav;
+pub mod wechat_bot;
 
 pub mod desktop_sessions;

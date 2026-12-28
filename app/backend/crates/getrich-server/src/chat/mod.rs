@@ -12,6 +12,7 @@ pub mod media;
 pub mod routing;
 pub mod service;
 pub mod website;
+pub(crate) mod wechat;
 
 pub mod meta_lifecycle;
 pub mod zernio_lifecycle;

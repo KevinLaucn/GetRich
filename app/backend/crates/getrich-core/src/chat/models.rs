@@ -16,15 +16,24 @@ pub enum ChatChannel {
     Facebook,
     Instagram,
     Whatsapp,
+    Wechat,
 }
 
 impl ChatChannel {
+    pub const fn supports_media(self) -> bool {
+        matches!(
+            self,
+            Self::Website | Self::Facebook | Self::Instagram | Self::Whatsapp
+        )
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Website => "website",
             Self::Facebook => "facebook",
             Self::Instagram => "instagram",
             Self::Whatsapp => "whatsapp",
+            Self::Wechat => "wechat",
         }
     }
 }
@@ -38,6 +47,7 @@ pub enum ChatProviderKind {
     NativeWebsite,
     Meta,
     Zernio,
+    WechatIlink,
 }
 
 impl ChatProviderKind {
@@ -46,6 +56,7 @@ impl ChatProviderKind {
             Self::NativeWebsite => "native_website",
             Self::Meta => "meta",
             Self::Zernio => "zernio",
+            Self::WechatIlink => "wechat_ilink",
         }
     }
 }

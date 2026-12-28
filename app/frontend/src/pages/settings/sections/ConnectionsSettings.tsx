@@ -41,6 +41,7 @@ import {
 import { FrankfurterSettingsDialog } from '@/features/integrations/FrankfurterSettingsDialog';
 import { GmailSettingsDialog } from '@/features/integrations/GmailSettingsDialog';
 import { GoogleTranslateSettingsDialog } from '@/features/integrations/GoogleTranslateSettingsDialog';
+import { WeChatBotCard } from '@/features/integrations/WeChatBotCard';
 import {
   FedExSettingsDialog,
   UpsSettingsDialog,
@@ -658,6 +659,17 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                             {frankfurterError ? <small role="alert" className="text-destructive">{frankfurterError}</small> : null}
                           </>
                         }
+                      />
+                    ) : app.id === 'wechat-bot' ? (
+                      <WeChatBotCard
+                        key={dataSource + app.id + (targetService ?? '')}
+                        app={app}
+                        live={live}
+                        canManage={live && isSuperAdmin}
+                        active={activeProvider === null || activeProvider === app.id}
+                        initiallyOpen={targetService === app.id}
+                        toggling={toggleBusyIds.has(app.id)}
+                        onToggle={(checked) => toggleService(app.id, checked)}
                       />
                     ) : app.id === 'google-translate' ? (
                       <IntegrationCard

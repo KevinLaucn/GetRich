@@ -77,7 +77,13 @@ const wechatBot: IntegrationProvider = {
   id: 'wechat-bot',
   category: 'social',
   name: '微信 Bot',
-  purpose: '微信生态机器人，支持消息推送与智能对话。',
+  purpose: '扫码绑定个人微信，通过微信 ClawBot 向搞钱办发送指令。',
+  homepage: 'https://github.com/Tencent/openclaw-weixin',
+  implemented: true,
+  capabilities: {
+    canConfigure: true, canToggle: true, canAuthorize: true,
+    canSync: false, canWebhook: false, canHealthCheck: false,
+  },
 };
 
 const medusa: IntegrationProvider = {

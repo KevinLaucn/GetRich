@@ -877,6 +877,7 @@ mod tests {
         let mut row = WebsiteMessageRow {
             interaction: None,
             id: Uuid::new_v4(),
+            external_id: None,
             workspace_id: Uuid::new_v4(),
             conversation_id: Uuid::new_v4(),
             connection_id: Some(Uuid::new_v4()),

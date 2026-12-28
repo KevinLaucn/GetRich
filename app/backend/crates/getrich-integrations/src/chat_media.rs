@@ -125,6 +125,9 @@ pub fn inspect(data: &[u8]) -> Option<Inspected> {
 }
 
 pub fn allowed(channel: ChatChannel, file: &Inspected, bytes: usize) -> bool {
+    if !channel.supports_media() {
+        return false;
+    }
     if channel == ChatChannel::Website {
         return true;
     }
@@ -241,6 +244,7 @@ mod tests {
         let png = inspect(raster.get_ref()).unwrap();
         assert_eq!((png.width, png.height), (Some(3), Some(4)));
         assert!(allowed(ChatChannel::Instagram, &png, 512));
+        assert!(!allowed(ChatChannel::Wechat, &png, 512));
         assert!(!allowed(ChatChannel::Instagram, &png, 5 * 1024 * 1024 + 1));
         assert!(allowed(ChatChannel::Website, &png, 5 * 1024 * 1024 + 1));
         let mut audio = vec![0; 46];

@@ -387,7 +387,7 @@ export type ChatChangeResponse = {
  *
  * Channel 与 Provider 完全分离：同一 Channel 可由官方 API 或第三方聚合服务接入。
  */
-export type ChatChannel = 'website' | 'facebook' | 'instagram' | 'whatsapp';
+export type ChatChannel = 'website' | 'facebook' | 'instagram' | 'whatsapp' | 'wechat';
 
 export type ChatConnectionConversationsRequest = {
     archived?: boolean;
@@ -522,7 +522,7 @@ export type ChatParticipantRequest = {
 /**
  * 接入服务商标识（通过什么接入方式访问渠道）。
  */
-export type ChatProviderKind = 'native_website' | 'meta' | 'zernio';
+export type ChatProviderKind = 'native_website' | 'meta' | 'zernio' | 'wechat_ilink';
 
 export type ChatQuickReply = {
     payload: string;
@@ -3104,6 +3104,63 @@ export type WebsiteSessionResponse = {
     conversationId?: string | null;
     displayNumber?: number | null;
     visitorToken: string;
+};
+
+export type WechatBotAccount = {
+    connectionId: string;
+    displayName: string;
+    enabled: boolean;
+    ownerHint: string;
+    state: string;
+};
+
+export type WechatBotAction = 'enable' | 'disable' | 'unbind';
+
+export type WechatBotAddRequest = {
+    displayName: string;
+};
+
+export type WechatBotBindRequest = WechatBotAddRequest | WechatBotReauthorizeRequest;
+
+export type WechatBotCancelRequest = {
+    id: string;
+};
+
+export type WechatBotCancelled = {
+    ok: boolean;
+};
+
+export type WechatBotLogin = {
+    id: string;
+    ownerHint?: string | null;
+    qrDataUrl?: string | null;
+    state: string;
+};
+
+export type WechatBotManageRequest = {
+    action: WechatBotAction;
+    connectionId: string;
+    revision: string;
+};
+
+export type WechatBotPollRequest = {
+    confirm?: boolean;
+    id: string;
+    pin?: string | null;
+};
+
+export type WechatBotReauthorizeRequest = {
+    connectionId: string;
+    revision: string;
+};
+
+export type WechatBotStatus = {
+    accounts: Array<WechatBotAccount>;
+    enabled: boolean;
+    latestVersion?: string | null;
+    protocolVersion: string;
+    revision: string;
+    updateAvailable: boolean;
 };
 
 export type WorkspaceLabelAssignmentSetRequest = {
@@ -6205,6 +6262,136 @@ export type VaultwardenUnlockResponses = {
 };
 
 export type VaultwardenUnlockResponse2 = VaultwardenUnlockResponses[keyof VaultwardenUnlockResponses];
+
+export type WechatBotStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/wechat-bot';
+};
+
+export type WechatBotStatusErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    410: ApiErrorResponse;
+    429: ApiErrorResponse;
+    502: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type WechatBotStatusError = WechatBotStatusErrors[keyof WechatBotStatusErrors];
+
+export type WechatBotStatusResponses = {
+    200: WechatBotStatus;
+};
+
+export type WechatBotStatusResponse = WechatBotStatusResponses[keyof WechatBotStatusResponses];
+
+export type WechatBotBindStartData = {
+    body: WechatBotBindRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/wechat-bot/bind';
+};
+
+export type WechatBotBindStartErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    410: ApiErrorResponse;
+    429: ApiErrorResponse;
+    502: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type WechatBotBindStartError = WechatBotBindStartErrors[keyof WechatBotBindStartErrors];
+
+export type WechatBotBindStartResponses = {
+    200: WechatBotLogin;
+};
+
+export type WechatBotBindStartResponse = WechatBotBindStartResponses[keyof WechatBotBindStartResponses];
+
+export type WechatBotBindCancelData = {
+    body: WechatBotCancelRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/wechat-bot/bind/cancel';
+};
+
+export type WechatBotBindCancelErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    410: ApiErrorResponse;
+    429: ApiErrorResponse;
+    502: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type WechatBotBindCancelError = WechatBotBindCancelErrors[keyof WechatBotBindCancelErrors];
+
+export type WechatBotBindCancelResponses = {
+    200: WechatBotCancelled;
+};
+
+export type WechatBotBindCancelResponse = WechatBotBindCancelResponses[keyof WechatBotBindCancelResponses];
+
+export type WechatBotBindPollData = {
+    body: WechatBotPollRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/wechat-bot/bind/poll';
+};
+
+export type WechatBotBindPollErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    410: ApiErrorResponse;
+    429: ApiErrorResponse;
+    502: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type WechatBotBindPollError = WechatBotBindPollErrors[keyof WechatBotBindPollErrors];
+
+export type WechatBotBindPollResponses = {
+    200: WechatBotLogin;
+};
+
+export type WechatBotBindPollResponse = WechatBotBindPollResponses[keyof WechatBotBindPollResponses];
+
+export type WechatBotManageData = {
+    body: WechatBotManageRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/wechat-bot/manage';
+};
+
+export type WechatBotManageErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    410: ApiErrorResponse;
+    429: ApiErrorResponse;
+    502: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type WechatBotManageError = WechatBotManageErrors[keyof WechatBotManageErrors];
+
+export type WechatBotManageResponses = {
+    200: WechatBotStatus;
+};
+
+export type WechatBotManageResponse = WechatBotManageResponses[keyof WechatBotManageResponses];
 
 export type YuntuConfigGetData = {
     body?: never;

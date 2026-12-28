@@ -101,10 +101,11 @@ audit: try {
   const profileBatches = [];
   const fixturePhoto = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const syncAudit = process.argv.includes('--chat-sync');
+  const wechatAudit = process.argv.includes('--wechat-chat');
   let changeRevision = 0;
   const olderWebsiteId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   const contactScopes = [];
-  const providerLabelsAudit = process.argv.includes('--provider-labels') || profileAudit || syncAudit || mediaAudit || interactionAudit;
+  const providerLabelsAudit = process.argv.includes('--provider-labels') || profileAudit || syncAudit || mediaAudit || interactionAudit || wechatAudit;
   const legacyCapabilitiesAudit = process.argv.includes('--legacy-capabilities');
   const providerUnavailableAudit = process.argv.includes('--provider-unavailable');
   const providerAudit = process.argv.includes('--provider-connections') || partialProviderAudit || gapAudit ||
@@ -118,6 +119,7 @@ audit: try {
     ['33333333-3333-4333-8333-333333333333', 'native_website', 'website', 'Website Studio'],
     ['44444444-4444-4444-8444-444444444444', 'meta', 'facebook', 'Read-only Meta'],
     ['55555555-5555-4555-8555-555555555555', 'meta', 'facebook', 'Disabled Meta'],
+    ...(wechatAudit ? [['77777777-7777-4777-8777-777777777777', 'wechat_ilink', 'wechat', '微信测试账号']] : []),
   ];
   let nativeRevision = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   let nativeDisabled = false;
@@ -131,7 +133,7 @@ audit: try {
     connectionId, provider, channel, displayName,
     ...(syncAudit ? { changeRevision: index === 0 ? Math.min(changeRevision, 2) : Number(index === 2 && changeRevision > 2) } : {}),
     accountSubject: null, workspaceId: '99999999-9999-4999-8999-999999999999',
-    providerAccountId: 'same-account', providerIntegrationRef: provider,
+    providerAccountId: 'same-account', providerIntegrationRef: provider === 'wechat_ilink' ? 'wechat-bot' : provider,
     nativeAccountRef: index === 0 || index === 1 ? 'verified-same-business' : null,
     avatarUrl: null, authGeneration: index === 1 ? metaAuthGeneration : 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', configurationRevision: index === 2 ? nativeRevision : index === 1 ? metaRevision : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     enabled: index !== 4 && !(index === 2 && nativeDisabled) && !(providerUnavailableAudit && index === 1), authorizationState: 'authorized',
@@ -145,12 +147,12 @@ audit: try {
       ...(mediaAudit ? { imageAttachments: true, audioAttachments: true, videoAttachments: true,
         fileAttachments: channel !== 'instagram', attachmentMaxBytes: 10485760 } : {}),
       initiateConversation: false, internalNotes: false, presence: index === 2, readReceipts: false,
-      replyWindowEnforced: provider === 'meta', unsendMessage: false,
+      replyWindowEnforced: provider === 'meta' || provider === 'wechat_ilink', unsendMessage: false,
       ...(!legacyCapabilitiesAudit ? {
-        listArchived: provider !== 'meta', manualSendReconciliation: provider !== 'native_website',
+        listArchived: provider !== 'meta' && provider !== 'wechat_ilink', manualSendReconciliation: provider !== 'native_website',
         internalMarkRead: provider === 'native_website',
         recentHistoryLimit: provider === 'meta' && channel === 'instagram' ? 20 : null,
-        unreadCounts: !(provider === 'meta' && channel === 'instagram'),
+        unreadCounts: provider !== 'wechat_ilink' && !(provider === 'meta' && channel === 'instagram'),
       } : {}),
     },
   }));
@@ -376,6 +378,7 @@ audit: try {
       }
       if (path.endsWith('/send')) {
         chatReplyRequests.push(body);
+        if (connection.provider === 'wechat_ilink') return reply(422, { error: 'inbox_reply_window_closed' });
         return chatReplyFail
           ? reply(502, { error: 'inbox_reply_unconfirmed' })
           : reply(200, { externalThreadKey: body.externalThreadKey, externalMessageId: 'reply', deliveryStatus: 'accepted' });
@@ -476,6 +479,25 @@ audit: try {
     const meta = responses[1][0];
     await call('Page.navigate', { url: BASE_URL + (draftIdentityAudit
       ? '/app/chat?conversation=' + encodeURIComponent(meta + ':same-thread') : '/app/chat') });
+    if (wechatAudit) {
+      const id = responses.at(-1)[0];
+      const row = JSON.stringify('[data-chat-row-key="' + id + ':same-thread"]');
+      await until('!!document.querySelector(' + row + ')');
+      await evaluate('document.querySelector(' + row + ').click()');
+      await until("document.querySelector('.cx-thread')?.innerText.includes('History from 微信测试账号')");
+      assert.equal(await evaluate("document.querySelectorAll('[aria-label=选择聊天附件], [aria-label=快捷回复选项], [aria-label=引用回复]').length"), 0);
+      await evaluate("document.querySelector('textarea[aria-label=输入回复]').focus()");
+      await call('Input.insertText', { text: '微信测试回复' });
+      await until("!document.querySelector('button[aria-label=发送回复]').disabled");
+      await evaluate("document.querySelector('button[aria-label=发送回复]').click()");
+      await until("document.body.innerText.includes('微信回复窗口已关闭，请用绑定的微信再发一条消息。')");
+      assert.equal(chatReplyRequests.length, 1);
+      assert.equal(chatReplyRequests[0].connectionId, id);
+      assert.equal(chatReplyRequests[0].text, '微信测试回复');
+      assert.equal(await evaluate("document.querySelector('textarea[aria-label=输入回复]').value"), '微信测试回复');
+      console.log('WeChat chat: scoped text reply, expired context and retained draft passed.');
+      break audit;
+    }
     if (profileAudit) {
       const row = (index) => 'document.querySelector(' + JSON.stringify('[data-chat-row-key="' + responses[index][0] + ':same-thread"]') + ')';
       const calls = () => unifiedRequests.filter(({ path }) => path.endsWith('/participant'));
@@ -499,8 +521,10 @@ audit: try {
       await until(row(1) + '?.querySelector(' + JSON.stringify(photo) + ')?.naturalWidth === 1');
       await evaluate(row(3) + '.click()');
       await until("document.querySelector('.cx-visitor')?.innerText.includes('Read-only Meta')");
-      await until("document.querySelector('.cx-thread')?.innerText.length > 0");
+      await until("document.querySelector('.cx-thread')?.innerText.includes('History from Read-only Meta')");
+      for (let i = 0; i < 150 && calls().length < 2; i++) await wait(60);
       assert.equal(calls().length, 2);
+      assert.equal(calls()[1].body.connectionId, responses[3][0]);
       assert.ok(!await evaluate("document.querySelector('[aria-label=对话信息]')?.innerText.includes('scoped_handle')"));
       await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
       await until(row(0) + "?.querySelector('.cx-avatar-gradient')?.innerText === 'LV'");

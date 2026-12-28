@@ -550,6 +550,7 @@ async fn main() {
     }
     let _infra_jobs = getrich_server::infra_jobs::start(&state, stop_rx.clone());
     getrich_server::chat::media::start_cleanup(&state, stop_rx.clone());
+    let _wechat = getrich_server::wechat_bot::start(&state, stop_rx.clone());
     let _notification_worker = notifications::start(&state, stop_rx.clone());
     let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());
     let _instagram_token_worker =
