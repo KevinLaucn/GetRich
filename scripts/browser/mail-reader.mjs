@@ -1,4 +1,5 @@
 import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { assertCenteredContent } from './workspace-content-layout.mjs';
 import { createServer, request } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
@@ -2603,6 +2604,7 @@ regression: try {
     break regression;
   }
   await openLetter();
+  await assertCenteredContent(evaluate, '.mx-thread-letter');
   await check(
     'document.querySelector(".mx-account-trigger [data-slot=avatar-image]")?.naturalWidth===1',
   );

@@ -6,6 +6,8 @@
 @import './records.css';
 @import './editor.css';
 @import './integration.css';
+/* 先由 Tailwind 确定层顺序，避免预览入口提前加载弹窗时让 base 覆盖 components。 */
+@import '../components/ui/dialog-chrome.css';
 
 @custom-variant dark (&:is(.dark *));
 

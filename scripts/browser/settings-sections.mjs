@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { assertCenteredContent } from './workspace-content-layout.mjs';
 import { isNavigationContextError, navigateDocument } from './document-ready.mjs';
 import { extname, join, resolve, sep } from 'node:path';
 import { createServer } from 'node:http';
@@ -384,6 +385,8 @@ try {
             displayPath: rootPath === '/' ? '/' : rootPath + '/',
             permission: body.permission || 'readwrite',
             status: 'active',
+            generation: 1,
+            passwordAvailable: true,
             createdAt: new Date().toISOString(),
             lastUsedAt: null,
             revokedAt: null,
@@ -495,6 +498,23 @@ try {
   const reload = () => navigateDocument(call, evaluate);
   const applicationRequests = () => evaluate('settingsRequests');
   const nativeReads = () => evaluate('settingsNativeReads');
+  async function verifySettingsCentering(modeQuery) {
+    await call('Emulation.setDeviceMetricsOverride', { width: 1680, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await navigate('/app/settings/account' + modeQuery);
+    await until(heading('个人资料'));
+    for (const order of ['app', 'preview']) {
+      if (order === 'preview') {
+        // The preview imports App (including dialog styles) before the global stylesheet.
+        const globalStyle = `document.querySelector('style[data-vite-dev-id$="/styles/index.css"], link[rel="stylesheet"][href*="/index-"]')`;
+        await evaluate(`document.head.append(${globalStyle})`);
+        await until(`Boolean(${globalStyle}.sheet)`);
+      }
+      await assertCenteredContent(evaluate, '[data-content-width="settings"]');
+      const gap = await evaluate(`parseFloat(getComputedStyle(document.querySelector('.intro')).marginBottom)`);
+      assert.ok(gap > 0, order + ' settings heading must retain its spacing');
+    }
+    await call('Emulation.clearDeviceMetricsOverride');
+  }
   async function verifyLabelEdits(dialog, manage) {
     const button = name => evaluate(`[...${dialog}.querySelectorAll('button')].find(b =>
       b.textContent.trim() === ${JSON.stringify(name)} || b.getAttribute('aria-label') === ${JSON.stringify(name)}).click()`);
@@ -866,6 +886,7 @@ try {
     const rail = "document.querySelector('button[aria-label=工具]')";
     await navigate('/app/tools?fixture=1');
     await until(txt('当前没有启用的工具'));
+    await assertCenteredContent(evaluate, '[data-content-width="settings"]');
     assert.equal(await evaluate(`!!${rail}`),false);
     assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/ToolsPage-') || new URL(r.name).pathname.endsWith('/ToolsPage.tsx'))"),false);
     await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='前往功能管理').click()");
@@ -949,6 +970,7 @@ try {
     // 1. Default disabled state hides nav entry and blocks direct /app/webdav access without loading WebDavPage.
     await navigate('/app/webdav?fixture=1');
     await until(txt('WebDAV 服务尚未启用。'));
+    await assertCenteredContent(evaluate, '[data-content-width="settings"]');
     assert.equal(await evaluate(`!!${rail}`), false);
     assert.equal(await evaluate(webdavLoaded), false, 'disabled WebDAV direct route must not load WebDavPage module');
     assert.equal(await evaluate("settingsRequests.some(p => p.startsWith('/api/account/webdav/') && p !== '/api/account/webdav/settings')"), false, 'disabled WebDAV must not request files/credentials/activity');
@@ -995,7 +1017,7 @@ try {
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('根目录')).click()");
     await until(txt('Clash'));
 
-    // 5. Switch to 访问凭据 tab, create a custom credential, verify one-time password shown once.
+    // 5. The generated value is in a masked, read-only field until the dialog closes.
     await evaluate("[...document.querySelectorAll('[role=tab]')].find(b=>b.textContent.includes('访问凭据')).click()");
     await until("[...document.querySelectorAll('button')].some(b=>b.textContent.includes('创建凭据'))");
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('创建凭据')).click()");
@@ -1003,8 +1025,13 @@ try {
     await evaluate("(()=>{const el=document.querySelector('#webdav-cred-app');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Clash Verge');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
     await evaluate("[...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent.trim()==='创建凭据').click()");
     await until(txt('应用凭据已生成'));
-    assert.equal(await evaluate(txt('abcd-efgh-ijkl-mnop-qrst-uvwx')), true);
-    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='我已妥善保存').click()");
+    const field = "document.querySelector('#webdav-generated-password')";
+    const resultDialog = `${field}.closest('[role=dialog]')`;
+    assert.ok(await evaluate(`${field}.readOnly && ${field}.type === 'password' && ${field}.value === 'abcd-efgh-ijkl-mnop-qrst-uvwx'`));
+    assert.ok(await evaluate(`parseFloat(getComputedStyle(${resultDialog}.querySelector('[data-slot=dialog-header]')).paddingLeft) > 0`),
+      'WebDAV dialog header must retain its inset');
+    await evaluate(`[...${resultDialog}.querySelectorAll('button')].find(b=>b.textContent.trim()==='完成').click()`);
+    await until(`!${field}`);
     await until("document.body.innerText.includes('Clash Verge')");
     assert.equal(await evaluate(txt('abcd-efgh-ijkl-mnop-qrst-uvwx')), false, 'app password must not remain visible after closing one-time modal');
 
@@ -1240,6 +1267,7 @@ try {
         ${titleBar}.querySelector('[data-slot=desktop-brand]').getBoundingClientRect().left`));
       assert.deepEqual(await railSizes(), [64, 36, 18, 18]);
     }
+    await verifySettingsCentering(modeQuery);
     console.info((desktopAccountOnly ? 'Desktop' : 'Web') + ' mail and notification settings: non-default server values, enabled controls, exactly one PATCH per change, reload persistence, admin/member boundary, denied write and failed-read lock.' + (desktopAccountOnly ? ' No Web SSE.' : ''));
     process.exitCode = 0;
   } else {

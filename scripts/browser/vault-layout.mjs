@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createServer } from 'vite';
 import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { assertCenteredContent } from './workspace-content-layout.mjs';
 
 const root = fileURLToPath(new URL('../../app/frontend/', import.meta.url));
 const directory = await mkdtemp(join(tmpdir(), 'getrich-vault-layout-'));
@@ -123,6 +124,7 @@ try {
   await call('Page.enable');
   await call('Page.navigate', { url: origin + '/__vault-layout' });
   await until('document.querySelectorAll(".vault-list-row").length===4', 'fixture vault opened');
+  await assertCenteredContent(evaluate, '[data-content-width="settings"]');
   const remoteIcons = `document.querySelector('[role=switch][aria-label="远程网站图标"]')`;
   assert.equal(await evaluate(`${remoteIcons}.getAttribute('aria-checked')`), 'false');
   assert.deepEqual(calls, [], 'unlock does not request any site icons');

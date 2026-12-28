@@ -5,7 +5,6 @@ import { cn } from 'cn';
 import { ariaShortcut, dialogDismissBinding, shortcutHint } from '@/lib/shortcuts/bindings';
 import { Button } from "@/components/ui/button";
 import { XIcon } from 'lucide-react';
-import './dialog-chrome.css';
 
 function Dialog({ ...props }) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;

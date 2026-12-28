@@ -1,4 +1,5 @@
 import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { assertCenteredContent } from './workspace-content-layout.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -1333,6 +1334,8 @@ audit: try {
     tick();
   })`);
   assert.equal(messageHistoryRequests.length, 1, 'Opening conversation must fetch its history once');
+  await assertCenteredContent(evaluate, '.cx-thread');
+  await assertCenteredContent(evaluate, '.cx-bottom');
 
   assert.equal(await evaluate(`(() => {
     const day = document.querySelector('.cx-day');
