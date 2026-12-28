@@ -101,9 +101,6 @@ start_fixture website_chat_http_fixture
 website_chat_http_address="$fixture_address"
 GETRICH_CHAT_CORE_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$chat_core_address/chat_core_fixture" \
   cargo test --locked -p getrich-db --test chat_core_scope --test chat_send_intents --test chat_native_read --test chat_changes -- --ignored
-GETRICH_CHAT_CORE_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$chat_core_address/chat_core_fixture" \
-  cargo test --locked -p getrich-server --lib wechat -- --ignored
-
 
 # Credential cutover owns a separate database with no concurrent app pool.
 start_fixture credential_rotation_fixture
@@ -117,6 +114,7 @@ integration_oauth_address="$fixture_address"
 GETRICH_INTEGRATION_OAUTH_TEST_DB_URL="postgres://facai_owner:$owner_password@$integration_oauth_address/integration_oauth_fixture" \
   cargo test --locked -p getrich-db --test integration_oauth_intents -- --ignored
 
+GETRICH_CHAT_CORE_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$chat_core_address/chat_core_fixture" \
 GETRICH_WEBSITE_CHAT_HTTP_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$website_chat_http_address/website_chat_http_fixture" \
 GETRICH_PROVIDER_SETTINGS_SYNC_DB_URL="postgres://getrich_mail_sync:$sync_password@$provider_address/provider_settings_fixture" \
 GETRICH_PROVIDER_SETTINGS_WEBHOOK_DB_URL="postgres://getrich_mail_webhook:$webhook_password@$provider_address/provider_settings_fixture" \
