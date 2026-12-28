@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { CircleAlert, CircleCheck, ExternalLink, Link2Off, RefreshCw } from 'lucide-react';
+import { Check, CircleAlert, CircleCheck, Copy, ExternalLink, Link2Off, RefreshCw, ShieldCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
+import { Separator } from '@/components/ui/separator';
 import {
   Select,
   SelectContent,
@@ -44,12 +45,6 @@ const amazonRegionOptions: { value: CommerceAmazonRegion; label: string }[] = [
   { value: 'eu', label: '欧洲 (EU)' },
   { value: 'fe', label: '远东 (FE)' },
 ];
-
-const etsyReadonlyScopeOptions = [
-  { id: 'shops_r', label: 'shops_r（只读店铺信息）' },
-  { id: 'listings_r', label: 'listings_r（只读商品列表）' },
-  { id: 'transactions_r', label: 'transactions_r（只读订单记录）' },
-] as const;
 
 const commerceErrorMessages: Record<string, string> = {
   invalid_credentials: '服务商拒绝了提供的凭据或刷新令牌。',
@@ -775,6 +770,21 @@ export function AmazonAdsSettingsDialog({
 // Etsy (OAuth 2.0 PKCE)
 // ============================================================================
 
+const etsyScopeLabels: Record<string, string> = {
+  address_r: '地址读取',
+  address_w: '地址修改',
+  email_r: '邮箱读取',
+  listings_d: '商品删除',
+  listings_r: '商品列表',
+  listings_w: '商品修改',
+  profile_r: '资料读取',
+  profile_w: '资料修改',
+  shops_r: '店铺信息',
+  shops_w: '店铺修改',
+  transactions_r: '订单记录',
+  transactions_w: '订单修改',
+};
+
 export function EtsySettingsDialog({
   app,
   canManage,
@@ -790,7 +800,7 @@ export function EtsySettingsDialog({
   const [config, setConfig] = useState<EtsyConfigurationResponse | null>(null);
   const [keystring, setKeystring] = useState('');
   const [sharedSecret, setSharedSecret] = useState('');
-  const [scopes, setScopes] = useState<string[]>(['shops_r']);
+  const [callbackCopied, setCallbackCopied] = useState(false);
   const [selectedShopId, setSelectedShopId] = useState('');
   const [verifyResult, setVerifyResult] = useState<EtsyVerifyResponse | null>(null);
   const [busy, setBusy] = useState<'save' | 'oauth' | 'verify' | 'disconnect' | null>(null);
@@ -800,6 +810,11 @@ export function EtsySettingsDialog({
   const secretReveal = useCredentialReveal('etsy_shared_secret', config?.revision, open && canManage && !loading);
   const keystringChanged = keystring.trim() !== (config?.keystring ?? '');
   const needsSharedSecret = !config?.hasSharedSecret || keystringChanged;
+  const appCredentialsChanged = keystringChanged || Boolean(sharedSecret.trim());
+  const configDirty = !config?.configured || appCredentialsChanged || selectedShopId !== (config?.selectedShopId ?? '');
+  const canSave = Boolean(config && !loading && !loadError && busy === null && configDirty && keystring.trim() && (!needsSharedSecret || sharedSecret.trim()));
+  const canConnect = Boolean(config?.configured && config.hasSharedSecret && config.enabled && !loading && busy === null && !configDirty);
+  const grantedCount = config?.grantedScopes?.filter((scope) => config.scopes.includes(scope)).length;
 
   const loadConfig = (signal?: AbortSignal) => {
     setLoading(true);
@@ -810,7 +825,6 @@ export function EtsySettingsDialog({
         if (signal?.aborted) return;
         setConfig(data);
         setKeystring(data.keystring ?? '');
-        setScopes(data.scopes.length ? data.scopes : ['shops_r']);
         setSelectedShopId(data.selectedShopId ?? '');
       })
       .catch(() => {
@@ -826,6 +840,7 @@ export function EtsySettingsDialog({
     const controller = new AbortController();
     setError('');
     setNotice('');
+    setCallbackCopied(false);
     setVerifyResult(null);
     setSharedSecret('');
     loadConfig(controller.signal);
@@ -834,13 +849,15 @@ export function EtsySettingsDialog({
 
   const shops = verifyResult?.shops?.length ? verifyResult.shops : config?.shops ?? [];
 
-  function toggleScope(scopeId: string, checked: boolean) {
-    setScopes((prev) => {
-      const next = checked
-        ? Array.from(new Set([...prev, scopeId]))
-        : prev.filter((item) => item !== scopeId);
-      return next.length ? next : ['shops_r'];
-    });
+  async function copyCallback() {
+    if (!config?.callbackUrl) return;
+    try {
+      await navigator.clipboard.writeText(config.callbackUrl);
+      setCallbackCopied(true);
+      window.setTimeout(() => setCallbackCopied(false), 2000);
+    } catch {
+      setError('无法写入剪贴板，请手动复制。');
+    }
   }
 
   async function handleSave() {
@@ -859,14 +876,13 @@ export function EtsySettingsDialog({
       const updated = await commerceIntegrationsApi.saveEtsy({
         keystring: keystring.trim(),
         sharedSecret: sharedSecret.trim() || undefined,
-        scopes,
         selectedShopId: selectedShopId.trim() || null,
         revision: config?.revision ?? null,
       });
       setConfig(updated);
       setSharedSecret('');
       secretReveal.clear();
-      setNotice('Etsy 应用配置已保存。');
+      setSelectedShopId(updated.selectedShopId ?? '');
       await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -938,27 +954,24 @@ export function EtsySettingsDialog({
           title={`配置 ${app.name ?? 'Etsy'}`}
           footer={
             <div className={integrationDialogFooter}>
+              <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
+                {loading ? (
+                  <><Spinner className="size-3.5" /> 读取配置</>
+                ) : config?.configured && !configDirty ? (
+                  <><CircleCheck className="size-3.5 text-success-foreground" /> 配置已保存</>
+                ) : configDirty && config?.configured ? '有未保存的修改' : '请先保存配置'}
+              </span>
               <div className="flex flex-wrap items-center gap-2">
-                {config?.configured && config.hasSharedSecret ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || !config.enabled || keystringChanged || !!sharedSecret.trim()} onClick={handleStartOAuth}>
-                    {busy === 'oauth' ? <Spinner className="mr-1.5 size-3.5" /> : <ExternalLink className="mr-1.5 size-3.5" />}
-                    {config.authorized ? '重新 PKCE 授权' : 'OAuth 2.0 PKCE 授权'}
-                  </Button>
-                ) : null}
-                {config?.authorized && config.hasSharedSecret ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || keystringChanged || !!sharedSecret.trim()} onClick={handleVerify}>
-                    {busy === 'verify' ? <Spinner className="mr-1.5 size-3.5" /> : <RefreshCw className="mr-1.5 size-3.5" />}
-                    验证与识别店铺
-                  </Button>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">
                 <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
                   关闭
                 </Button>
-                <Button type="button" size="sm" disabled={loading || busy !== null} onClick={handleSave}>
-                  {busy === 'save' ? <Spinner className="mr-1.5 size-3.5" /> : null}
+                <Button type="button" variant="outline" size="sm" disabled={!canSave} onClick={handleSave}>
+                  {busy === 'save' ? <Spinner className="size-3.5" /> : null}
                   保存配置
+                </Button>
+                <Button type="button" size="sm" disabled={!canConnect} onClick={handleStartOAuth}>
+                  {config?.authorized ? '重新授权' : '连接 Etsy 店铺'}
+                  {busy === 'oauth' ? <Spinner className="size-3.5" /> : <ExternalLink className="size-3.5" />}
                 </Button>
               </div>
             </div>
@@ -971,87 +984,98 @@ export function EtsySettingsDialog({
               purpose={app.purpose}
               badge={statusBadge(config?.configured, config?.enabled, config?.health, config?.authorized)}
             />
-            <Frame>
-              <FrameHeader>
-                <FrameTitle>连接配置</FrameTitle>
-              </FrameHeader>
-              <FramePanel className="grid gap-4">
-                {loading ? (
-                  <div className="grid gap-3">
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-10 w-full" />
+            {loading ? (
+              <div className="grid gap-3">
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-full" />
+              </div>
+            ) : loadError ? (
+              <Alert variant="error">
+                <CircleAlert className="size-4" />
+                <AlertDescription>{loadError}</AlertDescription>
+              </Alert>
+            ) : config ? (
+              <>
+                <section className="grid gap-3" aria-label="应用凭据">
+                  <h3 className="text-sm font-medium">应用凭据</h3>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="etsy-keystring" className="text-sm font-medium">
+                      Keystring <span className="text-xs font-normal text-muted-foreground">Client ID</span>
+                    </label>
+                    <Input
+                      id="etsy-keystring"
+                      name="etsy-keystring"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      value={keystring}
+                      disabled={busy !== null}
+                      placeholder="输入 Etsy 应用 Keystring"
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setKeystring(e.target.value)}
+                    />
                   </div>
-                ) : loadError ? (
-                  <Alert variant="error">
-                    <CircleAlert className="size-4" />
-                    <AlertDescription>{loadError}</AlertDescription>
-                  </Alert>
-                ) : (
-                  <>
-                    <div className="grid gap-1.5">
-                      <label htmlFor="etsy-keystring" className="text-sm font-medium">
-                        Etsy Keystring (Client ID)
-                      </label>
-                      <Input
-                        id="etsy-keystring"
-                        name="etsy-keystring"
-                        autoComplete="off"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        value={keystring}
-                        placeholder="输入 Etsy 应用 Keystring"
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setKeystring(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="grid gap-1.5">
-                      <label htmlFor="etsy-shared-secret" className="text-sm font-medium">
-                        Etsy Shared Secret
-                      </label>
-                      <IntegrationSecretInput
-                        id="etsy-shared-secret"
-                        label="Shared Secret"
-                        value={sharedSecret}
-                        saved={Boolean(config?.hasSharedSecret)}
-                        revealed={secretReveal.revealed}
-                        revealBusy={secretReveal.busy}
-                        required={needsSharedSecret}
-                        placeholder={needsSharedSecret ? '输入 Etsy 应用 Shared Secret' : '已保存，留空保留旧值'}
-                        onToggleReveal={secretReveal.toggle}
-                        onClearReveal={secretReveal.clear}
-                        onChange={setSharedSecret}
-                      />
-                    </div>
-
-                    <div className="grid gap-2">
-                      <span className="text-sm font-medium">最小只读权限 Scopes</span>
-                      <div className="grid gap-2">
-                        {etsyReadonlyScopeOptions.map((item) => {
-                          const checked = scopes.includes(item.id);
-                          return (
-                            <label key={item.id} className="flex items-center gap-2 text-sm">
-                              <Checkbox
-                                checked={checked}
-                                disabled={item.id === 'shops_r'}
-                                onCheckedChange={(next: boolean) => toggleScope(item.id, next)}
-                              />
-                              <span>{item.label}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {config?.callbackUrl ? (
-                      <div className="grid gap-1">
-                        <span className="text-xs font-medium text-muted-foreground">OAuth 2.0 PKCE 回调地址</span>
-                        <code className="rounded bg-muted px-2 py-1 text-xs break-all">{config.callbackUrl}</code>
-                      </div>
-                    ) : null}
-                  </>
-                )}
-              </FramePanel>
-            </Frame>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="etsy-shared-secret" className="text-sm font-medium">Shared Secret</label>
+                    <IntegrationSecretInput
+                      id="etsy-shared-secret"
+                      label="Shared Secret"
+                      value={sharedSecret}
+                      saved={Boolean(config.hasSharedSecret)}
+                      revealed={secretReveal.revealed}
+                      revealBusy={secretReveal.busy}
+                      required={needsSharedSecret}
+                      disabled={busy !== null}
+                      placeholder={needsSharedSecret ? '输入 Etsy 应用 Shared Secret' : '已保存，输入新密钥可替换'}
+                      onToggleReveal={secretReveal.toggle}
+                      onClearReveal={secretReveal.clear}
+                      onChange={setSharedSecret}
+                    />
+                    {!needsSharedSecret && <small className="text-muted-foreground">留空保留已保存的密钥。</small>}
+                  </div>
+                </section>
+                <Separator />
+                <section className="grid gap-3" aria-label="授权权限">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4 text-muted-foreground" /> 授权权限</h3>
+                    <Badge variant="secondary" size="default" radius={undefined} render={undefined} className={undefined}>申请 · {config.scopes.length} 项</Badge>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {config.scopes.map((scope) => {
+                      const granted = config.authorized && config.grantedScopes?.includes(scope);
+                      return (
+                        <Badge key={scope} variant={granted ? 'success-light' : 'outline'} size="xl" radius={undefined} render={undefined} className={undefined}>
+                          {granted ? <Check aria-label="已授权" /> : null}
+                          {etsyScopeLabels[scope] ?? scope}
+                          {etsyScopeLabels[scope] && <code className="text-xs text-muted-foreground">{scope}</code>}
+                        </Badge>
+                      );
+                    })}
+                  </div>
+                  <small className="text-muted-foreground">
+                    {!config.authorized
+                      ? '连接店铺时将申请全部权限。'
+                      : grantedCount == null
+                        ? '现有令牌权限未确认，请重新授权。'
+                        : grantedCount === config.scopes.length
+                          ? '全部权限已授权。'
+                          : `已授予 ${grantedCount}/${config.scopes.length} 项，请重新授权补齐。`}
+                  </small>
+                  <div className="grid gap-1.5">
+                    <label htmlFor="etsy-callback-url" className="text-sm font-medium">OAuth 回调地址</label>
+                    <InputGroup className="bg-muted">
+                      <InputGroupInput id="etsy-callback-url" value={config.callbackUrl} readOnly className="font-mono text-xs" />
+                      <InputGroupAddon align="inline-end">
+                        <InputGroupButton type="button" size="xs" aria-label="复制回调地址" onClick={copyCallback}>
+                          {callbackCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                          {callbackCopied ? '已复制' : '复制'}
+                        </InputGroupButton>
+                      </InputGroupAddon>
+                    </InputGroup>
+                  </div>
+                </section>
+              </>
+            ) : null}
 
             {config?.authorized ? (
               <Frame>
@@ -1066,6 +1090,7 @@ export function EtsySettingsDialog({
                       </label>
                       <Select
                         value={selectedShopId}
+                        disabled={busy !== null}
                         onValueChange={(value: string | null) => {
                           if (value) setSelectedShopId(value);
                         }}
@@ -1097,10 +1122,16 @@ export function EtsySettingsDialog({
                     <Badge variant="outline">
                       {config.tokenExpiresAt ? '令牌已保存（支持自动续期）' : '已授权'}
                     </Badge>
-                    <Button type="button" variant="outline" size="xs" disabled={busy !== null} onClick={handleDisconnect}>
-                      <Link2Off className="mr-1 size-3.5" />
-                      断开本地连接
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button type="button" variant="outline" size="xs" disabled={busy !== null || appCredentialsChanged} onClick={handleVerify}>
+                        {busy === 'verify' ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
+                        验证与识别店铺
+                      </Button>
+                      <Button type="button" variant="outline" size="xs" disabled={busy !== null} onClick={handleDisconnect}>
+                        <Link2Off className="size-3.5" />
+                        断开本地连接
+                      </Button>
+                    </div>
                   </div>
                 </FramePanel>
               </Frame>

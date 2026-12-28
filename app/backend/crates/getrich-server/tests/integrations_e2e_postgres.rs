@@ -239,6 +239,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
                             Json(json!({
                                 "access_token": "12345.etsy-access-1",
                                 "refresh_token": "12345.etsy-refresh-1",
+                                "scope": "shops_r listings_w",
                                 "expires_in": 60
                             })),
                         )
@@ -1862,6 +1863,35 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             .1,
         "S256"
     );
+    let expected_scopes = [
+        "address_r",
+        "address_w",
+        "email_r",
+        "listings_d",
+        "listings_r",
+        "listings_w",
+        "profile_r",
+        "profile_w",
+        "shops_r",
+        "shops_w",
+        "transactions_r",
+        "transactions_w",
+    ];
+    assert_eq!(
+        etsy_url
+            .query_pairs()
+            .find(|(k, _)| k == "scope")
+            .unwrap()
+            .1,
+        expected_scopes.join(" ")
+    );
+    assert_eq!(etsy_start["scopes"], json!(expected_scopes));
+    assert!(
+        etsy_start["callbackUrl"]
+            .as_str()
+            .unwrap()
+            .ends_with("/api/integrations/etsy/callback")
+    );
     let etsy_state = etsy_url
         .query_pairs()
         .find(|(k, _)| k == "state")
@@ -1891,6 +1921,21 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             .unwrap()
             .contains("oauth=connected")
     );
+
+    let (st, _, cfg) = req_json(&app, "GET", "/api/account/integrations/etsy", cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cfg["authorized"], true);
+    assert_eq!(cfg["scopes"], json!(expected_scopes));
+    assert_eq!(cfg["grantedScopes"], json!(["listings_w", "shops_r"]));
+    assert_eq!(cfg["callbackUrl"], etsy_start["callbackUrl"]);
+    // Saving existing configuration preserves actual grant rather than fabricating or discarding it.
+    let (st, _, saved_cfg) = req_json(
+        &app, "PUT", "/api/account/integrations/etsy", cookie,
+        Some(json!({"keystring": "etsy-key-001", "revision": cfg["revision"], "scopes": expected_scopes})),
+    ).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(saved_cfg["authorized"], true);
+    assert_eq!(saved_cfg["grantedScopes"], cfg["grantedScopes"]);
 
     // Replay same state must fail
     let (replay_st, replay_hdrs) = req_get_raw(
@@ -1939,6 +1984,11 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(refreshed["state"], "verified");
     assert_eq!(refreshed["refreshed"], true);
+    let (st, _, cfg) = req_json(&app, "GET", "/api/account/integrations/etsy", cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    // Refresh fixture omits scope. It must not be mistaken for wider consent.
+    assert_eq!(cfg["grantedScopes"], json!(["listings_w", "shops_r"]));
+
     let (st, _, reused) = req_json(
         &app,
         "POST",

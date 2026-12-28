@@ -946,7 +946,11 @@ pub struct EtsyConfigurationResponse {
     pub authorized: bool,
     pub keystring: Option<String>,
     pub has_shared_secret: bool,
+    /// Scopes requested by the next explicit OAuth authorization.
     pub scopes: Vec<String>,
+    /// Actual scopes reported by Etsy; absent for existing unverified grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_scopes: Option<Vec<String>>,
     pub callback_url: String,
     pub selected_shop_id: Option<String>,
     pub shops: Vec<EtsyShopInfo>,
@@ -962,6 +966,7 @@ pub struct EtsyConfigurationResponse {
 pub struct EtsyUpdateRequest {
     pub keystring: String,
     pub shared_secret: Option<String>,
+    /// Legacy field retained for older clients. New Etsy authorizations request all supported scopes.
     pub scopes: Option<Vec<String>>,
     pub selected_shop_id: Option<Option<String>>,
     pub revision: Option<Option<String>>,

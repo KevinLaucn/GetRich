@@ -25,6 +25,7 @@ Frankfurter 用的是[按来源发布的参考汇率](https://frankfurter.dev/)�
 
 - GetRich 身份认证仍由 `getrich-server/src/auth.rs` 管理；第三方授权不会创建 GetRich 登录身份。当前 OAuth 协议公共工具在 `getrich-integrations/src/oauth.rs`，复用现有 Reqwest 0.13 与成熟密码学依赖构造标准协议 URL、S256 PKCE、授权码及刷新表单、限制响应大小并安全分类异常。Gmail、Etsy、Amazon LWA 与适用的 Meta 流程复用；Facebook Page Token、Instagram 长期 Token、厂商特殊错误或 API 仍由各自适配器负责。未引入第二个 HTTP/TLS 运行栈或独立认证服务。
 - Amazon Ads、Etsy、Meta Facebook/Instagram 使用 `routes/integration_oauth.rs` 与 PostgreSQL 一次性授权意图：State 和发起会话保存摘要，PKCE/协议材料以用途及状态 AAD 加密，限制容量与 TTL。独立标签页 Cookie 按 intent 和回调路径隔离；跨站回调经同源完成页重新验证真实管理员会话，错误会话或错误厂商无法消费其他意图。配置修订及会话再次验证后才能保存凭据；当前单 App 实例用短时会话变更栅栏串行化最终本地 CAS 与注销、会话替换，不跨第三方网络请求持锁，多实例部署需另行使用数据库级协调。旧版本尚未完成的短期授权过程可重新发起，已有授权配置不变。
+- Etsy 按 [Open API v3 当前授权范围表](https://developers.etsy.com/documentation/essentials/authentication/#scopes) 发起全部 12 项 OAuth scope（地址、邮箱、商品、资料、店铺、交易）。已有授权不会因保存应用配置或更新软件而扩大；必须显式重新授权。配置响应的 scopes 是下一次申请项，grantedScopes 是 Etsy 实际返回的授权项（旧记录无证据则省略）；令牌续期未返回 scope 时保留此前范围。完整 OAuth 范围不代表业务操作获准，写入仍必须由用户明确批准，店铺验证仅发起读取。回调 URL 由服务端现有公共 origin 配置生成。
 - Gmail 继续使用现有持久化邮箱级授权意图和提交栅栏，PKCE verifier 按 state 摘要绑定加密；不改变 Google subject、Auth Generation、Token Version、Watch、History 或发送对账。一次性尚未完成的旧明文 PKCE 意图不再接受，用户可重新发起该次授权；已有账号不受影响。Gmail 集成健康状态来自实际邮箱授权状态，混合异常不显示全部健康。
 - 商务验证按实际配置 revision 合并在途请求，旋转 Token 在单次持久化结果前不会因请求方断线丢弃；Etsy 已明确拒绝的未过期令牌最多一次受控刷新，临时错误不触发盲重试。物流保留独立 client-credentials 缓存；Gmail 邮箱级刷新、Meta 官方长期令牌策略继续复用各自既有 CAS。外部错误不记录厂商原始描述或 Token。
 

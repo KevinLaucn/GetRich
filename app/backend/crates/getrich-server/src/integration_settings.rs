@@ -301,6 +301,8 @@ pub struct SavedEtsySettings {
     #[serde(default)]
     pub scopes: Vec<String>,
     #[serde(default)]
+    pub granted_scopes: Option<Vec<String>>,
+    #[serde(default)]
     pub access_token: Option<String>,
     #[serde(default)]
     pub refresh_token: Option<String>,

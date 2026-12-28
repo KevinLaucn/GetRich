@@ -38,8 +38,8 @@ use getrich_integrations::amazon::{
     fetch_sp_api_marketplaces, refresh_lwa_access_token,
 };
 use getrich_integrations::etsy::{
-    EtsyApiError, build_etsy_authorize_url, exchange_etsy_code, fetch_etsy_shops,
-    refresh_etsy_token, sanitize_readonly_scopes,
+    EtsyApiError, all_etsy_scopes, build_etsy_authorize_url, exchange_etsy_code, fetch_etsy_shops,
+    refresh_etsy_token,
 };
 use getrich_integrations::medusa::{validate_admin_secret_key, verify_medusa_admin};
 use getrich_integrations::outbound::normalize_strict_https_origin;
@@ -1404,11 +1404,8 @@ fn etsy_to_public(
                 authorized,
                 keystring: Some(cfg.keystring.clone()),
                 has_shared_secret: cfg.shared_secret.is_some(),
-                scopes: if cfg.scopes.is_empty() {
-                    vec!["shops_r".to_owned()]
-                } else {
-                    cfg.scopes.clone()
-                },
+                scopes: all_etsy_scopes(),
+                granted_scopes: authorized.then(|| cfg.granted_scopes.clone()).flatten(),
                 callback_url,
                 selected_shop_id: cfg.selected_shop_id.clone(),
                 shops: cfg.shops.clone(),
@@ -1433,7 +1430,8 @@ fn etsy_to_public(
             authorized: false,
             keystring: None,
             has_shared_secret: false,
-            scopes: vec!["shops_r".to_owned()],
+            scopes: all_etsy_scopes(),
+            granted_scopes: None,
             callback_url,
             selected_shop_id: None,
             shops: Vec::new(),
@@ -1525,12 +1523,10 @@ pub async fn put_etsy(
     else {
         return invalid();
     };
-    let scopes = sanitize_readonly_scopes(
-        req.scopes
-            .as_deref()
-            .or_else(|| same_app.map(|cfg| cfg.scopes.as_slice())),
-    );
-    let same_grant = same_app.filter(|cfg| sanitize_readonly_scopes(Some(&cfg.scopes)) == scopes);
+    // Saving configuration must not silently widen or discard an existing grant.
+    // The expanded permissions only take effect after an explicit Etsy OAuth consent.
+    let scopes = all_etsy_scopes();
+    let same_grant = same_app;
     let shops = same_grant.map(|c| c.shops.clone()).unwrap_or_default();
     let selected_shop_id = match req.selected_shop_id {
         Some(Some(val)) => {
@@ -1552,6 +1548,7 @@ pub async fn put_etsy(
         keystring,
         shared_secret: Some(shared_secret),
         scopes,
+        granted_scopes: same_grant.and_then(|c| c.granted_scopes.clone()),
         access_token: same_grant.and_then(|c| c.access_token.clone()),
         refresh_token: same_grant.and_then(|c| c.refresh_token.clone()),
         token_expires_at: same_grant.and_then(|c| c.token_expires_at.clone()),
@@ -1603,7 +1600,7 @@ pub async fn start_etsy_oauth(
             Ok(None) => return json_error(StatusCode::CONFLICT, "missing_configuration"),
             Err(_) => return unavailable(),
         };
-    let scopes = sanitize_readonly_scopes(Some(&saved.scopes));
+    let scopes = all_etsy_scopes();
     if saved.shared_secret.is_none() {
         return json_error(StatusCode::CONFLICT, "missing_configuration");
     }
@@ -1707,9 +1704,7 @@ pub async fn etsy_oauth_callback(
         if !cfg.enabled {
             return redirect_settings_response(origin, "etsy", "disabled");
         }
-        if rev != pending.configuration_revision
-            || pending.scopes != sanitize_readonly_scopes(Some(&cfg.scopes))
-        {
+        if rev != pending.configuration_revision || pending.scopes != all_etsy_scopes() {
             return redirect_settings_response(origin, "etsy", "save_conflict");
         }
         let Some(shared_secret) = cfg.shared_secret.as_deref() else {
@@ -1761,6 +1756,8 @@ pub async fn etsy_oauth_callback(
             ),
         };
 
+        cfg.scopes = pending.scopes.clone();
+        cfg.granted_scopes = bundle.granted_scopes;
         cfg.access_token = Some(bundle.access_token);
         cfg.refresh_token = Some(bundle.refresh_token);
         cfg.token_expires_at =
@@ -1907,6 +1904,10 @@ async fn verify_etsy_once(
                         return Err((StatusCode::CONFLICT, "integration_changed"));
                     }
                     access_token = bundle.access_token.clone();
+                    // Refresh grants cannot enlarge scope; keep prior evidence if Etsy omits scope.
+                    if let Some(granted_scopes) = bundle.granted_scopes {
+                        latest_cfg.granted_scopes = Some(granted_scopes);
+                    }
                     latest_cfg.access_token = Some(bundle.access_token);
                     latest_cfg.refresh_token = Some(bundle.refresh_token);
                     latest_cfg.token_expires_at = Some(
@@ -2075,6 +2076,7 @@ pub async fn disconnect_etsy(
     cfg.access_token = None;
     cfg.refresh_token = None;
     cfg.token_expires_at = None;
+    cfg.granted_scopes = None;
     cfg.selected_shop_id = None;
     cfg.shops.clear();
     cfg.last_health = Some("unverified".to_owned());
