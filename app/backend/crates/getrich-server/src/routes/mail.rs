@@ -264,6 +264,15 @@ pub(super) async fn resolve_crm_mail_account_id(
         .map(|acc| acc.grant_id)
 }
 
+pub(super) fn rewrite_crm_mail_threads(
+    crypto: Option<&CredentialCrypto>,
+    threads: &mut [getrich_core::crm_contracts::CrmMailThreadItem],
+) {
+    for item in threads {
+        item.account_id = crate::gmail_mail_ops::gmail_account_opaque_id(crypto, &item.account_id);
+    }
+}
+
 pub(super) async fn rewrite_crm_mail_files(
     state: &AppState,
     files: &mut [getrich_core::crm_contracts::CrmFileDto],

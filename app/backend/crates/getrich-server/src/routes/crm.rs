@@ -422,7 +422,7 @@ pub async fn crm_list_address_mail(
     let Ok(Query(query)) = query else {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let (mail, cfg, session) =
+    let (_mail, cfg, session) =
         match super::mail::guard_mail_request_with_session(&state, &headers, "GET", &uri).await {
             Ok(value) => value,
             Err(error) => return error,
@@ -454,14 +454,7 @@ pub async fn crm_list_address_mail(
         .await
     {
         Ok(mut page) => {
-            for item in &mut page.threads {
-                item.account_id = super::mail::account_opaque_id(
-                    state.crypto.as_ref(),
-                    &mail,
-                    &cfg.app_id,
-                    &item.account_id,
-                );
-            }
+            super::mail::rewrite_crm_mail_threads(state.crypto.as_ref(), &mut page.threads);
             json_ok(StatusCode::OK, &page)
         }
         Err(err) => map_crm_error(err),
@@ -531,7 +524,10 @@ pub async fn crm_list_contact_mail(
         )
         .await
     {
-        Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Ok(mut resp) => {
+            super::mail::rewrite_crm_mail_threads(state.crypto.as_ref(), &mut resp.threads);
+            json_ok(StatusCode::OK, &resp)
+        }
         Err(err) => map_crm_error(err),
     }
 }
@@ -1204,5 +1200,61 @@ pub async fn crm_download_file(
             res
         }
         Err(err) => map_crm_error(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use getrich_core::{
+        contracts::{MailContact, MailThread},
+        crm_contracts::CrmMailThreadItem,
+        crypto::CredentialCrypto,
+    };
+
+    #[test]
+    fn rewrite_crm_mail_threads_masks_raw_grant_id() {
+        let crypto = CredentialCrypto::from_encoded(&"A".repeat(43)).expect("valid test key");
+        let raw_grant = "gmail:user@example.test:grant-123";
+        let make_item = || CrmMailThreadItem {
+            account_id: raw_grant.to_owned(),
+            thread: MailThread {
+                id: "thread-1".to_owned(),
+                subject: "Subj".to_owned(),
+                unread: false,
+                starred: false,
+                snippet: String::new(),
+                participants: vec![MailContact {
+                    name: "User".to_owned(),
+                    email: "user@example.test".to_owned(),
+                }],
+                representative_from: None,
+                representative_to: None,
+                has_attachments: false,
+                timestamp: None,
+                count: Some(1),
+                tracking: None,
+                tracking_opened_at: None,
+                conversation_id: None,
+                is_merged: None,
+                provider_thread_count: None,
+                custom_subject: None,
+            },
+        };
+
+        let mut with_crypto = vec![make_item()];
+        super::super::mail::rewrite_crm_mail_threads(Some(&crypto), &mut with_crypto);
+        assert_ne!(with_crypto[0].account_id, raw_grant);
+        assert_eq!(
+            with_crypto[0].account_id,
+            crate::gmail_mail_ops::gmail_account_opaque_id(Some(&crypto), raw_grant)
+        );
+
+        let mut without_crypto = vec![make_item()];
+        super::super::mail::rewrite_crm_mail_threads(None, &mut without_crypto);
+        assert_ne!(without_crypto[0].account_id, raw_grant);
+        assert_eq!(
+            without_crypto[0].account_id,
+            crate::gmail_mail_ops::gmail_account_opaque_id(None, raw_grant)
+        );
     }
 }
