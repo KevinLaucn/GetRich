@@ -726,7 +726,7 @@ audit: try {
     }
     if (providerUnavailableAudit) {
       await until("document.body.innerText.includes('部分连接暂时无法读取（Meta 官方）')");
-      assert.ok(await evaluate(`!!document.querySelector('[data-chat-row-key="' + ${JSON.stringify(responses[3][0])} + ':same-thread"]')`));
+      await until(`!!document.querySelector('[data-chat-row-key="' + ${JSON.stringify(responses[3][0])} + ':same-thread"]')`);
       assert.ok(!unifiedRequests.some(({ body }) => body.connectionId === responses[1][0]));
       assert.ok(!unifiedRequests.some(({ body, path }) => path.endsWith('/conversations') && body.connectionId === responses[3][0] && body.archived));
       console.log('Unavailable Meta integration warning does not suppress another verified Meta connection or query unsupported archive.');
@@ -852,7 +852,10 @@ audit: try {
     assert.equal(inboxPageRequests.length, 0, 'new UI never falls through to legacy routes when connection API succeeds (even identical verified native business identities retain distinct connections)');
     assert.ok(!unifiedRequests.some(({ body }) => body.connectionId === responses[4][0]), 'disabled connections never load');
     const openRow = async (id) => {
-      await evaluate(`document.querySelector('[data-chat-row-key="' + ${JSON.stringify(id)} + ':same-thread"]').click()`);
+      // Each connection loads independently, including the fourth, read-only Meta account.
+      const row = JSON.stringify('[data-chat-row-key="' + id + ':same-thread"]');
+      await until('!!document.querySelector(' + row + ')');
+      await evaluate('document.querySelector(' + row + ').click()');
       await until(`document.body.innerText.includes(${JSON.stringify('History from ' + responses.find((r) => r[0] === id)[3])})`);
     };
     await openRow(responses[3][0]);

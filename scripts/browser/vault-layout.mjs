@@ -185,16 +185,22 @@ try {
   await until(`!!${actions}.querySelector('button:focus-visible')`, 'keyboard focus reached vault actions');
   await verifyActions('1', 'keyboard-accessible vault actions');
   await clearRow();
+  const nativePoints = await evaluate('navigator.maxTouchPoints');
+  const touchPoints = nativePoints === 1 ? 2 : 1;
   try {
-    await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
-    await until('matchMedia("(hover: none)").matches', 'touch input active');
+    await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: touchPoints });
+    await until(`navigator.maxTouchPoints === ${touchPoints} && matchMedia("(hover: none)").matches`, 'touch input active');
     await verifyActions('1', 'touch actions visible without hover or focus');
   } finally {
     await call('Emulation.setTouchEmulationEnabled', { enabled: false });
   }
-  await until(`matchMedia("(hover: hover)").matches === ${canHover}`, 'native input restored');
-  await verifyActions(canHover ? '0' : '1', 'vault actions after touch emulation');
-  console.log(`Vault actions: ${mouse ? 'mouse' : 'default'} hover=${canHover}, pointer, keyboard, and touch layout verified.`);
+  // Disabling touch restores the runner's actual input, which can differ from
+  // the synthetic mouse selected by Blink's startup flags on headless Linux.
+  await until(`navigator.maxTouchPoints === ${nativePoints}`, 'native touch capability restored');
+  const restoredHover = await evaluate('matchMedia("(hover: hover)").matches');
+  if (!mouse) assert.equal(restoredHover, canHover, 'native hover capability restored');
+  await verifyActions(restoredHover ? '0' : '1', 'vault actions after touch emulation');
+  console.log(`Vault actions: ${mouse ? 'mouse' : 'default'} hover=${canHover}, restored hover=${restoredHover}, pointer, keyboard, and touch layout verified.`);
 
   // Count website parsing independently of machine speed. No-match input should
   // never reclassify the same vault, even while a platform is selected.
