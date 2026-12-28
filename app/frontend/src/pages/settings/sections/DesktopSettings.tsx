@@ -5,6 +5,7 @@ import { notify } from '@/components/common/notifications';
 import { Badge } from '@/components/reui/badge';
 import { openDesktopUpdateDialog } from '@/features/desktop/DesktopUpdateDialog';
 import { Button } from '@/components/ui/button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { cachePolicies, getCacheSessionGeneration, subscribeCacheScope } from '@/lib/query-client';
 import {
@@ -15,6 +16,19 @@ import {
   type SyncMode,
 } from '@/lib/platform';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
+
+const syncModeLabels = {
+  smart: '智能同步（默认）',
+  full_offline: '完整离线同步',
+  on_demand: '按需读取',
+} satisfies Record<SyncMode, string>;
+
+const syncHistoryRangeLabels = {
+  days30: '最近 30 天',
+  days90: '最近 90 天（默认）',
+  days180: '最近 180 天',
+  all: '全部历史',
+} satisfies Record<SyncHistoryRange, string>;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -308,31 +322,42 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
     return (
       <SettingsGroup id="desktop-sync" title="本地同步策略" icon={UploadCloud}>
         <SettingsRow title="同步模式" loading={preferencesLoading} description={!settings && settingsQuery.isError ? '未能读取桌面设置' : '决定本地 SQLite 的预拉取和离线可用范围。'}>
-          <select
-            aria-label="同步模式"
+          <Select
+            items={syncModeLabels}
             value={mode}
             disabled={!settings || busy('syncConfig')}
-            onChange={(e) => void changeSyncMode({ syncMode: e.target.value as SyncMode })}
-            className="h-9 rounded-lg border border-border bg-background px-3 text-sm"
+            onValueChange={(value: SyncMode | null) => {
+              if (value !== null) void changeSyncMode({ syncMode: value });
+            }}
           >
-            <option value="smart">智能同步（默认）</option>
-            <option value="full_offline">完整离线同步</option>
-            <option value="on_demand">按需读取</option>
-          </select>
+            <SelectTrigger aria-label="同步模式">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.entries(syncModeLabels).map(([value, label]) => (
+                <SelectItem key={value} value={value}>{label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingsRow>
         <SettingsRow title="历史同步范围" loading={preferencesLoading} description="后台主动同步的最近时间跨度。">
-          <select
-            aria-label="历史同步范围"
+          <Select
+            items={syncHistoryRangeLabels}
             value={range}
             disabled={!settings || busy('syncConfig')}
-            onChange={(e) => void changeSyncMode({ syncHistoryRange: e.target.value as SyncHistoryRange })}
-            className="h-9 rounded-lg border border-border bg-background px-3 text-sm"
+            onValueChange={(value: SyncHistoryRange | null) => {
+              if (value !== null) void changeSyncMode({ syncHistoryRange: value });
+            }}
           >
-            <option value="days30">最近 30 天</option>
-            <option value="days90">最近 90 天（默认）</option>
-            <option value="days180">最近 180 天</option>
-            <option value="all">全部历史</option>
-          </select>
+            <SelectTrigger aria-label="历史同步范围">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.entries(syncHistoryRangeLabels).map(([value, label]) => (
+                <SelectItem key={value} value={value}>{label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingsRow>
         <SettingsRow title="同步状态" description={statusDescription}>
           <div className="flex items-center gap-2">

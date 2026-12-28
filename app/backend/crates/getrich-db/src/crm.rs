@@ -1042,11 +1042,24 @@ impl CrmStore {
         channel: &str,
         external_value: &str,
     ) -> Result<CrmIdentityLookupResponse, CrmError> {
+        self.lookup_scoped_identity(subject, channel, external_value, "", "")
+            .await
+    }
+
+    pub async fn lookup_scoped_identity(
+        &self,
+        subject: &str,
+        channel: &str,
+        external_value: &str,
+        identity_scope: &str,
+        integration_account_id: &str,
+    ) -> Result<CrmIdentityLookupResponse, CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
-        let normalized = normalize_identity_value(channel, external_value);
+        let normalized = scoped_identity_value(channel, external_value, identity_scope);
         if normalized.is_empty() {
             return Ok(CrmIdentityLookupResponse {
                 matches: Vec::new(),
+                record: None,
                 exact_contact_id: None,
                 has_conflict: false,
             });
@@ -1057,13 +1070,17 @@ impl CrmStore {
              JOIN facai.contacts c ON c.workspace_id = i.workspace_id AND c.id = i.contact_id \
              LEFT JOIN facai.customers comp ON comp.workspace_id = c.workspace_id AND comp.id = c.customer_id \
              WHERE i.workspace_id = $1 AND c.account_subject = $2 \
-               AND i.channel = $3 AND lower(btrim(i.external_value)) = lower(btrim($4)) \
+               AND i.channel = $3 AND i.identity_scope = $5 AND i.integration_account_id = $6 \
+               AND (CASE WHEN $5 = '' AND $3 = 'email' \
+                    THEN lower(btrim(i.external_value)) = $4 ELSE i.external_value = $4 END) \
              ORDER BY c.name ASC",
         )
         .bind(workspace_id)
         .bind(subject)
         .bind(channel.trim().to_lowercase())
         .bind(&normalized)
+        .bind(identity_scope.trim())
+        .bind(integration_account_id.trim())
         .fetch_all(&self.pool)
         .await?;
 
@@ -1082,8 +1099,24 @@ impl CrmStore {
             None
         };
         let has_conflict = matches.len() > 1;
+        // Resolve just this contact, without loading the directory, tasks, files or mail.
+        let record = if let Some(id) = exact_contact_id.as_deref() {
+            self.read_scoped_snapshot(
+                subject,
+                Some("contact"),
+                Some(Uuid::parse_str(id).map_err(|_| CrmError::NotFound)?),
+                false,
+            )
+            .await?
+            .contacts
+            .into_iter()
+            .next()
+        } else {
+            None
+        };
         Ok(CrmIdentityLookupResponse {
             matches,
+            record,
             exact_contact_id,
             has_conflict,
         })
@@ -1104,7 +1137,13 @@ impl CrmStore {
         tx.commit().await?;
 
         let lookup = self
-            .lookup_identity(subject, &ident.channel, &ident.external_value)
+            .lookup_scoped_identity(
+                subject,
+                &ident.channel,
+                &ident.external_value,
+                &ident.identity_scope,
+                &ident.integration_account_id,
+            )
             .await?;
         let conflicts = lookup
             .matches
@@ -1356,6 +1395,30 @@ impl CrmStore {
         .await
     }
 
+    pub async fn list_address_mail(
+        &self,
+        subject: &str,
+        thread_id: Uuid,
+        email: &str,
+        cursor: Option<&str>,
+        limit: i64,
+    ) -> Result<CrmMailListResponse, CrmError> {
+        let workspace_id = self.resolve_workspace_id().await?;
+        self.list_mail_by_addresses(
+            workspace_id,
+            subject,
+            "participant",
+            thread_id,
+            "",
+            &[email.to_lowercase()],
+            None,
+            None,
+            cursor,
+            limit,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn list_mail_by_addresses(
         &self,
@@ -1384,18 +1447,13 @@ impl CrmStore {
             .map(|s| format!("%{}%", s.to_lowercase()));
         let (cursor_ts, cursor_id) = match cursor.map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => {
-                if let Some((ts_part, id_part)) = raw.split_once('|') {
-                    let ts = DateTime::parse_from_rfc3339(ts_part)
-                        .ok()
-                        .map(|dt| dt.with_timezone(&Utc));
-                    let cid = Uuid::parse_str(id_part).ok();
-                    (ts, cid)
-                } else {
-                    let ts = DateTime::parse_from_rfc3339(raw)
-                        .ok()
-                        .map(|dt| dt.with_timezone(&Utc));
-                    (ts, None)
-                }
+                let invalid = || CrmError::InvalidInput("invalid_cursor".into());
+                let (ts, id) = raw
+                    .split_once('|')
+                    .map_or((raw, None), |(ts, id)| (ts, Some(id)));
+                let ts = DateTime::parse_from_rfc3339(ts).map_err(|_| invalid())?;
+                let id = id.map(Uuid::parse_str).transpose().map_err(|_| invalid())?;
+                (Some(ts.with_timezone(&Utc)), id)
             }
             None => (None, None),
         };
@@ -1405,20 +1463,8 @@ impl CrmStore {
             .execute(&mut *tx)
             .await?;
 
-        let total_count: i64 =
-            sqlx::query_scalar("SELECT facai.crm_related_mail_count($1,$2,$3,$4,$5,$6,$7)")
-                .bind(workspace_id)
-                .bind(subject)
-                .bind(kind)
-                .bind(record_id)
-                .bind(emails)
-                .bind(account_id_filter.filter(|s| !s.trim().is_empty()))
-                .bind(search_pat.as_deref())
-                .fetch_one(&mut *tx)
-                .await?;
-
         let rows = sqlx::query(
-            "SELECT * FROM facai.crm_related_mail_page($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            "SELECT * FROM facai.crm_logical_mail_page($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         )
         .bind(workspace_id)
         .bind(subject)
@@ -1434,11 +1480,15 @@ impl CrmStore {
         .await?;
         tx.commit().await?;
 
+        let total_count = rows
+            .first()
+            .map_or(0, |row| row.get::<i64, _>("total_count"));
         let has_more = rows.len() as i64 > limit.clamp(1, 50);
         let take_len = rows.len().min(limit.clamp(1, 50) as usize);
         let mut next_cursor = None;
         let threads: Vec<CrmMailThreadItem> = rows
             .into_iter()
+            .filter(|row| row.get::<Option<Uuid>, _>("id").is_some())
             .take(take_len)
             .map(|r| {
                 let row_id: Uuid = r.get("id");
@@ -1447,12 +1497,13 @@ impl CrmStore {
                     next_cursor = last_at.map(|d| format!("{}|{}", d.to_rfc3339(), row_id));
                 }
                 let acct_ext: String = r.get("account_ext_id");
-                let ext_id: String = r.get("external_id");
+                let conversation_id: Option<Uuid> = r.get("conversation_id");
+                let providers: i32 = r.get("provider_thread_count");
                 let msg_count: i32 = r.get("message_count");
                 CrmMailThreadItem {
                     account_id: acct_ext,
                     thread: MailThread {
-                        id: ext_id,
+                        id: row_id.to_string(),
                         subject: r.get::<Option<String>, _>("subject").unwrap_or_default(),
                         unread: r.get("unread"),
                         starred: r.get("starred"),
@@ -1468,10 +1519,10 @@ impl CrmStore {
                         count: Some(msg_count.max(0) as u64),
                         tracking: None,
                         tracking_opened_at: None,
-                        conversation_id: None,
-                        is_merged: None,
-                        provider_thread_count: None,
-                        custom_subject: None,
+                        conversation_id: conversation_id.map(|id| id.to_string()),
+                        is_merged: Some(providers > 1),
+                        provider_thread_count: Some(providers as u32),
+                        custom_subject: r.get("custom_subject"),
                     },
                 }
             })
@@ -2316,7 +2367,11 @@ async fn insert_identity_tx(
     if channel.is_empty() {
         return Err(CrmError::InvalidInput("identity_channel_empty".to_string()));
     }
-    let external_value = normalize_identity_value(&channel, &input.external_value);
+    let external_value = scoped_identity_value(
+        &channel,
+        &input.external_value,
+        input.identity_scope.as_deref().unwrap_or_default(),
+    );
     if external_value.is_empty() {
         return Err(CrmError::InvalidInput("identity_value_empty".to_string()));
     }
@@ -2449,6 +2504,15 @@ fn parse_optional_uuid(raw: Option<&str>) -> Result<Option<Uuid>, CrmError> {
         Some(v) => Uuid::parse_str(v)
             .map(Some)
             .map_err(|_| CrmError::InvalidInput("invalid_uuid".to_string())),
+    }
+}
+
+// Provider identifiers are opaque even when the channel also supports phone numbers.
+fn scoped_identity_value(channel: &str, value: &str, scope: &str) -> String {
+    if scope.trim().is_empty() {
+        normalize_identity_value(channel, value)
+    } else {
+        value.trim().to_owned()
     }
 }
 

@@ -9,6 +9,7 @@ import { CircleAlert, CircleCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Spinner } from '@/components/ui/spinner';
+import { Skeleton } from '@/components/ui/skeleton';
 import { notify } from '@/components/common/notifications';
 import { IntegrationDialogIdentity, IntegrationSecretInput, integrationDialogFooter } from './integration-dialog-chrome';
 import { VaultwardenClientLinks } from './VaultwardenClientLinks';
@@ -36,6 +37,7 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
   const [testedVersion, setTestedVersion] = useState('');
+  const loading = !config && !error;
   const owner=useVaultwardenOwner();
   const native=nativeVaultAvailable(origin);
   const [accountVerified,setAccountVerified]=useState(false);
@@ -154,15 +156,14 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
         {testedVersion&&<Alert variant="success" role="status"><CircleCheck className="size-4"/><AlertDescription>连接成功 · {testedVersion}</AlertDescription></Alert>}
         <Frame>
           <FrameHeader><FrameTitle>连接配置</FrameTitle></FrameHeader>
-          <FramePanel className="grid min-w-0 gap-4">
-            {!config&&!error&&<div role="status" className="flex items-center gap-2 text-sm"><Spinner/>正在读取配置…</div>}
-            {config&&<>
+          <FramePanel className="grid min-w-0 gap-4" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
+            {(loading || config) && <>
               <div className="grid min-w-0 gap-1.5">
                 <label htmlFor="vaultwarden-origin" className="text-sm font-medium">服务器地址</label>
-                <div className="flex min-w-0 items-center gap-2">
+                {loading ? <Skeleton className="h-8 w-full" /> : <div className="flex min-w-0 items-center gap-2">
                   <Input id="vaultwarden-origin" name="origin" value={origin} onChange={e=>{discard();setOrigin(e.target.value);setTestedVersion('');setError('');}} disabled={Boolean(busy)} placeholder="https://app.example.com/vault"/>
                   <Button type="button" size="sm" variant="outline" disabled={!origin.trim()||Boolean(busy)} onClick={()=>void navigator.clipboard.writeText(origin.trim()).then(()=>notify.success({title:'已复制服务器地址'}),()=>notify.error({title:'复制地址失败'}))}>复制地址</Button>
-                </div>
+                </div>}
                 <small className="text-muted-foreground">支持受信任的公网 HTTPS 服务根地址或 /vault 路径。</small>
               </div>
               <div className="flex min-w-0 items-center justify-between gap-3 pe-3">
@@ -170,9 +171,9 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
                   <label htmlFor="vaultwarden-enabled" className="text-sm font-medium">启用保险库</label>
                   <small className="text-muted-foreground">{native?'验证并启用后直接进入保险库。':'启用后从左侧打开密码保险库；停用不停止服务或删除密码。'}</small>
                 </div>
-                <Switch id="vaultwarden-enabled" aria-label="启用保险库" checked={enabled} disabled={Boolean(busy)} onCheckedChange={(value:boolean)=>{discard();setEnabled(value);}}/>
+                {loading ? <Skeleton className="h-4 w-8 shrink-0" /> : <Switch id="vaultwarden-enabled" aria-label="启用保险库" checked={enabled} disabled={Boolean(busy)} onCheckedChange={(value:boolean)=>{discard();setEnabled(value);}}/>}
               </div>
-              {config.verifiedVersion&&<small className="text-muted-foreground">最近验证的服务版本：{config.verifiedVersion}</small>}
+              {loading ? <Skeleton className="h-lh w-36" /> : config?.verifiedVersion && <small className="text-muted-foreground">最近验证的服务版本：{config.verifiedVersion}</small>}
               {origin.trim().startsWith('http://')&&<small className="text-muted-foreground">当前 HTTP 地址仅用于探活；注册及登录需要受信任的 HTTPS。</small>}
             </>}
           </FramePanel>
@@ -203,10 +204,10 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
             {accountVerified&&<Alert variant="success" role="status"><CircleCheck className="size-4"/><AlertDescription>账号已验证</AlertDescription></Alert>}
           </FramePanel>
         </Frame>}
-        {config&&<Frame>
+        <Frame>
           <FrameHeader><FrameTitle>客户端</FrameTitle></FrameHeader>
           <FramePanel className="grid min-w-0 gap-4"><VaultwardenClientLinks/></FramePanel>
-        </Frame>}
+        </Frame>
       </div>
     </Modal>
     {resetOpen&&config?.revision&&config.origin&&<VaultPinResetDialog title="重置解锁码" initialEmail={config.vaultEmail??''} close={()=>setResetOpen(false)}

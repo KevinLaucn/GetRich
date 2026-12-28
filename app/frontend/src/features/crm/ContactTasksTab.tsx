@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { WorkspaceDatePicker } from '@/components/common/WorkspaceDatePicker';
 import { useState, type FormEvent } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
@@ -145,7 +146,7 @@ export function ContactTasksTab({
                 取消
               </Button>
               <Button type="submit" size="sm" disabled={submitting}>
-                {submitting ? '保存中…' : '保存任务'}
+                {submitting ? <><Spinner aria-hidden="true" />保存中…</> : '保存任务'}
               </Button>
             </div>
           </form>
@@ -208,7 +209,7 @@ export function ContactTasksTab({
         )}
         {tasksQuery.hasNextPage && (
           <Button type="button" variant="outline" size="sm" disabled={tasksQuery.isFetching} onClick={() => void tasksQuery.fetchNextPage()}>
-            {tasksQuery.isFetchingNextPage ? "加载中…" : "加载更多"}
+            {tasksQuery.isFetchingNextPage ? <><Spinner aria-hidden="true" />加载中…</> : "加载更多"}
           </Button>
         )}
         {tasksQuery.isFetchNextPageError && <p role="alert" className="text-xs text-destructive">加载更多失败，请重试。</p>}

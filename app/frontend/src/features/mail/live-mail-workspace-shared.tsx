@@ -41,14 +41,15 @@ export function optimisticReplySnippet(html: string): string {
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
 }
 
-export interface MailContactSelection {
+export type MailContactSelection = {
   id: string;
   from: string;
   email: string;
   name: string;
   live: boolean;
-  externalContacts?: Array<{ name: string; email: string }>;
-}
+  avatarUrl?: string;
+  externalContacts?: Array<{ name: string; email: string; avatarUrl?: string }>;
+};
 
 export interface LiveMailSendPreferences {
   defaultSendAccount?: string;

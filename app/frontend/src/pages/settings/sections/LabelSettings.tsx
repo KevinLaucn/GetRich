@@ -1,4 +1,6 @@
-import { useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { Spinner } from '@/components/ui/spinner';
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { onlineManager } from '@tanstack/react-query';
 import { GripVertical, Pencil, Plus, Tag, Trash2 } from 'lucide-react';
 import type { LocalProfile } from '@/app/App';
 import { Modal } from '@/components/common/Modal';
@@ -8,10 +10,10 @@ import { Sortable, SortableItem, SortableItemHandle } from '@/components/reui/so
 import { Button } from '@/components/ui/button';
 import { DialogFooter } from '@/components/ui/dialog';
 import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from '@/components/ui/item';
-import { Separator } from '@/components/ui/separator';
 import { usesExampleData } from '@/config/data-source';
 import { exampleMailLabels } from '@/features/mail/data/mail-labels';
 import { createId } from '@/lib/id';
+import { appQueryClient, getActiveCacheScopeKey, getMemoryCacheScope, queryKeys } from '@/lib/query-client';
 import {
   LABEL_COLOR_OPTIONS,
   createWorkspaceLabel,
@@ -35,17 +37,50 @@ interface LabelDraftItem {
   colorToken: LabelColorToken | string;
 }
 
+const LABEL_CONFLICT = '工作区标签已被其他人修改，请关闭后重新打开再试';
+
+function sameLabel(a: LabelDraftItem, b: LabelDraftItem) {
+  return a.id === b.id && a.name === b.name && a.colorToken === b.colorToken;
+}
+
+function labelPatch(before: LabelDraftItem, draft: LabelDraftItem, current?: LabelDraftItem) {
+  const patch: Partial<Pick<LabelDraftItem, 'name' | 'colorToken'>> = {};
+  for (const field of ['name', 'colorToken'] as const) {
+    if (draft[field] === before[field] || draft[field] === current?.[field]) continue;
+    if (before[field] !== current?.[field]) throw new Error(LABEL_CONFLICT);
+    patch[field] = draft[field];
+  }
+  return patch;
+}
+
+function labelOrder(
+  before: Map<string, LabelDraftItem>,
+  draft: LabelDraftItem[],
+  current: Map<string, WorkspaceLabel>,
+): string[] | undefined {
+  const wanted = draft.map(item => item.id).filter(id => current.has(id) || !before.has(id));
+  const selected = new Set(wanted);
+  // Creation already appends. Only a change in relative order needs a reorder request.
+  const added = wanted.filter(id => !before.has(id));
+  const initial = [...before.keys()].filter(id => selected.has(id)).concat(added);
+  if (initial.every((id, i) => id === wanted[i])) return;
+  const latest = [...current.keys()].filter(id => !before.has(id) || selected.has(id)).concat(added);
+  const shared = latest.filter(id => selected.has(id));
+  if (shared.every((id, i) => id === wanted[i])) return;
+  if (shared.some((id, i) => id !== initial[i])) throw new Error(LABEL_CONFLICT);
+  // Leave concurrent additions in their latest slots, including in the middle of the list.
+  let index = 0;
+  return latest.map(id => selected.has(id) ? wanted[index++] : id);
+}
+
 function LabelManageModal({
   entries,
   onClose,
-  onSave,
+  refetch,
 }: {
   entries: readonly WorkspaceLabel[];
   onClose: () => void;
-  onSave: (
-    items: LabelDraftItem[],
-    onItemCreated: (tempId: string, createdId: string) => void,
-  ) => Promise<void>;
+  refetch: ReturnType<typeof useWorkspaceLabels>['refetch'];
 }) {
   const [items, setItems] = useState<LabelDraftItem[]>(() =>
     entries.map((entry) => ({
@@ -57,21 +92,84 @@ function LabelManageModal({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [scope] = useState(getMemoryCacheScope);
+  // Advance only for confirmed writes. A background refresh must never become the draft baseline.
+  const baseline = useRef(items);
+  const savingRef = useRef(false);
+  useEffect(() => () => { savingRef.current = false; }, []);
 
   async function handleSave(): Promise<void> {
-    if (saving) return;
+    if (savingRef.current) return;
     if (items.some((item) => !item.name.trim())) {
       setError('标签名称不能为空');
       return;
     }
+    const draft = items.map(item => ({ ...item, name: item.name.trim() }));
+    if (draft.length === baseline.current.length && draft.every((item, i) => sameLabel(item, baseline.current[i]))) {
+      onClose();
+      return;
+    }
+    const before = new Map(baseline.current.map(item => [item.id, item]));
+    const checkSession = () => {
+      if (!savingRef.current || scope !== getMemoryCacheScope()) throw new Error('账号已切换，请重新打开标签管理');
+      if (!onlineManager.isOnline()) throw new Error('网络已断开，请重新连接后再试');
+    };
+    // Each label write awaits invalidation of this active query. Recheck its result before
+    // the next write without waiting for a React render or issuing another GET.
+    const latest = () => {
+      checkSession();
+      const key = queryKeys.labels.list(getActiveCacheScopeKey() || scope);
+      const query = appQueryClient.getQueryState<WorkspaceLabel[]>(key);
+      if (!query?.data || query.status !== 'success' || query.isInvalidated) {
+        throw new Error('读取标签失败，请重试');
+      }
+      return new Map(query.data.map(item => [item.id, item]));
+    };
+    savingRef.current = true;
     setSaving(true);
     setError('');
     try {
-      await onSave(items, (tempId, createdId) => {
-        setItems((current) =>
-          current.map((entry) => (entry.id === tempId ? { ...entry, id: createdId } : entry)),
-        );
-      });
+      checkSession();
+      await refetch({ throwOnError: true });
+      const current = latest();
+      const retained = new Set(draft.map(item => item.id));
+      const removed = [...before.values()].filter(item => !retained.has(item.id));
+      // Check all conflicts before the first destructive write.
+      for (const item of removed) {
+        const live = current.get(item.id);
+        if (live && !sameLabel(item, live)) throw new Error(LABEL_CONFLICT);
+      }
+      for (const item of draft) {
+        const prev = before.get(item.id);
+        if (prev) labelPatch(prev, item, current.get(item.id));
+      }
+      const needsReorder = labelOrder(before, draft, current);
+      for (const item of removed) {
+        const live = latest().get(item.id);
+        if (live) {
+          if (!sameLabel(item, live)) throw new Error(LABEL_CONFLICT);
+          await deleteWorkspaceLabel(item.id);
+        }
+        before.delete(item.id);
+      }
+      for (const item of draft) {
+        const prev = before.get(item.id);
+        if (!prev) {
+          checkSession();
+          const created = await createWorkspaceLabel({ name: item.name, colorToken: item.colorToken });
+          const tempId = item.id;
+          item.id = created.id;
+          before.set(created.id, created);
+          setItems(rows => rows.map(row => row.id === tempId ? created : row));
+          setEditingId(id => id === tempId ? created.id : id);
+        } else if (!sameLabel(prev, item)) {
+          const patch = labelPatch(prev, item, latest().get(item.id));
+          if (patch.name || patch.colorToken) await updateWorkspaceLabel(item.id, patch);
+          before.set(item.id, item);
+        }
+      }
+      const order = needsReorder && labelOrder(before, draft, latest());
+      if (order) await reorderWorkspaceLabels(order);
       onClose();
     } catch (reason: unknown) {
       const code = (reason as { code?: string; message?: string } | null)?.code;
@@ -83,12 +181,29 @@ function LabelManageModal({
         setError((reason instanceof Error ? reason.message : '') || '未能保存标签');
       }
     } finally {
+      baseline.current = [...before.values()];
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   return (
-    <Modal title="管理工作区标签" close={onClose} width="sm:max-w-lg">
+    <Modal
+      title="管理工作区标签"
+      close={onClose}
+      dismissDisabled={saving}
+      width="sm:max-w-lg"
+      footer={
+        <DialogFooter>
+          <Button type="button" variant="outline" radius="lg" disabled={saving} onClick={onClose}>
+            取消
+          </Button>
+          <Button type="button" radius="lg" disabled={saving} onClick={() => void handleSave()}>
+            {saving ? <><Spinner aria-hidden="true" />保存中…</> : '保存'}
+          </Button>
+        </DialogFooter>
+      }
+    >
       <div className="flex flex-col gap-3">
         <Sortable
           value={items}
@@ -103,7 +218,7 @@ function LabelManageModal({
             const colorLabel =
               LABEL_COLOR_OPTIONS.find((c) => c.token === item.colorToken)?.label ?? '默认';
             return (
-              <SortableItem key={item.id} value={item.id}>
+              <SortableItem key={item.id} value={item.id} disabled={saving}>
                 <Item variant="outline" size="sm">
                   <ItemMedia>
                     <SortableItemHandle className="text-muted-foreground hover:text-foreground">
@@ -114,6 +229,7 @@ function LabelManageModal({
                     {editingId === item.id ? (
                       <WorkspaceInput
                         aria-label="标签名称"
+                        disabled={saving}
                         className="h-7 rounded-[var(--radius-lg)]"
                         value={item.name}
                         onChange={(event: ChangeEvent<HTMLInputElement>) => {
@@ -146,6 +262,7 @@ function LabelManageModal({
                       type="button"
                       variant="ghost"
                       size="xs"
+                      disabled={saving}
                       aria-label={`切换${item.name || '标签'}颜色（当前：${colorLabel}）`}
                       onClick={() => {
                         setError('');
@@ -163,6 +280,7 @@ function LabelManageModal({
                       variant="ghost"
                       size="icon-xs"
                       aria-label={'重命名' + item.name}
+                      disabled={saving}
                       onClick={() => setEditingId(item.id)}
                     >
                       <Pencil className="size-3.5 text-muted-foreground" aria-hidden="true" />
@@ -172,6 +290,7 @@ function LabelManageModal({
                       variant="ghost"
                       size="icon-xs"
                       aria-label={'删除' + item.name}
+                      disabled={saving}
                       onClick={() => {
                         setError('');
                         setItems((current) => current.filter(({ id }) => id !== item.id));
@@ -190,6 +309,7 @@ function LabelManageModal({
           variant="outline"
           size="sm"
           className="w-full border-dashed text-muted-foreground"
+          disabled={saving}
           onClick={() => {
             const id = createId('lbl');
             setItems((current) => [...current, { id, name: '', colorToken: 'blue' }]);
@@ -205,15 +325,6 @@ function LabelManageModal({
             {error}
           </p>
         )}
-        <Separator />
-        <DialogFooter>
-          <Button type="button" variant="outline" radius="lg" disabled={saving} onClick={onClose}>
-            取消
-          </Button>
-          <Button type="button" radius="lg" disabled={saving} onClick={() => void handleSave()}>
-            {saving ? '保存中…' : '保存'}
-          </Button>
-        </DialogFooter>
       </div>
     </Modal>
   );
@@ -288,38 +399,7 @@ export function LabelSettings({ profile }: LabelSettingsProps) {
         <LabelManageModal
           entries={labels}
           onClose={() => setManaging(false)}
-          onSave={async (nextItems, onItemCreated) => {
-            const existingMap = new Map(labels.map((entry) => [entry.id, entry]));
-            const nextIds = new Set(nextItems.map((item) => item.id));
-            for (const prev of labels) {
-              if (!nextIds.has(prev.id)) {
-                await deleteWorkspaceLabel(prev.id);
-              }
-            }
-            const orderedIds: string[] = [];
-            for (const item of nextItems) {
-              const prev = existingMap.get(item.id);
-              if (!prev) {
-                const created = await createWorkspaceLabel({
-                  name: item.name,
-                  colorToken: item.colorToken,
-                });
-                onItemCreated(item.id, created.id);
-                orderedIds.push(created.id);
-              } else {
-                if (prev.name !== item.name || prev.colorToken !== item.colorToken) {
-                  await updateWorkspaceLabel(item.id, {
-                    name: item.name,
-                    colorToken: item.colorToken,
-                  });
-                }
-                orderedIds.push(item.id);
-              }
-            }
-            if (orderedIds.length > 0) {
-              await reorderWorkspaceLabels(orderedIds);
-            }
-          }}
+          refetch={refetch}
         />
       )}
     </SettingsGroup>

@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -419,10 +420,7 @@ export function WebDavFilesTab({
             disabled={!storageHealthy || filesQuery.isFetching}
             onClick={() => void refreshCurrentDir()}
           >
-            <RefreshCw
-              className={`size-3.5 ${filesQuery.isFetching ? 'animate-spin motion-reduce:animate-none' : ''}`}
-              aria-hidden="true"
-            />
+            {filesQuery.isFetching ? <Spinner className="size-3.5" aria-hidden="true" /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
             刷新
           </Button>
           {canManage && (
@@ -742,7 +740,7 @@ export function WebDavFilesTab({
                 取消
               </Button>
               <Button type="submit" form="webdav-rename-form" disabled={renaming}>
-                {renaming ? '保存中…' : '保存'}
+                {renaming ? <><Spinner aria-hidden="true" />保存中…</> : '保存'}
               </Button>
             </div>
           }

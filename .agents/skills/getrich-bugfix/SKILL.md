@@ -5,6 +5,8 @@ description: 搞钱办根因修复的项目专属约束、邮件/持久化/并�
 
 # 搞钱办 · 根因修复补充
 
+有索引时先用 [CodeGraph](../../../docs/development.md#codegraph) 从复现入口追到出错的函数，检查共享调用方和已有回归。用失败用例或性能测量确认根因。
+
 通用复现、假设排除、责任层最小修复和 TDD 由固定版 pstack `poteto-mode/playbooks/bug-fix.md`、`principle-fix-root-causes` 提供，主流程已运行时不重复实施。本技能只补充 GetRich 不变量和结果门禁。若 pstack 不可用，按本文末尾降级流程执行。
 
 ## 项目不变量与回归门禁

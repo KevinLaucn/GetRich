@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useTheme } from 'next-themes';
 import { Toaster as Sonner } from 'sonner';
 // Bundle the official rules into the served stylesheet for the production CSP.
@@ -6,7 +7,6 @@ import {
   CircleCheckIcon,
   InfoIcon,
   TriangleAlertIcon,
-  Loader2Icon,
 } from 'lucide-react';
 
 const Toaster = ({ ...props }) => {
@@ -28,7 +28,7 @@ const Toaster = ({ ...props }) => {
         info: <InfoIcon className="size-4" />,
         warning: <TriangleAlertIcon className="size-4 text-warning-foreground" />,
         error: <TriangleAlertIcon className="size-4 text-warning-foreground" />,
-        loading: <Loader2Icon className="size-4 animate-spin" />,
+        loading: <Spinner aria-hidden="true" />,
       }}
       style={{
         '--normal-bg': 'var(--popover)',

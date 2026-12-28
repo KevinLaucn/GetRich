@@ -49,6 +49,7 @@
 - 前端源码不引用后端源码；运行时请求使用 OpenAPI 生成的 SDK，经共享 HTTP 层调用。旧 `app/contracts/http` 仅作兼容检查；后端 `getrich-core` 不导入具体业务模块。
 
 - CRM 的业务表单、表格字段、筛选规则位于 `app/frontend/src/features/crm/`；浏览器存储实现位于 `services/crm-browser-store.ts`，真实模式访问 `services/crm.ts`。联系人页和设置页组合这些能力；`CrmDirectoryGrid` 从业务插槽接收数据、筛选与操作，不直接读取 CRM 状态。产品组件按实际职责命名；Registry 编号只记录来源，不作为业务组件名或目录名。
+- 邮件和聊天通过 `RecordContactPanel` 注册全局联系人工具。邮件单选和阅读器共用 `useMailContact`，只传外部联系人、主题与线程标识。聊天只传当前对话所需的参与者与渠道字段。右栏和独立客户详情共用 `ContactIdentityHeader`。CRM 负责关联关系和备注，渠道提供上下文。唯一命中时读取档案，多条命中时列出候选，不按昵称合并。联系人查询沿用会话内存作用域，模拟数据只读写示例目录。
 - `app/frontend/src/components/editor/` 保持通用。邮件表格排版、引用专用处理和追踪像素规则由 `features/mail/` 提供；通用编辑器和聊天不加载它们。保留已有 Lexical 草稿的节点类型 `mail-image`。
 
 
@@ -92,6 +93,7 @@ flowchart LR
 - `app/frontend/src/pages/settings/SettingsPage.tsx` 负责双栏骨架和设置导航。分组、条目、搜索关键字及子路由统一由 `settings-sections.ts` 定义。每项使用 `/app/settings/<id>`，地址决定选中项，支持直达、刷新和浏览器前进/后退。`/app/settings` 保留桌面默认内容，窄屏显示设置目录；子路由在窄屏直接打开详情。
 - 账号页在 `sections/AccountSettings.tsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区偏好用于工作台邮件和聊天日期格式，不改变服务端原始时间戳。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
 - 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.tsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
+- 工作区标签归档与实体标签替换使用同一工作区的 PostgreSQL 事务锁。两者在取得锁后检查引用或标签状态，再提交写入；已有引用的标签不能归档，已归档的标签不能分配。
 - 集成目录读取 `app/frontend/src/config/integrations/index.ts`。连接状态按会话共享；静态目录不代替配置。管理员在「服务连接」配置 Gmail、Zernio、Frankfurter 及其他已实现连接器。Gmail、Zernio 凭据经服务端加密后写入 PostgreSQL，普通状态/配置接口只返回元数据；管理员按需回显受[专门权限约束](contracts/integrations.md)。Frankfurter 预填官方公开 URL，启停、币种和验证状态按账户保存在数据库；当前没有定时汇率同步。
 - 凭据有效、OAuth 回调登记及具体账号授权分别显示。邮箱设置和渠道设置可跳到相应服务配置，不把已保存的 API Key 当作已绑定邮箱或已接通社媒同步。部署密钥和公开 Origin 仍由服务器提供。OAuth 协议公共工具、一次性意图和凭据安全分别属于集成协议层、站内授权编排与加密存储，详见[外部集成契约](contracts/integrations.md#oauth-公共基础层)。
 

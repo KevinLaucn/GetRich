@@ -166,7 +166,11 @@ jobs:
           node scripts/browser/mail-local-drafts.mjs --checkpoint
           node scripts/browser/mail-local-drafts.mjs --emergency-reload
           node scripts/browser/mail-thread-preload.mjs
+          node scripts/browser/mail-thread-preload.mjs --deep-list-only
+          node scripts/browser/mail-thread-preload.mjs --cursor-expiry-only
+          node scripts/browser/mail-thread-preload.mjs --list-search-large
           node scripts/browser/settings-sections.mjs --web-account-only
+          node scripts/browser/settings-sections.mjs --web-account-only --page-loading-only
       - name: Run full mail browser suite (pre-release)
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         shell: bash
@@ -208,8 +212,11 @@ jobs:
           node scripts/browser/mail-sync.mjs --default-sender-menu-only
           node scripts/browser/mail-sync.mjs --history-search-only
           node scripts/browser/integration-settings.mjs
+          node scripts/browser/integration-settings.mjs --dialog-loading-layout
+          node scripts/browser/integration-settings.mjs --dialog-request-races
           node scripts/browser/integration-oauth-cookies.mjs
           node scripts/browser/settings-sections.mjs --web-account-only --shipping-tools-only
+          node scripts/browser/vault-layout.mjs
           node scripts/browser/shipping-tools.mjs
           node scripts/browser/shipping-trial.mjs
           node scripts/browser/focus-audit.mjs

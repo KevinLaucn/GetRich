@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const desktopAccountOnly = process.argv.includes('--desktop-account-only');
+const desktopSyncOnly = process.argv.includes('--desktop-sync-only');
 const webAccountOnly = process.argv.includes('--web-account-only');
 const startupOnly = process.argv.includes('--startup-only') || process.argv.includes('--signin-assets');
 const routeRecovery = process.argv.includes('--route-recovery');
+const pageLoadingOnly = process.argv.includes('--page-loading-only');
 const shellRecovery = process.argv.includes('--shell-recovery');
 const signinAssets = process.argv.includes('--signin-assets');
 const assistantIsolation = process.argv.includes('--assistant-isolation');
@@ -19,6 +21,7 @@ const shippingToolsOnly = process.argv.includes('--shipping-tools-only');
 const webdavOnly = process.argv.includes('--webdav-only');
 const vaultwardenOnly = process.argv.includes('--vaultwarden-only');
 const vaultwardenDialogOnly = process.argv.includes('--vaultwarden-dialog-only');
+const labelsDialogOnly = process.argv.includes('--labels-dialog-only');
 const accountOnly = desktopAccountOnly || webAccountOnly;
 const testDesktopDefault = desktopAccountOnly && process.env.GETRICH_DESKTOP_UNFLAGGED !== '1';
 let suppliedUrl = process.env.GETRICH_PREVIEW_URL;
@@ -112,6 +115,8 @@ try {
     const email = 'settings-sections@example.test';
     const server = 'https://settings.example.test';
     const isDesktop = new URL(location.href).searchParams.has('desktop');
+    const fixtureTheme = new URL(location.href).searchParams.get('label-theme');
+    if (fixtureTheme) localStorage.setItem('fcj-ui-theme', fixtureTheme);
     if (!${testDesktopDefault} || ${vaultwardenOnly}) localStorage.setItem('fcj-account-profile:' + email, JSON.stringify({ dataSource: ${assistantIsolation} ? 'sample' : 'live' }));
     if (${assistantIsolation}) {
       const counts=window.fixtureReactCommits={};
@@ -188,6 +193,13 @@ try {
     const fixtures = {
       '/api/account/session': { email, isSuperAdmin: !isMember },
       '/api/account/mail-preferences': ${accountOnly} ? prefs : {},
+      '/api/account/labels': {items: Array.from({length: Number(new URL(location.href).searchParams.get('label-count') || 6)}, (_, i) => ({
+        id: '00000000-0000-4000-8000-' + String(i + 1).padStart(12, '0'),
+        code: 'fixture-' + i, name: '标签 ' + (i + 1), colorToken: 'blue', isPreset: true, sortOrder: i,
+      }))},
+      '/api/account/crm/snapshot': {companies: [], contacts: [], levels: [], sources: [
+        {id: '00000000-0000-4000-8000-000000000099', code:'fixture-source', name:'测试来源',isPreset:true,sortOrder:10},
+      ]},
       '/api/account/agent/providers': { items: [] },
       '/api/account/agent/preferences': {},
       '/api/account/agent/sessions': { items: [], hasMore: false, nextCursor: null },
@@ -200,6 +212,9 @@ try {
       '/api/mail/accounts': { accounts: [] },
       '/api/integrations/gmail/status': { configured: null, callbackUrl: '', managed: true, trackingAvailable: true },
     };
+    const labelPath = '/api/account/labels';
+    const labels = window.fixtureLabels = fixtures[labelPath].items;
+    window.fixtureLabelWrites = [];
     const fixtureFor = (path) => path === '/api/account/tools/settings' ? {status:200,body:window.fixtureShippingSettings} : path === '/api/account/webdav/settings' ? {status:200,body:window.fixtureWebDavSettings} : path === '/api/account/integrations/vaultwarden/test' && window.fixtureVaultwardenProbeError
       ? {status:400, body:{error:window.fixtureVaultwardenProbeError}}
       : path === '/api/account/session' && window.fixtureVaultwardenOrigin
@@ -212,6 +227,41 @@ try {
       const url = new URL(request.url);
       if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) return realFetch(input, init);
       requests.push(url.pathname);
+      if (${webAccountOnly} && request.method !== 'GET' &&
+          (url.pathname === labelPath || url.pathname.startsWith(labelPath + '/'))) {
+        const id = url.pathname.slice(labelPath.length + 1);
+        const body = request.body ? await request.json() : {};
+        window.fixtureLabelWrites.push({ method: request.method, id, body });
+        if (request.method === 'POST' && id === 'reorder') {
+          for (const [i, key] of body.ids.entries()) {
+            const label = labels.find(item => item.id === key);
+            if (label) label.sortOrder = (i + 1) * 10;
+          }
+          labels.sort((a, b) => a.sortOrder - b.sortOrder);
+          return Response.json({});
+        }
+        if (request.method === 'POST' && !id) {
+          if (body.name === window.fixtureFailLabel) {
+            window.fixtureFailLabel = null;
+            return Response.json({ error: 'label_name_duplicate' }, { status: 409 });
+          }
+          const created = { ...body, id: crypto.randomUUID(), code: crypto.randomUUID(),
+            isPreset: false, sortOrder: (labels.at(-1)?.sortOrder ?? 0) + 10 };
+          labels.push(created);
+          return Response.json(created, { status: 201 });
+        }
+        const index = labels.findIndex(item => item.id === id);
+        if (index === -1) return Response.json({ error: 'label_not_found' }, { status: 404 });
+        if (request.method === 'DELETE') {
+          labels.splice(index, 1);
+          window.fixtureAfterLabelDelete?.();
+          return Response.json({});
+        }
+        if (request.method === 'PATCH') {
+          for (const [key, value] of Object.entries(body)) if (value != null) labels[index][key] = value;
+          return Response.json(labels[index]);
+        }
+      }
       if (${startupOnly} && url.pathname === '/api/account/session') {
         const status = await new Promise(resolve => { window.releaseFixtureSession = resolve; });
         if (status === 401) return Response.json({error:'unauthorized'}, {status:401});
@@ -405,6 +455,11 @@ try {
           });
         }
         if (command === 'desktop_sync_status') return { phase: 'completed', syncedThreads: 42 };
+        if (command === 'desktop_set_sync_mode') {
+          fixtureSettings.syncMode = args.mode;
+          fixtureSettings.syncHistoryRange = args.historyRange;
+          return { phase: 'completed', syncedThreads: 42 };
+        }
         if (command === 'desktop_update_status') return { state: 'idle', currentVersion: '0.0.0-fixture' };
         if (command === 'desktop_about_info') return { version: '0.0.0-fixture', os: 'Windows fixture', arch: 'amd64', apiVersion: '1', schemaVersion: 1 };
         return null;
@@ -427,7 +482,204 @@ try {
   const reload = () => navigateDocument(call, evaluate);
   const applicationRequests = () => evaluate('settingsRequests');
   const nativeReads = () => evaluate('settingsNativeReads');
-  if (assistantIsolation) {
+  async function verifyLabelEdits(dialog, manage) {
+    const button = name => evaluate(`[...${dialog}.querySelectorAll('button')].find(b =>
+      b.textContent.trim() === ${JSON.stringify(name)} || b.getAttribute('aria-label') === ${JSON.stringify(name)}).click()`);
+    const writes = () => evaluate('fixtureLabelWrites');
+    const names = () => evaluate('fixtureLabels.map(label => label.name)');
+    const open = async () => {
+      await evaluate('fixtureLabelWrites.length = 0; ' + manage + '.click()');
+      await until(`${dialog} && getComputedStyle(${dialog}).opacity === '1'`);
+    };
+    const save = async () => {
+      await button('保存');
+      await until(`!${dialog}`);
+    };
+    const editName = async name => {
+      const input = `${dialog}.querySelector('input[aria-label=标签名称]')`;
+      await until(`!!${input}`);
+      await evaluate(`(() => {
+        const field = ${input};
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(name)});
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      })()`);
+      await until(`!${input} && ${dialog}.textContent.includes(${JSON.stringify(name)})`);
+    };
+    const reconnect = async (name, index) => {
+      await evaluate(`(() => {
+        window.dispatchEvent(new Event('offline'));
+        const now = Date.now;
+        Date.now = () => now() + 600000;
+        fixtureLabels.splice(${index}, 0, { ...fixtureLabels[0], id: crypto.randomUUID(),
+          code: crypto.randomUUID(), name: ${JSON.stringify(name)} });
+        fixtureLabels.forEach((label, i) => { label.sortOrder = (i + 1) * 10; });
+        window.dispatchEvent(new Event('online'));
+      })()`);
+      await until(`document.body.textContent.includes(${JSON.stringify(name)})`);
+      assert.equal(await evaluate(`${dialog}.textContent.includes(${JSON.stringify(name)})`), false,
+        'reconnect refreshed the page while the original draft stayed open');
+    };
+    const ids = await evaluate('fixtureLabels.map(label => label.id)');
+    assert.equal(ids.length, 6);
+    await reconnect('新标签甲', 6);
+    await save();
+    assert.deepEqual(await writes(), [], 'saving an untouched stale draft must issue no writes');
+    assert.equal((await names()).at(-1), '新标签甲');
+
+    await open();
+    await button('重命名标签 2');
+    await editName('改名');
+    await evaluate("fixtureLabels[1].colorToken = 'rose'; fixtureLabels.splice(5, 1)");
+    await reconnect('新标签乙', 6);
+    await save();
+    assert.deepEqual(await writes(), [{ method: 'PATCH', id: ids[1],
+      body: { name: '改名', colorToken: null, sortOrder: null } }], 'only the edited field is patched');
+    assert.equal(await evaluate('fixtureLabels[1].colorToken'), 'rose');
+    assert.deepEqual(await names(), ['标签 1', '改名', '标签 3', '标签 4', '标签 5', '新标签甲', '新标签乙']);
+
+    await open();
+    await button('删除标签 3');
+    await reconnect('新标签丙', 1);
+    const [first, second] = await evaluate(`[...${dialog}.querySelectorAll('[data-slot=sortable-item-handle]')].slice(0, 2).map(handle => {
+      const { x, y, width, height } = handle.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    })`);
+    const mouse = (type, point, buttons) => call('Input.dispatchMouseEvent',
+      { type, ...point, button: 'left', buttons, clickCount: 1 });
+    await mouse('mousePressed', first, 1);
+    await mouse('mouseMoved', { ...first, y: first.y + 14 }, 1);
+    await until(`!!${dialog}.querySelector('[data-dragging=true]')`);
+    await mouse('mouseMoved', second, 1);
+    await until(`${dialog}.querySelector('[id^=DndLiveRegion]')?.textContent.includes('${ids[1]}')`);
+    await mouse('mouseReleased', second, 0);
+    await until(`${dialog}.querySelector('[data-slot=sortable-item]').textContent.includes('改名')`);
+    // dnd-kit suppresses document clicks for 50ms after mouseup, including synthetic clicks.
+    await wait(60);
+    await save();
+    assert.deepEqual((await writes()).map(({ method, id }) => [method, id]),
+      [['DELETE', ids[2]], ['POST', 'reorder']]);
+    assert.deepEqual(await names(), ['改名', '新标签丙', '标签 1', '标签 4', '标签 5', '新标签甲', '新标签乙']);
+    assert.deepEqual((await writes())[1].body.ids, await evaluate('fixtureLabels.map(label => label.id)'));
+
+    await open();
+    await button('重命名改名');
+    await editName('本地改名');
+    await button('删除标签 4');
+    await evaluate("fixtureLabels[0].name = '远端改名'");
+    await button('保存');
+    await until(`${dialog}?.querySelector('[role=alert]')?.textContent.includes('重新打开')`);
+    assert.deepEqual(await writes(), [], 'same-field conflict must be checked before any deletion');
+    await button('取消');
+    await until(`!${dialog}`);
+
+    await open();
+    await button('删除新标签乙');
+    await button('重命名标签 1');
+    await editName('本地覆盖');
+    await evaluate(`window.fixtureAfterLabelDelete = () => {
+      fixtureLabels.find(label => label.name === '标签 1').name = '删除期间的更名';
+      window.fixtureAfterLabelDelete = null;
+    }`);
+    await button('保存');
+    await until(`!${dialog} || ${dialog}.querySelector('[role=alert]')?.textContent.includes('重新打开')`);
+    assert.deepEqual((await writes()).map(write => write.method), ['DELETE'],
+      'the post-delete refetch exposed a conflict before the next queued PATCH');
+    assert.ok((await names()).includes('删除期间的更名'));
+    await button('取消');
+    await until(`!${dialog}`);
+
+    await open();
+    await button('删除标签 4');
+    await button('切换标签 5颜色（当前：湛蓝）');
+    await evaluate("fixtureLabels.find(item => item.name === '标签 5').name = '远端保留'");
+    for (const name of ['新增甲', '新增乙']) {
+      await button('添加标签');
+      await editName(name);
+    }
+    await evaluate("window.fixtureFailLabel = '新增乙'");
+    await button('保存');
+    await until(`${dialog}?.querySelector('[role=alert]')?.textContent.includes('重复')`);
+    await save();
+    const attempts = await writes();
+    assert.deepEqual(attempts.slice(0, 2), [
+      { method: 'DELETE', id: ids[3], body: {} },
+      { method: 'PATCH', id: ids[4], body: { name: null, colorToken: 'indigo', sortOrder: null } },
+    ]);
+    assert.deepEqual(attempts.slice(2).map(({ method, body }) => [method, body.name]),
+      [['POST', '新增甲'], ['POST', '新增乙'], ['POST', '新增乙']], 'retry only the outstanding creation');
+    assert.ok((await names()).includes('远端保留'));
+    assert.deepEqual((await names()).slice(-2), ['新增甲', '新增乙']);
+    console.info('WORKSPACE_LABEL_STALE_EDIT_AND_RETRY_PASS');
+  }
+  async function verifyLabelDialog() {
+    assert.ok(webAccountOnly, 'Label dialog requires authenticated web fixtures');
+    const dialog = "document.querySelector('[data-slot=dialog-content]')";
+    const manage = "[...document.querySelectorAll('button')].find(b => b.textContent.trim()==='管理')";
+    const measure = () => evaluate(`(()=>{const d=${dialog},body=d.querySelector('.business-dialog'),footer=d.querySelector('[data-slot=dialog-footer]'),head=d.querySelector('[data-slot=dialog-header]');const bounds=x=>{const r=x.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right}};return {viewport:innerHeight,dialog:bounds(d),header:bounds(head),footer:bounds(footer),fixedFooter:footer.parentElement===d,bodyHeight:body.clientHeight,bodyScroll:body.scrollHeight,bodyWidth:body.clientWidth,bodyScrollWidth:body.scrollWidth,outerHeight:d.clientHeight,outerScroll:d.scrollHeight};})()`);
+    async function openLabels(count,width,height,dark=false) {
+      await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+      await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:dark?'dark':'light'}]});
+      await navigate('/app/settings/labels?fixture=1&label-count='+count+'&label-theme='+(dark?'dark':'light'));
+      await until("document.documentElement.classList.contains('"+(dark?'dark':'light')+"')");
+      await until(`${manage} && !${manage}.disabled`);
+      await evaluate(manage+'.click()');
+      await until(`!!${dialog}?.querySelector('[data-slot=dialog-footer]')`);
+      await until(`getComputedStyle(${dialog}).opacity==='1'`);
+      return measure();
+    }
+    const compact = await openLabels(6,1280,720);
+    await verifyLabelEdits(dialog, manage);
+    const shorter = await openLabels(6,1280,560);
+    const overflow = await openLabels(24,390,560,true);
+    console.info('Workspace label dialog geometry:', JSON.stringify({compact,shorter,overflow}));
+    for (const layout of [compact,shorter,overflow]) {
+      assert.ok(layout.fixedFooter, 'footer is outside the scrolling body');
+      assert.ok(layout.header.top>=layout.dialog.top-1 && layout.footer.bottom<=layout.dialog.bottom+1, 'header/footer remain visible');
+      assert.ok(layout.bodyScrollWidth<=layout.bodyWidth+1, 'body must not scroll horizontally');
+      assert.ok(layout.outerScroll<=layout.outerHeight+1, 'only the inner body may scroll');
+      assert.ok(layout.dialog.top>=0 && layout.dialog.bottom<=layout.viewport+1, 'dialog fits the viewport');
+    }
+    for (const layout of [compact,shorter]) assert.ok(layout.bodyScroll<=layout.bodyHeight+1,'six labels naturally fit without scrolling');
+    assert.ok(overflow.bodyScroll>overflow.bodyHeight+1,'overflowing labels remain scrollable');
+    await evaluate(`${dialog}.querySelector('.business-dialog').scrollTop=100000`);
+    const scrolled = await measure();
+    assert.deepEqual(scrolled.footer,overflow.footer,'scrolling keeps footer stationary');
+    await evaluate(`[...${dialog}.querySelectorAll('button')].find(b=>b.textContent.trim()==='取消').click()`);
+    await until(`!${dialog}`);
+    await navigate('/app/settings/crm?fixture=1');
+    await until(txt('测试来源'));
+    await evaluate("document.querySelector('button[aria-label=管理客户来源]').click()");
+    await until(`!!${dialog}?.querySelector('[data-slot=dialog-footer]')`);
+    const crm = await measure();
+    assert.ok(crm.fixedFooter && crm.bodyScrollWidth<=crm.bodyWidth+1, 'CRM classification shares the fixed footer pattern');
+    await evaluate(`[...${dialog}.querySelectorAll('button')].find(b=>b.textContent.trim()==='取消').click()`);
+    await until(`!${dialog}`);
+    console.info('WORKSPACE_LABEL_DIALOG_COMPACT_OVERFLOW_PASS');
+  }
+  if (desktopSyncOnly) {
+    const syncMode = "document.querySelector('[role=combobox][aria-label=同步模式]')";
+    const syncHistory = "document.querySelector('[role=combobox][aria-label=历史同步范围]')";
+    await navigate('/app/settings/desktop-sync?desktop=1');
+    await until(`${syncMode} && !${syncMode}.disabled && ${syncHistory} && !${syncHistory}.disabled`);
+    assert.match(await evaluate(`${syncMode}.textContent`), /智能同步/);
+    assert.match(await evaluate(`${syncHistory}.textContent`), /最近 90 天/);
+    await evaluate(`${syncMode}.focus()`);
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    const fullOffline = "[...document.querySelectorAll('[role=option]')].find(e => e.textContent.trim() === '完整离线同步')";
+    await until(`Boolean(${fullOffline})`);
+    await evaluate(`${fullOffline}.click()`);
+    await until(`${syncMode}?.textContent.includes('完整离线同步') && !${syncHistory}.disabled`);
+    await evaluate(`${syncHistory}.click()`);
+    const allHistory = "[...document.querySelectorAll('[role=option]')].find(e => e.textContent.trim() === '全部历史')";
+    await until(`Boolean(${allHistory})`);
+    await evaluate(`${allHistory}.click()`);
+    await until(`${syncHistory}?.textContent.includes('全部历史') && !${syncMode}.disabled`);
+    assert.match(await evaluate(`${syncMode}.textContent`), /完整离线同步/);
+    assert.equal((await nativeReads()).filter(x => x === 'desktop_set_sync_mode').length, 2);
+    console.info('Desktop sync selects passed keyboard opening and both settings writes');
+  } else if (assistantIsolation) {
     await navigate('/app/home?fixture=1');
     await until("[...document.querySelectorAll('button')].some(e=>e.getAttribute('aria-label')==='招财 AI')");
     await evaluate("[...document.querySelectorAll('button')].find(e=>e.getAttribute('aria-label')==='招财 AI').click()");
@@ -460,6 +712,65 @@ try {
     await until("location.pathname==='/app/tasks'");
     await wait(250);assert.equal(await evaluate("!!document.querySelector('button[aria-label=停止模拟语音输入]')"),false);
     console.info('ASSISTANT_ROUTE_DICTATION_CLEANUP_PASS');
+  } else if (pageLoadingOnly) {
+    await navigate('/app/settings/account?fixture=1');
+    await until(heading('个人资料'));
+    const paused = [];
+    socket.addEventListener('message', ({ data }) => {
+      const msg = JSON.parse(data);
+      if (msg.method === 'Fetch.requestPaused') paused.push(msg.params.requestId);
+    });
+    await call('Fetch.enable', { patterns: [
+      { urlPattern: origin + '/src/pages/tasks/TasksPage.tsx*' },
+      { urlPattern: origin + '/assets/TasksPage-*.js' },
+    ] });
+    await call('Emulation.setDeviceMetricsOverride', {width:1280,height:720,deviceScaleFactor:1,mobile:false});
+    await evaluate("document.querySelector('button[aria-label=任务]').click()");
+    const loading = "document.querySelector('[aria-label=正在加载页面]')";
+    await until(`!!${loading}?.querySelector('[data-slot=spinner]')`);
+    const measure = () => evaluate(`(() => {
+      const spinner = ${loading}.querySelector('[data-slot=spinner]');
+      const r = spinner.getBoundingClientRect(), pane = document.querySelector('[data-workspace-content]').getBoundingClientRect();
+      const dots = [...spinner.children].map(e => ({width:e.getBoundingClientRect().width, color:getComputedStyle(e).backgroundColor, animation:getComputedStyle(e).animationName, delay:getComputedStyle(e).animationDelay}));
+      return {dx:Math.abs(r.x+r.width/2-pane.x-pane.width/2),dy:Math.abs(r.y+r.height/2-pane.y-pane.height/2),dots,text:${loading}.innerText.trim(),color:getComputedStyle(spinner).color};
+    })()`);
+    const desktop = await measure();
+    console.info('PAGE_LOADING_DESKTOP', JSON.stringify(desktop));
+    assert.ok(desktop.dx <= 1 && desktop.dy <= 1, 'page loader must center in content area');
+    assert.equal(desktop.dots.length, 3);
+    assert.equal(desktop.text, '');
+    assert.ok(desktop.dots.every(d => d.width === 8 && d.color === desktop.color && d.animation !== 'none'));
+    assert.deepEqual(desktop.dots.map(d=>d.delay),['-0.3s','-0.15s','0s']);
+    // The same indicator follows the installed dark theme and reduced-motion preference.
+    await evaluate("document.documentElement.classList.add('dark')");
+    await call('Emulation.setDeviceMetricsOverride', {width:390,height:560,deviceScaleFactor:1,mobile:true});
+    await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    const mobile = await measure();
+    console.info('PAGE_LOADING_MOBILE', JSON.stringify(mobile));
+    assert.ok(mobile.dx <= 1 && mobile.dy <= 1);
+    assert.ok(mobile.dots.every(d=>d.animation==='none' && d.color===mobile.color), 'reduced motion remains static');
+    assert.notEqual(mobile.color,desktop.color,'dark theme uses its own muted foreground');
+    assert.ok(paused.length > 0, 'must exercise real pending chunk');
+    for (const requestId of paused) await call('Fetch.continueRequest',{requestId});
+    await call('Fetch.disable');
+    await until("location.pathname==='/app/tasks' && !document.querySelector('[aria-label=正在加载页面]')");
+    // Home does not use the split-page layout. It still fills the same content pane.
+    paused.length=0;
+    await call('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
+    await call('Fetch.enable',{patterns:[
+      {urlPattern:origin+'/src/pages/dashboard/HomePage.tsx*'},
+      {urlPattern:origin+'/assets/HomePage-*.js'},
+    ]});
+    await until("!!document.querySelector('button[aria-label=运营总览]')");
+    await evaluate("document.querySelector('button[aria-label=运营总览]').click()");
+    await until(`!!${loading}?.querySelector('[data-slot=spinner]')`);
+    const home=await measure();
+    console.info('PAGE_LOADING_HOME',JSON.stringify(home));
+    assert.ok(home.dx<=1&&home.dy<=1&&paused.length>0);
+    for(const requestId of paused) await call('Fetch.continueRequest',{requestId});
+    await call('Fetch.disable');
+    await until("location.pathname==='/app/home' && !document.querySelector('[aria-label=正在加载页面]')");
+    console.info('PAGE_LOADING_CENTER_PASS');
   } else if (routeRecovery) {
     await call('Network.setBlockedURLs',{urls:[origin+'/api/*','https://*/*',origin+'/src/pages/tasks/TasksPage.tsx*']});
     await navigate('/app/home?fixture=1');await until("!!document.querySelector('button[aria-label=邮件中心]')");
@@ -493,6 +804,8 @@ try {
     assert.ok(!resources.some(r=>r.includes('/src/services/integrations/mail.ts')||r.includes('/src/services/integrations/connection-state.ts')||r.includes('/src/app/App.tsx')));
     await evaluate("window.releaseFixtureSession(401)");
     console.info('UNAUTHENTICATED_SIGNIN_EXCLUDES_INTEGRATION_RUNTIME_PASS');
+  } else if (labelsDialogOnly) {
+    await verifyLabelDialog();
   } else if (vaultwardenDialogOnly) {
     assert.ok(accountOnly, 'Vaultwarden dialog requires authenticated account fixture');
     const modeQuery = desktopAccountOnly ? '&desktop=1' : '&fixture=1';
@@ -746,7 +1059,9 @@ try {
     assert.deepEqual(await vaultRequests(), []);
     assert.equal(await mailReads(), initialMailReads, 'vault activation must not refetch mail account directory');
     await call('Emulation.setDeviceMetricsOverride',{width:500,height:820,deviceScaleFactor:1,mobile:true});
-    await until("!!document.querySelector('button[aria-label=打开导航]')");
+    // The trigger is mounted even on desktop. Wait for the media-query
+    // listener to replace the desktop rail before toggling the sheet.
+    await until("!document.querySelector('[data-slot=sidebar-inner]') && !!document.querySelector('button[aria-label=打开导航]')?.getClientRects().length");
     await evaluate("document.querySelector('button[aria-label=打开导航]').click()");
     await until("!!document.querySelector('[role=dialog] button[aria-label=保险库]')");
     await evaluate("document.querySelector('[role=dialog] button[aria-label=保险库]').click()");
@@ -825,6 +1140,7 @@ try {
     await until(txt('未能加载邮件设置。'));
     assert.equal(await evaluate(undo + '?.disabled'), true);
     assert.deepEqual(await evaluate('settingsPreferenceWrites'), []);
+    if (webAccountOnly) await verifyLabelDialog();
     console.info((desktopAccountOnly ? 'Desktop' : 'Web') + ' mail and notification settings: non-default server values, enabled controls, exactly one PATCH per change, reload persistence, admin/member boundary, denied write and failed-read lock.' + (desktopAccountOnly ? ' No Web SSE.' : ''));
     process.exitCode = 0;
   } else {
@@ -843,8 +1159,11 @@ try {
     assert.ok(cold.settingsScript.decodedBytes < 80_000, 'account includes unrelated settings modules');
     assert.ok(!scripts.some(({ name }) => /^(?:ConnectionsSettings|ChannelSettings|MailboxSettings|CRMSettings|DesktopSettings|NotificationSettings|ShippingSettingsDialogs|CommerceSettingsDialogs)-/.test(name)),
       'an unselected settings module loaded for Account');
-    assert.ok(!scripts.some(({ name }) => /^(?:GlobalSearch|WorkbenchAssistant|DesktopUpdateDialog|ContactProfile|validation-registry-)/.test(name)),
-      'account landing should not load unopened feature code or API validator families');
+    const unexpectedStartupAssets = scripts.map(({ name }) => name).filter((name) =>
+      /^(?:GlobalSearch|WorkbenchAssistant|DesktopUpdateDialog|ContactProfile)-/.test(name) ||
+      (name.startsWith('validation-registry-') && !/^validation-registry-(?:account|mail|webdav)\.gen-/.test(name)),
+    );
+    assert.deepEqual(unexpectedStartupAssets, [], 'account landing loaded unopened feature code or API validator families');
     assert.ok(!cold.applicationRequests.includes('/api/account/integrations/lifecycle'), 'directory should not request the service catalog');
     assert.ok(!cold.applicationRequests.includes('/api/account/chat/inbox/configuration'), 'channel settings fetched with Account');
     assert.ok(!cold.applicationRequests.some((path) => path.startsWith('/api/account/crm/')), 'settings cold start must not request CRM data');
@@ -955,14 +1274,15 @@ try {
     await until(txt('Windows fixture'));
     assert.equal((await nativeReads()).filter(x => x === 'desktop_about_info').length, 1);
     const generalSwitch = "document.querySelector('section[aria-labelledby=desktop-general] [role=switch]')";
-    const syncMode = "document.querySelector('select[aria-label=同步模式]')";
+    const syncMode = "document.querySelector('[role=combobox][aria-label=同步模式]')";
+    const syncHistory = "document.querySelector('[role=combobox][aria-label=历史同步范围]')";
     const backup = "[...document.querySelectorAll('button')].find(e => e.textContent.trim() === '备份数据库')";
     await click('常规');
     await until(`${generalSwitch} && !${generalSwitch}.disabled`);
     await evaluate(`${generalSwitch}.click()`);
     await until('typeof releaseDesktopSave === "function"');
     await click('本地同步');
-    await until(`${syncMode}?.disabled === true`);
+    await until(`${syncMode}?.disabled === true && ${syncHistory}?.disabled === true`);
     await click('数据与存储');
     await until(`${backup} && !${backup}.disabled`);
     await evaluate(`${backup}.click()`);
@@ -972,7 +1292,7 @@ try {
     await evaluate('releaseDesktopSave()');
     await until(`${generalSwitch}?.getAttribute('aria-checked') === 'true' && !${generalSwitch}.disabled`);
     await click('本地同步');
-    await until(`${syncMode} && !${syncMode}.disabled`);
+    await until(`${syncMode} && !${syncMode}.disabled && ${syncHistory} && !${syncHistory}.disabled`);
     // Tauri commands may finish after the renderer's account/server context has changed.
     await evaluate(`localStorage.setItem('getrich.desktop.activeServer', 'https://another-fixture.test'); releaseDesktopBackup()`);
     await click('数据与存储');

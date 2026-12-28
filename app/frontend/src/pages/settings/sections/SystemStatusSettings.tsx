@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useCallback, useState } from 'react';
 import { Activity, HardDrive, Mail, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
@@ -75,10 +76,7 @@ export function SystemStatusSettings({ live, isSuperAdmin }: SystemStatusSetting
                 disabled={probing}
                 onClick={() => void handleRefresh()}
               >
-                <RefreshCw
-                  className={`size-3.5 ${probing ? 'animate-spin motion-reduce:animate-none' : ''}`}
-                  aria-hidden="true"
-                />
+                {probing ? <Spinner className="size-3.5" aria-hidden="true" /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
                 检查
               </Button>
             </div>

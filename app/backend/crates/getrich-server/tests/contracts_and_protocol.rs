@@ -208,6 +208,23 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
 }
 
 #[test]
+fn contact_panel_filters_are_query_parameters_in_the_generated_sdk() {
+    let doc = serde_json::to_value(build_openapi()).unwrap();
+    for (path, required) in [
+        ("/api/account/crm/mail/threads", ["email", "threadId"]),
+        ("/api/account/crm/identities/lookup", ["channel", "value"]),
+    ] {
+        let fields = doc["paths"][path]["get"]["parameters"].as_array().unwrap();
+        assert_eq!(fields.len(), 4);
+        for param in fields {
+            assert_eq!(param["in"], "query", "{path} {param}");
+            let name = param["name"].as_str().unwrap();
+            assert_eq!(param["required"], required.contains(&name), "{path} {name}");
+        }
+    }
+}
+
+#[test]
 fn crm_download_and_website_messages_match_the_registered_transport() {
     let doc = serde_json::to_value(build_openapi()).unwrap();
     let download = &doc["paths"]["/api/account/crm/files/{id}/content"]["get"];
@@ -1022,6 +1039,45 @@ async fn crm_search_keeps_authenticated_query_boundary() {
 }
 
 #[tokio::test]
+async fn contact_panel_routes_require_login_and_reject_invalid_query_as_json() {
+    let app = build_router(test_state(std::env::temp_dir()));
+    for (path, expected) in [
+        (
+            "/api/account/crm/mail/threads?email=qa%40example.test&threadId=00000000-0000-4000-8000-000000000001",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "/api/account/crm/identities/lookup?channel=instagram&value=peer&identityScope=meta&integrationAccountId=test",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "/api/account/crm/mail/threads?email=qa%40example.test&threadId=invalid",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/account/crm/identities/lookup?channel=instagram&value=a&value=b",
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:4180")
+                    .header(header::ORIGIN, "http://127.0.0.1:4180")
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{path}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    }
+}
+
+#[tokio::test]
 async fn crm_search_returns_json_for_invalid_query_over_http() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -1669,6 +1725,377 @@ async fn authenticated_routes_share_crm_tasks_for_the_session_account() {
             .unwrap()
             .iter()
             .any(|entry| entry["id"] == contact_id)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
+async fn authenticated_workspace_labels_lifecycle_uses_app_role() {
+    use getrich_db::{crm::CrmStore, pool::open_url_pool};
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+
+    const LABELS: &str = "/api/account/labels";
+    const ASSIGNMENTS: &str = "/api/account/labels/assignments";
+    let url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL")
+        .expect("run against the disposable PostgreSQL fixture");
+    let parsed = url::Url::parse(&url).unwrap();
+    assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+    assert!(
+        parsed
+            .port()
+            .is_some_and(|port| port > 1023 && port != 5432)
+    );
+    assert_eq!(parsed.username(), "getrich_mail_app");
+    assert_eq!(parsed.path(), "/provider_settings_fixture");
+    let pool = open_url_pool(&url, 5).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_user::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "getrich_mail_app"
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT has_table_privilege(current_user, 'facai.workspace_labels', 'DELETE')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    for (table, column) in [
+        ("customer_labels", "customer_id"),
+        ("contact_labels", "contact_id"),
+        ("mail_thread_labels", "thread_id"),
+        ("chat_conversation_labels", "conversation_id"),
+    ] {
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT has_column_privilege(current_user, $1, $2, 'SELECT')",
+            )
+            .bind(format!("facai.{table}"))
+            .bind(column)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            "legacy entity identifiers must remain private: {table}.{column}"
+        );
+    }
+
+    let mut shared = test_state(std::env::temp_dir());
+    let state = Arc::get_mut(&mut shared).unwrap();
+    state.sessions = Some(Arc::new(AccountSessionStore::new(
+        Some("000102030405060708090a0b0c0d0e0f:7b598e2e83ccccf734917795a87939b837fff7fc5f29f617c772388a5882e2e6".into()),
+        Some("admin@getrich.example".into()),
+        false,
+        4180,
+    )));
+    let sessions = state.sessions.as_ref().unwrap();
+    let (token, _) = sessions
+        .authenticate("admin@getrich.example", "correct-horse-battery", None)
+        .await
+        .unwrap();
+    let cookie_header = sessions.cookie_header(&token, 600);
+    let cookie = cookie_header.split(';').next().unwrap();
+    state.crm_store = Some(CrmStore::new(pool.clone()));
+    let app = build_router(shared);
+
+    async fn call(
+        app: &axum::Router,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        data: Option<Value>,
+        expected: StatusCode,
+    ) -> Value {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "127.0.0.1:4180")
+            .header(header::ORIGIN, "http://127.0.0.1:4180");
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        if data.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                request
+                    .body(data.map_or_else(Body::empty, |v| Body::from(v.to_string())))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(
+            status,
+            expected,
+            "{method} {path}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    call(&app, "GET", LABELS, None, None, StatusCode::UNAUTHORIZED).await;
+    let initial = call(&app, "GET", LABELS, Some(cookie), None, StatusCode::OK).await;
+    assert!(
+        initial["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|label| label["isPreset"] == true)
+    );
+    let name = format!("label-{}", Uuid::new_v4().simple());
+    let created = call(
+        &app,
+        "POST",
+        LABELS,
+        Some(cookie),
+        Some(json!({"name": name, "colorToken": "blue"})),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(created["name"], name);
+    let id = created["id"].as_str().unwrap();
+    let label_path = format!("{LABELS}/{id}");
+    let updated = call(
+        &app,
+        "PATCH",
+        &label_path,
+        Some(cookie),
+        Some(json!({"colorToken": "amber"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(updated["colorToken"], "amber");
+    call(
+        &app,
+        "POST",
+        &format!("{LABELS}/reorder"),
+        Some(cookie),
+        Some(json!({"ids": [id]})),
+        StatusCode::OK,
+    )
+    .await;
+    let entity_ref = Uuid::new_v4().to_string();
+    let assignment = call(
+        &app,
+        "PUT",
+        ASSIGNMENTS,
+        Some(cookie),
+        Some(json!({"entityType": "task", "entityRef": entity_ref, "labelIds": [id]})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(assignment["labelIds"], json!([id]));
+    let query = format!("{ASSIGNMENTS}?entityType=task&entityRefs={entity_ref}");
+    let assignments = call(&app, "GET", &query, Some(cookie), None, StatusCode::OK).await;
+    assert_eq!(
+        assignments["items"],
+        json!([{"entityRef": entity_ref, "labelIds": [id]}])
+    );
+    let conflict = call(
+        &app,
+        "DELETE",
+        &label_path,
+        Some(cookie),
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(conflict["error"], "label_in_use");
+    call(
+        &app,
+        "PUT",
+        ASSIGNMENTS,
+        Some(cookie),
+        Some(json!({"entityType": "task", "entityRef": entity_ref, "labelIds": []})),
+        StatusCode::OK,
+    )
+    .await;
+    let cleared = call(&app, "GET", &query, Some(cookie), None, StatusCode::OK).await;
+    assert_eq!(
+        cleared["items"],
+        json!([{"entityRef": entity_ref, "labelIds": []}])
+    );
+
+    // The old association tables must still protect labels from archival.
+    // Seed only the disposable fixture with its owner; the API remains backed
+    // by the restricted application pool for all label operations.
+    let owner_url = std::env::var("GETRICH_PROVIDER_SETTINGS_OWNER_DB_URL")
+        .expect("run against the disposable PostgreSQL fixture");
+    let owner_parsed = url::Url::parse(&owner_url).unwrap();
+    assert_eq!(owner_parsed.scheme(), parsed.scheme());
+    assert_eq!(owner_parsed.host_str(), parsed.host_str());
+    assert_eq!(owner_parsed.port(), parsed.port());
+    assert_eq!(owner_parsed.path(), parsed.path());
+    assert_eq!(owner_parsed.username(), "facai_owner");
+    let owner = open_url_pool(&owner_url, 1).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_user::text")
+            .fetch_one(&owner)
+            .await
+            .unwrap(),
+        "facai_owner"
+    );
+    let label_id = Uuid::parse_str(id).unwrap();
+    let workspace_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT workspace_id FROM facai.workspace_labels WHERE id = $1",
+    )
+    .bind(label_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Queue a replacement and then an archive on different application
+    // connections. Both must wait on the database lock, and the archive must
+    // see the assignment committed by the first waiter.
+    let mut gate = owner.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('getrich:label-usage:' || $1::uuid::text, 0))")
+        .bind(workspace_id)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let holder = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+    let wait_for_label_writers = |count| {
+        let pool = &pool;
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let waiting = sqlx::query_scalar::<_, i64>(
+                        "SELECT count(*) FROM pg_locks waiter JOIN pg_locks owner \
+                     USING (locktype, database, classid, objid, objsubid) \
+                     WHERE owner.pid = $1 AND owner.granted AND NOT waiter.granted \
+                       AND owner.locktype = 'advisory'",
+                    )
+                    .bind(holder)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                    if waiting == count {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("both label routes must use the same database lock");
+        }
+    };
+    let assignment = call(
+        &app,
+        "PUT",
+        ASSIGNMENTS,
+        Some(cookie),
+        Some(json!({"entityType": "task", "entityRef": entity_ref, "labelIds": [id]})),
+        StatusCode::OK,
+    );
+    tokio::pin!(assignment);
+    tokio::select! {
+        _ = &mut assignment => panic!("assignment completed while the lock was held"),
+        _ = wait_for_label_writers(1) => {},
+    }
+    let archive = call(
+        &app,
+        "DELETE",
+        &label_path,
+        Some(cookie),
+        None,
+        StatusCode::CONFLICT,
+    );
+    tokio::pin!(archive);
+    tokio::select! {
+        _ = &mut assignment => panic!("assignment completed while the lock was held"),
+        _ = &mut archive => panic!("archive completed while the lock was held"),
+        _ = wait_for_label_writers(2) => {},
+    }
+    gate.commit().await.unwrap();
+    let (assignment, archive) = tokio::join!(assignment, archive);
+    assert_eq!(assignment["labelIds"], json!([id]));
+    assert_eq!(archive["error"], "label_in_use");
+    call(
+        &app,
+        "PUT",
+        ASSIGNMENTS,
+        Some(cookie),
+        Some(json!({"entityType": "task", "entityRef": entity_ref, "labelIds": []})),
+        StatusCode::OK,
+    )
+    .await;
+
+    let mut seed = owner.begin().await.unwrap();
+    let customer_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO facai.customers (workspace_id, name, account_subject) \
+         VALUES ($1, 'Legacy label fixture', 'legacy-label-fixture@example.test') RETURNING id",
+    )
+    .bind(workspace_id)
+    .fetch_one(&mut *seed)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO facai.customer_labels (workspace_id, customer_id, label_id) VALUES ($1, $2, $3)",
+    )
+    .bind(workspace_id)
+    .bind(customer_id)
+    .bind(label_id)
+    .execute(&mut *seed)
+    .await
+    .unwrap();
+    seed.commit().await.unwrap();
+    let legacy_conflict = call(
+        &app,
+        "DELETE",
+        &label_path,
+        Some(cookie),
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(legacy_conflict["error"], "label_in_use");
+    // Removing the synthetic customer cascades only its legacy association.
+    assert_eq!(
+        sqlx::query("DELETE FROM facai.customers WHERE workspace_id = $1 AND id = $2")
+            .bind(workspace_id)
+            .bind(customer_id)
+            .execute(&owner)
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
+
+    call(
+        &app,
+        "DELETE",
+        &label_path,
+        Some(cookie),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let remaining = call(&app, "GET", LABELS, Some(cookie), None, StatusCode::OK).await;
+    assert!(
+        !remaining["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|label| label["id"] == id)
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT archived_at IS NOT NULL FROM facai.workspace_labels WHERE id = $1",
+        )
+        .bind(label_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
     );
 }
 

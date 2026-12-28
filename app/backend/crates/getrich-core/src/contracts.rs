@@ -1447,6 +1447,8 @@ pub struct SocialInboxConversation {
     pub account_id: String,
     pub channel: SocialInboxChannel,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub participant_username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

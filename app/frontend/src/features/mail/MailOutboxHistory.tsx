@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useEffect, useRef, useState } from 'react';
 import { mailSendPresentation } from './mail-send-failures';
 import { useQuery } from '@tanstack/react-query';
@@ -185,7 +186,7 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
                         disabled={history.isError || Boolean(cancelling)}
                         onClick={() => void cancel(row)}
                       >
-                        {cancelling === row.jobId ? '正在撤销…' : '撤销发送'}
+                        {cancelling === row.jobId ? <><Spinner aria-hidden="true" />正在撤销…</> : '撤销发送'}
                       </Button>
                     )}
                   </li>

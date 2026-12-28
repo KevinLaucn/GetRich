@@ -1,6 +1,7 @@
 //! Explicit offline credential key cutover; runtime never attempts old-key decryption.
 //! Owner-only operation: do not expose this to HTTP or ordinary application roles.
 use crate::pool::{configured_database, valid_owner_password};
+use crate::webdav::WebDavPasswordContext;
 use getrich_core::crypto::{CredentialCrypto, CredentialKeyIds, EncryptionContext};
 use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -20,6 +21,7 @@ pub struct RotationReport {
     pub expired_gmail_intents: usize,
     pub gmail_tokens: usize,
     pub vault_passwords: usize,
+    pub webdav_passwords: usize,
     pub push_subscriptions: usize,
     pub already_current: bool,
 }
@@ -217,7 +219,7 @@ pub async fn rotate_credentials(
     sqlx::query(
         "LOCK TABLE facai.credential_key_state, facai.integration_settings, facai.integration_oauth_intents,
         facai.gmail_oauth_credentials, facai.gmail_oauth_pending_states, facai.vaultwarden_connection,
-        facai.mail_push_subscriptions, facai.users IN ACCESS EXCLUSIVE MODE NOWAIT",
+        facai.webdav_credentials, facai.mail_push_subscriptions, facai.users IN ACCESS EXCLUSIVE MODE NOWAIT",
     )
     .execute(&mut *tx)
     .await?;
@@ -367,6 +369,40 @@ pub async fn rotate_credentials(
         {
             let written:String=sqlx::query_scalar("UPDATE facai.vaultwarden_connection SET encrypted_master_password=$1 WHERE singleton AND revision=$2 AND encrypted_master_password=$3 RETURNING encrypted_master_password").bind(&next).bind(revision).bind(sealed).fetch_one(&mut *tx).await?;
             verify_written(written, &next, target, &context, "vaultwarden_connection")?;
+        }
+    }
+    let webdav: Vec<(Uuid, Uuid, i32, String)> = sqlx::query_as(
+        "SELECT workspace_id, id, generation, encrypted_app_password
+         FROM facai.webdav_credentials WHERE encrypted_app_password IS NOT NULL",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    report.webdav_passwords = webdav.len();
+    for (workspace, credential, generation, sealed) in webdav {
+        let binding = WebDavPasswordContext::new(workspace, credential, generation);
+        let context = binding.context();
+        if let Some(next) = transformed(
+            &sealed,
+            &context,
+            source,
+            target,
+            verify_only,
+            "webdav_credentials",
+        )? && execute
+        {
+            let written = sqlx::query_scalar(
+                "UPDATE facai.webdav_credentials SET encrypted_app_password = $1
+                 WHERE workspace_id = $2 AND id = $3 AND generation = $4 AND encrypted_app_password = $5
+                 RETURNING encrypted_app_password",
+            )
+            .bind(&next)
+            .bind(workspace)
+            .bind(credential)
+            .bind(generation)
+            .bind(sealed)
+            .fetch_one(&mut *tx)
+            .await?;
+            verify_written(written, &next, target, &context, "webdav_credentials")?;
         }
     }
     let push:Vec<(Uuid,Option<String>,String)>=sqlx::query_as(

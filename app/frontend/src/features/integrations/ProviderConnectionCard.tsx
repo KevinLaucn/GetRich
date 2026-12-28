@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
@@ -198,6 +199,7 @@ function ProviderConnectionDialog({
     message: string;
   }>();
   const zernio = config;
+  const loading = !config && !readError;
   const snapshot = useSyncExternalStore(integrationStatuses.subscribe, integrationStatuses.getSnapshot);
   const zernioStatus = snapshot.zernio?.data;
   const authorizedAccounts = zernioStatus?.state === 'verified' ? zernioStatus.authorizedAccounts ?? [] : [];
@@ -298,7 +300,7 @@ function ProviderConnectionDialog({
     return (
       <div className="grid gap-1">
         <label htmlFor={credential}>{label}</label>
-        <InputGroup>
+        {!config ? <Skeleton className="h-8 w-full" /> : <InputGroup>
           <InputGroupInput
             id={credential}
             type={visible ? 'text' : 'password'}
@@ -325,7 +327,7 @@ function ProviderConnectionDialog({
               {active ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
             </InputGroupButton>
           </InputGroupAddon>
-        </InputGroup>
+        </InputGroup>}
       </div>
     );
   }
@@ -402,10 +404,10 @@ function ProviderConnectionDialog({
           disabled={!canSubmit}
           onClick={() => void submit('test')}
         >
-          {busy === 'test' ? '正在检测…' : '测试连接'}
+          {busy === 'test' ? <><Spinner aria-hidden="true" />正在检测…</> : '测试连接'}
         </Button>
         <Button type="button" size="sm" disabled={!canSubmit} onClick={() => void submit('save')}>
-          {busy === 'save' ? '正在保存…' : '保存配置'}
+          {busy === 'save' ? <><Spinner aria-hidden="true" />正在保存…</> : '保存配置'}
         </Button>
       </div>
     </footer>
@@ -425,7 +427,7 @@ function ProviderConnectionDialog({
           <FrameHeader>
             <FrameTitle>连接配置</FrameTitle>
           </FrameHeader>
-          <FramePanel className="grid gap-3">
+          <FramePanel className="grid gap-3" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
             {readError ? (
               <>
                 <p role="alert">无法读取配置。</p>
@@ -441,55 +443,50 @@ function ProviderConnectionDialog({
                   重试
                 </Button>
               </>
-            ) : !config ? (
-              <div className="grid gap-3" aria-busy="true" aria-label="正在读取配置">
-                <Skeleton className="h-8" />
-              </div>
             ) : (
-              <fieldset disabled={!secure || !!busy} className="grid gap-3">
+              <fieldset disabled={!config || !secure || !!busy} className="grid gap-3">
                 {credentialField(
                   'zernio_api_key',
                   'API Key',
                   apiKey,
-                  config.hasApiKey,
-                  config.hasApiKey ? '已保存，留空则保留' : '输入 API Key',
+                  Boolean(config?.hasApiKey),
+                  config?.hasApiKey ? '已保存，留空则保留' : '输入 API Key',
                   setApiKey,
                 )}
-                {zernio ? (
+                <label className="grid gap-1">
+                  Webhook 地址
+                  {zernio ? <Input type="url" readOnly value={zernio.webhookUrl ?? ''} /> : <Skeleton className="h-8 w-full" />}
+                </label>
+                {credentialField(
+                  'zernio_webhook_secret',
+                  'Webhook 签名密钥',
+                  webhookSecret,
+                  Boolean(zernio?.hasWebhookSecret) && !apiKey.trim() && !removeZernioWebhook,
+                  zernio?.hasWebhookSecret ? '已保存，留空则保留' : '填写 Zernio v2 Webhook 密钥',
+                  setWebhookSecret,
+                )}
+                {zernio?.hasWebhookSecret && (
                   <>
-                    <label className="grid gap-1">
-                      Webhook 地址
-                      <Input type="url" readOnly value={zernio.webhookUrl ?? ''} />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <small role="status" className="text-muted-foreground">
+                        {delivery === null ? '暂时无法核实投递'
+                          : delivery?.lastEventAt ? '已收到真实消息事件'
+                            : delivery?.lastTestAt ? '测试投递已通过'
+                              : delivery ? '密钥已保存，等待首次投递' : '正在读取投递状态'}
+                      </small>
+                      <Button type="button" size="sm" variant="outline" onClick={() => setDeliveryAttempt((n) => n + 1)}>
+                        刷新投递状态
+                      </Button>
+                    </div>
+                    <label className="flex items-center justify-between gap-2">
+                      保存时停用 Webhook
+                      <Switch checked={removeZernioWebhook} aria-label="保存时停用 Zernio Webhook" onCheckedChange={(value: boolean) => {
+                        hideCredential();
+                        setRemoveZernioWebhook(value);
+                      }} />
                     </label>
-                    {credentialField('zernio_webhook_secret', 'Webhook 签名密钥', webhookSecret,
-                      zernio.hasWebhookSecret && !apiKey.trim() && !removeZernioWebhook,
-                      zernio.hasWebhookSecret ? '已保存，留空则保留' : '填写 Zernio v2 Webhook 密钥',
-                      setWebhookSecret,
-                    )}
-                    {zernio.hasWebhookSecret && (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <small role="status" className="text-muted-foreground">
-                          {delivery === null ? '暂时无法核实投递'
-                            : delivery?.lastEventAt ? '已收到真实消息事件'
-                              : delivery?.lastTestAt ? '测试投递已通过'
-                                : delivery ? '密钥已保存，等待首次投递' : '正在读取投递状态'}
-                        </small>
-                        <Button type="button" size="sm" variant="outline" onClick={() => setDeliveryAttempt((n) => n + 1)}>
-                          刷新投递状态
-                        </Button>
-                      </div>
-                    )}
-                    {zernio.hasWebhookSecret && (
-                      <label className="flex items-center justify-between gap-2">
-                        保存时停用 Webhook
-                        <Switch checked={removeZernioWebhook} aria-label="保存时停用 Zernio Webhook" onCheckedChange={(value: boolean) => {
-                          hideCredential();
-                          setRemoveZernioWebhook(value);
-                        }} />
-                      </label>
-                    )}
                   </>
-                ) : null}
+                )}
               </fieldset>
             )}
           </FramePanel>

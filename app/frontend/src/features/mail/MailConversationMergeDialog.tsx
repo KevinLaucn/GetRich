@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link2 } from 'lucide-react';
@@ -87,7 +88,7 @@ export function MailConversationMergeDialog({
             disabled={busy || selectedIds.length === 0}
             onClick={() => void handleConfirm()}
           >
-            {busy ? '正在归并…' : `确认归并（已选 ${selectedIds.length} 项）`}
+            {busy ? <><Spinner aria-hidden="true" />正在归并…</> : `确认归并（已选 ${selectedIds.length} 项）`}
           </Button>
         </DialogFooter>
       }

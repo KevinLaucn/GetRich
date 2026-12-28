@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { AlertCircle, Mail, MessagesSquare, PackageCheck, RefreshCw, Sparkles, UserRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -252,7 +253,7 @@ export function TaskList({
             disabled={loadingMore}
             onClick={onLoadMore}
           >
-            {loadingMore ? '正在加载…' : '加载更多'}
+            {loadingMore ? <><Spinner aria-hidden="true" />正在加载…</> : '加载更多'}
           </Button>
         </div>
       ) : null}

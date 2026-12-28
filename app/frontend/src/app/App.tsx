@@ -454,7 +454,10 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     <Tooltip.Provider delay={150}>
       <AssistantModelProvider route={route} example={example} account={liveAiAccount} enabled={Boolean(liveAiAccount && openedAssistantFor === liveAiAccount)}>
       <ContextPanelProvider moduleId={route} globalTools={globalContextTools} scopeKey={formatCacheScopeKey(cacheScope)}>
-      {hasContactPanel && <RecordContactPanel route={route} source={activeContact} />}
+      {hasContactPanel && (
+        <RecordContactPanel key={JSON.stringify([accountEmail, cacheDataSource, route])}
+          route={route} source={activeContact} dataSource={cacheDataSource} />
+      )}
       <div className="reui-app">
         <AppShell
           active={route}

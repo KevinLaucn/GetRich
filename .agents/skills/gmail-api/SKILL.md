@@ -5,6 +5,8 @@ description: 开发、排查与验收搞钱办的 Gmail 官方 REST API 集成�
 
 # 搞钱办 · Gmail 官方 API 开发规范
 
+查项目实现时，有索引先用 [CodeGraph](../../../docs/development.md#codegraph) 追踪邮件入口、任务处理函数与存储调用。对异步队列两端再核对任务类型和状态流转。
+
 以 [Google Gmail REST API 官方文档](https://developers.google.com/workspace/gmail/api/guides/sync) 为唯一权威契约；不引入第三方代理或非官方 CLI 运行时依赖。当前 MAIN 的实现及可复现验收见 [Gmail 邮箱接入](../../../docs/gmail-mail.md) 和 [Gmail 验收指南](../../../docs/gmail-migration-acceptance.md)。
 
 ## 1. OAuth 2.0 与 Restricted Scopes 数据边界

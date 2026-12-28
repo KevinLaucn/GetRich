@@ -188,6 +188,7 @@ export declare const Sortable: LooseComponent;
 export declare const SortableItem: LooseComponent;
 export declare const SortableItemHandle: LooseComponent;
 export declare const Spinner: LooseComponent;
+export declare const PageLoading: LooseComponent;
 export declare const Stepper: LooseComponent;
 export declare const Switch: LooseComponent;
 export declare const Table: LooseComponent;

@@ -32,7 +32,7 @@ export function AppShell({
   return (
     <SidebarProvider
       defaultOpen={false}
-      className="[--sidebar-width:260px] [--sidebar-border:transparent] h-svh min-h-0 overflow-clip"
+      className="shell-page-background [--sidebar-width:260px] [--sidebar-border:transparent] h-svh min-h-0 overflow-clip not-dark:**:data-[slot=sidebar-inner]:bg-transparent"
     >
       {/* Sidebar */}
       <AppSidebar

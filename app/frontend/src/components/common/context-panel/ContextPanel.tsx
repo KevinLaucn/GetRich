@@ -3,7 +3,7 @@ import { cn } from 'cn';
 import { ContextPanelHeader } from './ContextPanelHeader';
 import { useContextPanel } from './ContextPanelProvider';
 import { ContextPanelResizeHandle } from './ContextPanelResizeHandle';
-import { MAX_CONTEXT_PANEL_WIDTH, MIN_CONTEXT_PANEL_WIDTH } from './types';
+import { MAX_CONTEXT_PANEL_WIDTH, MIN_CONTEXT_PANEL_WIDTH, type ContextToolDefinition } from './types';
 
 const MIN_WORKSPACE_MAIN_BUDGET = 360;
 const PANEL_TRANSITION_FALLBACK_MS = 320;
@@ -23,12 +23,12 @@ export function ContextPanelContent({ children }: { children: ReactNode }) {
  * - 顶部与底部高度严格跟随工作区与右侧固定工具栏对齐。
  */
 export function ContextPanel() {
-  const { tools, open, width, activeTool, dragging, setWidth, setDragging } =
+  const { tools, open, width, activeTool, dragging, setWidth, setDragging, setOpen } =
     useContextPanel();
   const asideRef = useRef<HTMLElement | null>(null);
   const [maxAllowedWidth, setMaxAllowedWidth] = useState(MAX_CONTEXT_PANEL_WIDTH);
   const [overlay, setOverlay] = useState(false);
-  const [retainedTool, setRetainedTool] = useState(activeTool);
+  const [retainedTool, setRetainedTool] = useState<ContextToolDefinition | null>(null);
 
   useEffect(() => {
     if (open && activeTool) {
@@ -106,7 +106,9 @@ export function ContextPanel() {
           )}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--shell-panel) p-1">
             <ContextPanelHeader tool={visibleTool} />
-            <ContextPanelContent>{visibleTool.render()}</ContextPanelContent>
+            <ContextPanelContent>
+              {visibleTool.render({ closeOverlay: overlay ? () => setOpen(false) : undefined })}
+            </ContextPanelContent>
           </div>
         </div>
       ) : null}

@@ -66,7 +66,7 @@ export function GoogleTranslateSettingsDialog({
   initiallyOpen = false,
 }: GoogleTranslateSettingsDialogProps) {
   const [open, setOpen] = useState(canManage && initiallyOpen);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<GoogleTranslateConfigurationResponse | null>(null);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
@@ -78,7 +78,10 @@ export function GoogleTranslateSettingsDialog({
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
-    if (!open || !canManage) return undefined;
+    if (!open || !canManage) {
+      setLoading(true);
+      return undefined;
+    }
     const controller = new AbortController();
     setLoading(true);
     setLoadError('');
@@ -225,13 +228,8 @@ export function GoogleTranslateSettingsDialog({
             <FrameHeader>
               <FrameTitle>连接配置</FrameTitle>
             </FrameHeader>
-            <FramePanel className="grid gap-4">
-              {loading ? (
-                <div className="grid gap-3">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                </div>
-              ) : loadError ? (
+            <FramePanel className="grid gap-4" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
+              {loadError && !loading ? (
                 <Alert variant="error">
                   <CircleAlert className="size-4" />
                   <AlertDescription>{loadError}</AlertDescription>
@@ -242,7 +240,7 @@ export function GoogleTranslateSettingsDialog({
                     <label htmlFor="gt-api-key" className="text-sm font-medium">
                       Cloud Translation API Key（Basic v2）
                     </label>
-                    <form autoComplete="off" className="contents" onSubmit={(e) => e.preventDefault()}>
+                    {loading ? <Skeleton className="h-8 w-full" /> : <form autoComplete="off" className="contents" onSubmit={(e) => e.preventDefault()}>
                       <IntegrationSecretInput
                         id="gt-api-key"
                         label="API Key"
@@ -264,7 +262,7 @@ export function GoogleTranslateSettingsDialog({
                           setSavedNotice(false);
                         }}
                       />
-                    </form>
+                    </form>}
                     <small className="text-muted-foreground">
                       密钥仅保存在服务端加密存储，通过请求头传递，不进入 URL 或日志。
                     </small>
@@ -274,7 +272,7 @@ export function GoogleTranslateSettingsDialog({
                     <label htmlFor="gt-target-lang" className="text-sm font-medium">
                       默认目标语言
                     </label>
-                    <Select
+                    {loading ? <Skeleton className="h-8 w-28" /> : <Select
                       value={targetLang}
                       onValueChange={(value: string | null) => {
                         if (!value) return;
@@ -294,10 +292,10 @@ export function GoogleTranslateSettingsDialog({
                           </SelectItem>
                         ))}
                       </SelectContent>
-                    </Select>
+                    </Select>}
                   </div>
 
-                  {testResult ? (
+                  {!loading && testResult ? (
                     <Alert variant={testResult.state === 'verified' ? 'success' : 'error'}>
                       {testResult.state === 'verified' ? (
                         <CircleCheck className="size-4" />
@@ -312,14 +310,14 @@ export function GoogleTranslateSettingsDialog({
                     </Alert>
                   ) : null}
 
-                  {savedNotice ? (
+                  {!loading && savedNotice ? (
                     <Alert variant="success">
                       <CircleCheck className="size-4" />
                       <AlertDescription>Google Translate 配置已保存并验证。</AlertDescription>
                     </Alert>
                   ) : null}
 
-                  {error || keyReveal.revealError ? (
+                  {!loading && (error || keyReveal.revealError) ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
                       <AlertDescription>{error || keyReveal.revealError}</AlertDescription>

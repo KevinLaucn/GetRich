@@ -6,14 +6,15 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use chrono::SecondsFormat;
-use getrich_core::contracts::ApiErrorResponse;
+use getrich_core::contracts::{ApiErrorResponse, IntegrationCredentialRevealResponse};
 use getrich_core::webdav_contracts::{
     WebDavActivityListResponse, WebDavActivityOutcome, WebDavCredentialCreateRequest,
-    WebDavCredentialDto, WebDavCredentialListResponse, WebDavCredentialSecretResponse,
-    WebDavEntryDeleteRequest, WebDavEntryKind, WebDavEntryMoveRequest, WebDavEntryRenameRequest,
-    WebDavFileItemDto, WebDavFileListResponse, WebDavFolderCreateRequest, WebDavMutationResponse,
-    WebDavSettingsResponse, WebDavSettingsUpdateRequest, WebDavStorageState,
-    format_display_directory, normalize_webdav_path, validate_webdav_entry_name,
+    WebDavCredentialDto, WebDavCredentialListResponse, WebDavCredentialRevealRequest,
+    WebDavCredentialSecretResponse, WebDavEntryDeleteRequest, WebDavEntryKind,
+    WebDavEntryMoveRequest, WebDavEntryRenameRequest, WebDavFileItemDto, WebDavFileListResponse,
+    WebDavFolderCreateRequest, WebDavMutationResponse, WebDavSettingsResponse,
+    WebDavSettingsUpdateRequest, WebDavStorageState, format_display_directory,
+    normalize_webdav_path, validate_webdav_entry_name,
 };
 use getrich_db::webdav::{
     NewWebDavActivity, WebDavCredentialRecord, WebDavDbError, WebDavStore,
@@ -22,9 +23,13 @@ use getrich_db::webdav::{
 use serde::Deserialize;
 use utoipa::IntoParams;
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 use crate::r2_storage::aws_uri_encode;
 use crate::routes::account::{require_auth_and_origin, require_auth_and_origin_with_query};
+use crate::routes::integration_settings::{
+    begin_credential_audit, commit_credential_audit, require_credential_step_up,
+};
 use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok};
 use crate::state::AppState;
 use crate::webdav_storage::{
@@ -146,6 +151,8 @@ fn map_credential_dto(rec: &WebDavCredentialRecord, service_url: &str) -> WebDav
         display_path: format_display_directory(&rec.root_path),
         permission: rec.permission,
         status: rec.status,
+        generation: rec.generation,
+        password_available: rec.password_available,
         created_at: rec.created_at.to_rfc3339_opts(SecondsFormat::Secs, true),
         last_used_at: rec
             .last_used_at
@@ -159,9 +166,14 @@ fn map_credential_dto(rec: &WebDavCredentialRecord, service_url: &str) -> WebDav
 fn map_db_error(err: WebDavDbError) -> Response {
     match err {
         WebDavDbError::NotFound => json_error(StatusCode::NOT_FOUND, "not_found"),
+        WebDavDbError::Conflict("webdav_disabled") => {
+            json_error(StatusCode::FORBIDDEN, "webdav_disabled")
+        }
         WebDavDbError::Conflict(code) => json_error(StatusCode::CONFLICT, code),
         WebDavDbError::InvalidInput(code) => json_error(StatusCode::BAD_REQUEST, code),
-        WebDavDbError::Db(_) => json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable"),
+        WebDavDbError::Db(_) | WebDavDbError::Crypto => {
+            json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable")
+        }
     }
 }
 
@@ -1101,11 +1113,12 @@ pub async fn list_webdav_credentials(
     operation_id = "webdavCredentialCreate",
     request_body = WebDavCredentialCreateRequest,
     responses(
-        (status = 201, description = "Application credential created with one-time password", body = WebDavCredentialSecretResponse),
+        (status = 201, description = "Application credential created", body = WebDavCredentialSecretResponse),
         (status = 400, description = "Invalid input", body = ApiErrorResponse),
         (status = 401, description = "Login required", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
-        (status = 409, description = "Username already exists", body = ApiErrorResponse)
+        (status = 409, description = "Username already exists", body = ApiErrorResponse),
+        (status = 503, description = "Credential storage unavailable", body = ApiErrorResponse)
     )
 )]
 pub async fn create_webdav_credential(
@@ -1135,6 +1148,9 @@ pub async fn create_webdav_credential(
     let root_path = match normalize_webdav_path(&req.root_path) {
         Ok(p) => p,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_root_path"),
+    };
+    let Some(crypto) = state.crypto.as_ref() else {
+        return map_db_error(WebDavDbError::Crypto);
     };
 
     // Optionally initialize the authorized directory chain in R2 so third-party clients can sync immediately.
@@ -1172,6 +1188,7 @@ pub async fn create_webdav_credential(
             req.username.as_deref(),
             &root_path,
             req.permission,
+            crypto,
         )
         .await
     {
@@ -1195,12 +1212,13 @@ pub async fn create_webdav_credential(
     operation_id = "webdavCredentialResetPassword",
     params(("id" = String, Path, description = "Credential ID")),
     responses(
-        (status = 200, description = "Application password rotated (shown once)", body = WebDavCredentialSecretResponse),
+        (status = 200, description = "Application password rotated", body = WebDavCredentialSecretResponse),
         (status = 400, description = "Invalid ID", body = ApiErrorResponse),
         (status = 401, description = "Login required", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
         (status = 404, description = "Credential not found", body = ApiErrorResponse),
-        (status = 409, description = "Credential already revoked", body = ApiErrorResponse)
+        (status = 409, description = "Credential already revoked", body = ApiErrorResponse),
+        (status = 503, description = "Credential storage unavailable", body = ApiErrorResponse)
     )
 )]
 pub async fn reset_webdav_credential_password(
@@ -1229,7 +1247,10 @@ pub async fn reset_webdav_credential_password(
         Ok(s) => s,
         Err(e) => return e,
     };
-    let (record, app_password) = match store.reset_credential_password(cred_id).await {
+    let Some(crypto) = state.crypto.as_ref() else {
+        return map_db_error(WebDavDbError::Crypto);
+    };
+    let (record, app_password) = match store.reset_credential_password(cred_id, crypto).await {
         Ok(res) => res,
         Err(e) => return map_db_error(e),
     };
@@ -1241,6 +1262,96 @@ pub async fn reset_webdav_credential_password(
             app_password,
         },
     )
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/webdav/credentials/{id}/reveal-password",
+    operation_id = "webdavCredentialRevealPassword",
+    params(("id" = String, Path, description = "Credential ID")),
+    request_body = WebDavCredentialRevealRequest,
+    responses(
+        (status = 200, description = "Current application password after administrator verification", body = IntegrationCredentialRevealResponse),
+        (status = 400, description = "Invalid credential or generation", body = ApiErrorResponse),
+        (status = 401, description = "Login required", body = ApiErrorResponse),
+        (status = 403, description = "Verification failed or access forbidden", body = ApiErrorResponse),
+        (status = 404, description = "Credential not found", body = ApiErrorResponse),
+        (status = 409, description = "Password not saved, changed or revoked", body = ApiErrorResponse),
+        (status = 413, description = "Request too large", body = ApiErrorResponse),
+        (status = 415, description = "JSON body required", body = ApiErrorResponse),
+        (status = 429, description = "Verification rate limited", body = ApiErrorResponse),
+        (status = 503, description = "Credential storage unavailable", body = ApiErrorResponse)
+    )
+)]
+pub async fn reveal_webdav_credential_password(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_credential_id");
+    };
+    let request = match parse_json::<WebDavCredentialRevealRequest>(&headers, &body, 4096) {
+        Ok(request) if request.generation > 0 => request,
+        Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_generation"),
+        Err(error) => return error,
+    };
+    let generation = request.generation;
+    let field = format!("app_password:{generation}");
+    let actor = require_credential_step_up(
+        &state,
+        &headers,
+        &uri,
+        request.account_password.as_deref(),
+        "webdav",
+        &field,
+        id,
+    )
+    .await;
+    drop(request);
+    let actor = match actor {
+        Ok(actor) => actor,
+        Err(error) => return error,
+    };
+    let store = match require_webdav_store(&state) {
+        Ok(store) => store,
+        Err(error) => return error,
+    };
+    // The row lock and release audit share one transaction. No reset or revoke
+    // can change this generation between the final check and audit commit.
+    let mut tx = match begin_credential_audit(store.pool()).await {
+        Ok(tx) => tx,
+        Err(error) => return error,
+    };
+    let result = match state.crypto.as_ref() {
+        Some(crypto) => {
+            WebDavStore::read_credential_password(&mut tx, crypto, id, generation).await
+        }
+        None => Err(WebDavDbError::Crypto),
+    };
+    let outcome = match &result {
+        Ok(_) => "released",
+        Err(WebDavDbError::NotFound) => "not_configured",
+        Err(WebDavDbError::Conflict("credential_changed")) => "configuration_changed",
+        Err(WebDavDbError::Db(_) | WebDavDbError::Crypto) => "storage_unavailable",
+        Err(_) => "not_revealable",
+    };
+    if let Err(error) = commit_credential_audit(tx, &actor, "webdav", &field, id, outcome).await {
+        return error;
+    }
+    match result {
+        Ok(mut password) => {
+            let mut payload = IntegrationCredentialRevealResponse {
+                value: std::mem::take(&mut *password),
+            };
+            let response = json_ok(StatusCode::OK, &payload);
+            payload.value.zeroize();
+            response
+        }
+        Err(error) => map_db_error(error),
+    }
 }
 
 #[utoipa::path(

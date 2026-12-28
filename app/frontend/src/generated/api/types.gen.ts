@@ -448,6 +448,7 @@ export type ChatConversation = {
     externalThreadKey: string;
     lastMessagePreview?: string | null;
     participantAvatar?: string | null;
+    participantId?: string | null;
     participantName?: string | null;
     participantUsername?: string | null;
     presence?: null | PresenceStatus;
@@ -744,6 +745,7 @@ export type CrmIdentityLookupResponse = {
     exactContactId?: string | null;
     hasConflict: boolean;
     matches: Array<CrmIdentityConflictCandidate>;
+    record?: null | CrmRecordDto;
 };
 
 export type CrmImportClassificationItem = {
@@ -2482,6 +2484,7 @@ export type SocialInboxConversation = {
     channel: SocialInboxChannel;
     id: string;
     name: string;
+    participantId?: string | null;
     participantPicture?: string | null;
     participantUsername?: string | null;
     preview: string;
@@ -2837,8 +2840,10 @@ export type WebDavCredentialDto = {
     appName: string;
     createdAt: string;
     displayPath: string;
+    generation: number;
     id: string;
     lastUsedAt?: string | null;
+    passwordAvailable: boolean;
     permission: WebDavPermission;
     revokedAt?: string | null;
     rootPath: string;
@@ -2848,6 +2853,10 @@ export type WebDavCredentialDto = {
 
 export type WebDavCredentialListResponse = {
     items: Array<WebDavCredentialDto>;
+};
+
+export type WebDavCredentialRevealRequest = {
+    generation: number;
 };
 
 export type WebDavCredentialSecretResponse = {
@@ -3253,6 +3262,11 @@ export type VaultwardenUpdateRequestWritable = {
     pin?: string | null;
     revision?: string | null;
     vaultEmail?: string | null;
+};
+
+export type WebDavCredentialRevealRequestWritable = {
+    accountPassword?: string | null;
+    generation: number;
 };
 
 export type AgentModelsListData = {
@@ -4092,9 +4106,22 @@ export type CrmLookupIdentityData = {
     query: {
         channel: string;
         value: string;
+        identityScope?: string;
+        integrationAccountId?: string;
     };
     url: '/api/account/crm/identities/lookup';
 };
+
+export type CrmLookupIdentityErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    404: ApiErrorResponse;
+    500: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type CrmLookupIdentityError = CrmLookupIdentityErrors[keyof CrmLookupIdentityErrors];
 
 export type CrmLookupIdentityResponses = {
     200: CrmIdentityLookupResponse;
@@ -4121,6 +4148,36 @@ export type CrmImportSnapshotResponses = {
 };
 
 export type CrmImportSnapshotResponse2 = CrmImportSnapshotResponses[keyof CrmImportSnapshotResponses];
+
+export type CrmListAddressMailData = {
+    body?: never;
+    path?: never;
+    query: {
+        email: string;
+        threadId: string;
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/account/crm/mail/threads';
+};
+
+export type CrmListAddressMailErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+    500: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type CrmListAddressMailError = CrmListAddressMailErrors[keyof CrmListAddressMailErrors];
+
+export type CrmListAddressMailResponses = {
+    200: CrmMailListResponse;
+};
+
+export type CrmListAddressMailResponse = CrmListAddressMailResponses[keyof CrmListAddressMailResponses];
 
 export type CrmCreateRecordData = {
     body: CrmRecordCreateRequest;
@@ -7291,13 +7348,17 @@ export type WebdavCredentialCreateErrors = {
      * Username already exists
      */
     409: ApiErrorResponse;
+    /**
+     * Credential storage unavailable
+     */
+    503: ApiErrorResponse;
 };
 
 export type WebdavCredentialCreateError = WebdavCredentialCreateErrors[keyof WebdavCredentialCreateErrors];
 
 export type WebdavCredentialCreateResponses = {
     /**
-     * Application credential created with one-time password
+     * Application credential created
      */
     201: WebDavCredentialSecretResponse;
 };
@@ -7337,18 +7398,84 @@ export type WebdavCredentialResetPasswordErrors = {
      * Credential already revoked
      */
     409: ApiErrorResponse;
+    /**
+     * Credential storage unavailable
+     */
+    503: ApiErrorResponse;
 };
 
 export type WebdavCredentialResetPasswordError = WebdavCredentialResetPasswordErrors[keyof WebdavCredentialResetPasswordErrors];
 
 export type WebdavCredentialResetPasswordResponses = {
     /**
-     * Application password rotated (shown once)
+     * Application password rotated
      */
     200: WebDavCredentialSecretResponse;
 };
 
 export type WebdavCredentialResetPasswordResponse = WebdavCredentialResetPasswordResponses[keyof WebdavCredentialResetPasswordResponses];
+
+export type WebdavCredentialRevealPasswordData = {
+    body: WebDavCredentialRevealRequestWritable;
+    path: {
+        /**
+         * Credential ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/webdav/credentials/{id}/reveal-password';
+};
+
+export type WebdavCredentialRevealPasswordErrors = {
+    /**
+     * Invalid credential or generation
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Verification failed or access forbidden
+     */
+    403: ApiErrorResponse;
+    /**
+     * Credential not found
+     */
+    404: ApiErrorResponse;
+    /**
+     * Password not saved, changed or revoked
+     */
+    409: ApiErrorResponse;
+    /**
+     * Request too large
+     */
+    413: ApiErrorResponse;
+    /**
+     * JSON body required
+     */
+    415: ApiErrorResponse;
+    /**
+     * Verification rate limited
+     */
+    429: ApiErrorResponse;
+    /**
+     * Credential storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type WebdavCredentialRevealPasswordError = WebdavCredentialRevealPasswordErrors[keyof WebdavCredentialRevealPasswordErrors];
+
+export type WebdavCredentialRevealPasswordResponses = {
+    /**
+     * Current application password after administrator verification
+     */
+    200: IntegrationCredentialRevealResponse;
+};
+
+export type WebdavCredentialRevealPasswordResponse = WebdavCredentialRevealPasswordResponses[keyof WebdavCredentialRevealPasswordResponses];
 
 export type WebdavCredentialRevokeData = {
     body?: never;

@@ -12,7 +12,11 @@ import {
   crmStorageKey,
   type CrmRecord,
 } from '@/features/crm/crm-browser-store';
-import { listCrmSidebarChannels, recordHasChannel } from '@/features/crm/crm-channels';
+import {
+  getCrmChannelMeta,
+  listCrmSidebarChannels,
+  recordHasChannel,
+} from '@/features/crm/crm-channels';
 import { usesExampleData } from '@/config/data-source';
 import { navigateTo } from '@/lib/browser-navigation';
 import { getUiViewState, setUiViewState } from '@/lib/query-client';
@@ -78,7 +82,7 @@ export function ContactsPage({
   }, [onContactChange]);
 
   useEffect(() => {
-    if (focusId) {
+    if (focusId && !crm.isLoading) {
       const type: ContactCategory | null = crm.companies.some(({ id }) => id === focusId)
         ? 'company'
         : crm.contacts.some(({ id }) => id === focusId)
@@ -91,7 +95,7 @@ export function ContactsPage({
         onFocusHandled?.((current) => (current === focusId ? null : current));
       }
     }
-  }, [focusId, crm.companies, crm.contacts, onFocusHandled]);
+  }, [focusId, crm.isLoading, crm.companies, crm.contacts, onFocusHandled]);
 
   const inCategory = useMemo(() => crmRows(crm, category), [crm, category]);
   const sidebarChannels = useMemo(() => listCrmSidebarChannels(inCategory), [inCategory]);
@@ -108,15 +112,20 @@ export function ContactsPage({
       if (!recordHasChannel(item, channel)) return false;
       if (!q) return true;
       const identityText = contactIdentitiesForRecord(item)
-        .map((i) => i.externalValue)
+        .map((i) => [i.externalValue, i.displayName, i.channel, getCrmChannelMeta(i.channel).name].join(' '))
         .join(' ');
       return [
         item.id,
+        item.externalRef,
         item.name,
         item.company,
         item.contact,
         item.status,
         item.channel,
+        item.level,
+        item.regionLabel,
+        item.owner,
+        item.owner === accountEmail ? profile.fullName : '',
         item.note,
         identityText,
       ]
@@ -124,7 +133,7 @@ export function ContactsPage({
         .toLowerCase()
         .includes(q);
     });
-  }, [inCategory, channel, query]);
+  }, [inCategory, channel, query, accountEmail, profile.fullName]);
 
   const clear = (): void => {
     setChannel('all');
@@ -138,7 +147,7 @@ export function ContactsPage({
         sidebarLabel="客户侧栏"
         mainLabel="客户列表"
         searchLabel="搜索客户"
-        searchPlaceholder="搜索姓名、公司或联系方式…"
+        searchPlaceholder="搜索姓名、公司或渠道账号…"
         query={query}
         onQueryChange={setQuery}
         categoryLabel="客户类型"
@@ -187,6 +196,7 @@ export function ContactsPage({
       >
         <Suspense fallback={<Skeleton className="h-64 w-full" />}>
           <ContactsDataGrid
+            key={category}
             rows={rows}
             onSelect={(row: CrmRecord) =>
               navigateTo(contactDetailPath(row.id, 'overview', row.type))

@@ -16,7 +16,7 @@ import { useRender } from "@base-ui/react/use-render"
 
 import { cn } from "cn"
 import { Spinner } from "@/components/ui/spinner"
-import { LoaderCircleIcon, MinusIcon, CheckIcon, RotateCwIcon, ChevronRightIcon } from "lucide-react";
+import { MinusIcon, CheckIcon, RotateCwIcon, ChevronRightIcon } from "lucide-react";
 
 // Each style's inline inset, as a variable: a row and its absolutely positioned
 // check have to land on the same number, in LOGICAL properties. These eight
@@ -373,7 +373,7 @@ const CascaderItem = React.memo(function CascaderItem({
     const moreBody = children ?? (
       <>
         {loading ? (
-          <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden />
+          <Spinner className="size-3.5" aria-hidden />
         ) : null}
         <span>{text}</span>
         {/* TEXT, not a button: a focusable element inside a `role="option"`

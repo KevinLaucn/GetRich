@@ -86,6 +86,8 @@ pub struct CrmIdentityConflictCandidate {
 pub struct CrmIdentityLookupResponse {
     pub matches: Vec<CrmIdentityConflictCandidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<CrmRecordDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact_contact_id: Option<String>,
     pub has_conflict: bool,
 }

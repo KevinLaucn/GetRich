@@ -38,7 +38,7 @@ window.fetch=async(input,init)=>{
  if(url.pathname.includes('/tasks')&&req.method==='POST'){
   window.taskRequests++;
   if(holdTask)await new Promise(r=>{window.releaseTask=r});
-  return Response.json(task);
+  return Response.json(task,{status:201});
  }
  if(url.pathname.endsWith('/mail/accounts')){
   const scope=getActiveCacheScopeKey();

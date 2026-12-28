@@ -449,12 +449,6 @@ export const zCrmIdentityInput = z.object({
     linkSource: z.string().nullish()
 });
 
-export const zCrmIdentityLookupResponse = z.object({
-    exactContactId: z.string().nullish(),
-    hasConflict: z.boolean(),
-    matches: z.array(zCrmIdentityConflictCandidate)
-});
-
 export const zCrmImportClassificationItem = z.object({
     id: z.string(),
     name: z.string()
@@ -527,6 +521,13 @@ export const zCrmRecordDto = z.object({
     status: z.string(),
     type: z.string(),
     updatedAt: z.string()
+});
+
+export const zCrmIdentityLookupResponse = z.object({
+    exactContactId: z.string().nullish(),
+    hasConflict: z.boolean(),
+    matches: z.array(zCrmIdentityConflictCandidate),
+    record: zCrmRecordDto.nullish()
 });
 
 export const zCrmRecordPatchRequest = z.object({
@@ -1925,6 +1926,7 @@ export const zChatConversation = z.object({
     externalThreadKey: z.string(),
     lastMessagePreview: z.string().nullish(),
     participantAvatar: z.string().nullish(),
+    participantId: z.string().nullish(),
     participantName: z.string().nullish(),
     participantUsername: z.string().nullish(),
     presence: zPresenceStatus.nullish(),
@@ -2425,6 +2427,7 @@ export const zSocialInboxConversation = z.object({
     channel: zSocialInboxChannel,
     id: z.string(),
     name: z.string(),
+    participantId: z.string().nullish(),
     participantPicture: z.string().nullish(),
     participantUsername: z.string().nullish(),
     preview: z.string(),
@@ -2980,6 +2983,10 @@ export const zWebDavBreadcrumbDto = z.object({
     path: z.string()
 });
 
+export const zWebDavCredentialRevealRequest = z.object({
+    generation: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
 export const zWebDavCredentialStatus = z.enum(['active', 'revoked']);
 
 export const zWebDavEntryKind = z.enum(['folder', 'file']);
@@ -3050,8 +3057,10 @@ export const zWebDavCredentialDto = z.object({
     appName: z.string(),
     createdAt: z.string(),
     displayPath: z.string(),
+    generation: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     id: z.string(),
     lastUsedAt: z.string().nullish(),
+    passwordAvailable: z.boolean(),
     permission: zWebDavPermission,
     revokedAt: z.string().nullish(),
     rootPath: z.string(),
@@ -3425,6 +3434,11 @@ export const zVaultwardenUpdateRequestWritable = z.object({
     vaultEmail: z.string().nullish()
 });
 
+export const zWebDavCredentialRevealRequestWritable = z.object({
+    accountPassword: z.string().max(128).nullish(),
+    generation: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
 export const zAgentModelsListQuery = z.object({
     providerId: z.string().nullish()
 });
@@ -3674,7 +3688,9 @@ export const zCrmDownloadFileResponse = z.string();
 
 export const zCrmLookupIdentityQuery = z.object({
     channel: z.string(),
-    value: z.string()
+    value: z.string(),
+    identityScope: z.string().optional(),
+    integrationAccountId: z.string().optional()
 });
 
 export const zCrmLookupIdentityResponse = zCrmIdentityLookupResponse;
@@ -3682,6 +3698,15 @@ export const zCrmLookupIdentityResponse = zCrmIdentityLookupResponse;
 export const zCrmImportSnapshotBody = zCrmImportSnapshotRequest;
 
 export const zCrmImportSnapshotResponse2 = zCrmImportSnapshotResponse;
+
+export const zCrmListAddressMailQuery = z.object({
+    email: z.string(),
+    threadId: z.uuid(),
+    cursor: z.string().optional(),
+    limit: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).optional()
+});
+
+export const zCrmListAddressMailResponse = zCrmMailListResponse;
 
 export const zCrmCreateRecordBody = zCrmRecordCreateRequest;
 
@@ -4425,7 +4450,7 @@ export const zWebdavCredentialsListResponse = zWebDavCredentialListResponse;
 export const zWebdavCredentialCreateBody = zWebDavCredentialCreateRequest;
 
 /**
- * Application credential created with one-time password
+ * Application credential created
  */
 export const zWebdavCredentialCreateResponse = zWebDavCredentialSecretResponse;
 
@@ -4434,9 +4459,20 @@ export const zWebdavCredentialResetPasswordPath = z.object({
 });
 
 /**
- * Application password rotated (shown once)
+ * Application password rotated
  */
 export const zWebdavCredentialResetPasswordResponse = zWebDavCredentialSecretResponse;
+
+export const zWebdavCredentialRevealPasswordBody = zWebDavCredentialRevealRequestWritable;
+
+export const zWebdavCredentialRevealPasswordPath = z.object({
+    id: z.string()
+});
+
+/**
+ * Current application password after administrator verification
+ */
+export const zWebdavCredentialRevealPasswordResponse = zIntegrationCredentialRevealResponse;
 
 export const zWebdavCredentialRevokePath = z.object({
     id: z.string()

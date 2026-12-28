@@ -1,4 +1,5 @@
 import { people } from './demo-records.ts';
+import { withContactExample } from './mock/contact-directory.ts';
 import { usesEmptyData, usesExampleData } from '../config/data-source.ts';
 
 export interface CrmClassificationItem {
@@ -74,7 +75,7 @@ export const defaultSources: CrmClassificationItem[] = [
   { id: 'email', name: '邮件' },
 ];
 const sourceByChannel: Record<string, string> = { Etsy: 'etsy', 独立站: 'site', 邮件: 'email' };
-const initial: CrmDataSnapshot = {
+const initial: CrmDataSnapshot = withContactExample({
   sources: defaultSources,
   levels: [],
   contacts: people.map((person) => ({
@@ -89,7 +90,7 @@ const initial: CrmDataSnapshot = {
     type: 'company',
     sourceId: sourceByChannel[person.channel] ?? 'site',
   })),
-};
+});
 const exampleKey = 'fcj-crm-v1'; // Keep existing example edits intact.
 const emptyCRM: CrmDataSnapshot = Object.freeze({
   sources: [],
@@ -134,6 +135,11 @@ export function readCRM(key: string | null = exampleKey): CrmDataSnapshot {
         companies: parsed.companies ?? [],
         levels: Array.isArray(parsed.levels) ? parsed.levels : [],
       };
+      // Only upgrade the original demo directory. An explicitly deleted example stays deleted.
+      if (key === exampleKey && !('contactExampleVersion' in saved) &&
+          snapshot.contacts.some(record => people.some(person => person.id === record.id))) {
+        snapshot = withContactExample(snapshot);
+      }
     }
   } catch {
     // Fall back only within this source, never to examples in real mode.
@@ -158,7 +164,7 @@ export const subscribeCRM = (listener: () => void): (() => void) => {
 };
 export function saveCRM(next: CrmDataSnapshot, key: string | null = exampleKey): void {
   if (key === null) throw new Error('空状态不保存业务记录');
-  localStorage.setItem(key, JSON.stringify(next));
+  localStorage.setItem(key, JSON.stringify(key === exampleKey ? { ...next, contactExampleVersion: 1 } : next));
   snapshots.set(key, next);
   listeners.forEach((listener) => listener());
 }

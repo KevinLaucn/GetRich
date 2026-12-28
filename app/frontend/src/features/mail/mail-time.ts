@@ -5,9 +5,9 @@ import {
   getDateTimePreferences,
   parseDateTime,
 } from '../../lib/datetime/index.ts';
-import { dayAt, dayKey } from '../../lib/local-date.ts';
+import { dayAt, dayKey, monthAt } from '../../lib/local-date.ts';
 
-export { dayAt, dayKey };
+export { dayAt, dayKey, monthAt };
 
 export type DateBucketKey = 'today' | 'yesterday' | 'week' | 'month' | 'previous' | 'older';
 
@@ -89,10 +89,6 @@ export const mailClock = (date: Date): string =>
   formatDateTime(date, 'time', getDateTimePreferences());
 
 export const dateOf = (message: MailTimestampInput): string => message.date || '';
-
-export function monthAt(now: Date, ago: number, day: number = 1): string {
-  return dayKey(new Date(now.getFullYear(), now.getMonth() - ago, day));
-}
 
 export function dateBuckets(now: Date = new Date()): (date?: string | null) => DateBucketKey {
   const today = dayAt(now, 0);

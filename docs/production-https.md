@@ -198,6 +198,8 @@ docker compose run --rm --no-deps -v "$KEY_DIR:/run/credential-keys:ro" migrate 
 4. 停机期间原子替换 `config/app.env`（保留权限 0600、同目录临时文件再 rename），填入三份新文件中的对应值，或通过已审核的 Compose 只读 secret bind mount 各自的 `*_FILE` 路径；不要把原主密钥作为运行时解密密钥使用；首次切换仅作为稳定 ID 密钥保留其材料。不要将原密钥/新密钥复制至镜像、迁移器长期环境或数据库备份。GETRICH_MASTER_KEY 的新值必须是 `encryption.key`，不是 `stable-id.key`。
 5. 以已验证镜像启动 App，确认 readiness 正常，检查原邮箱、Gmail 收发/Watch、集成配置、Vaultwarden 解锁、浏览器订阅与访客会话。真实联调仍需单独授权；不能以容器启动或迁移计数替代实际业务验收。
 
+输出的 `webdav` 计数只包含已加密保存的应用密码。轮换保持 WebDAV 校验值和授权代次不变，已有客户端可继续使用原密码。仅有校验值的旧凭据无需补录或重置。
+
 **回滚与后续轮换**
 
 - 未提交：数据库事务自动回滚，旧配置继续可用。

@@ -29,6 +29,22 @@ function unique(contacts: readonly Contact[]): Contact[] {
   });
 }
 
+export function mailExternalContacts(
+  candidates: readonly Contact[],
+  mailbox: string,
+  aliases: readonly string[] = [],
+  pictures: Record<string, string | null> = {},
+) {
+  const own = new Set([mailbox, ...aliases].map(normalize));
+  return unique(candidates)
+    .filter(({ email }) => normalize(email) && !own.has(normalize(email)))
+    .map((contact) => ({
+      name: label(contact),
+      email: contact.email.trim(),
+      avatarUrl: pictures[normalize(contact.email)] ?? undefined,
+    }));
+}
+
 export function mailListCorrespondent(
   item: ListCorrespondents,
   mailbox: string,

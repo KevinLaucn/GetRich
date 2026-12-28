@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  Building2,
   CheckSquare,
   Copy,
   FileText,
@@ -14,12 +15,13 @@ import {
 } from 'lucide-react';
 import type { LocalProfile, WorkspaceRecord } from '@/app/App';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/reui/badge';
-import { Separator } from '@/components/ui/separator';
+import { Frame, FramePanel } from '@/components/reui/frame';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { ContactIdentityHeader } from '@/components/common/ContactIdentityHeader';
+import { WorkspaceNavigationCount } from '@/components/common/WorkspaceNavigation';
 import {
   WorkspaceTab,
   WorkspaceTabList,
@@ -119,14 +121,14 @@ export function ContactDetailPage({
   }, [onContactChange, id]);
 
   const record = useMemo<CrmRecord | null>(() => {
-    if (crm.isServerBacked && detailQuery.data?.record) {
-      return toCrmRecord(detailQuery.data.record);
+    if (crm.isServerBacked) {
+      return detailQuery.data?.record ? toCrmRecord(detailQuery.data.record) : null;
     }
     return crmRows(crm, kind).find((item) => item.id === id) ?? null;
   }, [crm, detailQuery.data, kind, id]);
 
   const companyContacts = useMemo<CrmRecord[]>(() => {
-    if (detailQuery.data?.companyContacts) {
+    if (crm.isServerBacked && detailQuery.data?.companyContacts) {
       return detailQuery.data.companyContacts.map(toCrmRecord);
     }
     if (!record) return [];
@@ -137,7 +139,7 @@ export function ContactDetailPage({
       return crm.contacts.filter((c) => c.companyId === record.companyId && c.id !== record.id);
     }
     return [];
-  }, [detailQuery.data, record, kind, crm.contacts]);
+  }, [detailQuery.data, record, kind, crm.contacts, crm.isServerBacked]);
 
   const ownerLabel = useMemo(() => {
     if (!record?.owner) return '未分配';
@@ -147,7 +149,8 @@ export function ContactDetailPage({
 
   const primaryEmail = useMemo(() => {
     if (!record) return undefined;
-    const emailIdent = record.identities?.find((i) => i.channel === 'email');
+    const emails = record.identities?.filter((i) => i.channel === 'email');
+    const emailIdent = emails?.find((i) => i.isPrimary) ?? emails?.[0];
     if (emailIdent) return emailIdent.externalValue;
     if (record.contact && record.contact.includes('@') && !record.contact.startsWith('@')) {
       return record.contact;
@@ -205,7 +208,11 @@ export function ContactDetailPage({
   }
 
   async function handleToggleTask(task: CrmTaskDto) {
-    await patchCrmTaskApi(task.id, { completed: !task.completedAt }, profile);
+    try {
+      await patchCrmTaskApi(task.id, { completed: !task.completedAt }, profile);
+    } catch {
+      notify.error({ title: '更新任务失败' });
+    }
   }
 
   async function handleDeleteRecord() {
@@ -235,10 +242,17 @@ export function ContactDetailPage({
 
   if (detailQuery.isLoading && !record) {
     return (
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 sm:p-6">
-        <Skeleton className="h-8 w-36" />
-        <Skeleton className="h-24 w-full" />
-        <Skeleton className="h-64 w-full" />
+      <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-3 sm:p-6" aria-busy="true">
+        <div className="flex justify-between gap-2">
+          <Skeleton className="h-7 w-32" />
+          <Skeleton className="h-7 w-40" />
+        </div>
+        <Skeleton className="h-28 w-full" />
+        <Skeleton className="h-8 w-full max-w-xs" />
+        <div className="grid gap-4 md:grid-cols-2">
+          <Skeleton className="h-80 w-full" />
+          <Skeleton className="h-64 w-full" />
+        </div>
       </div>
     );
   }
@@ -255,12 +269,21 @@ export function ContactDetailPage({
           <ArrowLeft className="size-4" />
           返回客户列表
         </Button>
-        <div className="w-full rounded-xl border border-border/70 bg-card p-6">
-          <h1 className="text-base font-semibold">找不到该客户记录</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            该客户可能已被删除，或当前账号无权查看。
-          </p>
-        </div>
+        {detailQuery.isError ? (
+          <div className="flex flex-wrap items-center gap-3" role="alert">
+            <h1 className="text-base font-semibold">无法加载客户资料</h1>
+            <Button variant="outline" size="sm" onClick={() => void detailQuery.refetch()}>
+              重试
+            </Button>
+          </div>
+        ) : (
+          <div>
+            <h1 className="text-base font-semibold">找不到该客户记录</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              该客户可能已被删除，或当前账号无权查看。
+            </p>
+          </div>
+        )}
       </div>
     );
   }
@@ -270,8 +293,7 @@ export function ContactDetailPage({
   const pendingTaskCount = detailQuery.data?.pendingTaskCount;
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 sm:p-6">
-      {/* 7.1 顶部操作栏 */}
+    <div className="@container mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-4 p-3 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button
           type="button"
@@ -310,9 +332,13 @@ export function ContactDetailPage({
               <WorkspaceMenuItem
                 label="复制详情链接"
                 icon={Copy}
-                onClick={() => {
-                  void navigator.clipboard?.writeText(window.location.href);
-                  notify.success({ title: '已复制客户链接' });
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(window.location.href);
+                    notify.success({ title: '已复制客户链接' });
+                  } catch {
+                    notify.error({ title: '无法复制客户链接' });
+                  }
                 }}
               />
               <WorkspaceMenuItem
@@ -326,103 +352,79 @@ export function ContactDetailPage({
         </div>
       </div>
 
-      {/* 7.2 客户摘要 */}
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/70 bg-card/60 px-4 py-4 sm:flex-row sm:items-center">
-        <div className="flex min-w-0 items-center gap-3.5">
-          <ContactAvatar
-            identity={record.id}
-            displayName={record.name}
-            email={primaryEmail ?? record.contact}
-            size="lg"
-          />
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-lg font-semibold">{record.name}</h1>
-              {record.status && <Badge variant="secondary">{record.status}</Badge>}
+      <Frame spacing="sm">
+        <FramePanel className="grid min-w-0 items-center gap-4 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,40%)]">
+          {kind === 'contact' ? (
+            <ContactIdentityHeader
+              key={record.id}
+              identity={record.id}
+              name={record.name}
+              email={primaryEmail}
+              identities={record.identities}
+              linked={record.identities?.some((item) => item.linkSource !== 'derived') ? true : null}
+              compact
+            />
+          ) : (
+            <div className="flex min-w-0 items-center gap-3">
+              <ContactAvatar identity={record.id} displayName={record.name} size="lg" />
+              <div className="min-w-0">
+                <h1 className="text-lg font-semibold wrap-anywhere">{record.name}</h1>
+                <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Building2 className="size-3.5" aria-hidden="true" />
+                  {companyContacts.length} 位关联联系人
+                </p>
+              </div>
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              {kind === 'contact' && record.company && record.companyId && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  className="h-auto p-0 text-xs text-muted-foreground"
-                  onClick={() => navigateTo(contactDetailPath(record.companyId!, 'overview', 'company'))}
-                >
-                  {record.company}
-                </Button>
-              )}
-              {kind === 'company' && (
-                <span>{companyContacts.length} 位关联联系人</span>
-              )}
-              {record.regionLabel && (
-                <>
-                  <span>·</span>
-                  <span>{record.regionLabel}</span>
-                </>
-              )}
+          )}
+          <dl className="grid min-w-0 grid-cols-[1fr_0.8fr_1.4fr] gap-3 text-sm wrap-anywhere">
+            <div>
+              <dt className="text-xs text-muted-foreground">客户等级</dt>
+              <dd className="mt-1 font-medium">{record.level || '未设置'}</dd>
             </div>
-          </div>
-        </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">订单数</dt>
+              <dd className="mt-1 font-semibold tabular-nums">{record.orderCount ?? '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">销售额</dt>
+              <dd className="mt-1 font-semibold tabular-nums">{formatSalesMetric(record)}</dd>
+            </div>
+          </dl>
+        </FramePanel>
+      </Frame>
 
-        <div className="flex shrink-0 items-center gap-4 text-sm">
-          <div className="flex flex-col items-end">
-            <span className="text-xs text-muted-foreground">订单数</span>
-            <span className="font-semibold tabular-nums">
-              {typeof record.orderCount === 'number' ? record.orderCount : '—'}
-            </span>
-          </div>
-          <Separator orientation="vertical" className="h-7" />
-          <div className="flex flex-col items-end">
-            <span className="text-xs text-muted-foreground">销售额</span>
-            <span className="font-semibold tabular-nums">{formatSalesMetric(record)}</span>
-          </div>
-          <Separator orientation="vertical" className="h-7" />
-          <div className="flex flex-col items-end">
-            <span className="text-xs text-muted-foreground">客户等级</span>
-            <span className="font-medium">{record.level || '未设置'}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* 7.3 顶部 TAB */}
       <WorkspaceTabs value={tab} onValueChange={(next: string) => switchTab(next as ContactDetailTab)}>
-        <WorkspaceTabList aria-label="客户详情标签页">
+        <WorkspaceTabList aria-label="客户详情标签页" className="max-w-full" density="compact">
           <WorkspaceTab value="overview">
-            <LayoutGrid className="size-3.5" aria-hidden="true" />
+            <LayoutGrid className="hidden size-3.5 @md:block" aria-hidden="true" />
             <span>概览</span>
           </WorkspaceTab>
           <WorkspaceTab value="mail">
-            <Mail className="size-3.5" aria-hidden="true" />
+            <Mail className="hidden size-3.5 @md:block" aria-hidden="true" />
             <span>邮件</span>
             {typeof mailCount === 'number' && mailCount > 0 && (
-              <Badge variant="secondary" className="ml-1 h-4 px-1 text-[10px]">
-                {mailCount}
-              </Badge>
+              <WorkspaceNavigationCount>{mailCount}</WorkspaceNavigationCount>
             )}
           </WorkspaceTab>
           <WorkspaceTab value="files">
-            <FileText className="size-3.5" aria-hidden="true" />
+            <FileText className="hidden size-3.5 @md:block" aria-hidden="true" />
             <span>文件</span>
             {typeof fileCount === 'number' && fileCount > 0 && (
-              <Badge variant="secondary" className="ml-1 h-4 px-1 text-[10px]">
-                {fileCount}
-              </Badge>
+              <WorkspaceNavigationCount>{fileCount}</WorkspaceNavigationCount>
             )}
           </WorkspaceTab>
           <WorkspaceTab value="tasks">
-            <CheckSquare className="size-3.5" aria-hidden="true" />
+            <CheckSquare className="hidden size-3.5 @md:block" aria-hidden="true" />
             <span>任务</span>
             {typeof pendingTaskCount === 'number' && pendingTaskCount > 0 && (
-              <Badge variant="secondary" className="ml-1 h-4 px-1 text-[10px]">
-                {pendingTaskCount}
-              </Badge>
+              <WorkspaceNavigationCount>{pendingTaskCount}</WorkspaceNavigationCount>
             )}
           </WorkspaceTab>
         </WorkspaceTabList>
 
         <WorkspaceTabPanel value="overview" className="mt-4">
           <ContactOverviewTab
+            key={record.id}
             record={record}
             companyContacts={companyContacts}
             recentTasks={detailQuery.data?.recentTasks ?? []}
@@ -476,6 +478,7 @@ export function ContactDetailPage({
       {managingIdentities && (
         <ChannelIdentityManager
           record={record}
+          example={example}
           isServerBacked={Boolean(crm.isServerBacked)}
           onUpdated={() => {
             void invalidateCrmQueries();

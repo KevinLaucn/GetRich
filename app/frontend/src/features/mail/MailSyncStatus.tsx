@@ -137,7 +137,7 @@ export function MailSyncStatus({
           onClick={retry}
           aria-label={`重试同步 ${account.email ?? '此邮箱'}`}
         >
-          {pending ? '正在重试…' : '重试'}
+          {pending ? <><Spinner aria-hidden="true" />正在重试…</> : '重试'}
         </Button>
       )}
       {activeStatus?.state === 'failed' && activeStatus.error && (

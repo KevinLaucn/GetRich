@@ -182,6 +182,7 @@ impl ChatProviderAdapter for WebsiteNativeChatAdapter {
                 external_account_id: connection.provider_account_id.clone(),
                 external_thread_key: r.id.to_string(),
                 account_display_name: Some(connection.display_name.clone()),
+                participant_id: None,
                 participant_name: r
                     .visitor_name
                     .or_else(|| r.display_number.map(|n| format!("访客 #{n:04}"))),

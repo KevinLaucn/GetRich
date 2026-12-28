@@ -1,11 +1,12 @@
+import { PageLoading, Spinner } from '@/components/ui/spinner';
 import { VaultUnlockCodeInput } from '@/components/common/VaultUnlockCodeInput';
 import { getVaultwardenConfig } from '@/services/integrations/vaultwarden';
 import { VaultPinResetDialog } from '@/components/common/VaultPinResetDialog';
 import type { VaultwardenConfigurationResponse } from '@/services/http-client';
-import {useEffect,useLayoutEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {LayoutGrid,Star,KeyRound,FileText,CreditCard,Contact,Terminal,Timer,Archive,Trash2,LockKeyhole,Plus,Eye,EyeOff,Copy,RefreshCw,ChevronDown,ChevronRight,ArrowLeft,Folder,ShieldCheck,EllipsisVertical,Pencil,ExternalLink,TriangleAlert,CircleAlert} from 'lucide-react';
 import {WorkspaceSplit,WorkspaceSplitSidebar,WorkspaceSplitMain,WorkspaceListHeader,WorkspaceSidebarToggleButton,useWorkspaceSidebarCollapsed} from '@/components/common/WorkspaceSplit';
-import {WorkspaceNavigation,type WorkspaceNavigationRow} from '@/components/common/WorkspaceNavigation';
+import {WorkspaceNavigation,WorkspaceNavigationCount,type WorkspaceNavigationRow} from '@/components/common/WorkspaceNavigation';
 import {WorkspaceAction} from '@/components/common/WorkspaceAction';
 import {WorkspaceInput,WorkspaceSearch} from '@/components/common/WorkspaceField';
 import {WorkspaceSecretInput} from '@/components/common/WorkspaceSecretInput';
@@ -13,9 +14,9 @@ import {DropdownMenu,DropdownMenuTrigger,DropdownMenuRadioGroup} from '@/compone
 import {WorkspaceMenuContent,WorkspaceMenuItem} from '@/components/common/WorkspaceMenu';
 import './vault-workspace.css';
 import {Button} from '@/components/ui/button';
+import {Switch} from '@/components/ui/switch';
 import {Tooltip,TooltipTrigger,TooltipContent} from '@/components/ui/tooltip';
 import {desktopPlatform} from '@/lib/platform';
-import {vaultLoginWebsite} from './vault-web-url';
 import {Dialog,DialogHeader,DialogTitle} from '@/components/ui/dialog';
 import {WorkspaceDialogContent} from '@/components/common/WorkspaceDialogContent';
 import {ScrollArea} from '@/components/ui/scroll-area';
@@ -24,9 +25,10 @@ import {notify} from '@/components/common/notifications';
 import {Alert,AlertTitle,AlertDescription,AlertAction} from '@/components/reui/alert';
 import {claimVaultHandoff,VaultClient} from '@/services/integrations/vaultwarden-session';
 import {useVaultwardenOwner,VAULTWARDEN_SESSION_CLEAR} from '@/services/integrations/vaultwarden-capability';
-import {vaultPlatformGroup} from './vault-platform-brand';
+import {indexVaultItems,vaultCategories} from './vault-category-index';
 import {VaultOfficialWebLink} from './VaultOfficialWebLink';
 import {VaultPlatformIcon} from './VaultPlatformIcon';
+import {VaultSiteIconSession} from './vault-site-icons';
 import {VaultItemForm} from './VaultItemForm';
 import {cardFields,identityFields,makeVaultDraft,typeNames,matchNames,type VaultDataset,type VaultDetail,type VaultItem,type VaultCopyField,type VaultDraft,type VaultKind} from './vault-item-model';
 
@@ -37,15 +39,6 @@ const kinds:Record<string,VaultKind>={'1':'login','2':'note','3':'card','4':'ide
 const typeIcons:Record<number,typeof KeyRound>={1:KeyRound,2:FileText,3:CreditCard,4:Contact,5:Terminal};
 const copyNames:Record<VaultCopyField,string>={username:'复制用户名',password:'复制密码',totp:'复制 2FA 验证码',cardNumber:'复制卡号',cardCode:'复制安全码',apiKey:'复制 API Key',sshPublicKey:'复制公钥',sshFingerprint:'复制指纹',notes:'复制备注'};
 const empty:VaultDataset={items:[],folders:[],failures:0};
-function matches(item:VaultItem,filter:string){
-  if(filter==='trash')return !!item.deletedDate;
-  if(filter==='archive')return !item.deletedDate&&!!item.archivedDate;
-  if(item.deletedDate||item.archivedDate)return false;
-  if(filter==='all')return true;if(filter==='favorite')return item.favorite;if(filter==='totp')return item.hasTotp;if(filter==='api')return Boolean(item.hasApiKey);
-  if(filter==='folder:none')return !item.folderId;if(filter.startsWith('folder:'))return item.folderId===filter.slice(7);
-  if(filter.startsWith('platform:'))return vaultPlatformGroup(item)?.id===filter.slice(9);
-  return String(item.type)===filter;
-}
 function NavGroup({title,rows,current,onSelect}:{title:string;rows:WorkspaceNavigationRow[];current:string;onSelect:(id:string)=>void}){
   const [open,setOpen]=useState(true);
   return <div className="grid"><WorkspaceAction type="button" className="workspace-nav-section vault-section-trigger flex items-center justify-between gap-2 text-start" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{title}{open?<ChevronDown className="size-3.5"/>:<ChevronRight className="size-3.5"/>}</WorkspaceAction>{open&&<WorkspaceNavigation label={title} rows={rows} current={current} onSelect={onSelect}/>}</div>;
@@ -108,6 +101,8 @@ export function NativeVaultPage({origin}:{origin:string}){
   const owner=useVaultwardenOwner(),worker=useRef<VaultClient|null>(null),generation=useRef(0),active=useRef(false),busyRef=useRef(false);
   const lockKey='getrich-vault-manual-lock:'+owner+'::'+origin;
   const [mode,setMode]=useState<'login'|'locked'|'open'|'loading'>('loading');
+  const iconSessionRef=useRef<VaultSiteIconSession|null>(null);
+  const [iconSession,setIconSession]=useState<VaultSiteIconSession|null>(null);
   const [config,setConfig]=useState<VaultwardenConfigurationResponse|null>(null),[pin,setPin]=useState(''),[resetOpen,setResetOpen]=useState(false);
   const hasPin=Boolean(config?.hasPin);
   const [data,setData]=useState(empty),[filter,setFilter]=useState('all'),[query,setQuery]=useState(''),[detail,setDetail]=useState<VaultDetail|null>(null);
@@ -119,9 +114,33 @@ export function NativeVaultPage({origin}:{origin:string}){
   const [confirmTrash,setConfirmTrash]=useState(false),[confirmDiscard,setConfirmDiscard]=useState(false),[pane,setPane]=useState<'sidebar'|'main'>('main');
   const [readbackWarning,setReadbackWarning]=useState(''),[sort,setSort]=useState<'recent'|'name'>('recent');
   const [sidebarCollapsed,setSidebarCollapsed]=useWorkspaceSidebarCollapsed('getrich.vault.sidebar.collapsed');
+  const { buckets, platforms, links } = useMemo(() => indexVaultItems(data.items), [data.items]);
+  const platformRows = useMemo(() => Array.from(platforms.values(), group => ({
+    id: 'platform:' + group.id,
+    name: group.label,
+    icon: ({ className }: { className?: string }) => (
+      <VaultPlatformIcon group={group} iconSession={iconSession} fallback={KeyRound} className={className}/>
+    ),
+  })), [platforms, iconSession]);
+  const filtered = useMemo(() => {
+    const term = query.toLowerCase();
+    const rows = buckets.get(filter) ?? [];
+    const results = term
+      ? rows.filter(item => [item.name, item.username, item.uri].some(value => value?.toLowerCase().includes(term)))
+      : rows.slice();
+    return results.sort((a, b) =>
+      (sort === 'recent' && (b.revisionDate ?? '').localeCompare(a.revisionDate ?? '')) ||
+      a.name.localeCompare(b.name));
+  }, [buckets, filter, query, sort]);
   const manualLocked=()=>{try{return sessionStorage.getItem(lockKey)==='1'}catch{return false}};
   const markLocked=(value:boolean)=>{try{if(value)sessionStorage.setItem(lockKey,'1');else sessionStorage.removeItem(lockKey)}catch{}};
-  function clear(){generation.current++;setPendingReconcile(false);setReadbackWarning('');setPin('');setResetOpen(false);setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
+  function setRemoteIcons(enabled: boolean) {
+    iconSessionRef.current?.close();
+    const session = enabled && mode === 'open' ? new VaultSiteIconSession(origin) : null;
+    iconSessionRef.current = session;
+    setIconSession(session);
+  }
+  function clear(){generation.current++;setRemoteIcons(false);setPendingReconcile(false);setReadbackWarning('');setPin('');setResetOpen(false);setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
   function watchWorker(w:VaultClient){w.bindLifecycle(origin,owner);w.onUnexpectedClose=reason=>{if(active.current&&worker.current===w)reset(true,reason+' 如有提交，请重新解锁后核对结果。');};return w;}
   function reset(lock=false,message=''){
     worker.current?.close();clear();worker.current=watchWorker(new VaultClient());setError(message);setMode(lock?'locked':'login');if(lock)markLocked(true);
@@ -136,7 +155,7 @@ export function NativeVaultPage({origin}:{origin:string}){
     const onSessionClear=()=>{markLocked(false);reset(false);};
     const onPageHide=()=>{worker.current?.close();clear();setMode('login');};
     window.addEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.addEventListener('pagehide',onPageHide);
-    return()=>{active.current=false;generation.current++;worker.current?.close();worker.current=null;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.removeEventListener('pagehide',onPageHide);};
+    return()=>{active.current=false;generation.current++;iconSessionRef.current?.close();iconSessionRef.current=null;worker.current?.close();worker.current=null;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.removeEventListener('pagehide',onPageHide);};
   },[owner,origin]);
   useEffect(()=>{
     if(mode==='open'||mode==='loading')return;
@@ -179,17 +198,17 @@ export function NativeVaultPage({origin}:{origin:string}){
   useEffect(()=>{if(mode!=='open')return;let timer:ReturnType<typeof setTimeout>;let latest=Date.now();const schedule=()=>{clearTimeout(timer);timer=setTimeout(lock,Math.max(0,5*60_000-(Date.now()-latest)));};const resetIdle=()=>{latest=Date.now();schedule();};const visible=()=>{if(document.visibilityState==='visible')schedule();};schedule();window.addEventListener('pointerdown',resetIdle);window.addEventListener('keydown',resetIdle);document.addEventListener('visibilitychange',visible);return()=>{clearTimeout(timer);window.removeEventListener('pointerdown',resetIdle);window.removeEventListener('keydown',resetIdle);document.removeEventListener('visibilitychange',visible);};},[mode]);
   useEffect(()=>{
     if(mode!=='open'||draft)return;
-    const ids=filter==='totp'?data.items.filter(i=>matches(i,'totp')).map(i=>i.id):detail?.hasTotp?[detail.id]:[];
+    const ids=filter==='totp'?(buckets.get('totp')??[]).map(i=>i.id):detail?.hasTotp?[detail.id]:[];
     setCodes({});if(!ids.length)return;let stopped=false,inflight=false,timer:ReturnType<typeof setInterval>;const g=generation.current;
     const poll=()=>{if(stopped||inflight||document.hidden)return;inflight=true;const list=document.querySelector('[aria-label=项目列表]');const rect=list?.closest('.workspace-split-scroll')?.getBoundingClientRect();const visibleIds=filter==='totp'&&rect?[...list!.querySelectorAll<HTMLElement>('[data-workspace-row]')].filter(row=>{const r=row.getBoundingClientRect();return r.bottom>rect.top&&r.top<rect.bottom;}).map(row=>row.dataset.workspaceRow).filter((id):id is string=>!!id&&ids.includes(id)).slice(0,100):ids;
       const requestIds=detail?.hasTotp&&!visibleIds.includes(detail.id)?[...visibleIds,detail.id]:visibleIds;
       void rpc<Record<string,TotpState>>('totpBatch',requestIds).then(result=>{if(!stopped&&g===generation.current)setCodes(result);},(e:VaultError)=>{if(!stopped&&g===generation.current){setCodes({});if(e.workerClosed)reset(true,'保险库会话已中止。');}}).finally(()=>{inflight=false;});};poll();timer=setInterval(poll,1000);
     const visibility=()=>{if(document.hidden)setCodes({});else poll();};document.addEventListener('visibilitychange',visibility);
     return()=>{stopped=true;clearInterval(timer);document.removeEventListener('visibilitychange',visibility);};
-  },[mode,filter,data.items,detail?.id,draft]);
+  },[mode,filter,buckets,detail?.id,detail?.hasTotp,draft]);
   const fresh=async(g:number,selected?:string)=>{
     const next=await rpc<VaultDataset>('list');if(!active.current||g!==generation.current)return;setData(next);setDetail(null);setPendingReconcile(false);setReadbackWarning('');
-    if(selected&&next.items.some(i=>i.id===selected)){const current=await rpc<VaultDetail>('detail',selected);if(g===generation.current){setDetail(current);if(!matches(current,filter))setFilter(current.deletedDate?'trash':current.archivedDate?'archive':'all');}}
+    if(selected&&next.items.some(i=>i.id===selected)){const current=await rpc<VaultDetail>('detail',selected);if(g===generation.current){setDetail(current);if(!vaultCategories(current).includes(filter))setFilter(current.deletedDate?'trash':current.archivedDate?'archive':'all');}}
   };
   const select=(id:string)=>{if(busyRef.current||draft)return;setDetail(null);void perform(async g=>{const d=await rpc<VaultDetail>('detail',id);if(g===generation.current)setDetail(d);});};
   function closeDetail(){
@@ -216,14 +235,14 @@ export function NativeVaultPage({origin}:{origin:string}){
   function createFolderOnly(){if(!folderName.trim()||busyRef.current||pendingReconcile)return;void perform(async g=>{const folder=await rpc<{id:string}>('createFolder',folderName.trim());if(g!==generation.current)return;setFolderOpen(false);setFolderName('');notify.success({title:'文件夹已创建'});try{await fresh(g);if(g===generation.current)setFilter('folder:'+folder.id);}catch(e){if((e as VaultError).workerClosed)throw e;setReadbackWarning('文件夹已创建，刷新失败，请重新刷新。');}});}
   const copyItem=(item:VaultItem,field:VaultCopyField)=>void perform(async g=>{const value=await rpc<string>('copyValue',item.id,field);if(g!==generation.current)return;try{await navigator.clipboard.writeText(value);notify.success({title:'已复制'});}catch{notify.error({title:'复制失败'});}});
   const rowActions=(item:VaultItem)=>{
-    const website=!item.restricted&&item.type===1?vaultLoginWebsite(item.uris??(item.uri?[{uri:item.uri}]:[])):null;
+    const website=links.get(item)?.website;
     return <div className="vault-row-actions flex shrink-0 items-center gap-1">
       {website&&<Tooltip><TooltipTrigger render={<Button type="button" variant="ghost" size="icon-sm" disabled={busy}/>} aria-label="打开网站" onClick={()=>void desktopPlatform.openExternalUrl(website).catch(()=>notify.error({title:'无法打开网站'}))}><ExternalLink/></TooltipTrigger><TooltipContent>打开网站</TooltipContent></Tooltip>}
       {!!item.copyFields?.length&&<DropdownMenu><Tooltip><TooltipTrigger render={<DropdownMenuTrigger render={<Button type="button" variant="ghost" size="icon-sm" disabled={busy}/>} />} aria-label="复制"><Copy/></TooltipTrigger><TooltipContent>复制</TooltipContent></Tooltip><WorkspaceMenuContent align="end" className="w-44" aria-label="复制项目字段">{item.copyFields.map(field=><WorkspaceMenuItem key={field} icon={Copy} label={copyNames[field]} onClick={()=>copyItem(item,field)}/>)}</WorkspaceMenuContent></DropdownMenu>}
       <DropdownMenu><Tooltip><TooltipTrigger render={<DropdownMenuTrigger render={<Button type="button" variant="ghost" size="icon-sm" disabled={busy}/>} />} aria-label="项目更多操作"><EllipsisVertical/></TooltipTrigger><TooltipContent>更多操作</TooltipContent></Tooltip><WorkspaceMenuContent align="end" className="w-44" aria-label="列表项目操作"><WorkspaceMenuItem icon={Pencil} label="编辑" disabled={pendingReconcile||!item.canEdit||!!item.deletedDate} onClick={()=>edit(item,true)}/>{item.canEdit&&!item.deletedDate&&<><WorkspaceMenuItem icon={Star} label={item.favorite?'取消收藏':'收藏'} disabled={pendingReconcile} onClick={()=>toggleMetadata('favorite',!item.favorite,item,true)}/><WorkspaceMenuItem icon={Archive} label={item.archivedDate?'取消归档':'归档'} disabled={pendingReconcile} onClick={()=>toggleMetadata('archived',!item.archivedDate,item,true)}/></>}{item.canTrash&&<WorkspaceMenuItem icon={item.deletedDate?Archive:Trash2} label={item.deletedDate?'恢复':'移到废纸篓'} variant={item.deletedDate?undefined:'destructive'} disabled={pendingReconcile} onClick={()=>trash(item)}/>}</WorkspaceMenuContent></DropdownMenu>
     </div>;
   };
-  if(mode==='loading')return <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">正在解锁保险库…</div>;
+  if(mode==='loading')return <PageLoading label="正在解锁保险库" />;
   if(mode!=='open')return <div className="flex min-h-0 flex-1 items-center justify-center p-4"><section className="flex w-full max-w-xs flex-col gap-4 rounded-xl border bg-background p-6">
     <div className="flex flex-col items-center gap-2 text-center"><LockKeyhole className="size-7 text-muted-foreground" aria-hidden="true"/><h1 className="text-lg font-medium">密码保险库</h1></div>
     <form onSubmit={event=>void authenticate(event)} className="flex flex-col gap-3">
@@ -232,7 +251,7 @@ export function NativeVaultPage({origin}:{origin:string}){
         {hasPin&&<Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs" disabled={busy||!config?.hasPassword} onClick={()=>setResetOpen(true)}>找回解锁码</Button>}
       </div>
       <VaultUnlockCodeInput id="vault-unlock-code" label="保险库解锁码" value={pin} onChange={setPin} disabled={busy||!hasPin}/>
-      <Button type="submit" disabled={busy||!hasPin||pin.length!==6}>{busy?'正在验证…':'解锁保险库'}</Button>
+      <Button type="submit" disabled={busy||!hasPin||pin.length!==6}>{busy?<><Spinner aria-hidden="true"/>正在验证…</>:'解锁保险库'}</Button>
     </form>
     {resetOpen&&config?.revision&&config.origin&&<VaultPinResetDialog title={hasPin?'找回解锁码':'设置解锁码'} initialEmail={config.vaultEmail??''} close={()=>setResetOpen(false)}
       onReset={async(email,password,newPin,signal)=>{
@@ -241,11 +260,11 @@ export function NativeVaultPage({origin}:{origin:string}){
         if(active.current&&!signal.aborted){setConfig(result);setPin('');setError('');}
       }}/>}
     {error&&<VaultFeedback title="保险库登录未完成" message={error}/>}</section></div>;
-  const filtered=data.items.filter(i=>matches(i,filter)&&[i.name,i.username,i.uri].some(v=>v?.toLowerCase().includes(query.toLowerCase()))).sort((a,b)=>sort==='recent'?(b.revisionDate??'').localeCompare(a.revisionDate??'')||a.name.localeCompare(b.name):a.name.localeCompare(b.name));
-  const nav=(rows:{id:string;name:string;icon:WorkspaceNavigationRow['icon']}[]):WorkspaceNavigationRow[]=>rows.map(row=>({...row,compact:true,disabled:busy,trailing:<span className="shrink-0 text-xs tabular-nums text-muted-foreground">{data.items.filter(i=>matches(i,row.id)).length||''}</span>}));
+  const nav=(rows:{id:string;name:string;icon:WorkspaceNavigationRow['icon']}[]):WorkspaceNavigationRow[]=>rows.map(row=>{
+    const count=buckets.get(row.id)?.length ?? 0;
+    return {...row,compact:true,disabled:busy,trailing:count>0?<WorkspaceNavigationCount>{count}</WorkspaceNavigationCount>:null};
+  });
   const folderRows=[{id:'folder:none',name:'无文件夹',icon:Folder},...data.folders.map(f=>({id:'folder:'+f.id,name:f.name,icon:Folder}))];
-  const groups=new Map(data.items.filter(item=>!item.deletedDate&&!item.archivedDate).flatMap(item=>{const group=vaultPlatformGroup(item);return group?[[group.id,group] as const]:[];}));
-  const platformRows=[...groups.values()].map(group=>({id:'platform:'+group.id,name:group.label,icon:({className}:{className?:string})=><VaultPlatformIcon brand={group.brand} fallback={KeyRound} className={className}/>}));
   const setCategory=(id:string)=>{if(busyRef.current||draft)return;setFilter(id);setDetail(null);setPane('main');};
   const currentName=[...primary,...types,...library,...folderRows,...platformRows].find(g=>g.id===filter)?.name??'项目';
   return <><WorkspaceSplit narrow="switch" activePane={pane} sheetEdges="start end">
@@ -261,6 +280,13 @@ export function NativeVaultPage({origin}:{origin:string}){
       <NavGroup title="文件夹" rows={nav(folderRows)} current={filter} onSelect={setCategory}/>
       {platformRows.length>0&&<NavGroup title="平台" rows={nav(platformRows)} current={filter} onSelect={setCategory}/>}
       <NavGroup title="资料库" rows={nav(library)} current={filter} onSelect={setCategory}/>
+      <div className="grid gap-1 px-2 py-2">
+        <label className="flex items-center justify-between gap-2" htmlFor="vault-remote-icons">
+          远程网站图标
+          <Switch id="vault-remote-icons" aria-label="远程网站图标" aria-describedby="vault-remote-icons-description" checked={Boolean(iconSession)} onCheckedChange={setRemoteIcons}/>
+        </label>
+        <small id="vault-remote-icons-description" className="text-muted-foreground">仅本次解锁有效。开启后，网站域名会发送给保险库服务。</small>
+      </div>
       <div className="mt-auto flex flex-col items-start gap-1 border-t pt-2"><Button variant="ghost" onClick={lock}><LockKeyhole/>锁定保险库</Button><Button variant="ghost" onClick={logout}>退出登录</Button></div>
     </WorkspaceSplitSidebar>}
     <WorkspaceSplitMain aria-label="密码保险库">
@@ -282,8 +308,8 @@ export function NativeVaultPage({origin}:{origin:string}){
             <WorkspaceListHeader actions={<DropdownMenu><DropdownMenuTrigger render={<Button type="button" variant="ghost" size="sm" />} aria-label="排序">{sort==='recent'?'最近更新':'名称'}<ChevronDown aria-hidden="true"/></DropdownMenuTrigger><WorkspaceMenuContent align="end" className="w-36" aria-label="排序方式"><DropdownMenuRadioGroup value={sort} onValueChange={(v:string)=>{if(v==='recent'||v==='name')setSort(v);}}><WorkspaceMenuItem kind="radio" value="recent" label="最近更新" closeOnClick/><WorkspaceMenuItem kind="radio" value="name" label="名称" closeOnClick/></DropdownMenuRadioGroup></WorkspaceMenuContent></DropdownMenu>}>{filtered.length} 项</WorkspaceListHeader>
             <div className="workspace-row-list">
             {filtered.map(i=>{const Icon=typeIcons[i.type]??FileText;return <div key={i.id} className="vault-list-row flex min-w-0 items-center" data-workspace-row={i.id} data-disabled={busy?'':undefined} aria-current={detail?.id===i.id?'true':undefined}><WorkspaceAction data-vault-row-button="" aria-current={detail?.id===i.id?'true':undefined} className="vault-item-row flex min-w-0 flex-1 items-center text-start" disabled={busy} onClick={()=>select(i.id)} aria-label={i.name}>
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted"><VaultPlatformIcon item={i} fallback={Icon}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{i.name}</span><small className="block truncate text-xs text-muted-foreground">{i.username||i.uri||typeNames[i.type]||'项目'}</small></span>{filter!=='totp'&&<small className="vault-type-tag">{i.hasApiKey?'API 密钥':i.hasTotp&&i.type===1?'双重验证':typeNames[i.type]??'项目'}</small>}{filter==='totp'&&<strong className="font-mono text-lg">{codes[i.id]?.code??'——'}</strong>}{i.favorite&&<Star className="size-4"/>}
-            </WorkspaceAction>{rowActions(i)}</div>})}{!filtered.length&&<p className="p-4 text-center text-sm text-muted-foreground">没有匹配的项目</p>}</div>
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted"><VaultPlatformIcon group={links.get(i)?.platform} iconSession={iconSession} fallback={Icon}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{i.name}</span><small className="block truncate text-xs text-muted-foreground">{i.username||i.uri||typeNames[i.type]||'项目'}</small></span>{filter==='totp'&&<strong className="font-mono text-lg">{codes[i.id]?.code??'——'}</strong>}{i.favorite&&<Star className="size-4"/>}
+            </WorkspaceAction>{rowActions(i)}{filter!=='totp'&&<small className="vault-type-tag">{i.hasApiKey?'API 密钥':i.hasTotp&&i.type===1?'双重验证':typeNames[i.type]??'项目'}</small>}</div>})}{!filtered.length&&<p className="p-4 text-center text-sm text-muted-foreground">没有匹配的项目</p>}</div>
           </section>
         </div>
       </div>
@@ -295,7 +321,7 @@ export function NativeVaultPage({origin}:{origin:string}){
         {error&&<div className="px-4 pt-2"><VaultFeedback title="操作未完成" message={error}/></div>}{readbackWarning&&<div className="px-4 pt-2"><VaultFeedback warning title="已写入，等待重新读取" message={readbackWarning}/></div>}
         {detail&&!draft&&<ScrollArea className="vault-dialog-scroll">
           <section className="vault-detail-pane" aria-label="项目详情">
-            {detail?<div className="grid min-w-0 gap-2"><div className="vault-detail-heading"><div className="flex min-w-0 flex-1 items-center gap-3"><span className="flex size-11 shrink-0 items-center justify-center rounded-md border bg-muted"><VaultPlatformIcon item={detail} fallback={typeIcons[detail.type]??FileText}/></span><div className="min-w-0"><h2 className="text-(length:--font-size-heading) font-medium break-all">{detail.name}</h2><small className="text-muted-foreground">{typeNames[detail.type]??'项目'}{detail.folderId&&data.folders.find(f=>f.id===detail.folderId)?' · '+data.folders.find(f=>f.id===detail.folderId)?.name:''}</small></div></div><div className="flex shrink-0 items-center gap-1"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={busy} />} aria-label="项目更多操作"><EllipsisVertical/></DropdownMenuTrigger><WorkspaceMenuContent align="end" className="w-44" aria-label="项目操作"><WorkspaceMenuItem icon={Pencil} label="编辑" disabled={pendingReconcile||!detail.canEdit||!!detail.deletedDate} onClick={()=>edit()}/>{detail.canEdit&&!detail.deletedDate&&<><WorkspaceMenuItem icon={Star} label={detail.favorite?'取消收藏':'收藏'} disabled={pendingReconcile} onClick={()=>toggleMetadata('favorite',!detail.favorite)}/><WorkspaceMenuItem icon={Archive} label={detail.archivedDate?'取消归档':'归档'} disabled={pendingReconcile} onClick={()=>toggleMetadata('archived',!detail.archivedDate)}/></>}{detail.canTrash&&<WorkspaceMenuItem icon={detail.deletedDate?Archive:Trash2} label={detail.deletedDate?'恢复':'移到废纸篓'} variant={detail.deletedDate?undefined:'destructive'} disabled={pendingReconcile} onClick={()=>trash()}/>}</WorkspaceMenuContent></DropdownMenu></div></div>{!detail.canEdit&&!detail.restricted&&<VaultFeedback warning title="只读项目" message={detail.editRestriction??'当前项目暂不支持安全编辑。'}/>}<DetailRows key={detail.id} detail={detail} code={codes[detail.id]} onShowTotp={()=>{setFilter('totp');setPane('main');setDetail(null);}}/></div>:null}
+            {detail?<div className="grid min-w-0 gap-2"><div className="vault-detail-heading"><div className="flex min-w-0 flex-1 items-center gap-3"><span className="flex size-11 shrink-0 items-center justify-center rounded-md border bg-muted"><VaultPlatformIcon item={detail} iconSession={iconSession} fallback={typeIcons[detail.type]??FileText}/></span><div className="min-w-0"><h2 className="text-(length:--font-size-heading) font-medium break-all">{detail.name}</h2><small className="text-muted-foreground">{typeNames[detail.type]??'项目'}{detail.folderId&&data.folders.find(f=>f.id===detail.folderId)?' · '+data.folders.find(f=>f.id===detail.folderId)?.name:''}</small></div></div><div className="flex shrink-0 items-center gap-1"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={busy} />} aria-label="项目更多操作"><EllipsisVertical/></DropdownMenuTrigger><WorkspaceMenuContent align="end" className="w-44" aria-label="项目操作"><WorkspaceMenuItem icon={Pencil} label="编辑" disabled={pendingReconcile||!detail.canEdit||!!detail.deletedDate} onClick={()=>edit()}/>{detail.canEdit&&!detail.deletedDate&&<><WorkspaceMenuItem icon={Star} label={detail.favorite?'取消收藏':'收藏'} disabled={pendingReconcile} onClick={()=>toggleMetadata('favorite',!detail.favorite)}/><WorkspaceMenuItem icon={Archive} label={detail.archivedDate?'取消归档':'归档'} disabled={pendingReconcile} onClick={()=>toggleMetadata('archived',!detail.archivedDate)}/></>}{detail.canTrash&&<WorkspaceMenuItem icon={detail.deletedDate?Archive:Trash2} label={detail.deletedDate?'恢复':'移到废纸篓'} variant={detail.deletedDate?undefined:'destructive'} disabled={pendingReconcile} onClick={()=>trash()}/>}</WorkspaceMenuContent></DropdownMenu></div></div>{!detail.canEdit&&!detail.restricted&&<VaultFeedback warning title="只读项目" message={detail.editRestriction??'当前项目暂不支持安全编辑。'}/>}<DetailRows key={detail.id} detail={detail} code={codes[detail.id]} onShowTotp={()=>{setFilter('totp');setPane('main');setDetail(null);}}/></div>:null}
           </section>
 
         </ScrollArea>}

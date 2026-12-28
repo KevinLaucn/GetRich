@@ -104,6 +104,7 @@ import { requestAccountOperation, type ChatUnresolvedSendIntent, type ChatSendIn
 import { inspectConnectionSendIntent, markConnectionRead, resolveConnectionSendIntent, sendConnectionMessage } from '@/services/chat';
 import { refreshChatConnection } from '@/services/chat/cache';
 import { chatCapabilities, chatProviderLabel } from '@/services/chat/capabilities';
+import { chatContactIdentity, type ChatContactContext } from '@/services/chat/contact-context';
 import './chat-workspace.css';
 
 function readChatConversationRoute(): string | null {
@@ -150,11 +151,22 @@ function readOptionalString(record: object, key: 'avatarUrl' | 'handle' | 'provi
 
 export interface ChatWorkspaceProps {
   channel: string;
-  onContactChange?: (contact: ChatConversationRecord | null) => void;
+  onContactChange?: (contact: ChatContactSelection | null) => void;
   showUnreadDot?: boolean;
   example?: boolean;
   inbox?: SocialInboxState;
 }
+
+type ChatContactSelection = Pick<ChatConversationRecord,
+  'id' | 'channel' | 'displayNumber' | 'from' | 'name' | 'status' | 'email' | 'visitorId'
+> & {
+  live: boolean;
+  avatarUrl?: string;
+  contact?: string;
+  identityScope?: string;
+  integrationAccountId?: string;
+  chatContext: ChatContactContext;
+};
 
 export function ChatWorkspace({
   channel,
@@ -412,16 +424,39 @@ export function ChatWorkspace({
       })), [exampleConversation, example, history.messages, prefs, today]);
 
   const displayNumber = formatChatConversationNumber(current?.displayNumber);
-  const presence = example ? exampleChatVisitorSession(current)?.presence : liveRow?.presence;
+  const session = example ? exampleChatVisitorSession(current) ?? undefined : undefined;
+  const presence = example ? session?.presence : liveRow?.presence;
 
-  const selectedContact = useMemo(
-    () => !example && current
-      ? { ...current, time: chatTime({ sentAt: current.time }).time }
-      : current,
-    [current, example, prefs, today],
-  );
+  // The global contact panel only needs the selected participant, never the
+  // inbox row, message text, private notes, or connection configuration.
+  const selectedContact = useMemo<ChatContactSelection | null>(() => {
+    if (!current) return null;
+    const { id, channel, from, name, displayNumber, status } = current;
+    const handle = readOptionalString(current, 'handle');
+    const identity = example
+      ? {
+          contact: channel === 'web' ? current.visitorId : handle,
+          visitorId: current.visitorId,
+          email: current.email,
+        }
+      : liveRow && chatContactIdentity(liveRow);
+    return {
+      id, channel, from, name, displayNumber, status, live: !example,
+      avatarUrl: readOptionalString(current, 'avatarUrl'),
+      ...identity,
+      chatContext: {
+        handle,
+        account: example ? current.accountLabel : liveRow?.accountUsername || undefined,
+        updatedAt: liveRow?.updatedAt,
+        presence,
+        session,
+        topic: example ? current.topic : undefined,
+      },
+    };
+  }, [current, example, liveRow, presence, session]);
   useEffect(() => {
-    onContactChange?.(selectedContact ?? null);
+    onContactChange?.(selectedContact);
+    return () => onContactChange?.(null);
   }, [selectedContact, onContactChange]);
 
   const currentStatus: ChatStateKey =
@@ -1477,7 +1512,7 @@ export function ChatWorkspace({
                         x.channel,
                         x.from,
                       );
-                      const viaLabel = formatViaAccount(x.name, x.channel);
+                      const viaLabel = formatViaAccount(x.accountLabel ?? x.name, x.channel);
                       return (
                         <WorkspaceAction
                           type="button"

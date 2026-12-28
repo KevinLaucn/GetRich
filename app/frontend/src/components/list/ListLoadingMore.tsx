@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { Button } from '@/components/ui/button';
 
 export interface ListLoadingMoreProps {
@@ -43,7 +44,7 @@ export function ListLoadingMore({
         disabled={isFetchingNextPage}
         onClick={onLoadMore}
       >
-        {isFetchingNextPage ? '正在加载…' : '加载更多'}
+        {isFetchingNextPage ? <><Spinner aria-hidden="true" />正在加载…</> : '加载更多'}
       </Button>
     </div>
   );

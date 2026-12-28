@@ -13,7 +13,6 @@ import {
   ItemMedia,
   ItemTitle,
 } from '@/components/ui/item';
-import { Separator } from '@/components/ui/separator';
 import {
   Archive,
   ArchiveRestore,
@@ -496,7 +495,29 @@ export function MailActionModals({
   return (
     <>
       {blockSender && (
-        <Modal title="屏蔽发件人" close={closeBlock} width="sm:max-w-lg">
+        <Modal
+          title="屏蔽发件人"
+          close={closeBlock}
+          width="sm:max-w-lg"
+          footer={
+            <DialogFooter>
+              <Button type="button" variant="outline" radius="lg" onClick={closeBlock}>
+                取消
+              </Button>
+              <Button
+                type="button"
+                radius="lg"
+                onClick={() => {
+                  const chosen = canMoveBlockedThread && moveToSpam;
+                  closeBlock();
+                  void onConfirmBlock?.({ sender: blockSender, moveToSpam: chosen });
+                }}
+              >
+                确认屏蔽
+              </Button>
+            </DialogFooter>
+          }
+        >
           <div className="flex flex-col gap-4">
             <small className="text-muted-foreground">
               此操作只保存屏蔽名单，不会自动转移新邮件。
@@ -520,23 +541,6 @@ export function MailActionModals({
                 <span>同时将当前线程移入垃圾邮件</span>
               </label>
             )}
-            <Separator />
-            <DialogFooter>
-              <Button type="button" variant="outline" radius="lg" onClick={closeBlock}>
-                取消
-              </Button>
-              <Button
-                type="button"
-                radius="lg"
-                onClick={() => {
-                  const chosen = canMoveBlockedThread && moveToSpam;
-                  closeBlock();
-                  void onConfirmBlock?.({ sender: blockSender, moveToSpam: chosen });
-                }}
-              >
-                确认屏蔽
-              </Button>
-            </DialogFooter>
           </div>
         </Modal>
       )}

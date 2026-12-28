@@ -2,6 +2,7 @@ import {
   downloadWebDavBinary,
   requestAccountOperation,
   uploadWebDavBinary,
+  type IntegrationCredentialRevealResponse,
   type WebDavActivityListResponse,
   type WebDavCredentialCreateRequest,
   type WebDavCredentialDto,
@@ -89,6 +90,18 @@ export const webdavApi = {
 
   createCredential: (body: WebDavCredentialCreateRequest): Promise<WebDavCredentialSecretResponse> =>
     requestAccountOperation('webdavCredentialCreate', { body }),
+
+  revealCredentialPassword: (
+    id: string,
+    generation: number,
+    accountPassword: string,
+    signal: AbortSignal,
+  ): Promise<IntegrationCredentialRevealResponse> =>
+    requestAccountOperation('webdavCredentialRevealPassword', {
+      path: { id },
+      body: { generation, accountPassword },
+      signal,
+    }),
 
   resetCredentialPassword: (id: string): Promise<WebDavCredentialSecretResponse> =>
     requestAccountOperation('webdavCredentialResetPassword', { path: { id } }),

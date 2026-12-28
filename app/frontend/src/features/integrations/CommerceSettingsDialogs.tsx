@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, CircleCheck, Copy, ExternalLink, Link2Off, RefreshCw, ShieldCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
+import { getMemoryCacheScope } from '@/lib/query-client';
 import {
   type AmazonAdsConfigurationResponse,
   type AmazonAdsVerifyResponse,
@@ -78,14 +79,17 @@ function statusBadge(configured?: boolean, enabled?: boolean, health?: string, a
 export function AmazonSpApiSettingsDialog({
   app,
   canManage,
+  active,
   initiallyOpen = false,
 }: {
   app: IntegrationCardApp;
   canManage: boolean;
+  active: boolean;
   initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(canManage && initiallyOpen);
   const [loading, setLoading] = useState(false);
+  const [loadedScope, setLoadedScope] = useState<string | null>(null);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<AmazonSpApiConfigurationResponse | null>(null);
   const [authorizationId, setAuthorizationId] = useState('');
@@ -104,10 +108,15 @@ export function AmazonSpApiSettingsDialog({
   const [savedNotice, setSavedNotice] = useState(false);
 
   const secretReveal = useCredentialReveal('amazon_sp_client_secret', config?.revision, open && canManage && !loading);
+  const dialogReady = loadedScope !== null && loadedScope === secretReveal.accountScope;
   const tokenReveal = useCredentialReveal('amazon_sp_refresh_token', config?.revision, open && canManage && !loading && selectedAuthorization?.region === region && config?.clientId === clientId, authorizationId || undefined);
 
   useEffect(() => {
-    if (!open || !canManage) return undefined;
+    if (!open || !canManage || !active) {
+      if (open && !active) setOpen(false);
+      setLoadedScope(null);
+      return undefined;
+    }
     const controller = new AbortController();
     setLoading(true);
     setLoadError('');
@@ -136,10 +145,13 @@ export function AmazonSpApiSettingsDialog({
         if (!controller.signal.aborted) setLoadError('暂时无法读取 Amazon SP-API 配置。');
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setLoadedScope(secretReveal.accountScope);
+        }
       });
     return () => controller.abort();
-  }, [open, canManage, secretReveal.accountScope]);
+  }, [open, canManage, active, secretReveal.accountScope]);
 
   const marketplaces = testResult
     ? testResult.marketplaces
@@ -255,10 +267,20 @@ export function AmazonSpApiSettingsDialog({
 
   return (
     <>
-      <Button type="button" variant="outline" size="sm" disabled={!canManage} onClick={() => setOpen(true)}>
-        配置
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={!canManage}
+        aria-busy={open && !dialogReady || undefined}
+        onClick={() => {
+          setLoadedScope(null);
+          setOpen(!open);
+        }}
+      >
+        {open && !dialogReady ? <><Spinner className="size-3.5" /> 取消读取</> : '配置'}
       </Button>
-      {canManage && open ? (
+      {canManage && open && active && dialogReady ? (
         <Modal
           close={() => {
             secretReveal.clear();
@@ -296,13 +318,7 @@ export function AmazonSpApiSettingsDialog({
               purpose={app.purpose}
               badge={statusBadge(config?.configured, config?.enabled, config?.health)}
             />
-            {loading ? (
-              <div className="grid gap-3">
-                <Skeleton className="h-8 w-full" />
-                <Skeleton className="h-8 w-full" />
-                <Skeleton className="h-8 w-full" />
-              </div>
-            ) : loadError ? (
+            {loadError ? (
               <Alert variant="error"><CircleAlert className="size-4" /><AlertDescription>{loadError}</AlertDescription></Alert>
             ) : config ? (
               <>
@@ -445,6 +461,22 @@ export function AmazonSpApiSettingsDialog({
   );
 }
 
+// A write belongs to the account even if its dialog closes. Only the opening
+// that started it may update the form or navigate to an OAuth provider.
+function commerceAction(controller: AbortController | null, accountScope: string) {
+  if (!controller) return null;
+  const { signal } = controller;
+  const current = () => !signal.aborted && accountScope === getMemoryCacheScope();
+  if (!current()) return null;
+  return {
+    signal,
+    current,
+    refreshLifecycle: () => accountScope === getMemoryCacheScope()
+      ? refreshIntegrationAfterWrite('lifecycle')
+      : undefined,
+  };
+}
+
 // ============================================================================
 // Amazon Ads
 // ============================================================================
@@ -452,14 +484,17 @@ export function AmazonSpApiSettingsDialog({
 export function AmazonAdsSettingsDialog({
   app,
   canManage,
+  active,
   initiallyOpen = false,
 }: {
   app: IntegrationCardApp;
   canManage: boolean;
+  active: boolean;
   initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(canManage && initiallyOpen);
   const [loading, setLoading] = useState(false);
+  const [loadedScope, setLoadedScope] = useState<string | null>(null);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<AmazonAdsConfigurationResponse | null>(null);
   const [region, setRegion] = useState<CommerceAmazonRegion>('na');
@@ -471,41 +506,53 @@ export function AmazonAdsSettingsDialog({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [callbackCopied, setCallbackCopied] = useState(false);
+  const configRead = useRef<AbortController | null>(null);
 
   const secretReveal = useCredentialReveal('amazon_ads_client_secret', config?.revision, open && canManage && !loading);
+  const dialogReady = loadedScope !== null && loadedScope === secretReveal.accountScope;
 
-  const loadConfig = (signal?: AbortSignal) => {
+  const loadConfig = (signal: AbortSignal, initial = false) => {
     setLoading(true);
     setLoadError('');
     void commerceIntegrationsApi
       .getAmazonAds(signal)
       .then((data) => {
-        if (signal?.aborted) return;
+        if (signal.aborted) return;
         setConfig(data);
         setRegion(data.region);
         setClientId(data.clientId ?? '');
         setSelectedProfileId(data.selectedProfileId ?? '');
       })
       .catch(() => {
-        if (!signal?.aborted) setLoadError('暂时无法读取 Amazon Ads 配置。');
+        if (!signal.aborted) setLoadError('暂时无法读取 Amazon Ads 配置。');
       })
       .finally(() => {
-        if (!signal?.aborted) setLoading(false);
+        if (!signal.aborted) {
+          setLoading(false);
+          if (initial) setLoadedScope(secretReveal.accountScope);
+        }
       });
   };
 
-  useEffect(() => {
-    if (!open || !canManage) return undefined;
+  useLayoutEffect(() => {
+    if (!open || !canManage || !active) {
+      if (open && !active) setOpen(false);
+      setLoadedScope(null);
+      return undefined;
+    }
     const controller = new AbortController();
+    configRead.current = controller;
+    setConfig(null);
+    setBusy(null);
     setError('');
     setNotice('');
     setCallbackCopied(false);
     setVerifyResult(null);
     setClientSecret('');
     secretReveal.clear();
-    loadConfig(controller.signal);
+    loadConfig(controller.signal, true);
     return () => controller.abort();
-  }, [open, canManage, secretReveal.accountScope]);
+  }, [open, canManage, active, secretReveal.accountScope]);
 
   const profiles = verifyResult?.profiles ?? config?.profiles ?? [];
   const appCredentialChanged = clientId.trim() !== (config?.clientId ?? '');
@@ -516,16 +563,20 @@ export function AmazonAdsSettingsDialog({
   const canConnect = ready && Boolean(config?.configured && config.enabled && !configDirty);
 
   async function copyCallback() {
-    if (!config?.callbackUrl) return;
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action || !config?.callbackUrl) return;
     try {
       await navigator.clipboard.writeText(config.callbackUrl);
+      if (!action.current()) return;
       setCallbackCopied(true);
     } catch {
-      setError('复制失败，请手动选择回调地址。');
+      if (action.current()) setError('复制失败，请手动选择回调地址。');
     }
   }
 
   async function handleSave() {
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action) return;
     if (!clientId.trim()) {
       setError('请填写 Amazon Ads LWA Client ID。');
       return;
@@ -545,27 +596,32 @@ export function AmazonAdsSettingsDialog({
         selectedProfileId: selectedProfileId.trim() || null,
         revision: config?.revision ?? null,
       });
-      setConfig(updated);
-      setClientSecret('');
-      secretReveal.clear();
-      setNotice('Amazon Ads 应用配置已保存。');
-      await refreshIntegrationAfterWrite('lifecycle');
+      if (action.current()) {
+        setConfig(updated);
+        setClientSecret('');
+        secretReveal.clear();
+        setNotice('Amazon Ads 应用配置已保存。');
+      }
+      await action.refreshLifecycle();
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
-      setError(commerceErrorMessages[code] ?? '保存配置失败。');
+      if (action.current()) setError(commerceErrorMessages[code] ?? '保存配置失败。');
     } finally {
-      setBusy(null);
+      if (action.current()) setBusy(null);
     }
   }
 
   async function handleStartOAuth() {
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action) return;
     setBusy('oauth');
     setError('');
     setNotice('');
     try {
       const res = await commerceIntegrationsApi.startAmazonAdsOAuth();
-      window.location.assign(res.authorizationUrl);
+      if (action.current()) window.location.assign(res.authorizationUrl);
     } catch (err) {
+      if (!action.current()) return;
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '请先保存 Client ID 与 Client Secret 后再发起授权。');
       setBusy(null);
@@ -573,46 +629,64 @@ export function AmazonAdsSettingsDialog({
   }
 
   async function handleVerify() {
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action) return;
     setBusy('verify');
     setError('');
     setNotice('');
     try {
       const res = await commerceIntegrationsApi.verifyAmazonAds();
-      setVerifyResult(res);
-      loadConfig();
-      await refreshIntegrationAfterWrite('lifecycle');
+      if (action.current()) {
+        setVerifyResult(res);
+        loadConfig(action.signal);
+      }
+      await action.refreshLifecycle();
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
-      setError(commerceErrorMessages[code] ?? '验证广告 Profile 失败。');
+      if (action.current()) setError(commerceErrorMessages[code] ?? '验证广告 Profile 失败。');
     } finally {
-      setBusy(null);
+      if (action.current()) setBusy(null);
     }
   }
 
   async function handleDisconnect() {
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action) return;
     setBusy('disconnect');
     setError('');
     setNotice('');
     try {
       const res = await commerceIntegrationsApi.disconnectAmazonAds();
-      setNotice(res.message);
-      setVerifyResult(null);
-      setSelectedProfileId('');
-      loadConfig();
-      await refreshIntegrationAfterWrite('lifecycle');
+      if (action.current()) {
+        setNotice(res.message);
+        setVerifyResult(null);
+        setSelectedProfileId('');
+        loadConfig(action.signal);
+      }
+      await action.refreshLifecycle();
     } catch {
-      setError('断开本地授权失败。');
+      if (action.current()) setError('断开本地授权失败。');
     } finally {
-      setBusy(null);
+      if (action.current()) setBusy(null);
     }
   }
 
   return (
     <>
-      <Button type="button" variant="outline" size="sm" disabled={!canManage} onClick={() => setOpen(true)}>
-        配置
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={!canManage}
+        aria-busy={open && !dialogReady || undefined}
+        onClick={() => {
+          setLoadedScope(null);
+          setOpen(!open);
+        }}
+      >
+        {open && !dialogReady ? <><Spinner className="size-3.5" /> 取消读取</> : '配置'}
       </Button>
-      {canManage && open ? (
+      {canManage && open && active && dialogReady ? (
         <Modal
           close={() => {
             secretReveal.clear();
@@ -648,16 +722,11 @@ export function AmazonAdsSettingsDialog({
               purpose={app.purpose}
               badge={statusBadge(config?.configured, config?.enabled, config?.health, config?.authorized)}
             />
-            {loading ? (
-              <div className="grid gap-3">
-                <Skeleton className="h-8 w-full" />
-                <Skeleton className="h-8 w-full" />
-                <Skeleton className="h-8 w-full" />
-              </div>
-            ) : loadError ? (
+            {loadError ? (
               <Alert variant="error"><CircleAlert className="size-4" /><AlertDescription>{loadError}</AlertDescription></Alert>
-            ) : config ? (
-              <>
+            ) : null}
+            {config ? (
+              <div className="contents" inert={loading || !!loadError} aria-busy={loading || undefined}>
                 <section className="grid gap-3" aria-label="应用凭据">
                   <h3 className="text-sm font-medium">应用凭据</h3>
                   <div className="grid gap-1.5">
@@ -736,7 +805,7 @@ export function AmazonAdsSettingsDialog({
                     </section>
                   </>
                 ) : null}
-              </>
+              </div>
             ) : null}
 
             {verifyResult ? (
@@ -788,14 +857,17 @@ const etsyScopeLabels: Record<string, string> = {
 export function EtsySettingsDialog({
   app,
   canManage,
+  active,
   initiallyOpen = false,
 }: {
   app: IntegrationCardApp;
   canManage: boolean;
+  active: boolean;
   initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(canManage && initiallyOpen);
   const [loading, setLoading] = useState(false);
+  const [loadedScope, setLoadedScope] = useState<string | null>(null);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<EtsyConfigurationResponse | null>(null);
   const [keystring, setKeystring] = useState('');
@@ -808,59 +880,75 @@ export function EtsySettingsDialog({
   const [notice, setNotice] = useState('');
 
   const secretReveal = useCredentialReveal('etsy_shared_secret', config?.revision, open && canManage && !loading);
+  const configRead = useRef<AbortController | null>(null);
+  const dialogReady = loadedScope !== null && loadedScope === secretReveal.accountScope;
   const keystringChanged = keystring.trim() !== (config?.keystring ?? '');
   const needsSharedSecret = !config?.hasSharedSecret || keystringChanged;
   const appCredentialsChanged = keystringChanged || Boolean(sharedSecret.trim());
   const configDirty = !config?.configured || appCredentialsChanged || selectedShopId !== (config?.selectedShopId ?? '');
   const canSave = Boolean(config && !loading && !loadError && busy === null && configDirty && keystring.trim() && (!needsSharedSecret || sharedSecret.trim()));
-  const canConnect = Boolean(config?.configured && config.hasSharedSecret && config.enabled && !loading && busy === null && !configDirty);
+  const canConnect = Boolean(config?.configured && config.hasSharedSecret && config.enabled && !loading && !loadError && busy === null && !configDirty);
   const grantedCount = config?.grantedScopes?.filter((scope) => config.scopes.includes(scope)).length;
 
-  const loadConfig = (signal?: AbortSignal) => {
+  const loadConfig = (signal: AbortSignal, initial = false) => {
     setLoading(true);
     setLoadError('');
     void commerceIntegrationsApi
       .getEtsy(signal)
       .then((data) => {
-        if (signal?.aborted) return;
+        if (signal.aborted) return;
         setConfig(data);
         setKeystring(data.keystring ?? '');
         setSelectedShopId(data.selectedShopId ?? '');
       })
       .catch(() => {
-        if (!signal?.aborted) setLoadError('暂时无法读取 Etsy 配置。');
+        if (!signal.aborted) setLoadError('暂时无法读取 Etsy 配置。');
       })
       .finally(() => {
-        if (!signal?.aborted) setLoading(false);
+        if (!signal.aborted) {
+          setLoading(false);
+          if (initial) setLoadedScope(secretReveal.accountScope);
+        }
       });
   };
 
-  useEffect(() => {
-    if (!open || !canManage) return undefined;
+  useLayoutEffect(() => {
+    if (!open || !canManage || !active) {
+      if (open && !active) setOpen(false);
+      setLoadedScope(null);
+      return undefined;
+    }
     const controller = new AbortController();
+    configRead.current = controller;
+    setConfig(null);
+    setBusy(null);
     setError('');
     setNotice('');
     setCallbackCopied(false);
     setVerifyResult(null);
     setSharedSecret('');
-    loadConfig(controller.signal);
+    loadConfig(controller.signal, true);
     return () => controller.abort();
-  }, [open, canManage, secretReveal.accountScope]);
+  }, [open, canManage, active, secretReveal.accountScope]);
 
   const shops = verifyResult?.shops?.length ? verifyResult.shops : config?.shops ?? [];
 
   async function copyCallback() {
-    if (!config?.callbackUrl) return;
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action || !config?.callbackUrl) return;
     try {
       await navigator.clipboard.writeText(config.callbackUrl);
+      if (!action.current()) return;
       setCallbackCopied(true);
-      window.setTimeout(() => setCallbackCopied(false), 2000);
+      window.setTimeout(() => { if (action.current()) setCallbackCopied(false); }, 2000);
     } catch {
-      setError('无法写入剪贴板，请手动复制。');
+      if (action.current()) setError('无法写入剪贴板，请手动复制。');
     }
   }
 
   async function handleSave() {
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action) return;
     if (!keystring.trim()) {
       setError('请填写 Etsy App Keystring (Client ID)。');
       return;
@@ -879,27 +967,32 @@ export function EtsySettingsDialog({
         selectedShopId: selectedShopId.trim() || null,
         revision: config?.revision ?? null,
       });
-      setConfig(updated);
-      setSharedSecret('');
-      secretReveal.clear();
-      setSelectedShopId(updated.selectedShopId ?? '');
-      await refreshIntegrationAfterWrite('lifecycle');
+      if (action.current()) {
+        setConfig(updated);
+        setSharedSecret('');
+        secretReveal.clear();
+        setSelectedShopId(updated.selectedShopId ?? '');
+      }
+      await action.refreshLifecycle();
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
-      setError(commerceErrorMessages[code] ?? '保存 Etsy 配置失败。');
+      if (action.current()) setError(commerceErrorMessages[code] ?? '保存 Etsy 配置失败。');
     } finally {
-      setBusy(null);
+      if (action.current()) setBusy(null);
     }
   }
 
   async function handleStartOAuth() {
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action) return;
     setBusy('oauth');
     setError('');
     setNotice('');
     try {
       const res = await commerceIntegrationsApi.startEtsyOAuth();
-      window.location.assign(res.authorizationUrl);
+      if (action.current()) window.location.assign(res.authorizationUrl);
     } catch (err) {
+      if (!action.current()) return;
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '请先保存 Keystring 后再发起 Etsy PKCE 授权。');
       setBusy(null);
@@ -907,46 +1000,64 @@ export function EtsySettingsDialog({
   }
 
   async function handleVerify() {
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action) return;
     setBusy('verify');
     setError('');
     setNotice('');
     try {
       const res = await commerceIntegrationsApi.verifyEtsy();
-      setVerifyResult(res);
-      loadConfig();
-      await refreshIntegrationAfterWrite('lifecycle');
+      if (action.current()) {
+        setVerifyResult(res);
+        loadConfig(action.signal);
+      }
+      await action.refreshLifecycle();
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
-      setError(commerceErrorMessages[code] ?? '验证 Etsy 店铺失败。');
+      if (action.current()) setError(commerceErrorMessages[code] ?? '验证 Etsy 店铺失败。');
     } finally {
-      setBusy(null);
+      if (action.current()) setBusy(null);
     }
   }
 
   async function handleDisconnect() {
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action) return;
     setBusy('disconnect');
     setError('');
     setNotice('');
     try {
       const res = await commerceIntegrationsApi.disconnectEtsy();
-      setNotice(res.message);
-      setVerifyResult(null);
-      setSelectedShopId('');
-      loadConfig();
-      await refreshIntegrationAfterWrite('lifecycle');
+      if (action.current()) {
+        setNotice(res.message);
+        setVerifyResult(null);
+        setSelectedShopId('');
+        loadConfig(action.signal);
+      }
+      await action.refreshLifecycle();
     } catch {
-      setError('断开本地 Etsy 连接失败。');
+      if (action.current()) setError('断开本地 Etsy 连接失败。');
     } finally {
-      setBusy(null);
+      if (action.current()) setBusy(null);
     }
   }
 
   return (
     <>
-      <Button type="button" variant="outline" size="sm" disabled={!canManage} onClick={() => setOpen(true)}>
-        配置
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={!canManage}
+        aria-busy={open && !dialogReady || undefined}
+        onClick={() => {
+          setLoadedScope(null);
+          setOpen(!open);
+        }}
+      >
+        {open && !dialogReady ? <><Spinner className="size-3.5" /> 取消读取</> : '配置'}
       </Button>
-      {canManage && open ? (
+      {canManage && open && active && dialogReady ? (
         <Modal
           close={() => setOpen(false)}
           bodyLayout="flush"
@@ -984,19 +1095,14 @@ export function EtsySettingsDialog({
               purpose={app.purpose}
               badge={statusBadge(config?.configured, config?.enabled, config?.health, config?.authorized)}
             />
-            {loading ? (
-              <div className="grid gap-3">
-                <Skeleton className="h-8 w-full" />
-                <Skeleton className="h-8 w-full" />
-                <Skeleton className="h-8 w-full" />
-              </div>
-            ) : loadError ? (
+            {loadError ? (
               <Alert variant="error">
                 <CircleAlert className="size-4" />
                 <AlertDescription>{loadError}</AlertDescription>
               </Alert>
-            ) : config ? (
-              <>
+            ) : null}
+            {config ? (
+              <div className="contents" inert={loading || !!loadError} aria-busy={loading || undefined}>
                 <section className="grid gap-3" aria-label="应用凭据">
                   <h3 className="text-sm font-medium">应用凭据</h3>
                   <div className="grid gap-1.5">
@@ -1074,11 +1180,11 @@ export function EtsySettingsDialog({
                     </InputGroup>
                   </div>
                 </section>
-              </>
+              </div>
             ) : null}
 
             {config?.authorized ? (
-              <Frame>
+              <Frame inert={loading || !!loadError}>
                 <FrameHeader>
                   <FrameTitle>已授权店铺</FrameTitle>
                 </FrameHeader>
@@ -1181,7 +1287,7 @@ export function MedusaSettingsDialog({
   initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(canManage && initiallyOpen);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<MedusaConfigurationResponse | null>(null);
   const [baseUrl, setBaseUrl] = useState('');
@@ -1195,7 +1301,10 @@ export function MedusaSettingsDialog({
   const keyReveal = useCredentialReveal('medusa_secret_api_key', config?.revision, open && canManage && !loading);
 
   useEffect(() => {
-    if (!open || !canManage) return undefined;
+    if (!open || !canManage) {
+      setLoading(true);
+      return undefined;
+    }
     const controller = new AbortController();
     setLoading(true);
     setLoadError('');
@@ -1326,13 +1435,8 @@ export function MedusaSettingsDialog({
               <FrameHeader>
                 <FrameTitle>连接配置</FrameTitle>
               </FrameHeader>
-              <FramePanel className="grid gap-4">
-                {loading ? (
-                  <div className="grid gap-3">
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-10 w-full" />
-                  </div>
-                ) : loadError ? (
+              <FramePanel className="grid gap-4" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
+                {loadError && !loading ? (
                   <Alert variant="error">
                     <CircleAlert className="size-4" />
                     <AlertDescription>{loadError}</AlertDescription>
@@ -1343,19 +1447,21 @@ export function MedusaSettingsDialog({
                       <label htmlFor="medusa-url" className="text-sm font-medium">
                       Medusa 服务地址（仅受控 HTTPS）
                     </label>
-                    <Input
-                      id="medusa-url"
-                      name="medusa-url"
-                      autoComplete="off"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      value={baseUrl}
-                      placeholder="https://admin.example.com"
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                        setBaseUrl(e.target.value);
-                        setTestResult(null);
-                      }}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <Input
+                        id="medusa-url"
+                        name="medusa-url"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        value={baseUrl}
+                        placeholder="https://admin.example.com"
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                          setBaseUrl(e.target.value);
+                          setTestResult(null);
+                        }}
+                      />
+                    )}
                     <small className="text-muted-foreground">
                       仅接受公网 HTTPS 域名，禁止内网/回环/元数据地址与自动跳转。
                     </small>
@@ -1365,31 +1471,33 @@ export function MedusaSettingsDialog({
                     <label htmlFor="medusa-secret" className="text-sm font-medium">
                       v2 Admin Secret API Key
                     </label>
-                    <IntegrationSecretInput
-                      id="medusa-secret"
-                      label="Secret API Key"
-                      value={secretKey}
-                      saved={Boolean(config?.hasSecretApiKey)}
-                      revealed={keyReveal.revealed}
-                      revealBusy={keyReveal.busy}
-                      placeholder={
-                        config?.hasSecretApiKey
-                          ? `已保存 (${config.secretKeyMasked ?? '••••'})，留空保留旧值`
-                          : 'sk_...'
-                      }
-                      onToggleReveal={keyReveal.toggle}
-                      onClearReveal={keyReveal.clear}
-                      onChange={(value) => {
-                        setSecretKey(value);
-                        setTestResult(null);
-                      }}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <IntegrationSecretInput
+                        id="medusa-secret"
+                        label="Secret API Key"
+                        value={secretKey}
+                        saved={Boolean(config?.hasSecretApiKey)}
+                        revealed={keyReveal.revealed}
+                        revealBusy={keyReveal.busy}
+                        placeholder={
+                          config?.hasSecretApiKey
+                            ? `已保存 (${config.secretKeyMasked ?? '••••'})，留空保留旧值`
+                            : 'sk_...'
+                        }
+                        onToggleReveal={keyReveal.toggle}
+                        onClearReveal={keyReveal.clear}
+                        onChange={(value) => {
+                          setSecretKey(value);
+                          setTestResult(null);
+                        }}
+                      />
+                    )}
                     <small className="text-muted-foreground">
                       请使用 Admin Secret API Key（如 sk_...），不要使用 Storefront Publishable Key。
                     </small>
                   </div>
 
-                  {stores.length > 0 ? (
+                  {!loading && stores.length > 0 ? (
                     <div className="grid gap-1.5">
                       <label htmlFor="medusa-store" className="text-sm font-medium">
                         默认 Store
@@ -1419,21 +1527,21 @@ export function MedusaSettingsDialog({
                     </div>
                   ) : null}
 
-                  {testResult ? (
+                  {!loading && testResult ? (
                     <Alert variant={testResult.state === 'verified' ? 'success' : 'error'}>
                       {testResult.state === 'verified' ? <CircleCheck className="size-4" /> : <CircleAlert className="size-4" />}
                       <AlertDescription>{testResult.message}</AlertDescription>
                     </Alert>
                   ) : null}
 
-                  {savedNotice ? (
+                  {!loading && savedNotice ? (
                     <Alert variant="success">
                       <CircleCheck className="size-4" />
                       <AlertDescription>Medusa 配置已保存并验通。</AlertDescription>
                     </Alert>
                   ) : null}
 
-                  {error || keyReveal.revealError ? (
+                  {!loading && (error || keyReveal.revealError) ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
                       <AlertDescription>{error || keyReveal.revealError}</AlertDescription>

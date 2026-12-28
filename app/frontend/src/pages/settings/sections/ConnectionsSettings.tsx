@@ -186,6 +186,8 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const legacyMailbox =
     section === 'connections' && new URLSearchParams(search).get('category') === 'mail';
   const [vaultwardenDialogOpen, setVaultwardenDialogOpen] = useState(false);
+  const [activatedCard, setActivatedCard] = useState<{ providerId: string; search: string } | null>(null);
+  const activeProvider = activatedCard?.search === search ? activatedCard.providerId : null;
   const live = dataSource === 'live' && usesAccountApi;
   const snapshot = useSyncExternalStore(
     integrationStatuses.subscribe,
@@ -400,7 +402,15 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   if (legacyMailbox) return null;
 
   return (
-    <div className="@container flex min-w-0 flex-col gap-5">
+    <div
+      className="@container flex min-w-0 flex-col gap-5"
+      onClickCapture={(event) => {
+        if (!(event.target instanceof Element) || !event.target.closest('button')) return;
+        const card = event.target.closest<HTMLElement>('[data-integration-provider]');
+        const providerId = card?.dataset.integrationProvider;
+        if (providerId && providerId !== activeProvider) setActivatedCard({ providerId, search });
+      }}
+    >
       <div className="grid grid-cols-2 gap-3 @sm:grid-cols-4">
         {summaryMetrics.map(({ id, label, value, valueClass, icon: Icon, iconClass }) => {
           const isActive = statusFilter === id;
@@ -715,18 +725,21 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                               <AmazonSpApiSettingsDialog
                                 app={app}
                                 canManage={live && isSuperAdmin}
+                                active={activeProvider === null || activeProvider === app.id}
                                 initiallyOpen={targetService === app.id}
                               />
                             ) : app.id === 'amazon-ads' ? (
                               <AmazonAdsSettingsDialog
                                 app={app}
                                 canManage={live && isSuperAdmin}
+                                active={activeProvider === null || activeProvider === app.id}
                                 initiallyOpen={targetService === app.id}
                               />
                             ) : app.id === 'etsy' ? (
                               <EtsySettingsDialog
                                 app={app}
                                 canManage={live && isSuperAdmin}
+                                active={activeProvider === null || activeProvider === app.id}
                                 initiallyOpen={targetService === app.id}
                               />
                             ) : (

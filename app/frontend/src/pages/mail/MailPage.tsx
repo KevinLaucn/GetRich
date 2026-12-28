@@ -33,6 +33,7 @@ export function MailPage({
   const showUnreadCount = !suppressUnreadHints;
   const workspace = (sourceNotice?: string) => (
     <MailWorkspace
+      key={example ? 'example' : 'empty'}
       view={tab}
       selectView={selectTab}
       Modal={Modal}
@@ -59,7 +60,7 @@ export function MailPage({
         accountEmail={accountEmail}
         view={tab}
         selectView={selectTab}
-        onContactChange={(contact) => onContactChange?.(contact as WorkspaceRecord | null)}
+        onContactChange={onContactChange}
         renderEmpty={workspace}
         showUnreadCount={showUnreadCount}
         remoteImages={remoteImages}

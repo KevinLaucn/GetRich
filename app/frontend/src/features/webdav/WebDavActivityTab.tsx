@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Activity, RefreshCw } from 'lucide-react';
@@ -86,10 +87,7 @@ export function WebDavActivityTab({ scope }: WebDavActivityTabProps) {
           disabled={activityQuery.isFetching}
           onClick={() => void refreshLogs()}
         >
-          <RefreshCw
-            className={`size-3.5 ${activityQuery.isFetching ? 'animate-spin motion-reduce:animate-none' : ''}`}
-            aria-hidden="true"
-          />
+          {activityQuery.isFetching ? <Spinner className="size-3.5" aria-hidden="true" /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
           刷新
         </Button>
       </div>
@@ -225,7 +223,7 @@ export function WebDavActivityTab({ scope }: WebDavActivityTabProps) {
             disabled={loadingMore}
             onClick={() => void loadMore()}
           >
-            {loadingMore ? '加载中…' : '加载更多记录'}
+            {loadingMore ? <><Spinner aria-hidden="true" />加载中…</> : '加载更多记录'}
           </Button>
         </div>
       )}

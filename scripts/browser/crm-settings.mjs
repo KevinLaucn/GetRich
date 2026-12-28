@@ -2,6 +2,8 @@ import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
+// This fixture exercises browser-backed CRM edits and cross-tab storage
+// events. Use the default web build without FACAI_ACCOUNT_API_BUILD=1.
 const origin = (process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178').replace(/\/$/, '');
 let browser;
 try {
@@ -135,7 +137,7 @@ try {
   );
   assert.ok(await evaluate('!!' + button('编辑资料')));
   await evaluate(button('返回客户列表') + '.click()');
-  await check('location.pathname==="/app/contacts"');
+  await check('location.pathname==="/app/contacts" && !!document.querySelector(\'[aria-label="客户侧栏"] .workspace-nav-row\')');
   assert.ok(await evaluate(`(() => {
     const rows = [...document.querySelectorAll('[aria-label="客户侧栏"] .workspace-nav-row')];
     return rows.length > 0 && rows.every(row => row.querySelector('.workspace-nav-count')?.dataset.badgeVariant === 'outline');

@@ -191,7 +191,8 @@ try {
     false,
   );
   await click('更多地址');
-  await until('document.getElementById("shipping-destinationStateProvince")!==null');
+  // The free-text field shares this id until the region module loads.
+  await until('!!document.querySelector("#shipping-destinationStateProvince[role=combobox]")');
   await evaluate('document.getElementById("shipping-destinationStateProvince").focus()');
   await call('Input.insertText', { text: 'California' });
   await until(

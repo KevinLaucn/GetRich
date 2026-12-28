@@ -303,9 +303,6 @@ pub fn sanitize_cache_id(raw: &str) -> Result<String, PathError> {
 }
 
 fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -314,7 +311,7 @@ fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
             return true;
         }
     }
-    false
+    meta.file_type().is_symlink()
 }
 
 /// Resolve a managed relative path inside `root`, rejecting absolute paths, `..`, prefixes,

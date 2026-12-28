@@ -20,6 +20,7 @@ import {
   getActiveDesktopServer,
   isDesktopRuntime,
 } from '../lib/platform/index.ts';
+import type { DesktopHttpResponse } from '../lib/platform/types.ts';
 import { getMemoryCacheScope, subscribeCacheScope } from '../lib/query-client.ts';
 import type {
   ForegroundMailEvent,
@@ -965,4 +966,88 @@ export async function downloadWebDavBinary(path: string, signal?: AbortSignal): 
     throw invalid(502);
   }
   return response;
+}
+
+const MAX_VAULT_ICON_BYTES = 1024 * 1024;
+const VAULT_ICON_IMAGE_TYPES = new Set([
+  'image/png', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/webp',
+  'image/jpeg', 'image/gif', 'image/bmp', 'image/svg+xml',
+]);
+
+function vaultIconImageType(value?: string | null): string | null {
+  const mime = value?.split(';')[0]?.trim().toLowerCase();
+  return mime && VAULT_ICON_IMAGE_TYPES.has(mime) ? mime : null;
+}
+
+async function browserVaultIcon(url: URL, signal: AbortSignal): Promise<Blob | null> {
+  if (url.origin !== globalThis.location?.origin) return null;
+  const response = await fetch(url, {
+    credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+    cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  });
+  const mime = vaultIconImageType(response.headers.get('content-type'));
+  const length = Number(response.headers.get('content-length'));
+  if (response.status !== 200 || !mime || length > MAX_VAULT_ICON_BYTES || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    return null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_VAULT_ICON_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(new Uint8Array(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return total ? new Blob(chunks, { type: mime }) : null;
+}
+
+function decodeDesktopVaultIcon(response: DesktopHttpResponse | null | undefined): Blob | null {
+  if (!response) return null;
+  const mime = vaultIconImageType(response.headers['content-type']);
+  const encoded = response.bodyBase64;
+  if (response.status !== 200 || !mime || !encoded || encoded.length > Math.ceil(MAX_VAULT_ICON_BYTES / 3) * 4) return null;
+  const raw = atob(encoded);
+  if (!raw.length || raw.length > MAX_VAULT_ICON_BYTES) return null;
+  const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  return new Blob([bytes], { type: mime });
+}
+
+function validVaultIconUrl(url: URL): boolean {
+  const m = /^\/(?:vault\/)?icons\/([a-z0-9.-]+)\/icon\.png$/.exec(url.pathname);
+  const host = m?.[1];
+  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+      url.search || url.hash || !host || host.length > 253 || !host.includes('.') ||
+      !/^[a-z]/.test(host.split('.').at(-1) ?? '') ||
+      !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return false;
+  return true;
+}
+
+export const VAULT_ICON_BATCH_SIZE = 8;
+
+/** Fetch a bounded set of icons from the configured Vaultwarden mount. */
+export async function requestVaultSiteIcons(urls: URL[], signal: AbortSignal): Promise<Array<Blob | null>> {
+  signal.throwIfAborted();
+  if (urls.length === 0 || urls.length > VAULT_ICON_BATCH_SIZE || urls.some(url => !validVaultIconUrl(url))) {
+    return urls.map(() => null);
+  }
+  if (!isDesktopRuntime()) {
+    return Promise.all(urls.map(url => browserVaultIcon(url, signal).catch(() => null)));
+  }
+  const server = getActiveDesktopServer();
+  if (!server || urls.some(url => url.origin !== server || !url.pathname.startsWith('/vault/icons/'))) {
+    return urls.map(() => null);
+  }
+  const responses = await desktopPlatform.vaultSiteIcons(server, urls.map(url => url.pathname));
+  signal.throwIfAborted();
+  return urls.map((_, index) => decodeDesktopVaultIcon(responses[index]));
 }

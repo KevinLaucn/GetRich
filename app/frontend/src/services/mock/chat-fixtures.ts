@@ -12,6 +12,10 @@ export interface ChatSeedEntry {
   channel?: string;
   status?: string;
   displayNumber?: number;
+  handle?: string;
+  accountLabel?: string;
+  visitorId?: string;
+  email?: string;
 }
 
 type AdditionalChatTuple = [
@@ -112,11 +116,48 @@ const demoDisplayNumbers: Record<string, number> = {
   'LT-IG-02': 448,
   'LT-FB-02': 449,
   'LT-WX-02': 450,
+  'LT-008': 451,
+  'LT-IG-03': 452,
+  'LT-WA-01': 453,
+  'LT-WX-03': 454,
 };
+
+const exampleAccounts: Record<string, Pick<ChatSeedEntry, 'handle' | 'accountLabel'>> = {
+  'LT-IG-01': { handle: 'lena.studio', accountLabel: '@paper.atelier' },
+  'LT-IG-02': { handle: 'maya.paper', accountLabel: '@paper.atelier' },
+  'LT-FB-01': { handle: 'oliver.studio', accountLabel: '纸艺工作室' },
+  'LT-WX-01': { handle: 'qinghe_design', accountLabel: '纸艺客服' },
+  'LT-WX-02': { handle: 'xiaoye_design', accountLabel: '纸艺客服' },
+};
+
+const studioConversations: ChatSeedEntry[] = [
+  {
+    id: 'LT-008', channel: 'web', from: 'ChnPrint Studio', visitorId: 'visitor-chnprint',
+    email: 'chnprint@studio.example', accountLabel: 'shop.example',
+    name: '画册打样', topic: '纸样配送', time: '10:30', unread: true,
+    body: '刚才发了纸样需求的邮件，想问一下两种哑粉纸能放在同一个包裹里吗？',
+  },
+  {
+    id: 'LT-IG-03', channel: 'instagram', from: 'ChnPrint Studio', handle: 'chnprint.studio',
+    name: '@paper.atelier', accountLabel: '@paper.atelier', topic: '封面工艺', time: '10:12', unread: true,
+    body: '看到你们昨天发的画册照片，想看看哑粉纸封面的近景。',
+  },
+  {
+    id: 'LT-WA-01', channel: 'whatsapp', from: 'ChnPrint Studio', handle: '+12025550142',
+    name: '样品服务', accountLabel: '样品服务', topic: '样品报价', time: '09:40', unread: false,
+    body: '可以把 250g 和 300g 同时列在一份报价单上吗？',
+  },
+  {
+    id: 'LT-WX-03', channel: 'wechat', from: 'ChnPrint Studio', handle: 'chnprint_demo',
+    name: '纸艺客服', accountLabel: '纸艺客服', topic: '画册校样', time: '09:18', unread: false,
+    body: '已经把新画册的 PDF 发到邮箱了，封面等纸样到了再定。',
+  },
+];
 
 export const chatSeed: ChatSeedEntry[] = (
   [
     ...chats.map((x, i): ChatSeedEntry => ({ ...x, topic: i ? '婚礼邀请函' : '纸张咨询' })),
+    ...studioConversations,
     ...additional,
     ...(
       [
@@ -135,8 +176,13 @@ export const chatSeed: ChatSeedEntry[] = (
       body,
       status,
       time: '昨天',
-      topic: '模拟会话',
+      topic: name,
       unread: status === 'open',
     })),
   ] as ChatSeedEntry[]
-).map((entry) => ({ ...entry, displayNumber: demoDisplayNumbers[entry.id] }));
+).map((entry) => ({
+  ...entry,
+  ...exampleAccounts[entry.id],
+  ...(!entry.channel ? { visitorId: 'visitor-' + entry.id } : {}),
+  displayNumber: demoDisplayNumbers[entry.id],
+}));

@@ -1,4 +1,5 @@
 import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { createHash } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { workspacePaths } from '../../app/contracts/navigation/page-paths.mjs';
@@ -96,6 +97,7 @@ audit: try {
   let releaseInbox, releaseDetail, releaseSend;
   const sentPayloads = [];
   const sendJobs = new Map();
+  const sendUploads = [];
   const sendSubmissions = [];
   const historyEvents = [];
   const historyJob = '709e7777-0000-4000-8000-000000000002';
@@ -237,6 +239,17 @@ audit: try {
         mailWrites.push({ account: new URL(request.url).searchParams.get('account'), ...JSON.parse(request.postData) });
         rowArchived = true;
         return void await send({ archived: true });
+      }
+      if (sendAudit && path === base + 'drafts/attachments') {
+        if (request.method === 'DELETE') return void await send({ deleted: true });
+        if (request.method === 'POST') {
+          const params = new URL(request.url).searchParams;
+          const bytes = Buffer.from(request.postData);
+          const ref = { id: crypto.randomUUID(), byteSize: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+          const filename = params.get('filename');
+          sendUploads.push({ account: params.get('account'), filename, bytes, ref });
+          return void await send({ ...ref, filename, authGeneration: 1, contentType: 'text/plain' });
+        }
       }
       if (sendAudit && request.method === 'POST' && path === base + 'send') {
         const payload = { account: new URL(request.url).searchParams.get('account'), ...JSON.parse(request.postData) };
@@ -943,11 +956,19 @@ audit: try {
       picker.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
     await check(`document.querySelector('${reply}').textContent.includes('proof.txt')`);
-    await pointer(reply + ' [aria-label^="发件人"]');
+    const senderSelector = reply + ' button[aria-label^="发件人："]';
+    await check(`(() => {
+      const dialog = document.querySelector('${reply}');
+      const sender = document.querySelector('${senderSelector}');
+      if (!sender || sender.disabled || /正在上传|上传失败/.test(dialog.textContent)) return false;
+      const r = sender.getBoundingClientRect();
+      return !dialog.getAnimations().length && sender.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
+    })()`);
+    await pointer(senderSelector);
     await check("[...document.querySelectorAll('[role=menuitemradio]')].some(el => el.textContent.includes('second@example.test'))");
     assert.equal(await evaluate("[...document.querySelectorAll('[role=menuitemradio]')].some(el => el.textContent.includes('readonly@example.test'))"), false);
     await evaluate("[...document.querySelectorAll('[role=menuitemradio]')].find(el => el.textContent.includes('second@example.test')).click()");
-    await check(`document.querySelector('${reply} [aria-label^="发件人"]').getAttribute('aria-label').includes('second@example.test')`);
+    await check(`document.querySelector('${senderSelector}').getAttribute('aria-label').includes('second@example.test') && !/正在上传|上传失败/.test(document.querySelector('${reply}').textContent)`);
     assert.equal(await evaluate("document.querySelector('[aria-label^=邮箱账号]').getAttribute('aria-label').includes('fixture@example.test')"), true);
     await press('撤销');
     await check(`document.querySelector('${reply} [contenteditable=true]')?.textContent.includes('draft B')`);
@@ -966,7 +987,13 @@ audit: try {
     assert.match(sentPayloads[0].body, /draft B/);
     assert.match(sentPayloads[0].body, /Signature B/);
     assert.doesNotMatch(sentPayloads[0].body, /Signature A/);
-    assert.equal(sentPayloads[0].files.find(({ filename }) => filename === 'proof.txt')?.content, Buffer.from('proof payload').toString('base64'));
+    assert.deepEqual(sendUploads.map(file => file.account), ['a'.repeat(64), 'e'.repeat(64)]);
+    for (const file of sendUploads) {
+      assert.equal(file.filename, 'proof.txt');
+      assert.deepEqual(file.bytes, Buffer.from('proof payload'));
+    }
+    assert.deepEqual(sentPayloads[0].stagedAttachments, [sendUploads[1].ref]);
+    assert.deepEqual(sentPayloads[0].files, []);
     await evaluate("history.pushState(null, '', '/app/settings/security'); window.dispatchEvent(new Event('workspace:navigate'))");
     await press('退出登录');
     await check("location.pathname === '/app/settings/security' && document.body.innerText.includes('请完成后再退出')");

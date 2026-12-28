@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { WorkspaceRouteBoundary } from '@/components/common/WorkspaceRouteBoundary';
-import { Spinner } from '@/components/ui/spinner';
+import { PageLoading } from '@/components/ui/spinner';
 import { SignInPage } from '@/pages/sign-in/SignInPage';
 import { readDemoSession, signIn, signOut } from '@/services/auth/demo-session';
 import {
@@ -43,14 +43,7 @@ import {
 const loadWorkspace = () => import('./App').then(({ App }) => ({ default: App }));
 const App = lazy(loadWorkspace);
 
-const workspaceLoading = (
-  <main aria-label="正在加载工作台" aria-busy="true" className="grid min-h-svh place-items-center">
-    <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-      <Spinner className="motion-reduce:animate-none" aria-hidden="true" />
-      正在加载工作台…
-    </div>
-  </main>
-);
+const workspaceLoading = <PageLoading fullScreen label="正在加载工作台" />;
 
 interface AccountSession {
   email: string;

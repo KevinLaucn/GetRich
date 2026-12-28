@@ -1,3 +1,5 @@
+import { normalizedVaultWebsiteHost } from './vault-platform-brand.ts';
+
 /** Only a normalized HTTPS service root or the supported /vault prefix.
  * The origin was already verified by the server capability; do not infer an
  * endpoint from user input or include any credential, query or fragment. */
@@ -21,4 +23,12 @@ export function vaultLoginWebsite(uris:ReadonlyArray<{uri?:string;match?:number}
     try{const url=new URL(candidate);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&url.hostname&&!/^https?:\/\/@/i.test(candidate))return url.href;}catch{/* malformed */}
   }
   return null;
+}
+
+/** Only a literal normalized domain under the configured Vaultwarden mount.
+ * Never allow item-controlled paths, credentials or query parameters here. */
+export function vaultSiteIconUrl(origin: string, host: string): URL | null {
+  const base = officialVaultWebUrl(origin);
+  if (!base || normalizedVaultWebsiteHost(host) !== host) return null;
+  return new URL(`icons/${host}/icon.png`, base);
 }

@@ -28,6 +28,8 @@ import type {
   CrmIdentityAddResponse,
   CrmIdentityInput,
   CrmIdentityLookupResponse,
+  CrmListAddressMailData,
+  CrmLookupIdentityData,
   CrmMailListResponse,
   CrmRecordCreateRequest,
   CrmRecordDto,
@@ -198,9 +200,12 @@ export async function reorderCrmClassificationsApi(
 export async function lookupCrmIdentityApi(
   channel: string,
   value: string,
+  scope?: Pick<CrmLookupIdentityData['query'], 'identityScope' | 'integrationAccountId'>,
+  signal?: AbortSignal,
 ): Promise<CrmIdentityLookupResponse> {
   return requestAccountOperation('crmLookupIdentity', {
-    query: { channel, value },
+    query: { channel, value, ...scope },
+    signal,
   });
 }
 
@@ -261,6 +266,18 @@ export async function fetchCrmMailApi(
   profile: CrmDataProfile | null | undefined,
   signal?: AbortSignal,
 ): Promise<CrmMailListResponse> {
+  if (usesExampleData(profile)) {
+    const snapshot = readCRM(crmStorageKey(profile, ''));
+    const records = kind === 'company'
+      ? [...snapshot.companies.filter(r => r.id === id), ...snapshot.contacts.filter(r => r.companyId === id)]
+      : snapshot.contacts.filter(r => r.id === id);
+    const emails = records.flatMap(record => [
+      record.contact ?? '',
+      ...(record.identities ?? []).filter(i => i.channel === 'email').map(i => i.externalValue),
+    ]);
+    const { listDemoContactMail } = await import('./mock/contact-mail');
+    return listDemoContactMail(emails, params);
+  }
   if (resolveCrmMode(profile) !== 'live') {
     return { threads: [], totalCount: 0 };
   }
@@ -274,6 +291,14 @@ export async function fetchCrmMailApi(
     },
     signal,
   });
+}
+
+export function fetchCrmAddressMailApi(
+  email: string,
+  params: Omit<CrmListAddressMailData['query'], 'email'>,
+  signal?: AbortSignal,
+): Promise<CrmMailListResponse> {
+  return requestAccountOperation('crmListAddressMail', { query: { email, ...params }, signal });
 }
 
 export async function fetchCrmFilesApi(
@@ -384,12 +409,12 @@ export function crmScopeKey(): string {
   return getActiveCacheScopeKey() || 'default';
 }
 
-function buildLocalDetail(
+async function buildLocalDetail(
   snap: CrmDataSnapshot,
   kind: 'contact' | 'company',
   id: string,
-  _isExample: boolean,
-): CrmContactDetailResponse | null {
+  isExample: boolean,
+): Promise<CrmContactDetailResponse | null> {
   const list = kind === 'company' ? snap.companies : snap.contacts;
   const raw = list.find((r) => r.id === id);
   if (!raw) return null;
@@ -401,13 +426,23 @@ function buildLocalDetail(
         ? snap.contacts.filter((c) => c.companyId === raw.companyId && c.id !== id)
         : []
   ).map((c) => toLocalDto(c, snap));
-  const tasks = readLocalTasks(kind, id, 'pending');
+  const tasks = isExample ? readLocalTasks(kind, id, 'pending') : { tasks: [], pendingCount: 0 };
+  const mail = isExample ? await fetchCrmMailApi(kind, id, { limit: 10 }, { dataSource: 'sample' }) : null;
+  const chats = isExample && kind === 'contact'
+    ? (await import('./mock/contact-conversations')).listDemoContactConversations(raw)
+    : [];
+  const threads = mail?.threads.map(({ thread, accountId }) => ({
+    id: thread.id, channel: 'email', accountId, subjectOrTitle: thread.subject || '（无主题）',
+    occurredAt: thread.timestamp ? new Date(thread.timestamp * 1000).toISOString() : '',
+    targetType: 'mail_thread', targetId: thread.id,
+  })) ?? [];
   return {
     record,
     companyContacts,
     recentTasks: tasks.tasks.slice(0, 5),
-    recentCommunications: [],
-    mailCount: 0,
+    recentCommunications: [...chats, ...threads]
+      .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, 10),
+    mailCount: mail?.totalCount ?? 0,
     fileCount: 0,
     pendingTaskCount: tasks.pendingCount,
   };
@@ -439,7 +474,8 @@ function toLocalDto(rec: CrmRecord, snap: CrmDataSnapshot): CrmRecordDto {
     regionLabel: rec.regionLabel,
     starred: Boolean(rec.starred),
     orderCount: rec.orderCount,
-    salesAmount: rec.sales != null ? String(rec.sales) : undefined,
+    salesAmount: rec.salesAmount ?? (rec.sales != null ? String(rec.sales) : undefined),
+    salesCurrency: rec.salesCurrency,
     lastContactAt: rec.lastContactAt ?? rec.lastContact,
     contactCount:
       rec.type === 'company'

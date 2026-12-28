@@ -1,10 +1,10 @@
+import { Spinner } from '@/components/ui/spinner';
 import type { ReactNode } from 'react';
 import {
   Bell,
   CircleCheck,
   CircleX,
   Info,
-  Loader2,
   Mail,
   MonitorDown,
   TriangleAlert,
@@ -62,7 +62,7 @@ export function NotificationIcon({
   } else if (tone === 'warning') {
     symbol = <TriangleAlert aria-hidden="true" />;
   } else if (tone === 'loading') {
-    symbol = <Loader2 className="animate-spin" aria-hidden="true" />;
+    symbol = <Spinner aria-hidden="true" />;
   } else if (source === 'mail') {
     symbol = <Mail aria-hidden="true" />;
   } else if (source === 'update') {

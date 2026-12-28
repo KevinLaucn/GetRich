@@ -100,8 +100,10 @@ export const zWebDavCredentialDto = z.strictObject({
     appName: z.string(),
     createdAt: z.string(),
     displayPath: z.string(),
+    generation: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     id: z.string(),
     lastUsedAt: z.string().nullish(),
+    passwordAvailable: z.boolean(),
     permission: zWebDavPermission,
     revokedAt: z.string().nullish(),
     rootPath: z.string(),
@@ -149,6 +151,11 @@ export const zWebDavSettingsResponse = z.strictObject({
     usedBytes: z.int().gte(0)
 });
 
+export const zWebDavCredentialRevealRequestWritable = z.strictObject({
+    accountPassword: z.string().max(128).nullish(),
+    generation: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
 export const zWebdavActivityListQuery = z.object({
     limit: z.int().optional(),
     cursor: z.string().optional()
@@ -157,6 +164,12 @@ export const zWebdavActivityListQuery = z.object({
 export const zWebdavCredentialCreateBody = zWebDavCredentialCreateRequest;
 
 export const zWebdavCredentialResetPasswordPath = z.object({
+    id: z.string()
+});
+
+export const zWebdavCredentialRevealPasswordBody = zWebDavCredentialRevealRequestWritable;
+
+export const zWebdavCredentialRevealPasswordPath = z.object({
     id: z.string()
 });
 

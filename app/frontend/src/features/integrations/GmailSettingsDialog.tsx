@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useEffect, useState } from 'react';
 import { Check, CircleAlert, CircleCheck, Copy, Eye, EyeOff } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
@@ -40,7 +41,7 @@ export function GmailSettingsDialog({
   onOpenChange: (open: boolean) => void;
   onSaved?: (config: GmailIntegrationConfigurationResponse) => void;
 }) {
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [config, setConfig] = useState<GmailIntegrationConfigurationResponse | null>(null);
@@ -59,6 +60,7 @@ export function GmailSettingsDialog({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   useEffect(() => {
     if (!open) {
+      setLoading(true);
       secretReveal.clear();
       return;
     }
@@ -209,7 +211,7 @@ export function GmailSettingsDialog({
               }
               onClick={handleSave}
             >
-              {saving ? '保存中…' : '保存'}
+              {saving ? <><Spinner aria-hidden="true" />保存中…</> : '保存'}
             </Button>
           </div>
         </div>
@@ -221,21 +223,14 @@ export function GmailSettingsDialog({
           name="Gmail 官方 API"
           purpose="Google Cloud OAuth 2.0 凭据与 Pub/Sub 推送设置"
         />
-      {loading ? (
-        <div className="space-y-3 py-2">
-          <Skeleton className="h-10 w-full" />
-          <Skeleton className="h-10 w-full" />
-          <Skeleton className="h-24 w-full" />
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {(errorMsg || secretReveal.revealError) && (
+        <div className="space-y-4" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
+          {!loading && (errorMsg || secretReveal.revealError) && (
             <Alert variant="destructive">
               <CircleAlert className="size-4" />
               <AlertDescription>{errorMsg || secretReveal.revealError}</AlertDescription>
             </Alert>
           )}
-          {testResult && (
+          {!loading && testResult && (
             <Alert variant={testResult.state === 'verified' ? 'success' : 'warning'}>
               {testResult.state === 'verified' ? (
                 <CircleCheck className="size-4" />
@@ -255,17 +250,17 @@ export function GmailSettingsDialog({
             <FramePanel className="space-y-3">
               <div>
                 <label className="mb-1 block text-sm font-medium">Web Client ID</label>
-                <Input
+                {loading ? <Skeleton className="h-8 w-full" /> : <Input
                   value={clientId}
                   onChange={(e) => setClientId(e.target.value)}
                   placeholder="xxxx.apps.googleusercontent.com"
-                />
+                />}
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium">
-                  Client Secret {config?.hasClientSecret ? '（已加密保存，留空则保持不变）' : ''}
+                  Client Secret {!loading && config?.hasClientSecret ? '（已加密保存，留空则保持不变）' : ''}
                 </label>
-                <InputGroup>
+                {loading ? <Skeleton className="h-8 w-full" /> : <InputGroup>
                   <InputGroupInput
                     type={secretReveal.revealed !== null ? 'text' : 'password'}
                     value={secretReveal.revealed ?? clientSecret}
@@ -288,13 +283,13 @@ export function GmailSettingsDialog({
                       </InputGroupButton>
                     </InputGroupAddon>
                   )}
-                </InputGroup>
+                </InputGroup>}
               </div>
-              {config && (
+              {(loading || config) && (
                 <div className="space-y-2 pt-1">
                   <div>
                     <div className="mb-1 text-xs text-muted-foreground">OAuth 授权回调 URL（登记到 Google Cloud Console）</div>
-                    <div className="flex items-center gap-2">
+                    {loading || !config ? <Skeleton className="h-8 w-full" /> : <div className="flex items-center gap-2">
                       <Input value={config.callbackUrl} readOnly className="font-mono text-xs" />
                       <Button
                         type="button"
@@ -305,11 +300,11 @@ export function GmailSettingsDialog({
                       >
                         {copiedField === 'callback' ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                       </Button>
-                    </div>
+                    </div>}
                   </div>
                   <div>
                     <div className="mb-1 text-xs text-muted-foreground">Pub/Sub 推送通知回调 URL</div>
-                    <div className="flex items-center gap-2">
+                    {loading || !config ? <Skeleton className="h-8 w-full" /> : <div className="flex items-center gap-2">
                       <Input value={config.pubsubWebhookUrl} readOnly className="font-mono text-xs" />
                       <Button
                         type="button"
@@ -320,7 +315,7 @@ export function GmailSettingsDialog({
                       >
                         {copiedField === 'webhook' ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                       </Button>
-                    </div>
+                    </div>}
                   </div>
                 </div>
               )}
@@ -337,55 +332,55 @@ export function GmailSettingsDialog({
                   <div className="text-sm font-medium">启用 Pub/Sub 实时推送</div>
                   <div className="text-xs text-muted-foreground">参数齐全后才启用实时推送；未填齐也可保存配置</div>
                 </div>
-                <Switch checked={pubsubEnabled} onCheckedChange={setPubsubEnabled} />
+                {loading ? <Skeleton className="h-4 w-8 shrink-0" /> : <Switch checked={pubsubEnabled} onCheckedChange={setPubsubEnabled} />}
               </div>
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-sm font-medium">启用邮件同步</div>
                   <div className="text-xs text-muted-foreground">包含首次历史同步和后续增量补偿；关闭后暂停全部收件同步。</div>
                 </div>
-                <Switch checked={syncEnabled} onCheckedChange={setSyncEnabled} />
+                {loading ? <Skeleton className="h-4 w-8 shrink-0" /> : <Switch checked={syncEnabled} onCheckedChange={setSyncEnabled} />}
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium">GCP Project ID</label>
-                  <Input
+                  {loading ? <Skeleton className="h-8 w-full" /> : <Input
                     value={pubsubProjectId}
                     onChange={(e) => setPubsubProjectId(e.target.value)}
                     placeholder="my-gcp-project"
-                  />
+                  />}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium">Pub/Sub Topic 名称</label>
-                  <Input
+                  {loading ? <Skeleton className="h-8 w-full" /> : <Input
                     value={pubsubTopic}
                     onChange={(e) => setPubsubTopic(e.target.value)}
                     placeholder="gmail-push-topic"
-                  />
+                  />}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium">Pub/Sub Subscription（启用推送必填）</label>
-                  <Input
+                  {loading ? <Skeleton className="h-8 w-full" /> : <Input
                     value={pubsubSubscription}
                     onChange={(e) => setPubsubSubscription(e.target.value)}
                     placeholder="projects/.../subscriptions/..."
-                  />
+                  />}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium">OIDC Push Audience（启用推送必填）</label>
-                  <Input
+                  {loading ? <Skeleton className="h-8 w-full" /> : <Input
                     value={pubsubAudience}
                     onChange={(e) => setPubsubAudience(e.target.value)}
                     placeholder={config?.pubsubWebhookUrl}
-                  />
+                  />}
                 </div>
                 <div className="sm:col-span-2">
                   <label className="mb-1 block text-xs font-medium">专用推送服务账号邮箱（启用推送必填）</label>
-                  <Input
+                  {loading ? <Skeleton className="h-8 w-full" /> : <Input
                     value={pubsubServiceAccountEmail}
                     onChange={(e) => setPubsubServiceAccountEmail(e.target.value)}
                     placeholder="gmail-push@my-gcp-project.iam.gserviceaccount.com"
-                  />
+                  />}
                 </div>
               </div>
               <div className="rounded-lg bg-muted/40 p-2.5 text-xs text-muted-foreground">
@@ -395,7 +390,6 @@ export function GmailSettingsDialog({
             </FramePanel>
           </Frame>
         </div>
-      )}
       </div>
     </Modal>
   );

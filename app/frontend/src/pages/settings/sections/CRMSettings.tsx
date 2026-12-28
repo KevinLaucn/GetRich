@@ -8,7 +8,6 @@ import { Sortable, SortableItem, SortableItemHandle } from '@/components/reui/so
 import { Button } from '@/components/ui/button';
 import { DialogFooter } from '@/components/ui/dialog';
 import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from '@/components/ui/item';
-import { Separator } from '@/components/ui/separator';
 import { useCRM } from '@/features/crm/useCRM';
 import { createId } from '@/lib/id';
 import {
@@ -78,7 +77,17 @@ function CategoryManageModal({ category, entries, inUse, onClose, onSave }: Cate
   }
 
   return (
-    <Modal title={category.title} close={onClose} width="sm:max-w-lg">
+    <Modal
+      title={category.title}
+      close={onClose}
+      width="sm:max-w-lg"
+      footer={
+        <DialogFooter>
+          <Button type="button" variant="outline" radius="lg" onClick={onClose}>取消</Button>
+          <Button type="button" radius="lg" onClick={save}>保存</Button>
+        </DialogFooter>
+      }
+    >
       <div className="flex flex-col gap-3">
         <Sortable value={items} onValueChange={setItems} getItemValue={(item: CrmClassificationEntry) => item.id} className="flex flex-col gap-2">
           {items.map((item) => (
@@ -151,11 +160,6 @@ function CategoryManageModal({ category, entries, inUse, onClose, onSave }: Cate
           添加{category.label}
         </Button>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <Separator />
-        <DialogFooter>
-          <Button type="button" variant="outline" radius="lg" onClick={onClose}>取消</Button>
-          <Button type="button" radius="lg" onClick={save}>保存</Button>
-        </DialogFooter>
       </div>
     </Modal>
   );

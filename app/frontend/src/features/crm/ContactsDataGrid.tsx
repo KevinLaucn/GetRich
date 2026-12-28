@@ -1,4 +1,5 @@
 import { useMemo, type MouseEvent } from 'react';
+import { MoreHorizontal, Star } from 'lucide-react';
 import type { ColumnDef, TableFeatures } from '@tanstack/react-table';
 import { CrmDirectoryGrid, type CrmFilterField } from './CrmDirectoryGrid';
 import type { CrmBulkField, CrmBulkFieldId } from './CrmBulkActions';
@@ -11,6 +12,7 @@ import { ContactAvatar } from '@/components/common/ChatAvatar';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { DateTimeText } from '@/components/common/datetime/DateTimeText';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/reui/badge';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
@@ -85,18 +87,6 @@ export function ContactsDataGrid({
     [accountEmail, profile?.fullName],
   );
   const title = type === 'company' ? '公司' : '联系人';
-  const defaultColumnVisibility = useMemo<Record<string, boolean>>(
-    () => ({
-      [type === 'company' ? 'contactCount' : 'company']: false,
-      contact: false,
-      channel: false,
-      owner: false,
-      status: false,
-      note: false,
-      createdAt: false,
-    }),
-    [type],
-  );
 
   const columns = useMemo<ColumnDef<TableFeatures, CrmRecord, unknown>[]>(
     () => [
@@ -115,51 +105,64 @@ export function ContactsDataGrid({
       {
         accessorKey: 'name',
         header: ({ column }) => <DataGridColumnHeader title={title} column={column} />,
-        size: 230,
+        size: 256,
         enableSorting: true,
         enableHiding: false,
         meta: { headerTitle: title },
         cell: ({ row }) => {
+          const item = row.original;
           const secondaryText =
-            type === 'contact'
-              ? row.original.company || row.original.contact || '未填写联系方式'
-              : row.original.contact || `${row.original.contactCount ?? 0} 位联系人`;
+            item.identities?.find((identity) => identity.isPrimary)?.externalValue ||
+            item.contact ||
+            item.identities?.[0]?.externalValue ||
+            '未填写联系方式';
           return (
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex min-w-0 items-center gap-2">
               <ContactAvatar
-                identity={row.original.id}
-                displayName={row.original.name}
-                email={row.original.contact}
+                identity={item.id}
+                displayName={item.name}
+                email={item.contact}
                 size="default"
                 className="shrink-0"
               />
-              <div className="min-w-0">
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="link"
-                        size="sm"
-                        className="workspace-data-grid-name h-auto max-w-full justify-start truncate p-0"
-                      />
-                    }
-                    onClick={(event: MouseEvent<HTMLButtonElement>) => event.stopPropagation()}
-                  >
-                    <span className="truncate">{row.original.name}</span>
-                  </DropdownMenuTrigger>
-                  <WorkspaceMenuContent align="start">
-                    <WorkspaceMenuItem
-                      label="查看详情"
-                      onClick={() => onSelect(row.original)}
-                    />
-                    <WorkspaceMenuItem label="编辑资料" onClick={() => onEdit(row.original)} />
-                  </WorkspaceMenuContent>
-                </DropdownMenu>
+              <div className="min-w-0 flex-1">
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="h-auto max-w-full justify-start p-0"
+                  onClick={(event: MouseEvent<HTMLButtonElement>) => {
+                    event.stopPropagation();
+                    onSelect(item);
+                  }}
+                >
+                  <span className="truncate">{item.name}</span>
+                  {item.starred && <Star className="size-3.5 fill-warning text-warning" aria-label="已标星" />}
+                </Button>
                 <ActionTooltip
                   label={secondaryText}
                   trigger={<p className="truncate text-xs text-muted-foreground">{secondaryText}</p>}
                 />
               </div>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      className="workspace-data-grid-name"
+                      aria-label={`${item.name} 的更多操作`}
+                    />
+                  }
+                  onClick={(event: MouseEvent<HTMLButtonElement>) => event.stopPropagation()}
+                >
+                  <MoreHorizontal />
+                </DropdownMenuTrigger>
+                <WorkspaceMenuContent align="end">
+                  <WorkspaceMenuItem label="查看详情" onClick={() => onSelect(item)} />
+                  <WorkspaceMenuItem label="编辑资料" onClick={() => onEdit(item)} />
+                </WorkspaceMenuContent>
+              </DropdownMenu>
             </div>
           );
         },
@@ -208,7 +211,7 @@ export function ContactsDataGrid({
                     .map((g) => `${g.meta.name}: ${g.items.map((i) => i.externalValue).join(', ')}`)
                     .join(' · ')}
                   trigger={
-                    <Badge variant="secondary" className="h-5 px-1.5 text-[11px]">
+                    <Badge variant="secondary" size="sm">
                       +{overflow.length}
                     </Badge>
                   }
@@ -418,16 +421,46 @@ export function ContactsDataGrid({
     );
   }
 
+  const gridColumns = useMemo(
+    () => columns.map((column) => ({
+      ...column,
+      meta: {
+        ...column.meta,
+        skeleton: 'accessorKey' in column && column.accessorKey === 'name' ? (
+          <div className="flex items-center gap-2">
+            <Skeleton className="size-8 shrink-0 rounded-full" />
+            <div className="grid flex-1 gap-1">
+              <Skeleton className="h-4 w-2/3" />
+              <Skeleton className="h-3 w-5/6" />
+            </div>
+          </div>
+        ) : (
+          <Skeleton className="h-4 w-2/3" />
+        ),
+      },
+    })),
+    [columns],
+  );
+
   return (
     <CrmDirectoryGrid
       stateKey={`contacts:${type}`}
-      defaultColumnVisibility={defaultColumnVisibility}
+      defaultColumnVisibility={{
+        contact: false,
+        channel: false,
+        orderCount: false,
+        sales: false,
+        status: false,
+        note: false,
+        createdAt: false,
+      }}
+      loading={crm.isLoading}
       matchesFilter={matchesCRMQuery}
       rows={rows}
-      columns={columns}
+      columns={gridColumns}
       fields={fields}
       title={title}
-      description={`${rows.length} 条记录 · ${crm.companies.length} 家公司`}
+      description={type === 'contact' ? `${rows.length} 位联系人` : `${rows.length} 家公司`}
       onCreate={onCreate}
       onView={onSelect}
       bulkFields={bulkFields}

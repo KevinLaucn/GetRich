@@ -88,6 +88,7 @@ export function IntegrationCard({ app, statusDetail, statusLabel, connectionCont
     <Frame
       role="article"
       aria-label={name}
+      data-integration-provider={id}
       className={undefined}
       variant={undefined}
       spacing={undefined}

@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
 import {
   ChevronDown,
@@ -532,10 +533,7 @@ function ConnectionReport({
             disabled={testing}
             onClick={runTest}
           >
-            <RefreshCw
-              className={testing ? 'size-3.5 animate-spin' : 'size-3.5'}
-              aria-hidden="true"
-            />
+            {testing ? <Spinner className="size-3.5" aria-hidden="true" /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
             {testing ? '正在测试…' : '测试连接'}
           </Button>
         </DialogFooter>
@@ -622,7 +620,7 @@ function DisconnectMailboxDialog({
               variant="destructive"
               disabled={pending || !allowed}
             >
-              {pending ? '正在断开…' : '删除邮箱连接'}
+              {pending ? <><Spinner aria-hidden="true" />正在断开…</> : '删除邮箱连接'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </form>
@@ -938,7 +936,7 @@ function AccountSettingsDialog({
           </Button>
           {canSave && (
             <Button type="submit" size="sm" className="cursor-pointer" disabled={pending}>
-              {pending ? '正在保存…' : '保存设置'}
+              {pending ? <><Spinner aria-hidden="true" />正在保存…</> : '保存设置'}
             </Button>
           )}
         </DialogFooter>

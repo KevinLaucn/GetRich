@@ -265,6 +265,7 @@ pub fn build_openapi_router(
                 crm::crm_delete_record
             ))
             .routes(routes!(crm::crm_list_contact_mail))
+            .routes(routes!(crm::crm_list_address_mail))
             .routes(routes!(crm::crm_list_files))
             .routes(routes!(crm::crm_create_classification))
             .routes(routes!(
@@ -348,6 +349,7 @@ pub fn build_openapi_router(
                 webdav::create_webdav_credential
             ))
             .routes(routes!(webdav::reset_webdav_credential_password))
+            .routes(routes!(webdav::reveal_webdav_credential_password))
             .routes(routes!(webdav::revoke_webdav_credential))
             .routes(routes!(webdav::list_webdav_activity));
     }

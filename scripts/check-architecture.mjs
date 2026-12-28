@@ -39,11 +39,13 @@ function collectSpecifiers(file) {
     return {
       imports: [...text.matchAll(/@import\s+['"]([^'"]+)['"]/g)].map((match) => match[1]),
       urls: [],
+      nativeControls: [],
     };
   }
   const ast = parse(text, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
   const imports = [];
   const urls = [];
+  const nativeControls = [];
   function visit(node) {
     if (!node || typeof node !== 'object') return;
     if (
@@ -69,13 +71,31 @@ function collectSpecifiers(file) {
     ) {
       urls.push(node.arguments[0].value);
     }
+    if (node.type === 'JSXOpeningElement' && node.name.type === 'JSXIdentifier') {
+      if (node.name.name === 'select') {
+        nativeControls.push({ line: node.loc.start.line, replacement: 'Select or Combobox' });
+      }
+      if (node.name.name === 'input' && node.attributes.some(isDateInputType)) {
+        nativeControls.push({ line: node.loc.start.line, replacement: 'WorkspaceDatePicker' });
+      }
+    }
     for (const value of Object.values(node)) {
       if (Array.isArray(value)) value.forEach(visit);
       else if (value && typeof value === 'object') visit(value);
     }
   }
   visit(ast.program);
-  return { imports, urls };
+  return { imports, urls, nativeControls };
+}
+
+function isDateInputType(attribute) {
+  if (attribute.type !== 'JSXAttribute' || attribute.name.name !== 'type') return false;
+  const value = attribute.value?.type === 'JSXExpressionContainer'
+    ? attribute.value.expression
+    : attribute.value;
+  if (value?.type === 'StringLiteral') return value.value.toLowerCase() === 'date';
+  return value?.type === 'TemplateLiteral' && value.expressions.length === 0 &&
+    value.quasis[0].value.cooked?.toLowerCase() === 'date';
 }
 
 assert.deepEqual(json('package.json').workspaces, ['app/frontend']);
@@ -157,12 +177,39 @@ for (const entry of readdirSync(scriptsDir, { withFileTypes: true })) {
 
 let count = 0;
 
+const sharedUiForPrimitive = new Map([
+  ['dialog', 'Dialog or Sheet'],
+  ['alert-dialog', 'AlertDialog'],
+  ['tabs', 'WorkspaceTabs or SegmentedControl'],
+  ['select', 'Select'],
+  ['combobox', 'Combobox'],
+  ['menu', 'DropdownMenu with WorkspaceMenu'],
+  ['dropdown-menu', 'DropdownMenu with WorkspaceMenu'],
+  ['context-menu', 'ContextMenu with WorkspaceMenu'],
+]);
+
 // 1. Frontend boundaries
 for (const file of walk(frontendSrc).filter((item) => /\.(?:m?jsx?|tsx?|css)$/.test(item))) {
   const name = toPosix(relative(frontendSrc, file));
-  const { imports } = collectSpecifiers(file);
+  const { imports, nativeControls } = collectSpecifiers(file);
+  const isBusinessUi = /^(app|pages|features)\//.test(name);
+  if (name !== 'components/ui/spinner.jsx' && /\.(?:tsx|jsx)$/.test(name)) {
+    assert(!/\banimate-spin\b|\bLoader(?:2|Circle)(?:Icon)?\b/.test(readFileSync(file, 'utf8')),
+      `${relRoot(file)}: use the shared Spinner for indeterminate loading`);
+  }
+  if (isBusinessUi) {
+    for (const { line, replacement } of nativeControls) {
+      assert.fail(`${relRoot(file)}:${line}: use ${replacement} from the shared components`);
+    }
+  }
   for (const specifier of imports) {
     const spec = specifier.split('?')[0];
+    if (isBusinessUi) {
+      assert(spec !== '@base-ui/react', `${relRoot(file)}: use shared components or a specific Base UI subpath`);
+      const primitive = spec.match(/^(?:@base-ui\/react\/|@radix-ui\/react-)([^/]+)(?:\/|$)/)?.[1];
+      const replacement = sharedUiForPrimitive.get(primitive);
+      assert(!replacement, `${relRoot(file)}: use ${replacement} instead of importing ${spec}`);
+    }
     if (!spec.startsWith('@/') && !spec.startsWith('.')) continue;
     const target = spec.startsWith('@/')
       ? join(frontendSrc, spec.slice(2))

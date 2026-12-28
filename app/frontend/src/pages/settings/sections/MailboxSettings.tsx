@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { notify } from '@/components/common/notifications';
 import {
@@ -531,7 +532,7 @@ export function MailboxSettings({
                   onClick={() => connect('auto')}
                 >
                   <Plus className="size-3.5" aria-hidden="true" />
-                  {busyProvider === 'auto' ? '正在打开…' : '添加账户'}
+                  {busyProvider === 'auto' ? <><Spinner aria-hidden="true" />正在打开…</> : '添加账户'}
                 </Button>
               }
             />

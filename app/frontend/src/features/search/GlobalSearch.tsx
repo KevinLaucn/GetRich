@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent } from 'react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
@@ -98,7 +99,7 @@ export function GlobalSearch({ records, crmScope, localCrmKey, go, close }: Glob
             <ArrowUpRight className="size-3.5" />
           </WorkspaceAction>
         ))}
-        {crmLoading && <p className="empty" role="status">正在搜索客户…</p>}
+        {crmLoading && <p className="empty flex items-center justify-center gap-2" role="status"><Spinner aria-hidden="true" />正在搜索客户…</p>}
         {crmError && (
           <p className="empty" role="status">
             未能搜索客户。 <Button variant="link" size="xs" onClick={() => void remote.refetch()}>重试</Button>

@@ -1492,6 +1492,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "identityScope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "integrationAccountId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1501,6 +1517,66 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CrmIdentityLookupResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -1543,6 +1619,129 @@
             }
           },
           "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/crm/mail/threads": {
+      "get": {
+        "operationId": "crmListAddressMail",
+        "parameters": [
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "threadId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrmMailListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
             "description": "",
             "content": {
               "application/json": {
@@ -7258,7 +7457,7 @@
         },
         "responses": {
           "201": {
-            "description": "Application credential created with one-time password",
+            "description": "Application credential created",
             "content": {
               "application/json": {
                 "schema": {
@@ -7306,6 +7505,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Credential storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -7326,7 +7535,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Application password rotated (shown once)",
+            "description": "Application password rotated",
             "content": {
               "application/json": {
                 "schema": {
@@ -7377,6 +7586,144 @@
           },
           "409": {
             "description": "Credential already revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Credential storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/webdav/credentials/{id}/reveal-password": {
+      "post": {
+        "operationId": "webdavCredentialRevealPassword",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Credential ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebDavCredentialRevealRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Current application password after administrator verification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationCredentialRevealResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid credential or generation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Verification failed or access forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Credential not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Password not saved, changed or revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "JSON body required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Verification rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Credential storage unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -12933,6 +13280,12 @@
               "null"
             ]
           },
+          "participantId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "participantName": {
             "type": [
               "string",
@@ -14141,6 +14494,16 @@
             "items": {
               "$ref": "#/components/schemas/CrmIdentityConflictCandidate"
             }
+          },
+          "record": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CrmRecordDto"
+              }
+            ]
           }
         }
       },
@@ -21393,6 +21756,12 @@
           "name": {
             "type": "string"
           },
+          "participantId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "participantPicture": {
             "type": [
               "string",
@@ -22937,6 +23306,8 @@
           "displayPath",
           "permission",
           "status",
+          "generation",
+          "passwordAvailable",
           "createdAt"
         ],
         "properties": {
@@ -22952,6 +23323,11 @@
           "displayPath": {
             "type": "string"
           },
+          "generation": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
           "id": {
             "type": "string"
           },
@@ -22960,6 +23336,9 @@
               "string",
               "null"
             ]
+          },
+          "passwordAvailable": {
+            "type": "boolean"
           },
           "permission": {
             "$ref": "#/components/schemas/WebDavPermission"
@@ -22993,6 +23372,28 @@
             "items": {
               "$ref": "#/components/schemas/WebDavCredentialDto"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "WebDavCredentialRevealRequest": {
+        "type": "object",
+        "required": [
+          "generation"
+        ],
+        "properties": {
+          "accountPassword": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true,
+            "maxLength": 128
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
           }
         },
         "additionalProperties": false

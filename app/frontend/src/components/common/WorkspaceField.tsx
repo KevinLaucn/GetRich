@@ -13,6 +13,8 @@ import { cn } from '@/lib/utils';
 const CONTROL =
   'w-full min-w-0 border border-(--shell-line) bg-transparent text-(--shell-ink) transition-colors outline-none placeholder:text-(--shell-ink-soft) hover:border-(--shell-line) focus-visible:border-(--shell-line) focus-visible:ring-1 focus-visible:ring-(--shell-line) data-invalid:border-(--shell-field-invalid) aria-invalid:border-(--shell-field-invalid) disabled:opacity-50';
 
+export const workspaceFieldSurface = 'rounded-(--radius-control) border-(--shell-line) bg-(--color-surface) text-(--shell-ink) text-(length:--font-size-ui) focus-visible:border-(--shell-line) focus-visible:ring-1 focus-visible:ring-(--shell-line) dark:bg-(--color-surface) dark:hover:bg-(--color-surface)';
+
 export interface WorkspaceInputProps
   extends Omit<ComponentPropsWithRef<typeof InputPrimitive>, 'className'> {
   className?: string;
@@ -37,8 +39,7 @@ export function WorkspaceInput({
         CONTROL,
         'h-9 rounded-full px-3.5 text-xs',
         expanded ? 'h-16 pl-14 pr-6 text-lg' : LeadingIcon && 'pl-8',
-        appearance === 'surface' &&
-          'rounded-(--radius-control) bg-(--color-surface) text-(length:--font-size-ui)',
+        appearance === 'surface' && workspaceFieldSurface,
         className,
       )}
       {...props}

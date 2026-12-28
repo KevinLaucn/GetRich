@@ -2,6 +2,7 @@
 
 ## 工程任务入口
 
+- **先用 [CodeGraph](docs/development.md#codegraph) 查代码。** 仓库根目录有 `.codegraph/` 时，定位实现、排查性能或缺陷、修改和复查代码前，优先调用 `codegraph_explore`，无 MCP 时用 `codegraph explore`。没有索引就跳过，不自动初始化。
 - 功能开发、缺陷修复、审查、架构设计、重构、性能及运行异常排查默认采用 pstack，用户无需输入 `poteto-mode`。有本地命令权限时，任务开始只运行一次 `node scripts/setup-pstack.mjs --check`；只读规划且不能运行本地命令时，仅比对 `skills-lock.json` 与 `.agents/pstack-installed.json` 的固定提交并标注完整性未验证，不请求扩大权限。通过检查或只读参考时，将 `.agents/skills/poteto-mode/SKILL.md` 与对应 Playbook 作为本地只读工程参考主动读取（架构设计用 `architect`，审查按 Investigation / `blast-radius`），再按 [业务技能入口](.agents/README.md) 加载所需业务技能。上游技能继续禁用原生隐式调用；只读选择流程后，逐步按本项目授权及工具权限执行，不自动启动上游插件、脚本或任何对外动作。普通文案、翻译、文件定位及配置查询直接执行；只选择一个最匹配的主 Playbook（只读排查不转入修复），不遍历候选流程和原则；已选主流程不递归、不重复读取和验证，子 Agent 只继承相关流程、项目约束及验收标准。
 - 优先级：开发工具系统规则及权限 > 用户授权与本项目约束 > pstack 通用流程。未安装、版本不匹配或能力受限时，明确降级，仍执行本仓库工程与验证要求；不自动安装或升级。模型/推理级别只选当前工具实际支持的值，无法确认时继承父 Agent 模型，不伪造多模型结果。按项目使用 [pstack 接入、固定版本及恢复说明](docs/development.md#pstack-工程工作流)。
 - pstack 的 Opening a PR、Babysit、Shipping、Autopilot、Autonomous Run、Worktree Cleanup 不自动调用；`setup-pstack`、`no-comments`、`no-prose`、`show-me-your-work` 不在默认安装范围。只做当前授权的本地任务；没有分别授权不创建 PR/推送/合并/发布/部署，不 rebase、force-push、改写历史、删除工作区或执行外部业务操作（真实邮箱、客户、R2、数据库、社媒及生产配置）。不得自动读取会话历史、凭据或私有业务数据，不自动读取 PR 评论或运行上游脚本、依赖安装、外部命令与自动化；宿主不能提供所需安全隔离或权限时只作流程参考，并使用 GetRich 原有验证，不能假称上游执行。保留有实际价值的协议、并发、安全、平台兼容、迁移、许可注释及兼容机制；不因 pstack 减少代码或规则而削弱保护。

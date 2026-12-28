@@ -3,7 +3,7 @@ use getrich_core::label_contracts::{
     WorkspaceLabelAssignmentsResponse, WorkspaceLabelCreateRequest, WorkspaceLabelDto,
     WorkspaceLabelListResponse, WorkspaceLabelReorderRequest, WorkspaceLabelUpdateRequest,
 };
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -77,6 +77,22 @@ impl WorkspaceLabelStore {
             return Err(LabelError::InvalidInput("invalid_label_color".to_string()));
         }
         Ok(normalized)
+    }
+
+    // Serialize archive and assignment replacement per workspace. The lock also
+    // covers empty assignment sets, for which there may be no rows to lock.
+    async fn begin_label_usage_write(
+        &self,
+        workspace_id: Uuid,
+    ) -> Result<Transaction<'_, Postgres>, LabelError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('getrich:label-usage:' || $1::uuid::text, 0))",
+        )
+        .bind(workspace_id)
+        .execute(&mut *tx)
+        .await?;
+        Ok(tx)
     }
 
     fn map_row(row: &sqlx::postgres::PgRow) -> WorkspaceLabelDto {
@@ -202,6 +218,7 @@ impl WorkspaceLabelStore {
 
     pub async fn delete_label(&self, id: Uuid) -> Result<(), LabelError> {
         let workspace_id = self.resolve_workspace_id().await?;
+        let mut tx = self.begin_label_usage_write(workspace_id).await?;
         let used: bool = sqlx::query(
             "SELECT (\
                 EXISTS(SELECT 1 FROM facai.workspace_label_assignments WHERE workspace_id = $1 AND label_id = $2) \
@@ -213,7 +230,7 @@ impl WorkspaceLabelStore {
         )
         .bind(workspace_id)
         .bind(id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?
         .get("used");
         if used {
@@ -225,11 +242,12 @@ impl WorkspaceLabelStore {
         )
         .bind(workspace_id)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         if res.rows_affected() == 0 {
             return Err(LabelError::NotFound);
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -336,7 +354,7 @@ impl WorkspaceLabelStore {
             }
         }
 
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_label_usage_write(workspace_id).await?;
         if !unique_ids.is_empty() {
             let valid_count: i64 = sqlx::query(
                 "SELECT COUNT(*) AS cnt FROM facai.workspace_labels \

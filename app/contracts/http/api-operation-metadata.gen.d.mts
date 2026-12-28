@@ -45,6 +45,7 @@ export declare const apiOperationMetadata: {
   readonly "crmGetDetail": ApiOperationMetadata;
   readonly "crmGetSnapshot": ApiOperationMetadata;
   readonly "crmImportSnapshot": ApiOperationMetadata;
+  readonly "crmListAddressMail": ApiOperationMetadata;
   readonly "crmListContactMail": ApiOperationMetadata;
   readonly "crmListFiles": ApiOperationMetadata;
   readonly "crmListTasks": ApiOperationMetadata;
@@ -205,6 +206,7 @@ export declare const apiOperationMetadata: {
   readonly "webdavActivityList": ApiOperationMetadata;
   readonly "webdavCredentialCreate": ApiOperationMetadata;
   readonly "webdavCredentialResetPassword": ApiOperationMetadata;
+  readonly "webdavCredentialRevealPassword": ApiOperationMetadata;
   readonly "webdavCredentialRevoke": ApiOperationMetadata;
   readonly "webdavCredentialsList": ApiOperationMetadata;
   readonly "webdavDownload": ApiOperationMetadata;

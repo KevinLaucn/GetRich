@@ -20,8 +20,10 @@ import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, FileText, Clock } from 'lucide-react';
-import { demoMailSignature, mailSeed } from './data/mail-fixtures.ts';
-import type { MailSeedMessage } from './data/mail-fixtures.ts';
+import { demoMailSignature, demoMailStorageKey, readDemoMail, type MailSeedMessage } from '@/services/mock/mail-fixtures';
+import type { MailContactSelection } from './live-mail-workspace-shared';
+import { invalidateContactMail } from './invalidate-contact-mail';
+import { useMailContact } from './useMailContact';
 import { exampleMailLabels } from './data/mail-labels.ts';
 import { defaultMailAccount, demoMailAccounts, inboxMailAccounts } from './data/mail-accounts.ts';
 import { MailDate } from './MailMessageMeta';
@@ -36,7 +38,7 @@ import {
 } from './mail-recipients';
 import { removeLocalAttachments, storeLocalAttachments, type LocalMailAttachment } from './mail-local-attachments';
 import { dueLocalMail, scheduledFolder } from './mail-schedule';
-import { demoThreadRouteId, groupMailRows, indexMailThreads, readMailThread } from './mail-threads';
+import { demoThreadRouteId, extractThreadParticipants, groupMailRows, indexMailThreads, readMailThread } from './mail-threads';
 import { defaultMailView } from '@/config/mail-views';
 import {
   isMailWorkflowView,
@@ -99,7 +101,7 @@ export interface MailWorkspaceProps {
   view: string;
   selectView: (view: string) => void;
   Modal: React.ComponentType<MailWorkspaceModalProps>;
-  onContactChange?: (message: DemoMailItem | null) => void;
+  onContactChange?: (contact: MailContactSelection | null) => void;
   showUnreadCount?: boolean;
   defaultSendArchive?: boolean;
   example?: boolean;
@@ -121,7 +123,6 @@ const demoBlockSender = (messages: DemoMailItem[], ownAddress: string) =>
   );
 const draftSender = (draft?: DemoMailDraft | null): MailAccountMenuOption =>
   mailAccount(draft?.senderAccountId) ?? mailAccount(draft?.accountId) ?? defaultMailAccount;
-const key = 'fcj-mail';
 const deepLink = 'mail';
 const scheduleDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 function localMailTime(date: Date): { date: string; clock: string } {
@@ -151,64 +152,6 @@ async function copyText(text: string): Promise<boolean> {
     previous?.focus({ preventScroll: true });
   }
 }
-function loadExample(): DemoMailItem[] {
-  const seed = mailSeed() as DemoMailItem[];
-  try {
-    const raw = localStorage.getItem(key);
-    const cached: unknown = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(cached)) {
-      const cachedItems = cached as DemoMailItem[];
-      const byId = new Map(cachedItems.map((x) => [x.id, x]));
-      const ids = new Set(seed.map((x) => x.id));
-      return [
-        ...cachedItems.filter((x) => !ids.has(x.id)),
-        ...seed.map((x) => {
-          const old = byId.get(x.id);
-          if (!old) return x;
-          const editedDraft = x.folder === '草稿' && old.time === '刚刚';
-          return {
-            ...x,
-            folder: old.folder ?? x.folder,
-            unread: old.unread ?? x.unread,
-            star: old.star ?? x.star,
-            labels: old.labels ?? x.labels,
-            previousFolder: old.previousFolder,
-            muted: old.muted,
-            snoozeUntil: old.snoozeUntil,
-            taskAdded: old.taskAdded,
-            ...(editedDraft
-              ? {
-                  to: old.to,
-                  cc: old.cc,
-                  bcc: old.bcc,
-                  kind: old.kind,
-                  signature: old.signature,
-                  recipientNames: old.recipientNames,
-                  localAttachments: old.localAttachments,
-                  scheduleAt: old.scheduleAt,
-                  localDelivery: old.localDelivery,
-                  fromEmail: old.fromEmail,
-                  fromName: old.fromName,
-                  accountId: old.accountId,
-                  senderAccountId: old.senderAccountId,
-                  threadId: old.threadId,
-                  name: old.name,
-                  body: old.body,
-                  editorState: old.editorState,
-                  quotedText: old.quotedText,
-                  date: old.date,
-                  time: old.time,
-                  clock: old.clock,
-                  files: old.files,
-                }
-              : {}),
-          };
-        }),
-      ];
-    }
-  } catch {}
-  return seed;
-}
 const matches = (q: string, ...v: Array<string | null | undefined>): boolean =>
   v.join(' ').toLowerCase().includes(q.trim().toLowerCase());
 const loadEmpty = (): DemoMailItem[] => [];
@@ -223,7 +166,7 @@ export function MailWorkspace({
   sourceNotice,
   onConnectAccount,
 }: MailWorkspaceProps) {
-  const load = example ? loadExample : loadEmpty;
+  const load: () => DemoMailItem[] = example ? readDemoMail : loadEmpty;
   const [items, setItems] = useState<DemoMailItem[]>(load),
     [folder, setFolder] = useState<string>(() => readMailFolderFromUrl()),
     [q, setQ] = useState<string>('');
@@ -271,7 +214,7 @@ export function MailWorkspace({
     function sync(event: FocusEvent | StorageEvent) {
       if (
         event.type === 'focus' ||
-        (event instanceof StorageEvent && (event.key === key || event.key === null))
+        (event instanceof StorageEvent && (event.key === demoMailStorageKey || event.key === null))
       ) {
         setItems(load());
       }
@@ -337,11 +280,8 @@ export function MailWorkspace({
   const navigation = useMailNavigationKeys(threadRouteId ?? active, closeDetail);
   useScrollTopFade(bodyScroll, read?.id ?? listTitle);
   useMailReadingScrollAnchor(bodyScroll, read?.id);
-  const threads = indexMailThreads(items);
-  const thread = read ? (readMailThread(threads, read) as DemoMailItem[]) : [];
-  useEffect(() => {
-    onContactChange?.(read ?? null);
-  }, [read, onContactChange]);
+  const threads = useMemo(() => indexMailThreads(items), [items]);
+  const thread = useMemo(() => read ? readMailThread(threads, read) : [], [threads, read]);
   const isSnoozed = (x: DemoMailItem): boolean =>
     typeof x.snoozeUntil === 'number' && x.snoozeUntil > now;
   const inInbox = (x: DemoMailItem): boolean => x.folder === '收件箱' && !isSnoozed(x);
@@ -350,7 +290,8 @@ export function MailWorkspace({
   function commit(rows: DemoMailItem[], { requirePersistence = false }: { requirePersistence?: boolean } = {}): boolean {
     if (!example) return false;
     try {
-      localStorage.setItem(key, JSON.stringify(rows));
+      localStorage.setItem(demoMailStorageKey, JSON.stringify(rows));
+      void invalidateContactMail();
     } catch {
       if (requirePersistence) return false;
     }
@@ -698,6 +639,20 @@ export function MailWorkspace({
   const selected = visibleThreads.filter(({ mail }) => picked.has(mail.id));
   const selectedMessageIds = new Set(selected.flatMap(({ ids }) => ids));
   const selecting = !read && !attachments && selected.length > 0;
+  const contactMail = read ?? (selecting && selected.length === 1 ? selected[0].mail : null);
+  const externalContacts = useMemo(() => {
+    if (!example || !contactMail) return [];
+    const members = readMailThread(threads, contactMail);
+    return extractThreadParticipants(
+      [contactMail, ...members.filter((message) => message !== contactMail)],
+      mailAccount(contactMail.accountId)?.email ?? address,
+    ).filter(({ isOwn, email }) => !isOwn && email).map(({ name, email }) => ({ name, email }));
+  }, [example, threads, contactMail]);
+  useMailContact(
+    onContactChange,
+    contactMail && { id: demoThreadRouteId(contactMail), name: contactMail.name, live: false },
+    externalContacts,
+  );
   function clearSelection() {
     setPicked(new Set());
     setBulkMenuOpen(false);

@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useEffect, useState } from 'react';
 import { CircleAlert, ExternalLink, RefreshCw } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
@@ -198,7 +199,7 @@ function useZernioChannelConfiguration({
           disabled={!dirty || busy || loading}
           onClick={() => void save()}
         >
-          {busy ? '正在保存…' : '保存配置'}
+          {busy ? <><Spinner aria-hidden="true" />正在保存…</> : '保存配置'}
         </Button>
       </div>
     </div>
@@ -383,7 +384,7 @@ function useZernioChannelConfiguration({
                       disabled={loading || busy}
                       onClick={onReload}
                     >
-                      <RefreshCw className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
+                      {loading ? <Spinner aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
                     </Button>
                     <Button
                       type="button"

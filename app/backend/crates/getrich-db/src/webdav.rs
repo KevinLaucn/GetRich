@@ -1,12 +1,14 @@
 use chrono::{DateTime, SecondsFormat, Utc};
+use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use getrich_core::webdav_contracts::{
     DEFAULT_WEBDAV_QUOTA_BYTES, WebDavActivityItemDto, WebDavActivityListResponse,
     WebDavActivityOutcome, WebDavCredentialStatus, WebDavPermission,
     derive_default_webdav_username, generate_webdav_app_password, hash_webdav_app_password,
     normalize_webdav_path, validate_webdav_username, verify_webdav_app_password,
 };
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::pool::DbError;
 
@@ -19,7 +21,32 @@ pub enum WebDavDbError {
     NotFound,
     Conflict(&'static str),
     InvalidInput(&'static str),
+    Crypto,
     Db(DbError),
+}
+
+// The envelope is valid for exactly one credential generation. Offline key
+// rotation must use the same binding without advancing that generation.
+pub(crate) struct WebDavPasswordContext {
+    workspace: String,
+    record: String,
+}
+
+impl WebDavPasswordContext {
+    pub(crate) fn new(workspace: Uuid, credential: Uuid, generation: i32) -> Self {
+        Self {
+            workspace: workspace.to_string(),
+            record: format!("{credential}:{generation}"),
+        }
+    }
+
+    pub(crate) fn context(&self) -> EncryptionContext<'_> {
+        EncryptionContext {
+            purpose: "webdav-app-password",
+            workspace_id: &self.workspace,
+            record_id: &self.record,
+        }
+    }
 }
 
 impl From<sqlx::Error> for WebDavDbError {
@@ -57,6 +84,7 @@ pub struct WebDavCredentialRecord {
     pub permission: WebDavPermission,
     pub status: WebDavCredentialStatus,
     pub generation: i32,
+    pub password_available: bool,
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
@@ -245,6 +273,7 @@ impl WebDavStore {
             permission,
             status,
             generation: row.get("generation"),
+            password_available: row.get("password_available"),
             created_at: row.get("created_at"),
             last_used_at: row.get("last_used_at"),
             revoked_at: row.get("revoked_at"),
@@ -255,7 +284,8 @@ impl WebDavStore {
         let workspace_id = self.resolve_studio_workspace_id().await?;
         let rows = sqlx::query(
             "SELECT id, workspace_id, owner_email, app_name, username, root_path, permission, \
-                    status, generation, created_at, last_used_at, revoked_at \
+                    status, generation, created_at, last_used_at, revoked_at, \
+                    encrypted_app_password IS NOT NULL AS password_available \
              FROM facai.webdav_credentials \
              WHERE workspace_id = $1 \
              ORDER BY (status = 'active') DESC, created_at DESC",
@@ -273,6 +303,7 @@ impl WebDavStore {
         requested_username: Option<&str>,
         raw_root_path: &str,
         permission: WebDavPermission,
+        crypto: &CredentialCrypto,
     ) -> Result<(WebDavCredentialRecord, String), WebDavDbError> {
         let trimmed_name = app_name.trim();
         if trimmed_name.is_empty()
@@ -301,8 +332,12 @@ impl WebDavStore {
             .unwrap_or_else(|| derive_default_webdav_username(trimmed_name));
 
         let credential_id = Uuid::new_v4();
-        let app_password = generate_webdav_app_password();
+        let mut app_password = Zeroizing::new(generate_webdav_app_password());
         let verifier = hash_webdav_app_password(&credential_id.to_string(), &app_password);
+        let binding = WebDavPasswordContext::new(workspace_id, credential_id, 1);
+        let sealed = crypto
+            .encrypt(&app_password, &binding.context())
+            .map_err(|_| WebDavDbError::Crypto)?;
 
         for attempt in 0..16u32 {
             let candidate_username = if attempt == 0 {
@@ -319,10 +354,11 @@ impl WebDavStore {
             let res = sqlx::query(
                 "INSERT INTO facai.webdav_credentials ( \
                     id, workspace_id, owner_email, app_name, username, password_verifier, \
-                    root_path, permission, status, generation \
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', 1) \
+                    root_path, permission, status, generation, encrypted_app_password \
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', 1, $9) \
                  RETURNING id, workspace_id, owner_email, app_name, username, root_path, \
-                           permission, status, generation, created_at, last_used_at, revoked_at",
+                           permission, status, generation, created_at, last_used_at, revoked_at, \
+                           encrypted_app_password IS NOT NULL AS password_available",
             )
             .bind(credential_id)
             .bind(workspace_id)
@@ -332,13 +368,14 @@ impl WebDavStore {
             .bind(&verifier)
             .bind(&root_path)
             .bind(permission.as_str())
+            .bind(&sealed)
             .fetch_one(&self.pool)
             .await;
 
             match res {
                 Ok(row) => {
                     let record = Self::map_credential_row(&row)?;
-                    return Ok((record, app_password));
+                    return Ok((record, std::mem::take(&mut *app_password)));
                 }
                 Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("23505") => {
                     if explicit_username.is_some() {
@@ -355,39 +392,98 @@ impl WebDavStore {
     pub async fn reset_credential_password(
         &self,
         credential_id: Uuid,
+        crypto: &CredentialCrypto,
     ) -> Result<(WebDavCredentialRecord, String), WebDavDbError> {
         let workspace_id = self.resolve_studio_workspace_id().await?;
-        let app_password = generate_webdav_app_password();
+        let mut tx = self.pool.begin().await?;
+        let (status, generation): (String, i32) = sqlx::query_as(
+            "SELECT status, generation FROM facai.webdav_credentials \
+             WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+        )
+        .bind(workspace_id)
+        .bind(credential_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(WebDavDbError::NotFound)?;
+        if status != "active" {
+            return Err(WebDavDbError::Conflict("credential_revoked"));
+        }
+        let next = generation
+            .checked_add(1)
+            .ok_or(WebDavDbError::Conflict("credential_changed"))?;
+        let mut app_password = Zeroizing::new(generate_webdav_app_password());
         let verifier = hash_webdav_app_password(&credential_id.to_string(), &app_password);
+        let binding = WebDavPasswordContext::new(workspace_id, credential_id, next);
+        let sealed = crypto
+            .encrypt(&app_password, &binding.context())
+            .map_err(|_| WebDavDbError::Crypto)?;
 
         let row = sqlx::query(
             "UPDATE facai.webdav_credentials \
-             SET password_verifier = $1, generation = generation + 1, updated_at = now() \
+             SET password_verifier = $1, encrypted_app_password = $4, generation = $5, updated_at = now() \
              WHERE workspace_id = $2 AND id = $3 AND status = 'active' \
              RETURNING id, workspace_id, owner_email, app_name, username, root_path, \
-                       permission, status, generation, created_at, last_used_at, revoked_at",
+                       permission, status, generation, created_at, last_used_at, revoked_at, \
+                       encrypted_app_password IS NOT NULL AS password_available",
         )
         .bind(&verifier)
         .bind(workspace_id)
         .bind(credential_id)
-        .fetch_optional(&self.pool)
+        .bind(&sealed)
+        .bind(next)
+        .fetch_one(&mut *tx)
         .await?;
+        let record = Self::map_credential_row(&row)?;
+        tx.commit().await?;
+        Ok((record, std::mem::take(&mut *app_password)))
+    }
 
-        let Some(row) = row else {
-            let exists: Option<String> = sqlx::query_scalar(
-                "SELECT status FROM facai.webdav_credentials WHERE workspace_id = $1 AND id = $2",
-            )
-            .bind(workspace_id)
-            .bind(credential_id)
-            .fetch_optional(&self.pool)
-            .await?;
-            return match exists.as_deref() {
-                Some("revoked") => Err(WebDavDbError::Conflict("credential_revoked")),
-                _ => Err(WebDavDbError::NotFound),
-            };
-        };
-
-        Ok((Self::map_credential_row(&row)?, app_password))
+    /// Keep the settings and generation stable until the caller commits the access audit.
+    pub async fn read_credential_password(
+        tx: &mut Transaction<'_, Postgres>,
+        crypto: &CredentialCrypto,
+        credential_id: Uuid,
+        expected_generation: i32,
+    ) -> Result<Zeroizing<String>, WebDavDbError> {
+        let row = sqlx::query(
+            "SELECT c.workspace_id, s.enabled, c.status, c.generation, \
+                    c.encrypted_app_password, c.password_verifier \
+             FROM facai.webdav_credentials c \
+             JOIN facai.workspaces w ON w.id = c.workspace_id \
+             JOIN facai.workspace_webdav_settings s ON s.workspace_id = c.workspace_id \
+             WHERE w.slug = 'studio' AND c.id = $1 FOR SHARE OF c, s",
+        )
+        .bind(credential_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(WebDavDbError::NotFound)?;
+        if !row.get::<bool, _>("enabled") {
+            return Err(WebDavDbError::Conflict("webdav_disabled"));
+        }
+        if row.get::<&str, _>("status") != "active" {
+            return Err(WebDavDbError::Conflict("credential_revoked"));
+        }
+        if row.get::<i32, _>("generation") != expected_generation {
+            return Err(WebDavDbError::Conflict("credential_changed"));
+        }
+        let sealed = row
+            .get::<Option<&str>, _>("encrypted_app_password")
+            .ok_or(WebDavDbError::Conflict("password_not_saved"))?;
+        let binding =
+            WebDavPasswordContext::new(row.get("workspace_id"), credential_id, expected_generation);
+        let password = Zeroizing::new(
+            crypto
+                .decrypt(sealed, &binding.context())
+                .map_err(|_| WebDavDbError::Crypto)?,
+        );
+        if !verify_webdav_app_password(
+            &credential_id.to_string(),
+            &password,
+            row.get("password_verifier"),
+        ) {
+            return Err(WebDavDbError::Crypto);
+        }
+        Ok(password)
     }
 
     pub async fn revoke_credential(
@@ -398,12 +494,14 @@ impl WebDavStore {
         let row = sqlx::query(
             "UPDATE facai.webdav_credentials \
              SET status = 'revoked', \
+                 encrypted_app_password = NULL, \
                  revoked_at = COALESCE(revoked_at, now()), \
                  generation = CASE WHEN status = 'active' THEN generation + 1 ELSE generation END, \
                  updated_at = now() \
              WHERE workspace_id = $1 AND id = $2 \
              RETURNING id, workspace_id, owner_email, app_name, username, root_path, \
-                       permission, status, generation, created_at, last_used_at, revoked_at",
+                       permission, status, generation, created_at, last_used_at, revoked_at, \
+                       encrypted_app_password IS NOT NULL AS password_available",
         )
         .bind(workspace_id)
         .bind(credential_id)

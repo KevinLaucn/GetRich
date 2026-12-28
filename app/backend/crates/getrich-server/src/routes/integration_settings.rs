@@ -80,8 +80,20 @@ pub(super) fn mask_secret_hint(value: &str) -> String {
     format!("{prefix}••••{suffix}")
 }
 
-/// Bound retained audit records to the newest 10,000 explicit accesses. This transaction
-/// is independent of provider calls and never includes a secret, token, or request body.
+/// Always take the audit lock before locking the credential's current version.
+pub(super) async fn begin_credential_audit(
+    pool: &sqlx::PgPool,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Response> {
+    let mut transaction = pool.begin().await.map_err(|_| unavailable())?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('getrich:credential-access-audit', 0))",
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(transaction)
+}
+
 pub(super) async fn audit_credential_access(
     admin: &IntegrationAdministration,
     actor: &str,
@@ -90,18 +102,7 @@ pub(super) async fn audit_credential_access(
     revision: Uuid,
     outcome: &str,
 ) -> Result<(), Response> {
-    let mut transaction = admin
-        .store
-        .pool()
-        .begin()
-        .await
-        .map_err(|_| unavailable())?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('getrich:credential-access-audit', 0))",
-    )
-    .execute(&mut *transaction)
-    .await
-    .map_err(|_| unavailable())?;
+    let mut transaction = begin_credential_audit(admin.store.pool()).await?;
     let mut outcome = outcome;
     let was_released = outcome == "released";
     if was_released && provider != "vaultwarden" {
@@ -116,6 +117,23 @@ pub(super) async fn audit_credential_access(
             outcome = "configuration_changed";
         }
     }
+    commit_credential_audit(transaction, actor, provider, credential, revision, outcome).await?;
+    if was_released && outcome != "released" {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+/// Bound retained audit records to the newest 10,000 explicit accesses.
+/// Only non-secret identifiers are recorded. A failed commit prevents release.
+pub(super) async fn commit_credential_audit(
+    mut transaction: sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &str,
+    provider: &str,
+    credential: &str,
+    revision: Uuid,
+    outcome: &str,
+) -> Result<(), Response> {
     let request_id = Uuid::new_v4();
     sqlx::query("INSERT INTO facai.credential_access_audit(request_id,actor,provider,credential,revision,outcome) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(request_id).bind(actor).bind(provider).bind(credential).bind(revision).bind(outcome)
@@ -126,9 +144,6 @@ pub(super) async fn audit_credential_access(
         .map_err(|_| unavailable())?;
     transaction.commit().await.map_err(|_| unavailable())?;
     tracing::info!(%request_id, provider, credential, %revision, outcome, "Credential access audit");
-    if was_released && outcome != "released" {
-        return Err(changed());
-    }
     Ok(())
 }
 

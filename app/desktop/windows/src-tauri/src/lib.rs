@@ -2,13 +2,14 @@
 use getrich_desktop_core::InMemoryCredentialStore as PlatformCredentialStore;
 #[cfg(not(all(debug_assertions, target_os = "macos")))]
 use getrich_desktop_core::KeyringCredentialStore as PlatformCredentialStore;
+use getrich_desktop_core::storage::MailSyncProgress;
 use getrich_desktop_core::sync::{decode_mail_account_ids, decode_mail_sync_page};
 use getrich_desktop_core::{
     AccountHistoryEntry, CapabilityCheckResult, DesktopAuthManager, DesktopHttpClient,
     DesktopHttpRequest, DesktopHttpResponse, DesktopNotificationDecision,
     DesktopNotificationDeduper, DesktopPaths, DesktopSettings, DesktopSettingsStore, LocalDatabase,
-    LocalSearchHit, LocalSearchItem, MailSyncCheckpoint, ServerHistoryEntry, StorageStats,
-    SyncController, SyncHistoryRange, SyncMode, SyncStatusSnapshot, WindowState,
+    LocalSearchHit, LocalSearchItem, MailSyncCheckpoint, MailSyncStats, ServerHistoryEntry,
+    StorageStats, SyncController, SyncHistoryRange, SyncMode, SyncStatusSnapshot, WindowState,
     account_scope_hash, normalize_server_url, rebuild_database_if_corrupt, search_local,
     upsert_search_item, upsert_search_items_batch,
 };
@@ -34,10 +35,13 @@ pub struct DesktopRuntime {
     http: DesktopHttpClient,
     db: Mutex<Option<(String, LocalDatabase)>>,
     sync: Mutex<SyncController>,
+    // Ordinary job starts retire writers, but must not retire notifications
+    // waiting for the same login, cache and sync configuration.
+    sync_trigger_epoch: AtomicU64,
     sync_generation: AtomicU64,
-    active_sync_job: Mutex<Option<String>>,
+    active_sync_job: Mutex<Option<u64>>,
     pending_sync_account: Mutex<Option<Option<String>>>,
-    sync_commit: Mutex<()>,
+    sync_commit: Mutex<MailSyncProgress>,
     updates: Mutex<UpdateCoordinator>,
     deduper: Mutex<DesktopNotificationDeduper>,
     settings: Mutex<DesktopSettings>,
@@ -89,6 +93,10 @@ pub struct NativeNotificationPayload {
 impl DesktopRuntime {
     fn init() -> Result<Self, String> {
         let paths = DesktopPaths::from_executable_or_dev_override().map_err(|e| e.to_string())?;
+        Self::from_paths(paths)
+    }
+
+    fn from_paths(paths: DesktopPaths) -> Result<Self, String> {
         paths.ensure_initialized().map_err(|e| e.to_string())?;
         tracing::info!(
             install_root = %paths.install_root().display(),
@@ -111,10 +119,11 @@ impl DesktopRuntime {
             http,
             db: Mutex::new(None),
             sync: Mutex::new(sync),
+            sync_trigger_epoch: AtomicU64::new(1),
             sync_generation: AtomicU64::new(1),
             active_sync_job: Mutex::new(None),
             pending_sync_account: Mutex::new(None),
-            sync_commit: Mutex::new(()),
+            sync_commit: Mutex::default(),
             updates: Mutex::new(updates),
             deduper: Mutex::new(DesktopNotificationDeduper::new(512)),
             settings: Mutex::new(settings),
@@ -128,7 +137,7 @@ impl DesktopRuntime {
     }
 
     fn ensure_scope_db(&self, scope: &str) -> Result<(), String> {
-        let _sync_commit = self.sync_commit.lock().unwrap();
+        let mut progress = self.sync_commit.lock().unwrap();
         let mut guard = self.db.lock().unwrap();
         if let Some((current_scope, _)) = guard.as_ref()
             && current_scope == scope
@@ -144,15 +153,18 @@ impl DesktopRuntime {
         // selected mailbox, or previous successful sync timestamp.
         let settings = self.settings.lock().unwrap().clone();
         let mut scoped_sync = SyncController::new(settings.sync_mode, settings.sync_history_range);
+        *progress = MailSyncProgress::default();
         if let Ok(stats) = db.read_mail_sync_stats(None) {
-            let sync = &mut scoped_sync;
-            sync.apply_persisted_stats(
+            scoped_sync.apply_persisted_stats(
                 stats.synced_threads,
                 stats.synced_bodies,
                 stats.coverage_from,
                 stats.coverage_to,
                 stats.last_synced_at,
             );
+        } else {
+            // Retry a failed startup read even if the next delta is empty.
+            progress.begin(None, true);
         }
         // Retire an old writer before switching its destination database.
         self.cancel_mail_sync_locked();
@@ -173,6 +185,7 @@ impl DesktopRuntime {
     }
 
     fn cancel_mail_sync_locked(&self) {
+        self.sync_trigger_epoch.fetch_add(1, Ordering::SeqCst);
         self.sync_generation.fetch_add(1, Ordering::SeqCst);
         *self.active_sync_job.lock().unwrap() = None;
         *self.pending_sync_account.lock().unwrap() = None;
@@ -181,6 +194,39 @@ impl DesktopRuntime {
     fn mail_sync_current(&self, generation: u64, scope: &str) -> bool {
         self.sync_generation.load(Ordering::SeqCst) == generation
             && self.active_scope().as_deref() == Some(scope)
+    }
+
+    fn mail_sync_context(&self) -> Option<MailSyncContext> {
+        // Read the epoch first: a clear or logout during capture invalidates
+        // this ticket even if the next login opens the exact same scope.
+        let epoch = self.sync_trigger_epoch.load(Ordering::SeqCst);
+        let scope = self.active_scope()?;
+        let settings = self.settings.lock().unwrap();
+        Some(MailSyncContext {
+            epoch,
+            scope,
+            mode: settings.sync_mode,
+            history_range: settings.sync_history_range,
+        })
+    }
+
+    fn finish_mail_sync_locked(&self, generation: u64) -> Option<Option<String>> {
+        let mut active = self.active_sync_job.lock().unwrap();
+        if *active != Some(generation) {
+            return None;
+        }
+        *active = None;
+        self.pending_sync_account.lock().unwrap().take()
+    }
+
+    fn publish_mail_stats(&self, stats: MailSyncStats) {
+        self.sync.lock().unwrap().apply_persisted_stats(
+            stats.synced_threads,
+            stats.synced_bodies,
+            stats.coverage_from,
+            stats.coverage_to,
+            stats.last_synced_at,
+        );
     }
 
     async fn with_scoped_db<T, F>(&self, op: F) -> Result<Option<T>, String>
@@ -230,6 +276,140 @@ fn pending_mail_sync_coalesces_and_never_loses_a_mailbox() {
     );
     assert_eq!(merge_pending_mail_sync(Some(None), b), Some(None));
     assert_eq!(merge_pending_mail_sync(Some(a), None), Some(None));
+}
+
+#[cfg(test)]
+mod mail_sync_scheduling {
+    use super::*;
+
+    fn with_runtime(test: impl FnOnce(&DesktopRuntime)) {
+        struct TempRoot(std::path::PathBuf);
+        impl Drop for TempRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root =
+            TempRoot(std::env::temp_dir().join(format!("getrich-mail-{}", uuid::Uuid::new_v4())));
+        let paths = DesktopPaths::from_roots(root.0.join("install"), root.0.join("data"));
+        let runtime = DesktopRuntime::from_paths(paths).unwrap();
+        let server = "https://mail.example.test";
+        let email = "fixture@example.test";
+        let scope = runtime.ensure_account_db(server, email).unwrap();
+        runtime
+            .auth
+            .record_account(server, email, &scope, false)
+            .unwrap();
+        test(&runtime);
+    }
+
+    fn finish(runtime: &DesktopRuntime, job: &MailSyncJob) -> Option<Option<String>> {
+        let _commit = runtime.sync_commit.lock().unwrap();
+        assert!(runtime.mail_sync_current(job.generation, &job.context.scope));
+        runtime.finish_mail_sync_locked(job.generation)
+    }
+
+    #[test]
+    fn concurrent_mailbox_triggers_queue_the_second_request() {
+        with_runtime(|runtime| {
+            // Both IPC calls capture their context before either blocking task starts.
+            let context = runtime.mail_sync_context().unwrap();
+            let a =
+                reserve_mail_sync_job(runtime, Some("a".into()), false, Some(&context)).unwrap();
+            assert!(
+                reserve_mail_sync_job(runtime, Some("b".into()), false, Some(&context)).is_none()
+            );
+            let target = finish(runtime, &a).unwrap();
+            let b = reserve_mail_sync_job(runtime, target, false, Some(&a.context)).unwrap();
+            assert_eq!(b.mail_account_id.as_deref(), Some("b"));
+            assert!(finish(runtime, &b).is_none());
+        });
+    }
+
+    #[test]
+    fn follow_up_is_preserved_when_a_new_job_starts_in_the_handoff_gap() {
+        with_runtime(|runtime| {
+            let a = reserve_mail_sync_job(runtime, Some("a".into()), false, None).unwrap();
+            assert!(reserve_mail_sync_job(runtime, Some("b".into()), false, None).is_none());
+            let target = finish(runtime, &a).unwrap();
+            let c = reserve_mail_sync_job(runtime, Some("c".into()), false, None).unwrap();
+            assert!(!runtime.mail_sync_current(a.generation, &a.context.scope));
+            assert!(reserve_mail_sync_job(runtime, target, false, Some(&a.context)).is_none());
+            assert_eq!(finish(runtime, &c), Some(Some("b".into())));
+        });
+    }
+
+    #[test]
+    fn cancelled_and_replaced_jobs_reject_stale_triggers_for_the_same_scope() {
+        with_runtime(|runtime| {
+            let a = reserve_mail_sync_job(runtime, Some("a".into()), false, None).unwrap();
+            assert!(reserve_mail_sync_job(runtime, Some("b".into()), false, None).is_none());
+            let target = finish(runtime, &a).unwrap();
+            {
+                let _commit = runtime.sync_commit.lock().unwrap();
+                // Successful cache clear, logout and a scope switch all retire this context.
+                runtime.cancel_mail_sync_locked();
+            }
+            assert!(reserve_mail_sync_job(runtime, target, false, Some(&a.context)).is_none());
+            assert!(runtime.active_sync_job.lock().unwrap().is_none());
+            let next = reserve_mail_sync_job(runtime, Some("c".into()), false, None).unwrap();
+            let forced = reserve_mail_sync_job(runtime, Some("c".into()), true, None).unwrap();
+            assert!(!runtime.mail_sync_current(next.generation, &next.context.scope));
+            {
+                let _commit = runtime.sync_commit.lock().unwrap();
+                assert!(runtime.finish_mail_sync_locked(next.generation).is_none());
+                assert_eq!(
+                    *runtime.active_sync_job.lock().unwrap(),
+                    Some(forced.generation)
+                );
+            }
+            assert!(
+                reserve_mail_sync_job(runtime, Some("d".into()), false, Some(&next.context))
+                    .is_none()
+            );
+            assert_eq!(finish(runtime, &forced), None);
+        });
+    }
+
+    #[test]
+    fn switching_away_and_back_retires_the_previous_login_context() {
+        with_runtime(|runtime| {
+            let initial = runtime.mail_sync_context().unwrap();
+            let (server, email) = runtime.auth.active_account().unwrap();
+            runtime
+                .ensure_account_db(&server, "second@example.test")
+                .unwrap();
+            // The new DB is open but account metadata still belongs to the prior login.
+            assert!(reserve_mail_sync_job(runtime, None, false, None).is_none());
+            runtime.ensure_account_db(&server, &email).unwrap();
+            assert!(reserve_mail_sync_job(runtime, None, false, Some(&initial)).is_none());
+            let current = runtime.mail_sync_context().unwrap();
+            assert!(reserve_mail_sync_job(runtime, None, false, Some(&current)).is_some());
+        });
+    }
+
+    #[test]
+    fn queued_notifications_respect_current_account_mode_and_history() {
+        with_runtime(|runtime| {
+            let initial = runtime.mail_sync_context().unwrap();
+            runtime.settings.lock().unwrap().sync_history_range = SyncHistoryRange::All;
+            assert!(reserve_mail_sync_job(runtime, None, false, Some(&initial)).is_none());
+            let wide = reserve_mail_sync_job(runtime, None, false, None).unwrap();
+            runtime.settings.lock().unwrap().sync_mode = SyncMode::OnDemand;
+            assert!(reserve_mail_sync_job(runtime, None, true, None).is_none());
+            assert!(!runtime.mail_sync_current(wide.generation, &wide.context.scope));
+            assert!(reserve_mail_sync_job(runtime, None, false, None).is_none());
+            runtime.settings.lock().unwrap().sync_mode = SyncMode::Smart;
+            assert!(reserve_mail_sync_job(runtime, None, false, Some(&wide.context)).is_none());
+            let latest = runtime.mail_sync_context().unwrap();
+            runtime
+                .auth
+                .record_server("https://other.example.test", None)
+                .unwrap();
+            assert!(reserve_mail_sync_job(runtime, None, false, Some(&latest)).is_none());
+            assert!(runtime.active_sync_job.lock().unwrap().is_none());
+        });
+    }
 }
 
 fn spawn_background_cache_eviction(runtime: Arc<DesktopRuntime>, force: bool) {
@@ -355,107 +535,158 @@ fn spawn_background_mail_sync(
     spawn_background_mail_sync_scoped(runtime, mail_account_id, force, None);
 }
 
-fn spawn_background_mail_sync_scoped(
-    runtime: Arc<DesktopRuntime>,
+#[derive(PartialEq, Eq)]
+struct MailSyncContext {
+    epoch: u64,
+    scope: String,
+    mode: SyncMode,
+    history_range: SyncHistoryRange,
+}
+
+struct MailSyncJob {
+    context: MailSyncContext,
+    server_origin: String,
+    generation: u64,
+    mail_account_id: Option<String>,
+}
+
+fn reserve_mail_sync_job(
+    runtime: &DesktopRuntime,
     mail_account_id: Option<String>,
     force: bool,
-    expected_context: Option<(&str, u64)>,
-) {
-    let _sync_commit = runtime.sync_commit.lock().unwrap();
-    let settings = runtime.settings.lock().unwrap().clone();
-    let Some(scope) = runtime.active_scope() else {
-        return;
-    };
-    if expected_context
-        .is_some_and(|(expected, generation)| !runtime.mail_sync_current(generation, expected))
-    {
-        return;
+    expected_context: Option<&MailSyncContext>,
+) -> Option<MailSyncJob> {
+    let mut progress = runtime.sync_commit.lock().unwrap();
+    let mut context = runtime.mail_sync_context()?;
+    if expected_context.is_some_and(|expected| expected != &context) {
+        return None;
     }
-    let Some(server_origin) = runtime.auth.active_server() else {
-        return;
-    };
+    let (server_origin, email) = runtime.auth.active_account()?;
+    if account_scope_hash(&server_origin, &email) != context.scope {
+        return None;
+    }
 
-    if settings.sync_mode == SyncMode::OnDemand {
+    if context.mode == SyncMode::OnDemand {
         if !force {
-            return;
+            return None;
         }
         runtime.cancel_mail_sync_locked();
-        let db_path = runtime.paths.account_db_path(&scope);
-        if let Ok(db) = LocalDatabase::open(&db_path)
-            && let Ok(stats) = db.read_mail_sync_stats(mail_account_id.as_deref())
+        *progress = MailSyncProgress::default();
+        let db_path = runtime.paths.account_db_path(&context.scope);
+        let mut sync = SyncController::new(context.mode, context.history_range);
+        match LocalDatabase::open(&db_path)
+            .and_then(|db| db.read_mail_sync_stats(mail_account_id.as_deref()))
         {
-            let mut sync = runtime.sync.lock().unwrap();
-            *sync = SyncController::new(settings.sync_mode, settings.sync_history_range);
-            sync.set_active_account_id(mail_account_id);
-            sync.apply_persisted_stats(
+            Ok(stats) => sync.apply_persisted_stats(
                 stats.synced_threads,
                 stats.synced_bodies,
                 stats.coverage_from,
                 stats.coverage_to,
                 stats.last_synced_at,
-            );
+            ),
+            Err(err) => sync.fail(err.to_string()),
         }
-        return;
+        sync.set_active_account_id(mail_account_id);
+        *runtime.sync.lock().unwrap() = sync;
+        return None;
     }
-
-    let job_key = format!(
-        "{}:{}:{:?}:{:?}",
-        scope,
-        mail_account_id.as_deref().unwrap_or("*"),
-        settings.sync_mode,
-        settings.sync_history_range
-    );
 
     if !force && runtime.active_sync_job.lock().unwrap().is_some() {
         // A later change can arrive after the current mailbox has already been
         // scanned. Retain it for one follow-up; multiple accounts coalesce.
         let mut pending = runtime.pending_sync_account.lock().unwrap();
         *pending = merge_pending_mail_sync(pending.take(), mail_account_id);
-        return;
+        return None;
     }
     if force {
+        context.epoch = runtime.sync_trigger_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         *runtime.pending_sync_account.lock().unwrap() = None;
     }
 
     let generation = runtime.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    *runtime.active_sync_job.lock().unwrap() = Some(job_key.clone());
+    *runtime.active_sync_job.lock().unwrap() = Some(generation);
 
     {
         let mut sync = runtime.sync.lock().unwrap();
+        let previous = sync.snapshot();
+        let reset = previous.mode != context.mode
+            || previous.history_range != context.history_range
+            || previous.active_account_id != mail_account_id;
+        if reset {
+            *sync = SyncController::new(context.mode, context.history_range);
+        }
+        progress.begin(mail_account_id.as_deref(), reset);
         sync.set_active_account_id(mail_account_id.clone());
         sync.begin_bootstrap();
     }
 
-    drop(_sync_commit);
+    Some(MailSyncJob {
+        context,
+        server_origin,
+        generation,
+        mail_account_id,
+    })
+}
+
+fn spawn_background_mail_sync_scoped(
+    runtime: Arc<DesktopRuntime>,
+    mail_account_id: Option<String>,
+    force: bool,
+    expected_context: Option<&MailSyncContext>,
+) {
+    let Some(MailSyncJob {
+        context,
+        server_origin,
+        generation,
+        mail_account_id,
+    }) = reserve_mail_sync_job(&runtime, mail_account_id, force, expected_context)
+    else {
+        return;
+    };
     tauri::async_runtime::spawn(async move {
         let result = run_mail_sync_loop(
             Arc::clone(&runtime),
             &server_origin,
-            &scope,
+            &context.scope,
             mail_account_id.as_deref(),
-            settings.sync_history_range,
+            context.history_range,
             generation,
         )
         .await;
 
+        // Even a failed fetch may follow committed pages. Keep the last
+        // checkpoint's totals visible, without publishing a retired scope.
+        let finish_runtime = Arc::clone(&runtime);
+        let finish_scope = context.scope.clone();
+        let flushed = tokio::task::spawn_blocking(move || {
+            let mut progress = finish_runtime.sync_commit.lock().unwrap();
+            if finish_runtime.mail_sync_current(generation, &finish_scope)
+                && let Some(stats) =
+                    progress.finish(&finish_runtime.paths.account_db_path(&finish_scope))?
+            {
+                finish_runtime.publish_mail_stats(stats);
+            }
+            Ok::<_, getrich_desktop_core::storage::StorageError>(())
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()));
+        let result = result.and_then(|ready| flushed.map(|()| ready));
+
         let _sync_commit = runtime.sync_commit.lock().unwrap();
         let mut pending = None;
-        if runtime.mail_sync_current(generation, &scope) {
+        if runtime.mail_sync_current(generation, &context.scope) {
             let mut sync = runtime.sync.lock().unwrap();
             match result {
                 Ok(true) => sync.complete(),
                 Ok(false) => sync.pause(),
                 Err(reason) => sync.fail(reason),
             }
-            let mut active = runtime.active_sync_job.lock().unwrap();
-            if active.as_deref() == Some(job_key.as_str()) {
-                *active = None;
-                pending = runtime.pending_sync_account.lock().unwrap().take();
-            }
+            pending = runtime.finish_mail_sync_locked(generation);
         }
         drop(_sync_commit);
         if let Some(mailbox) = pending {
-            spawn_background_mail_sync_scoped(runtime, mailbox, false, Some((&scope, generation)));
+            spawn_background_mail_sync_scoped(runtime, mailbox, false, Some(&context));
         }
     });
 }
@@ -586,6 +817,27 @@ async fn run_single_mailbox_sync(
         return Ok(false);
     }
     let cursor_key = format!("{mail_account_id}:{range_key}");
+    let commit_page = |items: Vec<_>, checkpoint: MailSyncCheckpoint, new_item_since| {
+        let path = db_path.clone();
+        let account = mail_account_id.to_owned();
+        let key = cursor_key.clone();
+        let runtime = Arc::clone(runtime);
+        let scope = scope.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<bool, String> {
+            let mut progress = runtime.sync_commit.lock().unwrap();
+            if !runtime.mail_sync_current(generation, &scope) {
+                return Ok(false);
+            }
+            let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
+            if let Some(stats) = progress
+                .commit_page(&mut db, &account, &items, &key, &checkpoint, new_item_since)
+                .map_err(|e| e.to_string())?
+            {
+                runtime.publish_mail_stats(stats);
+            }
+            Ok(true)
+        })
+    };
     let mut checkpoint = {
         let path = db_path.clone();
         let account = mail_account_id.to_owned();
@@ -672,44 +924,13 @@ async fn run_single_mailbox_sync(
                 return Ok(false);
             }
 
-            let path = db_path.clone();
-            let acc_id = mail_account_id.to_owned();
-            let ck = cursor_key.clone();
-            let items = batch.items;
-            let cp_to_save = next_cp.clone();
-            let write_runtime = Arc::clone(runtime);
-            let write_scope = scope.to_owned();
-            let Some(stats) = tokio::task::spawn_blocking(move || {
-                let _commit = write_runtime.sync_commit.lock().unwrap();
-                if !write_runtime.mail_sync_current(generation, &write_scope) {
-                    return Ok(None);
-                }
-                let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
-                db.apply_mail_sync_batch(&acc_id, &items, &ck, Some(&cp_to_save))
-                    .map(Some)
-                    .map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| e.to_string())??
-            else {
-                return Ok(false);
-            };
-
-            checkpoint = next_cp;
+            if !commit_page(batch.items, next_cp.clone(), None)
+                .await
+                .map_err(|e| e.to_string())??
             {
-                let _commit = runtime.sync_commit.lock().unwrap();
-                if !is_still_current() {
-                    return Ok(false);
-                }
-                let mut sync = runtime.sync.lock().unwrap();
-                sync.apply_persisted_stats(
-                    stats.synced_threads,
-                    stats.synced_bodies,
-                    stats.coverage_from,
-                    stats.coverage_to,
-                    stats.last_synced_at,
-                );
+                return Ok(false);
             }
+            checkpoint = next_cp;
 
             if !batch.has_more {
                 break;
@@ -790,50 +1011,13 @@ async fn run_single_mailbox_sync(
                 next_cp.inc_cursor_id = None;
             }
 
-            let path = db_path.clone();
-            let acc_id = mail_account_id.to_owned();
-            let ck = cursor_key.clone();
-            let items = batch.items;
-            let cp_to_save = next_cp.clone();
-            let write_runtime = Arc::clone(runtime);
-            let write_scope = scope.to_owned();
-            let Some(stats) = tokio::task::spawn_blocking(move || {
-                let _commit = write_runtime.sync_commit.lock().unwrap();
-                if !write_runtime.mail_sync_current(generation, &write_scope) {
-                    return Ok(None);
-                }
-                let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
-                db.apply_mail_sync_batch_with_range(
-                    &acc_id,
-                    &items,
-                    &ck,
-                    Some(&cp_to_save),
-                    minimum_new_timestamp,
-                )
-                .map(Some)
-                .map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| e.to_string())??
-            else {
-                return Ok(false);
-            };
-
-            checkpoint = next_cp;
+            if !commit_page(batch.items, next_cp.clone(), minimum_new_timestamp)
+                .await
+                .map_err(|e| e.to_string())??
             {
-                let _commit = runtime.sync_commit.lock().unwrap();
-                if !is_still_current() {
-                    return Ok(false);
-                }
-                let mut sync = runtime.sync.lock().unwrap();
-                sync.apply_persisted_stats(
-                    stats.synced_threads,
-                    stats.synced_bodies,
-                    stats.coverage_from,
-                    stats.coverage_to,
-                    stats.last_synced_at,
-                );
+                return Ok(false);
             }
+            checkpoint = next_cp;
 
             if !batch.has_more {
                 break;
@@ -1153,6 +1337,24 @@ async fn desktop_vault_http_request(
 }
 
 #[tauri::command]
+async fn desktop_vault_site_icons(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: String,
+    paths: Vec<String>,
+) -> Result<Vec<Option<DesktopHttpResponse>>, String> {
+    let owner = active_vault_owner(&state, &server_url)?;
+    let result = state
+        .http
+        .execute_vault_icons(&server_url, &owner.1, paths)
+        .await
+        .map_err(|e| e.to_string())?;
+    if active_vault_owner(&state, &server_url)? != owner {
+        return Err("已切换登录会话".into());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
 async fn desktop_cache_put(
     state: State<'_, Arc<DesktopRuntime>>,
     namespace: String,
@@ -1301,15 +1503,14 @@ async fn desktop_trigger_mail_sync(
     // Mail notifications and optimistic updates also trigger this command.
     // Do not wait on the cache-clear/sync commit fence on the UI thread.
     let runtime = state.inner().clone();
-    let scope = state.active_scope();
-    let generation = state.sync_generation.load(Ordering::SeqCst);
+    let context = state.mail_sync_context();
     tokio::task::spawn_blocking(move || {
-        if let Some(scope) = scope.as_deref() {
+        if let Some(context) = context {
             spawn_background_mail_sync_scoped(
                 runtime.clone(),
                 mail_account_id,
                 force.unwrap_or(false),
-                Some((scope, generation)),
+                Some(&context),
             );
         }
         runtime.sync.lock().unwrap().snapshot()
@@ -1528,16 +1729,19 @@ async fn desktop_clear_rebuildable_cache(
     let _clear_guard = state.clear_cache_lock.lock().await;
     let runtime = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        let _commit = runtime.sync_commit.lock().unwrap();
+        let mut progress = runtime.sync_commit.lock().unwrap();
         if runtime.active_scope().as_deref() != Some(scope.as_str()) {
             return Err("本地账号已切换，未清理缓存".to_string());
         }
-        runtime.cancel_mail_sync_locked();
         // The account/sync fence prevents switching or a stale sync commit.
         // Hold no account-selection mutex during the potentially large delete.
         let mut db = LocalDatabase::open(&runtime.paths.account_db_path(&scope))
             .map_err(|e| e.to_string())?;
         db.clear_rebuildable_cache().map_err(|e| e.to_string())?;
+        // Retire the writer only after the transaction succeeds. Otherwise
+        // the still-valid job must be able to flush progress and finish.
+        runtime.cancel_mail_sync_locked();
+        *progress = MailSyncProgress::default();
         // SQLite cleared the persisted cursor and projections together; do
         // not keep presenting their old progress as current.
         let settings = runtime.settings.lock().unwrap().clone();
@@ -1671,10 +1875,6 @@ fn desktop_set_sync_mode(
         .map_err(|e| e.to_string())?;
     *state.settings.lock().unwrap() = settings;
 
-    {
-        let mut sync = state.sync.lock().unwrap();
-        *sync = SyncController::new(mode, history_range);
-    }
     spawn_background_mail_sync(Arc::clone(state.inner()), None, true);
     Ok(state.sync.lock().unwrap().snapshot())
 }
@@ -2119,6 +2319,7 @@ pub fn run() {
             desktop_cancel_mail_attachment_upload,
             desktop_http_upload_binary,
             desktop_vault_http_request,
+            desktop_vault_site_icons,
             desktop_cache_put,
             desktop_cache_get,
             desktop_cache_delete,

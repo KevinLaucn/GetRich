@@ -151,4 +151,5 @@ export interface DesktopHttpResponse {
   status: number;
   headers: Record<string, string>;
   body: string;
+  bodyBase64?: string;
 }

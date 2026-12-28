@@ -115,12 +115,6 @@ export const zCrmIdentityInput = z.object({
     linkSource: z.string().nullish()
 });
 
-export const zCrmIdentityLookupResponse = z.object({
-    exactContactId: z.string().nullish(),
-    hasConflict: z.boolean(),
-    matches: z.array(zCrmIdentityConflictCandidate)
-});
-
 export const zCrmImportClassificationItem = z.object({
     id: z.string(),
     name: z.string()
@@ -193,6 +187,13 @@ export const zCrmRecordDto = z.object({
     status: z.string(),
     type: z.string(),
     updatedAt: z.string()
+});
+
+export const zCrmIdentityLookupResponse = z.object({
+    exactContactId: z.string().nullish(),
+    hasConflict: z.boolean(),
+    matches: z.array(zCrmIdentityConflictCandidate),
+    record: zCrmRecordDto.nullish()
 });
 
 export const zCrmRecordPatchRequest = z.object({
@@ -332,10 +333,19 @@ export const zCrmDownloadFilePath = z.object({
 
 export const zCrmLookupIdentityQuery = z.object({
     channel: z.string(),
-    value: z.string()
+    value: z.string(),
+    identityScope: z.string().optional(),
+    integrationAccountId: z.string().optional()
 });
 
 export const zCrmImportSnapshotBody = zCrmImportSnapshotRequest;
+
+export const zCrmListAddressMailQuery = z.object({
+    email: z.string(),
+    threadId: z.uuid(),
+    cursor: z.string().optional(),
+    limit: z.int().optional()
+});
 
 export const zCrmCreateRecordBody = zCrmRecordCreateRequest;
 

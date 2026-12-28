@@ -246,7 +246,7 @@ export function useMetaChannelConfiguration({
                 {connectedLabel}
               </Badge>
               <Button type="button" size="icon-sm" variant="ghost" aria-label="刷新官方接入状态" disabled={loading || busy || dirty} onClick={() => void loadConfig()}>
-                <RefreshCw className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
+                {loading ? <Spinner aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
               </Button>
             </div>
           </div>

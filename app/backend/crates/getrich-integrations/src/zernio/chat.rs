@@ -24,6 +24,8 @@ struct UpstreamConversation {
     account_id: String,
     platform: String,
     account_username: Option<String>,
+    participant_id: Option<String>,
+    is_group: Option<bool>,
     participant_name: Option<String>,
     participant_username: Option<String>,
     participant_picture: Option<String>,
@@ -255,6 +257,12 @@ impl<'a> ZernioClient<'a> {
                     account_id: account.id.clone(),
                     channel: account.channel,
                     name,
+                    participant_id: item.participant_id.filter(|id| {
+                        item.is_group != Some(true)
+                            && !id.is_empty()
+                            && id.len() <= 256
+                            && !id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+                    }),
                     participant_username,
                     participant_picture: safe_picture_url(item.participant_picture),
                     account_username: compact(item.account_username, 160),
@@ -463,6 +471,7 @@ impl ChatProviderAdapter for ZernioChatAdapter {
                     .account_username
                     .or_else(|| Some(connection.display_name.clone())),
                 participant_name: Some(row.name),
+                participant_id: row.participant_id,
                 participant_username: row.participant_username,
                 participant_avatar: row.participant_picture,
                 last_message_preview: Some(row.preview).filter(|s| !s.is_empty()),

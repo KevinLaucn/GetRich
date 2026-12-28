@@ -7,6 +7,12 @@ const origin = new URL(process.env.GETRICH_PREVIEW_URL);
 const cursorOnly = process.argv.includes('--cursor-expiry-only');
 const searchPerfOnly = process.argv.includes('--list-search-large');
 const deepOnly = process.argv.includes('--deep-list-only') || cursorOnly || searchPerfOnly;
+// mailInbox accepts opaque 64-character hex cursors. Keep the two page
+// boundaries distinct and assert the actual tokens sent by the client.
+const pageCursors = (prefix) => Array.from({ length: searchPerfOnly ? 10 : 12 },
+  (_, i) => i === 0 ? null : prefix + String(i).padStart(63, '0'));
+const cursors = pageCursors('0');
+const shiftedCursors = pageCursors('f');
 assert.notEqual(origin.port, '4178', 'Do not run against the live development server.');
 assert.ok(['localhost', '127.0.0.1'].includes(origin.hostname), 'Use an isolated loopback preview');
 let browser;
@@ -54,6 +60,7 @@ scenarios: try {
     window.mailReads=[];
     window.syntheticOnline=true;
     window.listReads=[];
+    window.searchReads=[];
     Object.defineProperty(navigator,'onLine',{get:()=>window.syntheticOnline});
     window.mailSideEffects=[];
     window.idleWork=new Map();
@@ -82,13 +89,21 @@ scenarios: try {
       if(u.pathname===path+'inbox') {
         const view=u.searchParams.get('view')??'inbox';
         if (${deepOnly}) {
+          if (m !== 'GET' || u.searchParams.get('account') !== account) throw Error('Unscoped list request');
           const cursor = u.searchParams.get('cursor');
-          if (view === 'inbox') listReads.push(cursor);
-          if (${cursorOnly} && cursor === '1' && !window.expiryInjected) {
+          const search = u.searchParams.get('search');
+          const tokens = window.auditRev === 2 ? ${JSON.stringify(shiftedCursors)} : ${JSON.stringify(cursors)};
+          const page = tokens.indexOf(cursor);
+          if (view === 'inbox') {
+            if (search === null) listReads.push(cursor);
+            else searchReads.push({ search, cursor });
+          }
+          if (page < 0) throw Error('Unexpected mail page cursor');
+          if (${cursorOnly} && page === 1 && !window.expiryInjected) {
             window.expiryInjected = true;
             return Response.json({error:'mail_cursor_expired'}, {status:409});
           }
-          const page = cursor?.startsWith('shift-') ? Number(cursor.slice(6)) : Number(cursor ?? 0);
+          if (search === 'not found') return Response.json({ threads: [], nextCursor: null, source: 'archive' });
           const batchSize = ${searchPerfOnly} ? 250 : 25;
           const threads = Array.from({ length: batchSize }, (_, i) => {
             const n = page * batchSize + i + 1;
@@ -100,7 +115,9 @@ scenarios: try {
               participants: [{ name: 'Fixture', email: 'fixture@example.test' }], count: 1,
             };
           });
-          const nextCursor = page >= (${searchPerfOnly} ? 9 : 11) ? null : (window.auditRev === 2 ? 'shift-' : '') + (page + 1);
+          if (window.expiryInjected && page === 0) threads[0].subject = 'Recovered head';
+          if (search === 'Fixture') threads[0].subject = 'Fixture search result';
+          const nextCursor = tokens[page + 1] ?? null;
           return Response.json({ threads, nextCursor, source: 'archive' });
         }
         listReads.push(view);
@@ -171,16 +188,29 @@ scenarios: try {
     const more = "[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='加载更多'&&!b.disabled)";
     const refresh = "document.querySelector('.mx-toolbar button[aria-label^=刷新]')";
     await check('!!document.querySelector("[data-mail-row-key]")');
-    if (searchPerfOnly) {
-      for (let i = 1; i <= 9; i++) {
+    const listRequests = () => evaluate('listReads.slice()');
+    const verifyLoadedTail = async (last) => {
+      await evaluate("document.querySelector('.mx-message-list').scrollTop = document.querySelector('.mx-message-list').scrollHeight");
+      await check(row(last) + "?.textContent.includes('Mailbox row " + last + "')");
+      await evaluate("document.querySelector('.mx-message-list').scrollTop = 0");
+      await check(row('000000000001') + "?.textContent.includes('Mailbox row 1')");
+    };
+    const loadAllPages = async () => {
+      for (const cursor of cursors.slice(1)) {
         await check('!!(' + more + ')');
         await click('(' + more + ')');
-        await check('listReads.includes("' + i + '")');
+        await check('listReads.includes(' + JSON.stringify(cursor) + ')');
       }
-      await check('!(' + more + ')');
+      await check('!document.querySelector(".mx-message-list[aria-busy=true]") && !(' + more + ')');
+      await verifyLoadedTail(searchPerfOnly ? 2500 : 300);
+      assert.deepEqual(await listRequests(), cursors);
+    };
+    if (searchPerfOnly) {
+      await loadAllPages();
       const rows = await evaluate('document.querySelectorAll("[data-mail-row-key]").length');
-      assert.ok(rows < 75, '2500 loaded rows may only mount the viewport window');
-      const input = "document.querySelector('input[aria-label=搜索已加载邮件]')";
+      assert.ok(rows > 0 && rows < 75, '2500 loaded rows may only mount the viewport window');
+      await click("document.querySelector('button[aria-label=搜索邮件]')");
+      const input = "document.querySelector('input[aria-label=搜索邮件]')";
       await check('!!'+input);
       const stats = await evaluate(`(async () => {
         const original = Intl.DateTimeFormat.prototype.formatToParts;
@@ -193,16 +223,16 @@ scenarios: try {
           const result = [];
           const target = ${input};
           const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
-          for (const [term, expected] of [['Fixture','Mailbox row'],['not found','没有匹配项'],['','Mailbox row']]) {
+          for (const [term, expected] of [['Fixture','Fixture search result'],['not found','没有匹配项'],['','Mailbox row 1']]) {
             dateCalls = 0;
             const start = performance.now();
             set.call(target, term);
             target.dispatchEvent(new Event('input',{bubbles:true}));
             await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
             const firstFrame = Math.round(performance.now()-start);
-            while ((document.querySelector('.mx-message-list[aria-busy=true]') || !document.body.innerText.includes(expected))
-              && performance.now()-start<3000) await new Promise(r=>requestAnimationFrame(r));
-            if (!document.body.innerText.includes(expected)) throw Error('Filtered list did not settle');
+            const settled = () => document.querySelector('.mx-message-list:not([aria-busy=true])')?.innerText.includes(expected);
+            while (!settled() && performance.now()-start<3000) await new Promise(r=>requestAnimationFrame(r));
+            if (!settled()) throw Error('Filtered list did not settle for ' + term);
             result.push({term,firstFrame,settled:Math.round(performance.now()-start),dateCalls});
           }
           return result;
@@ -211,29 +241,27 @@ scenarios: try {
         }
       })()`);
       assert.ok(stats[0].dateCalls < 1000 && stats[2].dateCalls < 1000, JSON.stringify(stats));
+      assert.deepEqual(await evaluate('searchReads'), [{search:'Fixture', cursor:null}, {search:'not found', cursor:null}]);
+      await verifyLoadedTail(2500);
+      assert.deepEqual(await listRequests(), cursors, 'clearing search restores all loaded pages without refetching them');
+      assert.deepEqual(await evaluate('mailReads'), [], 'scrolling and searching must not read message detail');
       console.log('2500 loaded mail rows: ' + JSON.stringify({ mounted:rows, stats }));
       break scenarios;
     }
     if (cursorOnly) {
       await check('!!(' + more + ')');
       await click('(' + more + ')');
-      await check('listReads.length>=3 && !!document.querySelector("[data-mail-row-key]")');
+      await check('listReads.length>=3 && ' + row(1) + "?.textContent.includes('Recovered head')");
       await wait(400);
-      assert.deepEqual(await evaluate('listReads.slice()'), [null, '1', null], 'expired page reloads the head once without retrying the obsolete cursor');
+      assert.deepEqual(await listRequests(), [null, cursors[1], null], 'expired page reloads the head once without retrying the obsolete cursor');
       console.log('Expired cursor recovered with exactly one authoritative head request.');
       break scenarios;
     }
-    const firstRead = () => evaluate('listReads.slice()');
     const reconnect = async (revision) => {
       await evaluate('window.auditRev=' + revision + '; window.syntheticOnline=false; window.dispatchEvent(new Event("offline"));');
       await evaluate('window.syntheticOnline=true; window.dispatchEvent(new Event("online"));');
     };
-    for (let i = 1; i < 12; i++) {
-      await check('!!(' + more + ')');
-      await click('(' + more + ')');
-      await check('listReads.includes("' + i + '")');
-    }
-    await check('!(' + more + ')');
+    await loadAllPages();
     assert.equal(await evaluate('listReads.length'), 12);
 
     await reconnect(1);
@@ -244,7 +272,7 @@ scenarios: try {
     await check('!!' + refresh);
     await evaluate('window.auditTail=true; ' + refresh + '.click()');
     await check('listReads.length===25');
-    assert.deepEqual((await firstRead()).slice(13), [null, ...Array.from({length:11},(_,i)=>String(i+1))]);
+    assert.deepEqual((await listRequests()).slice(13), cursors);
     await evaluate("document.querySelector('.mx-message-list').scrollTop = 25*38;");
     await check("[...document.querySelectorAll('[data-mail-row-key]')].some(e=>e.textContent.includes('Updated tail'))");
     await evaluate("document.querySelector('.mx-message-list').scrollTop = 0;");
@@ -253,8 +281,8 @@ scenarios: try {
     await check("document.querySelector('.mx-row')?.textContent.includes('Fresh head 2')");
     await check('!!(' + more + ')');
     await click('(' + more + ')');
-    await check('listReads.includes("shift-1")');
-    assert.deepEqual(await evaluate('listReads.slice(25)'), [null, 'shift-1']);
+    await check('listReads.includes(' + JSON.stringify(shiftedCursors[1]) + ')');
+    assert.deepEqual(await evaluate('listReads.slice(25)'), [null, shiftedCursors[1]]);
     console.log('Mail deep list: passive refresh reads only the head, manual refresh repairs loaded tail, and changed boundaries use the new cursor.');
     break scenarios;
   }

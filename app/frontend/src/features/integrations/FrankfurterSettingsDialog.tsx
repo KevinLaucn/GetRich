@@ -19,6 +19,7 @@ import {
   ComboboxLabel,
   ComboboxList,
   ComboboxSeparator,
+  ComboboxTrigger,
   ComboboxValue,
   useComboboxAnchor,
 } from '@/components/ui/combobox';
@@ -209,11 +210,11 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
             <FrameHeader>
               <FrameTitle>连接配置</FrameTitle>
             </FrameHeader>
-            <FramePanel fit={undefined} className="flex flex-col gap-5">
+            <FramePanel fit={undefined} className="flex flex-col gap-5" aria-busy={loading || undefined}>
               <div className="grid gap-2">
                 <label htmlFor="frankfurter-api-url">公开 API 地址</label>
                 {loading ? (
-                  <Skeleton className="h-9" />
+                  <Skeleton className="h-8 w-full" />
                 ) : (
                   <Input id="frankfurter-api-url" type="url" value={apiUrl} readOnly />
                 )}
@@ -298,42 +299,55 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
                     if (details.reason === 'item-press') setAssetQuery('');
                   }}
                 >
-                  <ComboboxChips
-                    ref={anchor}
-                    className="min-h-9 w-full gap-1.5 px-2.5 py-1.5 has-data-[slot=combobox-chip]:px-2"
-                  >
-                    <ComboboxValue>
-                      {(values: string[]) => (
-                        <Fragment>
-                          {values.map((code) => {
-                            const item = assetMap.get(code);
-                            const label = item ? `${item.name} ${code}` : code;
-                            return (
+                  {loading ? <Skeleton className="h-9 w-full" /> : (
+                    <ComboboxChips
+                      ref={anchor}
+                      aria-label="已选参考资产"
+                      className="h-9 w-full flex-nowrap gap-1.5 px-2.5 has-data-[slot=combobox-chip]:px-2"
+                    >
+                      <ComboboxValue>
+                        {([code, ...remaining]: string[]) => {
+                          if (!code) return null;
+                          const item = assetMap.get(code);
+                          const label = item ? `${item.name} ${code}` : code;
+                          return (
+                            <>
                               <ComboboxChip
                                 key={code}
-                                className="h-6 rounded-full bg-muted px-2.5 text-xs font-medium text-foreground"
+                                className="h-6 min-w-0 max-w-1/2 rounded-full bg-muted px-2.5 text-xs font-medium text-foreground"
+                                aria-description="按退格键或删除键移除"
                                 removeLabel={`移除 ${label}`}
                               >
-                                {label}
+                                <span className="truncate">{label}</span>
                               </ComboboxChip>
-                            );
-                          })}
-                        </Fragment>
-                      )}
-                    </ComboboxValue>
-                    <ComboboxChipsInput
-                      className={undefined}
-                      aria-label="参考资产"
-                      disabled={loading || loadFailed || !!busy}
-                      onKeyDown={(
-                        event: KeyboardEvent<HTMLInputElement> & {
-                          preventBaseUIHandler?: () => void;
-                        },
-                      ) => {
-                        if (event.nativeEvent.isComposing) event.preventBaseUIHandler?.();
-                      }}
-                    />
-                  </ComboboxChips>
+                              {remaining.length > 0 && (
+                                <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">另 {remaining.length} 项</span>
+                              )}
+                            </>
+                          );
+                        }}
+                      </ComboboxValue>
+                      <ComboboxChipsInput
+                        className="min-w-0"
+                        aria-label="参考资产"
+                        aria-description="搜索并选择或取消参考资产"
+                        placeholder="搜索资产"
+                        disabled={loadFailed || !!busy}
+                        onKeyDown={(
+                          event: KeyboardEvent<HTMLInputElement> & {
+                            preventBaseUIHandler?: () => void;
+                          },
+                        ) => {
+                          if (event.nativeEvent.isComposing) event.preventBaseUIHandler?.();
+                        }}
+                      />
+                      <ComboboxTrigger
+                        aria-label="展开参考资产"
+                        render={<Button type="button" size="icon-xs" variant="ghost" />}
+                        disabled={loadFailed || !!busy}
+                      />
+                    </ComboboxChips>
+                  )}
                   <ComboboxContent anchor={anchor} className={undefined}>
                     <ComboboxEmpty className={undefined}>没有匹配的货币或资产</ComboboxEmpty>
                     <ComboboxList className={undefined}>
@@ -370,11 +384,13 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
             <FramePanel fit={undefined} className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="text-muted-foreground">当前选择</span>
-                <span className="font-medium tabular-nums">{selectedAssets.length} 项</span>
+                {loading ? <Skeleton className="h-4 w-12" /> : (
+                  <span className="font-medium tabular-nums">{selectedAssets.length} 项</span>
+                )}
               </div>
               <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="text-muted-foreground">验证状态</span>
-                <span
+                {loading ? <Skeleton className="h-4 w-12" /> : <span
                   className={cn(
                     'font-medium',
                     lastStatus === 'healthy'
@@ -385,19 +401,21 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
                   )}
                 >
                   {frankfurterStatusLabels[lastStatus] ?? '待检测'}
-                </span>
+                </span>}
               </div>
               {testResult?.sampleDate ? (
                 <div className="flex items-center justify-between gap-2 text-sm">
                   <span className="text-muted-foreground">最早参考日期</span>
                   <span>{testResult.sampleDate}</span>
                 </div>
-              ) : savedMatches && saved?.lastCheckedAt ? (
+              ) : (
                 <div className="flex items-center justify-between gap-2 text-sm">
                   <span className="text-muted-foreground">上次验证</span>
-                  <DateTimeText value={saved.lastCheckedAt} mode="relative" />
+                  {loading ? <Skeleton className="h-4 w-16" /> : savedMatches && saved?.lastCheckedAt ? (
+                    <DateTimeText value={saved.lastCheckedAt} mode="relative" />
+                  ) : <span>—</span>}
                 </div>
-              ) : null}
+              )}
             </FramePanel>
           </Frame>
 
@@ -466,7 +484,7 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
             disabled={!live || loading || loadFailed || !!busy || !selectedAssets.length}
             onClick={handleSave}
           >
-            {busy === 'save' ? '保存中…' : '保存配置'}
+            {busy === 'save' ? <><Spinner aria-hidden="true" />保存中…</> : '保存配置'}
           </Button>
         </div>
       </footer>
@@ -488,7 +506,7 @@ export function FrankfurterSettingsDialog({ app, live }: FrankfurterSettingsDial
         width="wide"
         closeLabel="关闭配置"
         bodyLayout="flush"
-        className="flex max-h-[80svh] min-h-0 flex-col gap-0 overflow-hidden"
+        className="flex min-h-0 flex-col gap-0 overflow-hidden"
       >
         <FrankfurterSetupForm app={app} live={live} />
       </WorkspaceDialogContent>

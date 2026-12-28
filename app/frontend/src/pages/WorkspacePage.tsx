@@ -5,7 +5,7 @@ import { useWebDavSettings } from '@/features/webdav/useWebDavSettings';
 import { Button } from '@/components/ui/button';
 import { navigateTo } from '@/lib/browser-navigation';
 import { workspaceSettingsPath } from '@/config/page-paths';
-import { Spinner } from '@/components/ui/spinner';
+import { PageLoading } from '@/components/ui/spinner';
 import type { WorkspaceRoute } from '@/config/navigation';
 import type { AccountMailPreferencesState, LocalProfile, WorkspaceRecord } from '@/app/App';
 import { normalizeDataSource } from '@/config/data-source';
@@ -40,7 +40,7 @@ const ToolsPage = lazy(() => import('@/features/tools/ToolsPage'));
 function GuardedToolsPage({profile}: WorkspacePageProps) {
   const live = normalizeDataSource(profile?.dataSource) === 'live';
   const query = useToolsSettings(live);
-  if (live && query.eligible && query.isPending && !query.isError) return <div className="m-4 flex items-center gap-2 text-muted-foreground" role="status"><Spinner />正在读取功能设置…</div>;
+  if (live && query.eligible && query.isPending && !query.isError) return <PageLoading label="正在读取功能设置" />;
   if (live && query.eligible && query.data?.effectiveEnabled && !query.isError) return <ToolsPage />;
   return <div className="workspace-content-width p-4 space-y-3" data-content-width="settings">
     <h1>工具</h1>
@@ -58,10 +58,7 @@ function GuardedWebDavPage({ profile }: WorkspacePageProps) {
   const query = useWebDavSettings(live);
   if (live && query.eligible && query.isPending && !query.isError) {
     return (
-      <div className="m-4 flex items-center gap-2 text-muted-foreground" role="status">
-        <Spinner />
-        正在读取 WebDAV 配置…
-      </div>
+      <PageLoading label="正在读取 WebDAV 配置" />
     );
   }
   if (live && query.eligible && query.data?.enabled && !query.isError) {
@@ -130,17 +127,7 @@ export function WorkspacePage(props: WorkspacePageProps) {
     >
       <WorkspaceRouteBoundary key={normalizeDataSource(props.profile?.dataSource)} resetKey={route+':'+props.tab+':'+(contactMatch?contactMatch.kind+':'+contactMatch.id:'')} label="页面">
       <Suspense
-        fallback={
-          <div
-            className="m-4 flex items-center gap-2 text-sm text-muted-foreground"
-            aria-label="正在加载页面"
-            aria-busy="true"
-            role="status"
-          >
-            <Spinner className="motion-reduce:animate-none" aria-hidden="true" />
-            正在加载页面…
-          </div>
-        }
+        fallback={<PageLoading />}
       >
         {contactMatch ? (
           <ContactDetailPage

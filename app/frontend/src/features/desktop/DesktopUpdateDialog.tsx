@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownCircleIcon, RefreshCwIcon } from 'lucide-react';
+import { ArrowDownCircleIcon } from 'lucide-react';
 import brandLogoUrl from '@/assets/brand/getrich-logo-round.png';
 import { Button } from '@/components/ui/button';
 import {
@@ -93,7 +93,7 @@ export function DesktopUpdateFooterButton({ className }: { className?: string })
       className={`${className ?? ''} relative`}
     >
       {active ? (
-        <RefreshCwIcon className="size-4.5 animate-spin" aria-hidden="true" />
+        <Spinner className="size-4.5" aria-hidden="true" />
       ) : (
         <ArrowDownCircleIcon className="size-4.5" aria-hidden="true" />
       )}

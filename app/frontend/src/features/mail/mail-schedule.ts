@@ -1,4 +1,5 @@
-export const scheduledFolder = '定时发送';
+import { scheduledFolder } from '../../services/mail-routing.ts';
+export { scheduledFolder };
 
 const localClockFormat = new Intl.DateTimeFormat('zh-CN', {
   month: 'long',

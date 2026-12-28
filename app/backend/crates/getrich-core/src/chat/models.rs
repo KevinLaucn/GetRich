@@ -174,6 +174,8 @@ pub struct ChatConversation {
     pub external_account_id: String,
     pub external_thread_key: String,
     pub account_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant_id: Option<String>,
     pub participant_name: Option<String>,
     pub participant_username: Option<String>,
     pub participant_avatar: Option<String>,

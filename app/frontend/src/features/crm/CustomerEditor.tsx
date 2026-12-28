@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useState, type FormEvent } from 'react';
 import {
   Dialog,
@@ -287,7 +288,7 @@ export function CustomerEditor({
               取消
             </Button>
             <Button type="submit" disabled={saving}>
-              {saving ? '保存中…' : `保存${title}`}
+              {saving ? <><Spinner aria-hidden="true" />保存中…</> : `保存${title}`}
             </Button>
           </DialogFooter>
         </form>

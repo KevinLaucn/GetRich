@@ -26,10 +26,23 @@ const CRM_BODY_LIMIT: usize = 512 * 1024;
 pub(crate) const CRM_UPLOAD_BODY_LIMIT: usize = MAX_CRM_FILE_BYTES * 4 / 3 + 16384;
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CrmIdentityLookupQuery {
     pub channel: String,
     pub value: String,
+    pub identity_scope: Option<String>,
+    pub integration_account_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CrmAddressMailQuery {
+    pub email: String,
+    pub thread_id: Uuid,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -385,6 +398,77 @@ pub async fn crm_get_detail(
 
 #[utoipa::path(
     get,
+    path = "/api/account/crm/mail/threads",
+    params(CrmAddressMailQuery),
+    responses(
+        (status = 200, body = CrmMailListResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+        (status = 500, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse)
+    ),
+    operation_id = "crmListAddressMail"
+)]
+pub async fn crm_list_address_mail(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    query: Result<Query<CrmAddressMailQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    let (mail, cfg, session) =
+        match super::mail::guard_mail_request_with_session(&state, &headers, "GET", &uri).await {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+    let Some(session) = session else {
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    };
+    if !cfg.enabled {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    }
+    let Some(email) = getrich_core::validation::normalize_login_email(&query.email) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    if query.limit.is_some_and(|n| !(1..=50).contains(&n)) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store
+        .list_address_mail(
+            &session.email,
+            query.thread_id,
+            &email,
+            query.cursor.as_deref(),
+            query.limit.unwrap_or(10),
+        )
+        .await
+    {
+        Ok(mut page) => {
+            for item in &mut page.threads {
+                item.account_id = super::mail::account_opaque_id(
+                    state.crypto.as_ref(),
+                    &mail,
+                    &cfg.app_id,
+                    &item.account_id,
+                );
+            }
+            json_ok(StatusCode::OK, &page)
+        }
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    get,
     path = "/api/account/crm/records/{kind}/{id}/mail",
     params(
         ("kind" = String, Path, description = "contact or company"),
@@ -656,14 +740,23 @@ pub async fn crm_reorder_classifications(
     params(CrmIdentityLookupQuery),
     responses(
         (status = 200, body = CrmIdentityLookupResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 404, body = ApiErrorResponse),
+        (status = 500, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse)
     ),
     operation_id = "crmLookupIdentity"
 )]
 pub async fn crm_lookup_identity(
     State(state): State<Arc<AppState>>,
-    query: Query<CrmIdentityLookupQuery>,
+    query: Result<Query<CrmIdentityLookupQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
+    let Ok(query) = query else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
     let (_origin, session, _, _) =
         match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
             Ok(v) => v,
@@ -675,7 +768,13 @@ pub async fn crm_lookup_identity(
         Err(res) => return res,
     };
     match store
-        .lookup_identity(&session.email, &query.channel, &query.value)
+        .lookup_scoped_identity(
+            &session.email,
+            &query.channel,
+            &query.value,
+            query.identity_scope.as_deref().unwrap_or_default(),
+            query.integration_account_id.as_deref().unwrap_or_default(),
+        )
         .await
     {
         Ok(resp) => json_ok(StatusCode::OK, &resp),

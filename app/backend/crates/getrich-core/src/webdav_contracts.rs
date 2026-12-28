@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use utoipa::ToSchema;
+use zeroize::Zeroize;
 
 pub const DEFAULT_WEBDAV_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_WEBDAV_PATH_LEN: usize = 512;
@@ -217,6 +218,9 @@ pub struct WebDavCredentialDto {
     pub display_path: String,
     pub permission: WebDavPermission,
     pub status: WebDavCredentialStatus,
+    #[schema(minimum = 1)]
+    pub generation: i32,
+    pub password_available: bool,
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
@@ -238,11 +242,32 @@ pub struct WebDavCredentialCreateRequest {
     pub create_directory: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebDavCredentialRevealRequest {
+    #[schema(minimum = 1)]
+    pub generation: i32,
+    #[schema(write_only = true, max_length = 128)]
+    pub account_password: Option<String>,
+}
+
+impl Drop for WebDavCredentialRevealRequest {
+    fn drop(&mut self) {
+        self.account_password.zeroize();
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WebDavCredentialSecretResponse {
     pub credential: WebDavCredentialDto,
     pub app_password: String,
+}
+
+impl Drop for WebDavCredentialSecretResponse {
+    fn drop(&mut self) {
+        self.app_password.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

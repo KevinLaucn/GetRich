@@ -24,6 +24,9 @@ import { MailConversationMergeDialog } from './MailConversationMergeDialog';
 import { LiveProviderBody, type LiveReaderMessageExtra } from './LiveMailProviderBody';
 import { type LiveMailComposerSpec } from './LiveMailComposer';
 import { liveMailConversationTitle } from './mail-threads';
+import { mailExternalContacts } from './mail-list-correspondent';
+import { useMailContact } from './useMailContact';
+import { invalidateContactMail } from './invalidate-contact-mail';
 import { useLiveMailPage, type FetchLiveMailPage } from './useLiveMailPage';
 import { hydrateThreadFromIdb, mailBodyQuery, mailMessageBodyRevision, mailThreadQuery, previousThreadReaderPages, transientMailReadError, mailThreadRevision, prefetchThreadMessageBodies } from './mail-read-queries';
 import { getMailReadProjection, mailReadObservations, subscribeMailReadProjection } from './mail-read-projection';
@@ -158,13 +161,14 @@ export function LiveThread({
 
   const invalidateConversationQueries = useCallback(async () => {
     await Promise.all([
+      invalidateContactMail(scope),
       appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(account) }),
       appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.threads(account) }),
       appQueryClient.invalidateQueries({
         queryKey: queryKeys.mail.conversationMeta(account, thread.id),
       }),
     ]);
-  }, [account, thread.id]);
+  }, [account, scope, thread.id]);
 
   const handleMergeConversations = useCallback(
     async (targets: string[]) => {
@@ -298,6 +302,15 @@ export function LiveThread({
     () => messages.findLast((item) => !item.id.startsWith('optimistic:')),
     [messages],
   );
+  const contactHead = useRef<{ scope: string; messageId: string } | undefined>(undefined);
+  useEffect(() => {
+    if (!latest?.id) return;
+    const previous = contactHead.current;
+    contactHead.current = { scope: readerScope, messageId: latest.id };
+    if (previous?.scope === readerScope && previous.messageId !== latest.id) {
+      void invalidateContactMail(scope);
+    }
+  }, [latest?.id, readerScope, scope]);
   const liveConversationTitle = liveMailConversationTitle(
     subject(thread),
     activeOriginalThreadId ? undefined : messages.at(-1)?.subject,
@@ -428,33 +441,16 @@ export function LiveThread({
     });
   }
 
-  useEffect(() => {
-    const isSelf = latest?.from.some(({ email }) => email.toLowerCase() === address.toLowerCase());
-    const candidates = [
-      ...(isSelf ? latest?.to ?? [] : latest?.from ?? []),
-      ...(latest?.to ?? []),
-      ...(latest?.cc ?? []),
-    ];
-    const seen = new Set<string>();
-    const externalContacts: Array<{ name: string; email: string }> = [];
-    for (const c of candidates) {
-      const normalized = c.email?.trim().toLowerCase();
-      if (!normalized || normalized === address.toLowerCase() || seen.has(normalized)) continue;
-      seen.add(normalized);
-      externalContacts.push({ name: display(c), email: c.email });
-    }
-    const person = externalContacts[0] ?? (isSelf ? latest?.to : latest?.from)?.[0];
-    if (!person) return;
-    onContactChange?.({
-      id: thread.id,
-      from: 'from' in person ? person.name : display(person),
-      email: person.email,
-      name: subject(thread),
-      live: true,
-      externalContacts,
-    });
-    return () => onContactChange?.(null);
-  }, [address, latest, onContactChange, thread]);
+  const candidates = useMemo(() => messages
+    .filter((message) => !message.id.startsWith('optimistic:'))
+    .reverse()
+    .flatMap((message) => [...message.from, ...message.to, ...message.cc]),
+  [messages]);
+  const externalContacts = useMemo(
+    () => mailExternalContacts(candidates, address, aliases, contactPictures),
+    [candidates, address, aliases, contactPictures],
+  );
+  useMailContact(onContactChange, { id: thread.id, name: liveConversationTitle, live: true }, externalContacts);
 
   return (
     <article

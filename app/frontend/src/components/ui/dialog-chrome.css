@@ -41,6 +41,7 @@
   }
 
   .workspace-dialog-footer {
+    flex-shrink: 0;
     margin-inline: calc(-1 * var(--dialog-current-body-inset, 0px));
     margin-block-end: calc(-1 * var(--dialog-current-body-inset, 0px));
     padding: var(--space-dialog-header-inline);

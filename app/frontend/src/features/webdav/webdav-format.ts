@@ -39,8 +39,9 @@ export function webdavErrorMessage(error: unknown, fallback: string): string {
       return 'Cloudflare R2 访问密钥或存储桶权限校验失败。';
     case 'r2_transport_error':
     case 'r2_request_failed':
-    case 'storage_unavailable':
       return '暂时无法连接 Cloudflare R2 存储服务，请稍后重试。';
+    case 'storage_unavailable':
+      return '存储服务暂时不可用，请稍后重试。';
     case 'webdav_disabled':
       return 'WebDAV 服务当前未启用。';
     case 'configuration_changed':
@@ -68,8 +69,17 @@ export function webdavErrorMessage(error: unknown, fallback: string): string {
       return '目标目录包含条目过多，超出单次安全操作上限。';
     case 'payload_too_large':
       return '文件体积超出单文件上限（64 MB）。';
+    case 'credential_reauthentication_required':
+    case 'credential_reauthentication_failed':
+      return '搞钱办登录密码验证失败。';
+    case 'too_many_attempts':
+      return '验证次数过多，请稍后重试。';
+    case 'credential_changed':
+      return '凭据已更新，请重新复制。';
     case 'credential_revoked':
-      return '该凭据已撤销，无法重置密码。';
+      return '凭据已撤销。';
+    case 'password_not_saved':
+      return '旧凭据需重置一次后才能复制密码。';
     case 'not_found':
       return '目标文件、目录或凭据不存在。';
     default:

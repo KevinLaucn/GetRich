@@ -126,7 +126,9 @@ npx shadcn@latest add @reui/accordion
 
 联系人/公司目录由 `features/crm/CrmDirectoryGrid.tsx` 维护，保留 ReUI Frame、Filters、Data Grid、多选操作条和详情 Sheet 的组合。设计来源：`@reui/solution-crm-3`；产品代码不保留 registry 演示页或模拟数据。`features/crm/ContactsDataGrid.tsx` 只提供中文字段、来源/等级选项、创建/编辑回调及本地批量保存；原有左侧客户类型、来源、搜索保留。表格顶部支持新建、字段显隐、排序与中文分页；高级条件通过 `features/crm/crm-filters.ts` 编译官方查询树，保留 AND/OR 和取反语义，未完成条件不隐藏数据，不模拟网络延迟。
 
-批量负责人可选当前账号或未分配；来源和等级读取工作区 CRM 配置，通过稳定 ID 更新当前选中的联系人/公司，失败不清除选择、不报成功。没有实现真实团队目录、外部邮件记录或名单服务，不沿用官方示例中的假成功 toast。表格调用 `CrmGridSurface` 复用公共滑动背景及分隔线，不复制一份动画。原有交易字段继续在无数据时显示“—”。
+批量负责人可选当前账号或未分配。来源和等级读取工作区 CRM 配置，通过稳定 ID 更新当前选中的联系人与公司，失败时保留选择。表格调用 `CrmGridSurface` 复用公共滑动背景及分隔线。交易字段在无数据时显示“—”。
+
+在模拟数据模式勾选或打开邮件「Re: 纸张」，展开右侧联系人信息。ChnPrint Studio 关联了 5 个渠道，最近往来有 3 个线程，共 8 封邮件。可进入其他线程或客户详情，在「最近沟通」切换渠道，点「纸样配送」查看独立站访客路径。示例目录与真实档案分开存储。真实往来从共享 Gmail 归档读取，依赖迁移 `0166_contact_mail_threads.sql`。仅示例档案合并演示聊天记录，真实客户详情暂未聚合各平台的会话历史。
 
 ## 公共能力、性能预算与可观测性基线
 
@@ -201,9 +203,21 @@ node scripts/setup-pstack.mjs --check
 
 pstack 的分级验证不替代本页既有命令、架构/Token/API 检查及 CI。性能比较使用实际工作负载、`perf-issue` / `hillclimb` 和 `benchmark-checklist`；重构先固定行为基线再验证真实等价性。CI 不需要下载任何 pstack 源码，原有门禁继续执行。
 
-## 可选：用 CodeGraph 辅助重构
+## CodeGraph
 
-已安装本机 CLI 时，在仓库执行 `codegraph init --local-only` 生成本地索引；不提交 `.codegraph/`，也不把工具作为构建依赖。变更后用 `codegraph sync`，用 `codegraph callers <符号>` 核对调用方，用 `codegraph affected --filter 'scripts/tests/*.test.mjs' <文件>` 找受影响的单测。图索引是线索，动态导入、配置与浏览器行为仍需核对源码和跑回归。
+仓库根目录存在 `.codegraph/` 时，理解或定位代码先用 MCP 的 `codegraph_explore`，再按需使用 `rg` 或读取文件。无 MCP 时用 CLI 的 `codegraph explore`。没有索引就跳过，由用户决定是否初始化。索引仅保留在本地，不提交，也不作为构建依赖。
+
+1. **定位实现。** 查询中写入页面、组件、函数名或文件路径。追踪调用链时把起点和终点放在同一次查询，例如 `NativeVaultPage indexVaultItems`。直接使用返回的带行号源码，遇到同名符号补充路径。
+2. **判断影响。** 修改共享实现前查调用方，复查时从变更文件反查相关测试。以下命令以保险库为例。
+
+   ```sh
+   codegraph explore "NativeVaultPage indexVaultItems"
+   codegraph callers indexVaultItems
+   codegraph impact indexVaultItems
+   codegraph affected --filter 'scripts/tests/*.test.mjs' app/frontend/src/features/vault/vault-category-index.ts
+   ```
+
+3. **补齐证据。** 索引提示过期时用 `codegraph status` 检查，必要时用 `codegraph sync` 增量同步。工具不可用、结果缺失或文件尚未同步时直接核对相关文件。动态分派、跨进程调用、SQL、配置和文档可能未完整收录。未找到调用方或测试时仍要检查真实入口，按项目门禁执行回归。性能结论需要可重复的实测数据。
 
 ### 生产镜像的单管理员登录
 

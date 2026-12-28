@@ -164,6 +164,9 @@ integrationAudit: try {
       const euAuth={id:'22222222-2222-4222-8222-222222222222',name:'欧洲 fixture',region:'eu',sellerId:'seller-eu',hasRefreshToken:true,health:'healthy',marketplaces:euMarketplaces,selectedMarketplaceId:'DE-fixture'};
       window.amazonSp={configured:true,enabled:true,clientId:'fixture-lwa-client',hasClientSecret:true,hasRefreshToken:true,authorizations:[naAuth,euAuth],region:'na',selectedMarketplaceId:'US-fixture',defaultAuthorizationId:naAuth.id,marketplaces:naMarketplaces,health:'healthy',revision:'amazon-revision1'};
       window.amazonWrites=[];
+      const amazonAds={configured:true,enabled:true,authorized:true,hasClientSecret:true,
+        health:'healthy',region:'na',clientId:'fixture-ads-client',profiles:[],revision:'fixture-ads-revision',
+        callbackUrl:'https://test.example.test/api/integrations/amazon-ads/callback'};
       const shippingProviders=['ups','fedex','yuntu'];
       if (${process.argv.includes("--channels-only") || process.argv.includes("--meta-scope-only")}) {
         window.zernio={...window.zernio,configured:true,revision:'rev-z1',hasApiKey:true};
@@ -191,9 +194,18 @@ integrationAudit: try {
         const {pathname}=new URL(req.url);
         const method=req.method;
         const readBody=async () => JSON.parse(await req.clone().text());
+        if (pathname === '/api/account/integrations/amazon-ads' && method === 'GET') return Response.json(amazonAds);
         if(pathname==='/api/account/session') return Promise.resolve(sessionStorage.getItem('fixture-session-expired')
           ? Response.json({error:'login_required'},{status:401}) : Response.json({email,isSuperAdmin:true,vaultwardenOrigin:window.vaultwarden.enabled?'https://vault.example.test/vault':undefined}));
         if(pathname==='/api/account/integrations/vaultwarden'&&method==='GET') return Response.json(vaultConfig());
+        if (method === 'GET' && pathname === '/api/account/integrations/medusa') {
+          return Response.json({ configured:false, enabled:true, hasSecretApiKey:false, health:'not_connected', stores:[] });
+        }
+        const shippingProvider = pathname.split('/').at(-1);
+        if (method === 'GET' && shippingProviders.includes(shippingProvider) && pathname === '/api/account/integrations/' + shippingProvider) {
+          const secrets = { fedex:{hasSecretKey:false}, ups:{hasClientSecret:false}, yuntu:{hasAppSecret:false} };
+          return Response.json({ configured:false, enabled:true, environment:'production', health:'not_connected', ...secrets[shippingProvider] });
+        }
         if(pathname==='/api/account/integrations/vaultwarden/test'&&method==='POST') return Response.json({origin:'https://vault.example.test/vault',version:'1.38.0'});
         if(pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({}));
         if(pathname==='/api/account/chat/connections') return Response.json({error:'not_found'},{status:404});
@@ -412,7 +424,7 @@ integrationAudit: try {
   const navigate = () =>
     call('Page.navigate', { url: base + '/app/settings/connections?category=social' });
   const open = async (provider) => {
-    const button = `[role=article][aria-label=${provider}] button`;
+    const button = `[role=article][aria-label="${provider}"] button`;
     await check(`!!document.querySelector('${button}')`);
     await evaluate(`document.querySelector('${button}').click()`);
     await check("!!document.querySelector('[role=dialog][data-open]')");
@@ -453,6 +465,235 @@ integrationAudit: try {
     await check(input + "?.type==='password' && " + input + ".value===''");
   };
   const connectionHeading = "[...document.querySelectorAll('[role=dialog] [data-slot=frame-panel-title]')].some(title => title.textContent === '连接配置')";
+  if (process.argv.includes('--dialog-request-races')) {
+    await call('Page.navigate', { url: base + '/app/settings/connections' });
+    await check("!!document.querySelector('[role=article][aria-label=FedEx] button')");
+    const close = async () => {
+      await evaluate("document.querySelector('[role=dialog][data-open] [data-dialog-corner-close]').click()");
+      await check("!document.querySelector('[role=dialog]')");
+    };
+    await evaluate(`(() => {
+      const original = window.fetch;
+      const shipping = {
+        fedex: { accountNumber:'123456789', hasSecretKey:true },
+        ups: { accountNumber:'123456', clientId:'fixture-client', hasClientSecret:true },
+        yuntu: { appId:'fixture-app', hasAppSecret:true },
+      };
+      Object.assign(window.etsy, { configured:true, authorized:true, keystring:'fixture-key', hasSharedSecret:true, revision:'fixture-revision' });
+      window.race = { failRead:false, lifecycle:0, configReads:0, writes:[], finish:null };
+      window.fetch = async (input, init) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const path = new URL(req.url).pathname;
+        const prefix = '/api/account/integrations/';
+        if (!path.startsWith(prefix)) return original(input, init);
+        const [provider, action = 'save'] = path.slice(prefix.length).split('/');
+        if (provider === 'lifecycle' && req.method === 'GET') race.lifecycle++;
+        if (!shipping[provider] && !['amazon-ads', 'etsy'].includes(provider)) return original(input, init);
+        const shippingConfig = shipping[provider] && { configured:true, enabled:true, environment:'production',
+          health:'healthy', revision:'fixture-revision', ...shipping[provider] };
+        if (req.method === 'GET') {
+          race.configReads++;
+          if (race.failRead) return Response.json({ error:'unavailable' }, { status:503 });
+          return shippingConfig ? Response.json(shippingConfig) : original(input, init);
+        }
+        const config = shippingConfig ?? await (await original(prefix + provider)).json();
+        const result = action === 'disconnect' ? { disconnected:true, message:'late-disconnect' }
+          : action === 'verify' ? { state:'verified', message:'late-verify', ...(provider === 'etsy' ? { refreshed:false, shops:[] } : { profiles:[] }) }
+          : { ...config, revision:'saved-revision' };
+        race.writes.push([provider, req.method, action]);
+        return new Promise(resolve => { race.finish = () => resolve(Response.json(result)); });
+      };
+    })()`);
+    const completeAfterReopen = async (name, provider, secret, action, label) => {
+      if (action === 'save') await enter(secret, 'fixture-before-close');
+      const button = buttonByText(label);
+      await check(`${button}?.disabled === false`);
+      await evaluate(`${button}.click()`);
+      await check("typeof race.finish === 'function'");
+      assert.deepEqual(await evaluate('race.writes.splice(0)'), [[provider, action === 'save' ? 'PUT' : 'POST', action]]);
+      await close();
+      await open(name);
+      await check(`!!document.querySelector('${secret}')`);
+      await enter(secret, 'fixture-after-reopen');
+      const reads = await evaluate('race.configReads');
+      await evaluate('race.lifecycle = 0; race.finish(); race.finish = null');
+      await check('race.lifecycle > 0');
+      assert.equal(await evaluate('race.configReads'), reads, `${name} ${action} must not reload the new dialog`);
+      assert.equal(await evaluate(`document.querySelector('${secret}').value`), 'fixture-after-reopen', `${name} ${action} overwrote a new draft`);
+      assert.equal(await evaluate("document.querySelector('[role=dialog]').textContent.includes('late-')"), false);
+      await close();
+    };
+    const trial = buttonByText('试算');
+    const test = buttonByText('测试认证');
+    for (const [name, provider, selector, secret] of [
+      ['FedEx', 'fedex', '#fedex-account', '#fedex-secret-key'],
+      ['UPS', 'ups', '#ups-account', '#ups-client-secret'],
+      ['云途 (YunTu)', 'yuntu', '#yuntu-appid', '#yuntu-secret'],
+    ]) {
+      const field = `document.querySelector('${selector}')`;
+      await open(name);
+      await check(`!!${field}?.value && !!${trial}`);
+      const originalValue = await evaluate(`${field}.value`);
+      await enter(selector, 'old-draft');
+      await close();
+      await evaluate('race.failRead = true');
+      await open(name);
+      await check("document.querySelector('[role=dialog]').textContent.includes('暂时无法读取')");
+      assert.deepEqual(await evaluate(`[${field}?.value ?? '', ${test}?.disabled, ${saveButton}?.disabled, !!${trial}]`),
+        ['', true, true, false], `${name} failed read must discard the old account and block actions`);
+      await close();
+      await evaluate('race.failRead = false');
+      await open(name);
+      await check(`${field}?.value === ${JSON.stringify(originalValue)} && !${test}.disabled && !${saveButton}.disabled && !!${trial}`);
+      await completeAfterReopen(name, provider, secret, 'save', '保存配置');
+    }
+    for (const [name, provider, secret, verify, disconnect] of [
+      ['Amazon Ads', 'amazon-ads', '#ads-client-secret', '验证连接', '断开本地授权'],
+      ['Etsy', 'etsy', '#etsy-shared-secret', '验证与识别店铺', '断开本地连接'],
+    ]) {
+      for (const [action, label] of [['save', '保存配置'], ['verify', verify], ['disconnect', disconnect]]) {
+        await open(name);
+        await completeAfterReopen(name, provider, secret, action, label);
+      }
+    }
+    console.log('Shipping failed read and recovery, commerce late save, verify and disconnect PASS');
+    break integrationAudit;
+  }
+  if (process.argv.includes('--dialog-loading-layout')) {
+    const providers = [
+      ['Gmail', '/api/integrations/gmail', '[role=dialog] input[type=password]'],
+      ['Zernio', '/api/account/integrations/zernio/configuration', '#zernio_api_key'],
+      ['Google Translate', '/api/account/integrations/google-translate', '#gt-target-lang'],
+      ['Vaultwarden', '/api/account/integrations/vaultwarden', '#vaultwarden-origin'],
+      ['FedEx', '/api/account/integrations/fedex', '#fedex-account'],
+      ['UPS', '/api/account/integrations/ups', '#ups-account'],
+      ['云途 (YunTu)', '/api/account/integrations/yuntu', '#yuntu-appid'],
+      ['Medusa', '/api/account/integrations/medusa', '#medusa-url'],
+      ['Amazon SP-API', '/api/account/integrations/amazon-sp-api', '#sp-client-id', true],
+      ['Amazon Ads', '/api/account/integrations/amazon-ads', '#ads-client-id', true],
+      ['Etsy', '/api/account/integrations/etsy', '#etsy-keystring', true],
+      ['Frankfurter', '/api/account/integrations/frankfurter', '#frankfurter-api-url'],
+    ];
+    const measure = () => evaluate(`(() => {
+      const dialog = document.querySelector('[role=dialog][data-open]');
+      const title = dialog.querySelector('[data-slot=dialog-header]');
+      const footer = dialog.querySelector('[data-slot=dialog-footer], footer') ?? dialog.querySelector('.business-dialog').nextElementSibling;
+      const { height } = dialog.getBoundingClientRect();
+      return { height, titleTop: title.getBoundingClientRect().top, footerTop: footer.getBoundingClientRect().top };
+    })()`);
+    const shifts = [];
+    const holdConfig = (path) => evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.releaseConfig = null;
+      window.configReadAborted = false;
+      window.fetch = (input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        if (request.method !== 'GET' || new URL(request.url).pathname !== ${JSON.stringify(path)}) return originalFetch(input, init);
+        window.fetch = originalFetch;
+        return new Promise((resolve, reject) => {
+          request.signal.addEventListener('abort', () => {
+            window.configReadAborted = true;
+            reject(request.signal.reason);
+          }, { once: true });
+          window.releaseConfig = () => originalFetch(request).then(resolve, reject);
+        });
+      };
+    })()`);
+    for (const width of [1440, 390]) {
+      await call('Emulation.setDeviceMetricsOverride', { width, height: width === 1440 ? 960 : 570, deviceScaleFactor: 1, mobile: false });
+      await call('Page.navigate', { url: base + '/app/settings/connections' });
+      for (const [provider, path, ready, opensWhenReady] of providers) {
+        if (provider === 'Frankfurter' && width === 390) {
+          // Leave enough vertical space that the viewport ceiling cannot hide a height jump.
+          await call('Emulation.setDeviceMetricsOverride', { width, height: 820, deviceScaleFactor: 1, mobile: false });
+        }
+        const trigger = `document.querySelector(${JSON.stringify(`[role=article][aria-label="${provider}"] button`)})`;
+        await check(`!!${trigger}`);
+        if (provider === 'Frankfurter' && width === 390) {
+          await evaluate("Object.assign(window.frankfurter, { lastStatus: 'healthy', lastCheckedAt: '2026-12-13T12:00:00Z' })");
+        }
+        await holdConfig(path);
+        await evaluate(`${trigger}.click()`);
+        await check("typeof window.releaseConfig === 'function'");
+        if (opensWhenReady) {
+          assert.equal(await evaluate(`${trigger}.getAttribute('aria-busy')`), 'true');
+          assert.equal(await evaluate("!!document.querySelector('[role=dialog]')"), false, `${provider} must open at its loaded size`);
+          const dots=await evaluate(`(() => {
+            const spinner=${trigger}.querySelector('[data-slot=spinner]');
+            return spinner ? [...spinner.children].map(d=>({width:d.getBoundingClientRect().width,animation:getComputedStyle(d).animationName,color:getComputedStyle(d).backgroundColor})) : [];
+          })()`);
+          assert.equal(dots.length,3,`${provider} uses the shared compact loading indicator`);
+          assert.ok(dots.every(d=>d.width>0&&d.width<=4&&d.animation==='bounce'&&d.color===dots[0].color),`${provider} compact indicator geometry`);
+          if (provider === 'Etsy') {
+            if (width === 1440) {
+              await evaluate(`${trigger}.click()`);
+            } else {
+              await evaluate(`document.querySelector('[role=article][aria-label="Google Translate"] button').click()`);
+              await check("!!document.querySelector('#gt-target-lang')");
+            }
+            await check('window.configReadAborted === true');
+            if (width !== 1440) {
+              await evaluate("document.querySelector('[role=dialog][data-open] [data-dialog-corner-close]').click()");
+              await check("!document.querySelector('[role=dialog]')");
+            }
+            assert.equal(await evaluate("!!document.querySelector('[role=dialog]')"), false, 'cancelled read cannot open Etsy');
+            await holdConfig(path);
+            await evaluate(`${trigger}.click()`);
+            await check("typeof window.releaseConfig === 'function'");
+          }
+        } else {
+          await check("getComputedStyle(document.querySelector('[role=dialog][data-open]')).opacity === '1'");
+        }
+        const loading = opensWhenReady ? null : await measure();
+        await evaluate('window.releaseConfig()');
+        await check(`!!document.querySelector(${JSON.stringify(ready)})`);
+        await check("getComputedStyle(document.querySelector('[role=dialog][data-open]')).opacity === '1'");
+        const loaded = await measure();
+        if (!loading) {
+          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+          assert.deepEqual(await measure(), loaded, `${provider} stays at its opening size`);
+          console.log(`${width}px ${provider}: opened at ${loaded.height}px after configuration loaded`);
+        } else {
+          console.log(`${width}px ${provider}: ${loading.height}px loading → ${loaded.height}px loaded`);
+          for (const key of Object.keys(loading)) {
+            if (Math.abs(loading[key] - loaded[key]) > 2) shifts.push({ width, provider, key, loading: loading[key], loaded: loaded[key] });
+          }
+        }
+        if (provider === 'Frankfurter') {
+          for (const [action, next] of [['全选', '清空'], ['清空', '全选']]) {
+            await evaluate(buttonByText(action) + '.click()');
+            await check('!!' + buttonByText(next));
+            const edited = await measure();
+            console.log(`${width}px ${provider} ${action}: ${loaded.height}px → ${edited.height}px`);
+            assert.equal(await evaluate(`(() => {
+              const chips = document.querySelector('[data-slot=combobox-chips]');
+              return chips.scrollWidth <= chips.clientWidth + 1;
+            })()`), true, `${width}px Frankfurter asset field fits horizontally`);
+            for (const key of Object.keys(loaded)) {
+              if (Math.abs(loaded[key] - edited[key]) > 2) shifts.push({ width, provider, action, key, loaded: loaded[key], edited: edited[key] });
+            }
+            if (action === '全选') {
+              const input = 'input[aria-label="参考资产"]';
+              await evaluate("document.querySelector('[aria-label=展开参考资产]').click()");
+              await check("!!document.querySelector('[data-slot=combobox-content][data-open]')");
+              await evaluate(`document.querySelector(${JSON.stringify(input)}).focus()`);
+              await call('Input.insertText', { text: 'JPY' });
+              const yen = "[...document.querySelectorAll('[role=option]')].find(item=>item.textContent.includes('JPY'))";
+              await check(`!!${yen} && ${yen}.getAttribute('aria-selected')==='true'`);
+              await evaluate(`${yen}.click()`);
+              await check('!!' + buttonByText('全选'));
+              await evaluate(buttonByText('全选') + '.click()');
+              await check('!!' + buttonByText('清空'));
+            }
+          }
+        }
+        await evaluate("document.querySelector('[role=dialog][data-open] [data-dialog-corner-close]').click()");
+        await check("!document.querySelector('[role=dialog]')");
+      }
+    }
+    assert.deepEqual(shifts, [], 'Loading and loaded dialog geometry');
+    break integrationAudit;
+  }
   if (process.argv.some(arg=>['--vault-pin-only','--vault-unlock-only'].includes(arg))) {
     await call('Page.navigate', {url:base+'/app/settings/connections?category=tools'});
     await open('Vaultwarden');

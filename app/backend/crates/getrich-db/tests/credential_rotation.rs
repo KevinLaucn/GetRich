@@ -4,9 +4,11 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use getrich_core::crypto::{
     CredentialCrypto, EncryptionContext, legacy_visitor_signing_key_encoded,
 };
+use getrich_core::webdav_contracts::{WebDavPermission, hash_webdav_app_password};
 use getrich_db::{
     credential_rotation::{RotationError, RotationMode, rotate_credentials, validate_runtime_keys},
     pool::open_url_pool,
+    webdav::WebDavStore,
 };
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
@@ -17,6 +19,17 @@ fn context<'a>(purpose: &'a str, workspace: &'a str, record: &'a str) -> Encrypt
         workspace_id: workspace,
         record_id: record,
     }
+}
+
+async fn webdav_state(owner: &mut PgConnection, id: Uuid) -> (i32, String, Option<String>) {
+    sqlx::query_as(
+        "SELECT generation, password_verifier, encrypted_app_password
+         FROM facai.webdav_credentials WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(owner)
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -95,6 +108,36 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
     // DB sessions prohibit offline maintenance.
     let app = open_url_pool(&app_url, 1).await.unwrap();
     validate_runtime_keys(&app, Some(&old)).await.unwrap();
+    let dav = WebDavStore::new(app.clone());
+    dav.write_settings(None, true, "fixture@example.test")
+        .await
+        .unwrap();
+    let (credential, password) = dav
+        .create_credential(
+            "fixture@example.test",
+            "Sync",
+            Some("sync-fixture"),
+            "/",
+            WebDavPermission::Readwrite,
+            &old,
+        )
+        .await
+        .unwrap();
+    let initial = webdav_state(&mut owner, credential.id).await;
+    assert!(initial.2.is_some());
+    let legacy_id = Uuid::new_v4();
+    let legacy_verifier = hash_webdav_app_password(&legacy_id.to_string(), "synthetic legacy");
+    sqlx::query(
+        "INSERT INTO facai.webdav_credentials
+         (id, workspace_id, owner_email, app_name, username, password_verifier, root_path, permission)
+         VALUES ($1, $2, 'fixture@example.test', 'Legacy', 'legacy-fixture', $3, '/', 'readonly')",
+    )
+    .bind(legacy_id)
+    .bind(ws)
+    .bind(&legacy_verifier)
+    .execute(&mut owner)
+    .await
+    .unwrap();
     assert!(validate_runtime_keys(&app, Some(&new)).await.is_err());
     assert!(matches!(
         rotate_credentials(&mut owner, &old, &new, RotationMode::DryRun).await,
@@ -111,12 +154,14 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
             dry.oauth_intents,
             dry.gmail_tokens,
             dry.vault_passwords,
+            dry.webdav_passwords,
             dry.push_subscriptions,
             dry.expired_gmail_intents
         ),
-        (1, 1, 1, 1, 1, 1)
+        (1, 1, 1, 1, 1, 1, 1)
     );
     assert!(!dry.already_current);
+    assert!(webdav_state(&mut owner, credential.id).await == initial);
     // Failure late in the transaction (last store) rolls back earlier writes,
     // including expired pending-consent cleanup and the fingerprint.
     let bad_push = old
@@ -135,6 +180,7 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
         rotate_credentials(&mut owner, &old, &new, RotationMode::Execute).await,
         Err(RotationError::Credential("mail_push_subscriptions"))
     ));
+    assert!(webdav_state(&mut owner, credential.id).await == initial);
     let actual: String = sqlx::query_scalar(
         "SELECT encrypted_config FROM facai.integration_settings WHERE provider='etsy'",
     )
@@ -183,6 +229,9 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
         .await
         .unwrap();
     assert_eq!(executed, dry);
+    let rotated = webdav_state(&mut owner, credential.id).await;
+    assert_eq!(rotated.0, initial.0);
+    assert!(rotated.1 == initial.1 && rotated.2 != initial.2);
     let repeated = rotate_credentials(&mut owner, &old, &new, RotationMode::Execute)
         .await
         .unwrap();
@@ -195,6 +244,18 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
     );
     let app = open_url_pool(&app_url, 1).await.unwrap();
     validate_runtime_keys(&app, Some(&new)).await.unwrap();
+    let mut tx = app.begin().await.unwrap();
+    let copied = WebDavStore::read_credential_password(&mut tx, &new, credential.id, 1)
+        .await
+        .unwrap();
+    assert!(copied.as_str() == password);
+    tx.commit().await.unwrap();
+    let (_, replacement_password) = WebDavStore::new(app.clone())
+        .reset_credential_password(credential.id, &new)
+        .await
+        .unwrap();
+    let reset = webdav_state(&mut owner, credential.id).await;
+    assert_eq!(reset.0, 2);
     assert!(validate_runtime_keys(&app, Some(&old)).await.is_err());
     assert!(validate_runtime_keys(&app, None).await.is_err());
     assert!(
@@ -270,6 +331,15 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
     );
     let app = open_url_pool(&app_url, 1).await.unwrap();
     validate_runtime_keys(&app, Some(&old)).await.unwrap();
+    let reversed = webdav_state(&mut owner, credential.id).await;
+    assert!(reversed.0 == reset.0 && reversed.1 == reset.1 && reversed.2 != reset.2);
+    assert!(webdav_state(&mut owner, legacy_id).await == (1, legacy_verifier, None));
+    let mut tx = app.begin().await.unwrap();
+    let copied = WebDavStore::read_credential_password(&mut tx, &old, credential.id, 2)
+        .await
+        .unwrap();
+    assert!(copied.as_str() == replacement_password);
+    tx.commit().await.unwrap();
     assert!(validate_runtime_keys(&app, Some(&new)).await.is_err());
     app.close().await;
 }

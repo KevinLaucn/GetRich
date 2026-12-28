@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useState } from 'react';
 import {
   DndContext,
@@ -250,7 +251,7 @@ function BoardColumn({
             onClick={() => void query.fetchNextPage()}
             className="mt-1 w-full text-xs text-muted-foreground"
           >
-            {query.isFetchingNextPage ? '加载中…' : '加载更多'}
+            {query.isFetchingNextPage ? <><Spinner aria-hidden="true" />加载中…</> : '加载更多'}
           </Button>
         ) : null}
       </div>

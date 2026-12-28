@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import * as React from "react"
 import {
   useCascaderActions,
@@ -20,7 +21,6 @@ import { Combobox as ComboboxPrimitive } from "@base-ui/react"
 
 import { cn } from "cn"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { LoaderCircleIcon } from "lucide-react"
 
 /**
  * Miller columns: the open trail side by side, one panel per level. Only the
@@ -144,7 +144,7 @@ function CascaderColumnPanel({
   } else if (loadState?.loading) {
     emptyBody = (
       <span className="flex items-center gap-1.5">
-        <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden />
+        <Spinner className="size-3.5" aria-hidden />
         {labels.loading}
       </span>
     )

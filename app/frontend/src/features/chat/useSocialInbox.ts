@@ -594,7 +594,8 @@ export function useSocialInbox(scope: string | null) {
           unreadCounts: chatCapabilities(connection).unreadCounts, updatedAt: row.updatedAt,
           providerLabel: providerLabels.get(connection.connectionId),
           channel: workspaceChannel(row.channel), participantPicture: row.participantAvatar,
-          participantUsername: row.participantUsername, displayNumber: row.displayNumber ?? undefined,
+          participantId: row.participantId, participantUsername: row.participantUsername,
+          displayNumber: row.displayNumber ?? undefined,
           presence: connection.capabilities.presence ? row.presence ?? undefined : undefined,
         };
         const key = JSON.stringify([projected.accountId, projected.id]);

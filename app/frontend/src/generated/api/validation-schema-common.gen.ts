@@ -17,6 +17,10 @@ export const zCodexUsageResponse = z.object({
 
 export const zEmptyObject = z.record(z.string(), z.never());
 
+export const zIntegrationCredentialRevealResponse = z.object({
+    value: z.string()
+});
+
 export const zMailContact = z.strictObject({
     email: z.string(),
     name: z.string()

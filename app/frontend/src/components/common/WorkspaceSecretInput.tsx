@@ -1,5 +1,6 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
+import { workspaceFieldSurface } from './WorkspaceField';
 import {
   InputGroup,
   InputGroupAddon,
@@ -18,7 +19,9 @@ export interface WorkspaceSecretInputProps {
   revealed?: string | null;
   revealBusy?: boolean;
   disabled?: boolean;
+  readOnly?: boolean;
   required?: boolean;
+  appearance?: 'default' | 'surface';
   onChange: (value: string) => void;
   onToggleReveal?: () => void;
   onClearReveal?: () => void;
@@ -39,7 +42,9 @@ export function WorkspaceSecretInput({
   revealed = null,
   revealBusy = false,
   disabled = false,
+  readOnly = false,
   required = false,
+  appearance = 'default',
   onChange,
   onToggleReveal,
   onClearReveal,
@@ -72,7 +77,7 @@ export function WorkspaceSecretInput({
   }
 
   return (
-    <InputGroup>
+    <InputGroup className={appearance === 'surface' ? `${workspaceFieldSurface} [--input:var(--shell-line)]` : undefined}>
       <InputGroupInput
         id={id}
         name={name}
@@ -82,7 +87,7 @@ export function WorkspaceSecretInput({
         data-lpignore="true"
         data-1p-ignore="true"
         value={hasSavedReveal ? revealed : value}
-        readOnly={hasSavedReveal}
+        readOnly={readOnly || hasSavedReveal}
         disabled={disabled}
         required={required}
         placeholder={placeholder}

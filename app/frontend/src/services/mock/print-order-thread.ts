@@ -1,4 +1,4 @@
-import { dayAt } from '../mail-time.ts';
+import { dayAt } from '../../lib/local-date.ts';
 
 const customer = { name: 'Claire Morgan', email: 'claire@northline.example' };
 const studio = { name: 'Hua Yin Studio', email: 'studio@huayin.example' };

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Calculator, CircleAlert, CircleCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { CountryCombobox, isIsoCountryCode } from '@/components/common/CountryCombobox';
@@ -556,9 +556,10 @@ export function FedExSettingsDialog({
   initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(canManage && initiallyOpen);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<FedExConfigurationResponse | null>(null);
+  const dialogSignal = useRef<AbortSignal | null>(null);
   const hasProductionConfig = config?.configured === true && config.environment === 'production';
   const needsProductionCredentials = config?.configured === true && !hasProductionConfig;
   const [accountNumber, setAccountNumber] = useState('');
@@ -572,18 +573,23 @@ export function FedExSettingsDialog({
   const apiReveal = useCredentialReveal('fedex_api_key', config?.revision, open && canManage && !loading && hasProductionConfig);
   const secretReveal = useCredentialReveal('fedex_secret_key', config?.revision, open && canManage && !loading && hasProductionConfig);
 
-  useEffect(() => {
-    if (!open || !canManage) return undefined;
-    const controller = new AbortController();
+  const ready = Boolean(config && !loading && !loadError && busy === null);
+  useLayoutEffect(() => {
+    setConfig(null);
+    setBusy(null);
     setLoading(true);
     setLoadError('');
     setError('');
     setTestResult(null);
     setSavedNotice(false);
+    setAccountNumber('');
     setApiKey('');
     setSecretKey('');
     apiReveal.clear();
     secretReveal.clear();
+    if (!open || !canManage) return;
+    const controller = new AbortController();
+    dialogSignal.current = controller.signal;
     void shippingIntegrationsApi
       .getFedEx(controller.signal)
       .then((data) => {
@@ -601,6 +607,8 @@ export function FedExSettingsDialog({
   }, [open, canManage, apiReveal.accountScope]);
 
   async function handleTest() {
+    const signal = dialogSignal.current;
+    if (!ready || !signal || signal.aborted || secretReveal.accountScope !== getMemoryCacheScope()) return;
     setBusy('test');
     setError('');
     setSavedNotice(false);
@@ -612,15 +620,17 @@ export function FedExSettingsDialog({
         apiKey: apiKey.trim() || undefined,
         secretKey: secretKey.trim() || undefined,
       });
-      setTestResult(res);
+      if (!signal.aborted) setTestResult(res);
     } catch {
-      setError('FedEx 连通测试失败。');
+      if (!signal.aborted) setError('FedEx 连通测试失败。');
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   }
 
   async function handleSave() {
+    const signal = dialogSignal.current;
+    if (!ready || !signal || signal.aborted || secretReveal.accountScope !== getMemoryCacheScope()) return;
     if (!accountNumber.trim()) {
       setError('请填写 FedEx 账号编号 (Account Number)。');
       return;
@@ -640,17 +650,20 @@ export function FedExSettingsDialog({
         secretKey: secretKey.trim() || undefined,
         revision: config?.revision ?? null,
       });
-      setConfig(updated);
-      setApiKey('');
-      setSecretKey('');
-      apiReveal.clear();
-      secretReveal.clear();
-      setSavedNotice(true);
+      if (secretReveal.accountScope !== getMemoryCacheScope()) return;
+      if (!signal.aborted) {
+        setConfig(updated);
+        setApiKey('');
+        setSecretKey('');
+        apiReveal.clear();
+        secretReveal.clear();
+        setSavedNotice(true);
+      }
       await refreshIntegrationAfterWrite('lifecycle');
     } catch {
-      setError('保存 FedEx 配置失败，请检查字段格式。');
+      if (!signal.aborted) setError('保存 FedEx 配置失败，请检查字段格式。');
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   }
 
@@ -672,19 +685,19 @@ export function FedExSettingsDialog({
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex items-center gap-2">
-                <Button type="button" variant="outline" size="sm" disabled={loading || busy !== null} onClick={handleTest}>
+                <Button type="button" variant="outline" size="sm" disabled={!ready} onClick={handleTest}>
                   {busy === 'test' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   测试认证
                 </Button>
-                {hasProductionConfig && config?.enabled ? (
-                  <ShippingRateTrialButton providerId="fedex" providerName="FedEx" />
+                {hasProductionConfig && config?.enabled && !loading && !loadError ? (
+                  <ShippingRateTrialButton providerId="fedex" providerName="FedEx" disabled={!ready} />
                 ) : null}
               </div>
               <div className="flex items-center gap-2">
                 <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
                   关闭
                 </Button>
-                <Button type="button" size="sm" disabled={loading || busy !== null} onClick={handleSave}>
+                <Button type="button" size="sm" disabled={!ready} onClick={handleSave}>
                   {busy === 'save' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   保存配置
                 </Button>
@@ -703,20 +716,15 @@ export function FedExSettingsDialog({
               <FrameHeader>
                 <FrameTitle>连接配置</FrameTitle>
               </FrameHeader>
-              <FramePanel className="grid gap-4">
-                {loading ? (
-                  <div className="grid gap-3">
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-10 w-full" />
-                  </div>
-                ) : loadError ? (
+              <FramePanel className="grid gap-4" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
+                {loadError && !loading ? (
                   <Alert variant="error">
                     <CircleAlert className="size-4" />
                     <AlertDescription>{loadError}</AlertDescription>
                   </Alert>
                 ) : (
                   <>
-                    {needsProductionCredentials ? (
+                    {!loading && needsProductionCredentials ? (
                       <Alert variant="error">
                         <CircleAlert className="size-4" />
                         <AlertDescription>原配置使用测试凭据，请重新填写正式账号凭据。</AlertDescription>
@@ -727,67 +735,73 @@ export function FedExSettingsDialog({
                     <label htmlFor="fedex-account" className="text-sm font-medium">
                       FedEx Account Number
                     </label>
-                    <Input
-                      id="fedex-account"
-                      name="fedex-account"
-                      autoComplete="off"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      value={accountNumber}
-                      placeholder="输入 9 位 FedEx 账号"
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAccountNumber(e.target.value)}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <Input
+                        id="fedex-account"
+                        name="fedex-account"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        value={accountNumber}
+                        placeholder="输入 9 位 FedEx 账号"
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAccountNumber(e.target.value)}
+                      />
+                    )}
                   </div>
 
                   <div className="grid gap-1.5">
                     <label htmlFor="fedex-api-key" className="text-sm font-medium">
                       API Key (Client ID)
                     </label>
-                    <IntegrationSecretInput
-                      id="fedex-api-key"
-                      label="API Key"
-                      value={apiKey}
-                      saved={hasProductionConfig}
-                      revealed={apiReveal.revealed}
-                      revealBusy={apiReveal.busy}
-                      placeholder={hasProductionConfig ? `已保存 (${config.apiKeyMasked ?? '••••'})，留空保留旧值` : '输入 FedEx API Key'}
-                      onToggleReveal={apiReveal.toggle}
-                      onClearReveal={apiReveal.clear}
-                      onChange={setApiKey}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <IntegrationSecretInput
+                        id="fedex-api-key"
+                        label="API Key"
+                        value={apiKey}
+                        saved={hasProductionConfig}
+                        revealed={apiReveal.revealed}
+                        revealBusy={apiReveal.busy}
+                        placeholder={hasProductionConfig ? `已保存 (${config.apiKeyMasked ?? '••••'})，留空保留旧值` : '输入 FedEx API Key'}
+                        onToggleReveal={apiReveal.toggle}
+                        onClearReveal={apiReveal.clear}
+                        onChange={setApiKey}
+                      />
+                    )}
                   </div>
 
                   <div className="grid gap-1.5">
                     <label htmlFor="fedex-secret-key" className="text-sm font-medium">
                       Secret Key (Client Secret)
                     </label>
-                    <IntegrationSecretInput
-                      id="fedex-secret-key"
-                      label="Secret Key"
-                      value={secretKey}
-                      saved={Boolean(hasProductionConfig && config?.hasSecretKey)}
-                      revealed={secretReveal.revealed}
-                      revealBusy={secretReveal.busy}
-                      placeholder={hasProductionConfig && config?.hasSecretKey ? '已保存，留空保留旧值' : '输入 FedEx Secret Key'}
-                      onToggleReveal={secretReveal.toggle}
-                      onClearReveal={secretReveal.clear}
-                      onChange={setSecretKey}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <IntegrationSecretInput
+                        id="fedex-secret-key"
+                        label="Secret Key"
+                        value={secretKey}
+                        saved={Boolean(hasProductionConfig && config?.hasSecretKey)}
+                        revealed={secretReveal.revealed}
+                        revealBusy={secretReveal.busy}
+                        placeholder={hasProductionConfig && config?.hasSecretKey ? '已保存，留空保留旧值' : '输入 FedEx Secret Key'}
+                        onToggleReveal={secretReveal.toggle}
+                        onClearReveal={secretReveal.clear}
+                        onChange={setSecretKey}
+                      />
+                    )}
                   </div>
 
-                  {testResult ? (
+                  {!loading && testResult ? (
                     <Alert variant={testResult.state === 'verified' ? 'success' : 'error'}>
                       {testResult.state === 'verified' ? <CircleCheck className="size-4" /> : <CircleAlert className="size-4" />}
                       <AlertDescription>{testResult.message}</AlertDescription>
                     </Alert>
                   ) : null}
-                  {savedNotice ? (
+                  {!loading && savedNotice ? (
                     <Alert variant="success">
                       <CircleCheck className="size-4" />
                       <AlertDescription>FedEx 配置已保存。</AlertDescription>
                     </Alert>
                   ) : null}
-                  {error || apiReveal.revealError || secretReveal.revealError ? (
+                  {!loading && (error || apiReveal.revealError || secretReveal.revealError) ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
                       <AlertDescription>{error || apiReveal.revealError || secretReveal.revealError}</AlertDescription>
@@ -818,9 +832,10 @@ export function UpsSettingsDialog({
   initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(canManage && initiallyOpen);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<UpsConfigurationResponse | null>(null);
+  const dialogSignal = useRef<AbortSignal | null>(null);
   const hasProductionConfig = config?.configured === true && config.environment === 'production';
   const needsProductionCredentials = config?.configured === true && !hasProductionConfig;
   const [accountNumber, setAccountNumber] = useState('');
@@ -833,16 +848,22 @@ export function UpsSettingsDialog({
 
   const secretReveal = useCredentialReveal('ups_client_secret', config?.revision, open && canManage && !loading && hasProductionConfig);
 
-  useEffect(() => {
-    if (!open || !canManage) return undefined;
-    const controller = new AbortController();
+  const ready = Boolean(config && !loading && !loadError && busy === null);
+  useLayoutEffect(() => {
+    setConfig(null);
+    setBusy(null);
     setLoading(true);
     setLoadError('');
     setError('');
     setTestResult(null);
     setSavedNotice(false);
+    setAccountNumber('');
+    setClientId('');
     setClientSecret('');
     secretReveal.clear();
+    if (!open || !canManage) return;
+    const controller = new AbortController();
+    dialogSignal.current = controller.signal;
     void shippingIntegrationsApi
       .getUps(controller.signal)
       .then((data) => {
@@ -861,6 +882,8 @@ export function UpsSettingsDialog({
   }, [open, canManage, secretReveal.accountScope]);
 
   async function handleTest() {
+    const signal = dialogSignal.current;
+    if (!ready || !signal || signal.aborted || secretReveal.accountScope !== getMemoryCacheScope()) return;
     setBusy('test');
     setError('');
     setSavedNotice(false);
@@ -872,15 +895,17 @@ export function UpsSettingsDialog({
         clientId: clientId.trim() || undefined,
         clientSecret: clientSecret.trim() || undefined,
       });
-      setTestResult(res);
+      if (!signal.aborted) setTestResult(res);
     } catch {
-      setError('UPS 连通测试失败。');
+      if (!signal.aborted) setError('UPS 连通测试失败。');
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   }
 
   async function handleSave() {
+    const signal = dialogSignal.current;
+    if (!ready || !signal || signal.aborted || secretReveal.accountScope !== getMemoryCacheScope()) return;
     if (!accountNumber.trim() || !clientId.trim()) {
       setError('请填写 UPS Shipper 账号编号与 Client ID。');
       return;
@@ -900,15 +925,18 @@ export function UpsSettingsDialog({
         clientSecret: clientSecret.trim() || undefined,
         revision: config?.revision ?? null,
       });
-      setConfig(updated);
-      setClientSecret('');
-      secretReveal.clear();
-      setSavedNotice(true);
+      if (secretReveal.accountScope !== getMemoryCacheScope()) return;
+      if (!signal.aborted) {
+        setConfig(updated);
+        setClientSecret('');
+        secretReveal.clear();
+        setSavedNotice(true);
+      }
       await refreshIntegrationAfterWrite('lifecycle');
     } catch {
-      setError('保存 UPS 配置失败。');
+      if (!signal.aborted) setError('保存 UPS 配置失败。');
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   }
 
@@ -929,19 +957,19 @@ export function UpsSettingsDialog({
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex items-center gap-2">
-                <Button type="button" variant="outline" size="sm" disabled={loading || busy !== null} onClick={handleTest}>
+                <Button type="button" variant="outline" size="sm" disabled={!ready} onClick={handleTest}>
                   {busy === 'test' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   测试认证
                 </Button>
-                {hasProductionConfig && config?.enabled ? (
-                  <ShippingRateTrialButton providerId="ups" providerName="UPS" />
+                {hasProductionConfig && config?.enabled && !loading && !loadError ? (
+                  <ShippingRateTrialButton providerId="ups" providerName="UPS" disabled={!ready} />
                 ) : null}
               </div>
               <div className="flex items-center gap-2">
                 <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
                   关闭
                 </Button>
-                <Button type="button" size="sm" disabled={loading || busy !== null} onClick={handleSave}>
+                <Button type="button" size="sm" disabled={!ready} onClick={handleSave}>
                   {busy === 'save' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   保存配置
                 </Button>
@@ -960,20 +988,15 @@ export function UpsSettingsDialog({
               <FrameHeader>
                 <FrameTitle>连接配置</FrameTitle>
               </FrameHeader>
-              <FramePanel className="grid gap-4">
-                {loading ? (
-                  <div className="grid gap-3">
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-10 w-full" />
-                  </div>
-                ) : loadError ? (
+              <FramePanel className="grid gap-4" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
+                {loadError && !loading ? (
                   <Alert variant="error">
                     <CircleAlert className="size-4" />
                     <AlertDescription>{loadError}</AlertDescription>
                   </Alert>
                 ) : (
                   <>
-                    {needsProductionCredentials ? (
+                    {!loading && needsProductionCredentials ? (
                       <Alert variant="error">
                         <CircleAlert className="size-4" />
                         <AlertDescription>原配置使用测试凭据，请重新填写正式账号凭据。</AlertDescription>
@@ -984,65 +1007,71 @@ export function UpsSettingsDialog({
                     <label htmlFor="ups-account" className="text-sm font-medium">
                       UPS Shipper Account Number
                     </label>
-                    <Input
-                      id="ups-account"
-                      name="ups-account"
-                      autoComplete="off"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      value={accountNumber}
-                      placeholder="输入 6 位 UPS 账号"
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAccountNumber(e.target.value)}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <Input
+                        id="ups-account"
+                        name="ups-account"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        value={accountNumber}
+                        placeholder="输入 6 位 UPS 账号"
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAccountNumber(e.target.value)}
+                      />
+                    )}
                   </div>
 
                   <div className="grid gap-1.5">
                     <label htmlFor="ups-client-id" className="text-sm font-medium">
                       OAuth Client ID
                     </label>
-                    <Input
-                      id="ups-client-id"
-                      name="ups-client-id"
-                      autoComplete="off"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      value={clientId}
-                      placeholder="输入 UPS Client ID"
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClientId(e.target.value)}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <Input
+                        id="ups-client-id"
+                        name="ups-client-id"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        value={clientId}
+                        placeholder="输入 UPS Client ID"
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClientId(e.target.value)}
+                      />
+                    )}
                   </div>
 
                   <div className="grid gap-1.5">
                     <label htmlFor="ups-client-secret" className="text-sm font-medium">
                       OAuth Client Secret
                     </label>
-                    <IntegrationSecretInput
-                      id="ups-client-secret"
-                      label="Client Secret"
-                      value={clientSecret}
-                      saved={Boolean(hasProductionConfig && config?.hasClientSecret)}
-                      revealed={secretReveal.revealed}
-                      revealBusy={secretReveal.busy}
-                      placeholder={hasProductionConfig && config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 UPS Client Secret'}
-                      onToggleReveal={secretReveal.toggle}
-                      onClearReveal={secretReveal.clear}
-                      onChange={setClientSecret}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <IntegrationSecretInput
+                        id="ups-client-secret"
+                        label="Client Secret"
+                        value={clientSecret}
+                        saved={Boolean(hasProductionConfig && config?.hasClientSecret)}
+                        revealed={secretReveal.revealed}
+                        revealBusy={secretReveal.busy}
+                        placeholder={hasProductionConfig && config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 UPS Client Secret'}
+                        onToggleReveal={secretReveal.toggle}
+                        onClearReveal={secretReveal.clear}
+                        onChange={setClientSecret}
+                      />
+                    )}
                   </div>
 
-                  {testResult ? (
+                  {!loading && testResult ? (
                     <Alert variant={testResult.state === 'verified' ? 'success' : 'error'}>
                       {testResult.state === 'verified' ? <CircleCheck className="size-4" /> : <CircleAlert className="size-4" />}
                       <AlertDescription>{testResult.message}</AlertDescription>
                     </Alert>
                   ) : null}
-                  {savedNotice ? (
+                  {!loading && savedNotice ? (
                     <Alert variant="success">
                       <CircleCheck className="size-4" />
                       <AlertDescription>UPS 配置已保存。</AlertDescription>
                     </Alert>
                   ) : null}
-                  {error || secretReveal.revealError ? (
+                  {!loading && (error || secretReveal.revealError) ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
                       <AlertDescription>{error || secretReveal.revealError}</AlertDescription>
@@ -1073,9 +1102,10 @@ export function YunTuSettingsDialog({
   initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(canManage && initiallyOpen);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<YunTuConfigurationResponse | null>(null);
+  const dialogSignal = useRef<AbortSignal | null>(null);
   const hasProductionConfig = config?.configured === true && config.environment === 'production';
   const needsProductionCredentials = config?.configured === true && !hasProductionConfig;
   const [appId, setAppId] = useState('');
@@ -1089,16 +1119,23 @@ export function YunTuSettingsDialog({
 
   const secretReveal = useCredentialReveal('yuntu_app_secret', config?.revision, open && canManage && !loading && hasProductionConfig);
 
-  useEffect(() => {
-    if (!open || !canManage) return undefined;
-    const controller = new AbortController();
+  const ready = Boolean(config && !loading && !loadError && busy === null);
+  useLayoutEffect(() => {
+    setConfig(null);
+    setBusy(null);
     setLoading(true);
     setLoadError('');
     setError('');
     setTestResult(null);
     setSavedNotice(false);
+    setAppId('');
+    setSourceKey('');
+    setOriginCode('');
     setAppSecret('');
     secretReveal.clear();
+    if (!open || !canManage) return;
+    const controller = new AbortController();
+    dialogSignal.current = controller.signal;
     void shippingIntegrationsApi
       .getYunTu(controller.signal)
       .then((data) => {
@@ -1118,6 +1155,8 @@ export function YunTuSettingsDialog({
   }, [open, canManage, secretReveal.accountScope]);
 
   async function handleTest() {
+    const signal = dialogSignal.current;
+    if (!ready || !signal || signal.aborted || secretReveal.accountScope !== getMemoryCacheScope()) return;
     setBusy('test');
     setError('');
     setSavedNotice(false);
@@ -1129,15 +1168,17 @@ export function YunTuSettingsDialog({
         appSecret: appSecret.trim() || undefined,
         sourceKey: sourceKey.trim() || undefined,
       });
-      setTestResult(res);
+      if (!signal.aborted) setTestResult(res);
     } catch {
-      setError('云途连通测试失败。');
+      if (!signal.aborted) setError('云途连通测试失败。');
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   }
 
   async function handleSave() {
+    const signal = dialogSignal.current;
+    if (!ready || !signal || signal.aborted || secretReveal.accountScope !== getMemoryCacheScope()) return;
     if (!appId.trim()) {
       setError('请填写云途 App ID。');
       return;
@@ -1158,15 +1199,18 @@ export function YunTuSettingsDialog({
         originCode: originCode.trim() || null,
         revision: config?.revision ?? null,
       });
-      setConfig(updated);
-      setAppSecret('');
-      secretReveal.clear();
-      setSavedNotice(true);
+      if (secretReveal.accountScope !== getMemoryCacheScope()) return;
+      if (!signal.aborted) {
+        setConfig(updated);
+        setAppSecret('');
+        secretReveal.clear();
+        setSavedNotice(true);
+      }
       await refreshIntegrationAfterWrite('lifecycle');
     } catch {
-      setError('保存云途配置失败。');
+      if (!signal.aborted) setError('保存云途配置失败。');
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   }
 
@@ -1187,19 +1231,19 @@ export function YunTuSettingsDialog({
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex items-center gap-2">
-                <Button type="button" variant="outline" size="sm" disabled={loading || busy !== null} onClick={handleTest}>
+                <Button type="button" variant="outline" size="sm" disabled={!ready} onClick={handleTest}>
                   {busy === 'test' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   测试认证
                 </Button>
-                {hasProductionConfig && config?.enabled ? (
-                  <ShippingRateTrialButton providerId="yuntu" providerName="云途 (YunTu)" />
+                {hasProductionConfig && config?.enabled && !loading && !loadError ? (
+                  <ShippingRateTrialButton providerId="yuntu" providerName="云途 (YunTu)" disabled={!ready} />
                 ) : null}
               </div>
               <div className="flex items-center gap-2">
                 <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
                   关闭
                 </Button>
-                <Button type="button" size="sm" disabled={loading || busy !== null} onClick={handleSave}>
+                <Button type="button" size="sm" disabled={!ready} onClick={handleSave}>
                   {busy === 'save' ? <Spinner className="mr-1.5 size-3.5" /> : null}
                   保存配置
                 </Button>
@@ -1218,20 +1262,15 @@ export function YunTuSettingsDialog({
               <FrameHeader>
                 <FrameTitle>连接配置</FrameTitle>
               </FrameHeader>
-              <FramePanel className="grid gap-4">
-                {loading ? (
-                  <div className="grid gap-3">
-                    <Skeleton className="h-10 w-full" />
-                    <Skeleton className="h-10 w-full" />
-                  </div>
-                ) : loadError ? (
+              <FramePanel className="grid gap-4" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
+                {loadError && !loading ? (
                   <Alert variant="error">
                     <CircleAlert className="size-4" />
                     <AlertDescription>{loadError}</AlertDescription>
                   </Alert>
                 ) : (
                   <>
-                    {needsProductionCredentials ? (
+                    {!loading && needsProductionCredentials ? (
                       <Alert variant="error">
                         <CircleAlert className="size-4" />
                         <AlertDescription>原配置使用测试凭据，请重新填写正式账号凭据。</AlertDescription>
@@ -1242,34 +1281,38 @@ export function YunTuSettingsDialog({
                     <label htmlFor="yuntu-appid" className="text-sm font-medium">
                       云途 App ID
                     </label>
-                    <Input
-                      id="yuntu-appid"
-                      name="yuntu-appid"
-                      autoComplete="off"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      value={appId}
-                      placeholder="输入云途 App ID"
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAppId(e.target.value)}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <Input
+                        id="yuntu-appid"
+                        name="yuntu-appid"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        value={appId}
+                        placeholder="输入云途 App ID"
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAppId(e.target.value)}
+                      />
+                    )}
                   </div>
 
                   <div className="grid gap-1.5">
                     <label htmlFor="yuntu-secret" className="text-sm font-medium">
                       云途 App Secret
                     </label>
-                    <IntegrationSecretInput
-                      id="yuntu-secret"
-                      label="App Secret"
-                      value={appSecret}
-                      saved={Boolean(hasProductionConfig && config?.hasAppSecret)}
-                      revealed={secretReveal.revealed}
-                      revealBusy={secretReveal.busy}
-                      placeholder={hasProductionConfig && config?.hasAppSecret ? '已保存，留空保留旧值' : '输入云途 App Secret'}
-                      onToggleReveal={secretReveal.toggle}
-                      onClearReveal={secretReveal.clear}
-                      onChange={setAppSecret}
-                    />
+                    {loading ? <Skeleton className="h-8 w-full" /> : (
+                      <IntegrationSecretInput
+                        id="yuntu-secret"
+                        label="App Secret"
+                        value={appSecret}
+                        saved={Boolean(hasProductionConfig && config?.hasAppSecret)}
+                        revealed={secretReveal.revealed}
+                        revealBusy={secretReveal.busy}
+                        placeholder={hasProductionConfig && config?.hasAppSecret ? '已保存，留空保留旧值' : '输入云途 App Secret'}
+                        onToggleReveal={secretReveal.toggle}
+                        onClearReveal={secretReveal.clear}
+                        onChange={setAppSecret}
+                      />
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -1277,39 +1320,43 @@ export function YunTuSettingsDialog({
                       <label htmlFor="yuntu-source" className="text-sm font-medium">
                         SourceKey（可选）
                       </label>
-                      <Input
-                        id="yuntu-source"
-                        value={sourceKey}
-                        placeholder="直客账号可留空"
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSourceKey(e.target.value)}
-                      />
+                      {loading ? <Skeleton className="h-8 w-full" /> : (
+                        <Input
+                          id="yuntu-source"
+                          value={sourceKey}
+                          placeholder="直客账号可留空"
+                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSourceKey(e.target.value)}
+                        />
+                      )}
                     </div>
                     <div className="grid gap-1.5">
                       <label htmlFor="yuntu-origin" className="text-sm font-medium">
                         计费地点（可选）
                       </label>
-                      <Input
-                        id="yuntu-origin"
-                        value={originCode}
-                        placeholder="留空用账号默认值"
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setOriginCode(e.target.value)}
-                      />
+                      {loading ? <Skeleton className="h-8 w-full" /> : (
+                        <Input
+                          id="yuntu-origin"
+                          value={originCode}
+                          placeholder="留空用账号默认值"
+                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setOriginCode(e.target.value)}
+                        />
+                      )}
                     </div>
                   </div>
 
-                  {testResult ? (
+                  {!loading && testResult ? (
                     <Alert variant={testResult.state === 'verified' ? 'success' : 'error'}>
                       {testResult.state === 'verified' ? <CircleCheck className="size-4" /> : <CircleAlert className="size-4" />}
                       <AlertDescription>{testResult.message}</AlertDescription>
                     </Alert>
                   ) : null}
-                  {savedNotice ? (
+                  {!loading && savedNotice ? (
                     <Alert variant="success">
                       <CircleCheck className="size-4" />
                       <AlertDescription>云途 (YunTu) 配置已保存。</AlertDescription>
                     </Alert>
                   ) : null}
-                  {error || secretReveal.revealError ? (
+                  {!loading && (error || secretReveal.revealError) ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
                       <AlertDescription>{error || secretReveal.revealError}</AlertDescription>

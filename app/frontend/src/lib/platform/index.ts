@@ -241,6 +241,9 @@ export const desktopPlatform = {
     request: { method: string; path: string; headers?: Record<string, string>; body?: string },
   ): Promise<DesktopHttpResponse> => invokeDesktop('desktop_vault_http_request', { serverUrl, request }),
 
+  vaultSiteIcons: (serverUrl: string, paths: string[]): Promise<Array<DesktopHttpResponse | null>> =>
+    invokeDesktop('desktop_vault_site_icons', { serverUrl, paths }),
+
   putLocalCache: (namespace: string, cacheKey: string, payload: unknown): Promise<void> =>
     invokeDesktop<void>('desktop_cache_put', {
       namespace,

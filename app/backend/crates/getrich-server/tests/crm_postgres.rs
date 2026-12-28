@@ -214,6 +214,36 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
     assert!(lookup.has_conflict);
     assert_eq!(lookup.exact_contact_id, None);
     assert_eq!(lookup.matches.len(), 2);
+    assert!(lookup.record.is_none());
+
+    let scoped = CrmIdentityInput {
+        channel: "whatsapp".into(),
+        identity_scope: Some("zernio:connection-a".into()),
+        integration_account_id: Some("connection-a".into()),
+        external_value: "peer-A123".into(),
+        display_name: None,
+        is_primary: Some(false),
+        link_source: Some("chat".into()),
+    };
+    store
+        .add_identity(subject, &contact.id, &scoped)
+        .await
+        .unwrap();
+    for (peer, account, expected) in [
+        ("peer-A123", "connection-a", true),
+        ("peer-a123", "connection-a", false),
+        ("peer-A123", "connection-b", false),
+    ] {
+        let found = store
+            .lookup_scoped_identity(subject, "whatsapp", peer, "zernio:connection-a", account)
+            .await
+            .unwrap();
+        assert_eq!(found.record.is_some(), expected);
+        if let Some(rec) = found.record {
+            assert_eq!(rec.id, contact.id);
+            assert!(rec.identities.iter().any(|i| i.external_value == peer));
+        }
+    }
 
     // Optimistic concurrency conflict check.
     let updated = store
@@ -669,6 +699,29 @@ async fn crm_mail_projections_are_accessible_to_app_role_but_scoped_to_owned_rec
     assert_eq!(mail.threads.len(), 1);
     assert_eq!(mail.threads[0].account_id, "crm-fixture-shared-match");
     assert_eq!(mail.threads[0].thread.subject, "shared-match");
+    let local = Uuid::parse_str(&mail.threads[0].thread.id).unwrap();
+    let by_email = store
+        .list_address_mail(subject, local, matching_email, None, 5)
+        .await
+        .unwrap();
+    assert_eq!(by_email.total_count, 1);
+    assert!(by_email.threads[0].thread.snippet.is_empty());
+    assert_eq!(
+        store
+            .list_address_mail(subject, local, "unrelated@example.test", None, 5)
+            .await
+            .unwrap()
+            .total_count,
+        0
+    );
+    assert_eq!(
+        store
+            .list_address_mail(subject, Uuid::new_v4(), matching_email, None, 5)
+            .await
+            .unwrap()
+            .total_count,
+        0
+    );
     let files = store
         .list_files(subject, "contact", &record.id, None, None, None, &[])
         .await
@@ -685,6 +738,76 @@ async fn crm_mail_projections_are_accessible_to_app_role_but_scoped_to_owned_rec
         .unwrap();
     assert_eq!(detail.mail_count, 1);
     assert_eq!(detail.file_count, 1);
+
+    let account: Uuid = sqlx::query_scalar("SELECT account_id FROM facai.mail_threads WHERE id=$1")
+        .bind(local)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO facai.mail_threads(workspace_id,account_id,external_id,subject,last_activity_at)
+         VALUES($1,$2,'contact-thread-b','second',now()) RETURNING id")
+        .bind(ws).bind(account).fetch_one(&owner).await.unwrap();
+    sqlx::query(
+        "WITH inserted AS (
+           INSERT INTO facai.mail_messages(workspace_id,account_id,thread_id,external_id,message_at,subject)
+           VALUES($1,$2,$3,'contact-message-b',now(),'second') RETURNING id)
+         INSERT INTO facai.mail_message_participants(workspace_id,account_id,message_id,address_type,address)
+         SELECT $1,$2,id,'to',$4 FROM inserted")
+        .bind(ws).bind(account).bind(other).bind(matching_email).execute(&owner).await.unwrap();
+    let first = store
+        .list_address_mail(subject, local, matching_email, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(first.total_count, 2);
+    let next = store
+        .list_address_mail(
+            subject,
+            local,
+            matching_email,
+            first.next_cursor.as_deref(),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_ne!(next.threads[0].thread.id, first.threads[0].thread.id);
+    let merged: Uuid = sqlx::query_scalar(
+        "INSERT INTO facai.mail_conversations(workspace_id,account_id,custom_subject)
+         VALUES($1,$2,'combined') RETURNING id",
+    )
+    .bind(ws)
+    .bind(account)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO facai.mail_conversation_threads
+        (workspace_id,account_id,conversation_id,thread_id,link_source)
+        VALUES($1,$2,$3,$4,'manual'),($1,$2,$3,$5,'manual')",
+    )
+    .bind(ws)
+    .bind(account)
+    .bind(merged)
+    .bind(local)
+    .bind(other)
+    .execute(&owner)
+    .await
+    .unwrap();
+    for page in [
+        store
+            .list_address_mail(subject, merged, matching_email, None, 5)
+            .await
+            .unwrap(),
+        store
+            .list_contact_mail(subject, "contact", &record.id, None, None, None, 5)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(page.total_count, 1);
+        assert_eq!(page.threads[0].thread.id, merged.to_string());
+        assert_eq!(page.threads[0].thread.count, Some(2));
+        assert_eq!(page.threads[0].thread.subject, "combined");
+    }
 
     // Even a caller constructing a definer invocation directly cannot supply
     // an unrelated address or reference a record owned by another subject.

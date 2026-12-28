@@ -309,6 +309,7 @@ use utoipa::OpenApi;
         WebDavCredentialDto,
         WebDavCredentialListResponse,
         WebDavCredentialCreateRequest,
+        WebDavCredentialRevealRequest,
         WebDavCredentialSecretResponse,
         WebDavActivityItemDto,
         WebDavActivityListResponse,

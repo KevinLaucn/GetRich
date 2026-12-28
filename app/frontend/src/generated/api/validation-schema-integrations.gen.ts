@@ -301,10 +301,6 @@ export const zIntegrationCredential = z.enum([
     'yuntu_app_secret'
 ]);
 
-export const zIntegrationCredentialRevealResponse = z.object({
-    value: z.string()
-});
-
 export const zIntegrationDisconnectResponse = z.object({
     disconnected: z.boolean(),
     message: z.string()

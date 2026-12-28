@@ -485,6 +485,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
                     external_thread_key: peer_id,
                     account_display_name: Some(connection.display_name.clone()),
                     participant_name: participant.name,
+                    participant_id: Some(participant.id),
                     participant_username: None,
                     participant_avatar: None,
                     last_message_preview: preview,

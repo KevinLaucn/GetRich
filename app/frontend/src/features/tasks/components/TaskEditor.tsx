@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { WorkspaceDatePicker } from '@/components/common/WorkspaceDatePicker';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
@@ -457,7 +458,7 @@ export function TaskEditor({
               取消
             </Button>
             <Button type="submit" disabled={saving}>
-              {saving ? '保存中…' : isEditing ? '保存修改' : '创建待办'}
+              {saving ? <><Spinner aria-hidden="true" />保存中…</> : isEditing ? '保存修改' : '创建待办'}
             </Button>
           </DialogFooter>
         </form>

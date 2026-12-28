@@ -1,15 +1,8 @@
-import { mailThreadIdFromLocation, mailThreadPath, workspacePaths } from '../../config/page-paths.ts';
+import { workspacePaths } from '../../config/page-paths.ts';
 import { navigateTo } from '../../lib/browser-navigation.ts';
-import { scheduledFolder } from './mail-schedule.ts';
+import { mailLocation, readMailTab, scheduledFolder } from '../../services/mail-routing.ts';
 
-export const readMailThreadRoute = (): string | null =>
-  mailThreadIdFromLocation(location.pathname, location.search);
-
-export const readMailTab = (): string | null =>
-  new URLSearchParams(location.search).get('tab') ??
-  (readMailThreadRoute()
-    ? ((history.state as { mailTab?: string | null } | null)?.mailTab ?? null)
-    : null);
+export { mailLocation, readMailTab, enterMailThread, readMailThreadRoute } from '../../services/mail-routing.ts';
 
 export const defaultMailFolder = '收件箱';
 
@@ -62,15 +55,6 @@ export function writeMailFolderToUrl(
     replace,
   });
 }
-
-export function mailLocation(id?: string | null): string {
-  if (id) return mailThreadPath(id);
-  const tab = readMailTab();
-  return workspacePaths.mail + (tab ? '?' + new URLSearchParams({ tab }) : '');
-}
-
-export const enterMailThread = (id: string): void =>
-  navigateTo(mailLocation(id), { state: { mailTab: readMailTab() } });
 
 export function openMailWindow(id: string): boolean {
   const popup = window.open('about:blank', '_blank', 'popup,width=1120,height=780');

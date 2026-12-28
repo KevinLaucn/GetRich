@@ -28,6 +28,7 @@ export type VaultPlatformItem = {
   hasApiKey?: boolean;
 };
 export type VaultPlatform = { id: VaultPlatformBrand; label: string };
+export type VaultPlatformGroup = { id: string; label: string; brand?: VaultPlatformBrand };
 const entries = Object.entries(brands) as [VaultPlatformBrand, (typeof brands)[VaultPlatformBrand]][];
 const hostBrands = new Map<string, VaultPlatformBrand>();
 const nameBrands = new Map<string, VaultPlatformBrand>();
@@ -71,6 +72,12 @@ export function vaultWebsiteHost(item: VaultPlatformItem): string | null {
 }
 
 export function resolveVaultPlatform(item: VaultPlatformItem): VaultPlatform | null {
+  const group = vaultPlatformGroup(item);
+  return group?.brand ? { id: group.brand, label: group.label } : null;
+}
+
+/** Stable grouping key: recognized product, otherwise the normalized actual website. */
+export function vaultPlatformGroup(item: VaultPlatformItem): VaultPlatformGroup | null {
   if (item.restricted || item.reprompt || (item.type !== 1 && !(item.type === 2 && item.hasApiKey))) return null;
   const host = vaultWebsiteHost(item);
   let id = host ? hostBrands.get(host) : undefined;
@@ -79,13 +86,6 @@ export function resolveVaultPlatform(item: VaultPlatformItem): VaultPlatform | n
   if (!id && !itemUris(item).some(uri => uri.uri?.trim())) {
     id = nameBrands.get(item.name.trim().toLowerCase());
   }
-  return id ? { id, label: brands[id].label } : null;
-}
-
-/** Stable grouping key: recognized product, otherwise the normalized actual website. */
-export function vaultPlatformGroup(item: VaultPlatformItem): { id: string; label: string; brand?: VaultPlatformBrand } | null {
-  const platform = resolveVaultPlatform(item);
-  if (platform) return { id: `brand:${platform.id}`, label: platform.label, brand: platform.id };
-  const host = vaultWebsiteHost(item);
+  if (id) return { id: `brand:${id}`, label: brands[id].label, brand: id };
   return host ? { id: `host:${host}`, label: host } : null;
 }

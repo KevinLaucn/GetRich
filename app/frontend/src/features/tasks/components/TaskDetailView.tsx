@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
@@ -410,7 +411,7 @@ export function TaskDetailView({
                     disabled={activitiesLoadingMore}
                     onClick={onLoadMoreActivities}
                   >
-                    {activitiesLoadingMore ? '加载中…' : '加载更多记录'}
+                    {activitiesLoadingMore ? <><Spinner aria-hidden="true" />加载中…</> : '加载更多记录'}
                   </Button>
                 </div>
               ) : null}

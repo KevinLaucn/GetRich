@@ -17,6 +17,12 @@
 
 已有约定：[页面路径与回退边界](../../app/contracts/navigation/page-paths.mjs)、[邮件通知摘要](../../app/contracts/mail/notification-content.mjs)、[邮件设置](account-mail-preferences.md)、[邮件归档](mail-archive.md)、[聊天](chat-conversations.md)、[集成](integrations.md)。
 
+## WebDAV 应用密码
+
+访问凭据列表只增加 `generation` 和 `passwordAvailable`。复制时使用 `POST /api/account/webdav/credentials/{id}/reveal-password`，提交所选代次和当前管理员的 `accountPassword`。沿用集成服务的同源校验、账户密码验证、限流和访问审计。服务开启且凭据仍有效、代次一致时才返回 `{ value }`。前端直接写入剪贴板。密码不进入列表、查询缓存、持久化或日志，接口响应使用 `Cache-Control: no-store`。
+
+新建和重置复用 `CredentialCrypto`，将密文绑定到工作区、凭据和授权代次。Basic Auth 仍使用 `password_verifier`。旧凭据可继续使用，复制时返回 `409 password_not_saved`。仅在主动重置时同时更换校验值、密文和代次。请求代次过期返回 `409 credential_changed`。撤销时清除密文并禁止回显。
+
 ## 统一数据语义、时间、金额与状态机
 
 - **空值与 PATCH 语义**：PATCH 中「字段未传」保持原值、「显式 `null`」清空允许置空的字段、「具体值」执行更新；禁止使用魔法值表达未知或关闭。未知/不适用由明确枚举或可空结构表达。
@@ -28,3 +34,5 @@
 ### 全局客户搜索
 
 全局搜索仅在用户输入后调用 `GET /api/account/crm/search?q=…`。该接口沿用登录账号的 CRM 作用域，匹配联系人、公司、主联系方式与关联公司名称，每次最多返回 11 个只含 `id`、`type`、`name` 的导航结果，不传备注、渠道身份或完整 CRM 快照。输入为空时不请求；客户端缓存只保留在当前会话内存中。助手按同一入口查找已有记录时只接受精确 ID 匹配。客户模块原有快照与详情契约不变。
+
+联系人名片通过 `crmLookupIdentity` 按账号和渠道查询。可选参数 `identityScope`、`integrationAccountId` 限定收件连接。只有唯一匹配才返回 `record`。已关联客户使用 `crmListContactMail`，未关联邮箱使用 `GET /api/account/crm/mail/threads`，传入 `email`、本地 `threadId` 和可选分页参数。后者要求已登录、邮件已启用，且该地址出现在当前可见线程的发件人、收件人或抄送人中。两个列表均按本地逻辑线程 UUID 跳转，`totalCount` 统计线程数，`thread.count` 统计合并后的邮件数。

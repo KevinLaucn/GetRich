@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useState, type FormEvent } from 'react';
 import { Check, Plus, Star, Trash2, AlertTriangle } from 'lucide-react';
 import {
@@ -21,6 +22,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { getCrmChannelMeta } from './crm-channels';
+import { linkExampleContact, updateExampleIdentity } from '@/services/contact-identity';
 import {
   contactIdentitiesForRecord,
   type CrmChannelIdentity,
@@ -37,6 +39,7 @@ import type { CrmIdentityConflictCandidate } from '@/generated/api/types.gen';
 export interface ChannelIdentityManagerProps {
   record: CrmRecord;
   isServerBacked: boolean;
+  example: boolean;
   onUpdated: () => void;
   close: () => void;
 }
@@ -54,6 +57,7 @@ const CHANNEL_OPTIONS = [
 export function ChannelIdentityManager({
   record,
   isServerBacked,
+  example,
   onUpdated,
   close,
 }: ChannelIdentityManagerProps) {
@@ -86,38 +90,46 @@ export function ChannelIdentityManager({
       setError('请输入渠道账号或联系方式');
       return;
     }
-    if (!isServerBacked) {
-      setError('当前为本地只读/示例模式，接入服务端数据库后支持多渠道身份持久化管理');
+    if (!isServerBacked && !example) {
+      setError('当前无法保存渠道账号');
       return;
     }
     setBusy(true);
     setError('');
     try {
-      const res = await addCrmIdentityApi(record.id, {
+      const input = {
         channel,
         externalValue: val,
         displayName: displayName.trim() || undefined,
         isPrimary,
         linkSource: 'manual',
-      });
+      };
+      if (example) {
+        linkExampleContact(input, record.name, record.id);
+        setConflicts([]);
+      } else {
+        const res = await addCrmIdentityApi(record.id, input);
+        setConflicts(res.conflicts);
+      }
       setExternalValue('');
       setDisplayName('');
       setIsPrimary(false);
-      setConflicts(res.conflicts);
       onUpdated();
-    } catch {
-      setError('添加渠道账号失败，请重试');
+    } catch (err) {
+      setError(err instanceof Error && err.message === 'identity_conflict'
+        ? '此账号已关联客户，请核对联系方式。' : '添加渠道账号失败，请重试');
     } finally {
       setBusy(false);
     }
   }
 
   async function handleRemove(identityId: string) {
-    if (!isServerBacked) return;
+    if (!isServerBacked && !example) return;
     setBusy(true);
     setError('');
     try {
-      await removeCrmIdentityApi(record.id, identityId);
+      if (example) updateExampleIdentity(record.id, identityId, 'remove');
+      else await removeCrmIdentityApi(record.id, identityId);
       onUpdated();
     } catch {
       setError('解除关联失败，请重试');
@@ -127,11 +139,12 @@ export function ChannelIdentityManager({
   }
 
   async function handleSetPrimary(identityId: string) {
-    if (!isServerBacked) return;
+    if (!isServerBacked && !example) return;
     setBusy(true);
     setError('');
     try {
-      await setPrimaryCrmIdentityApi(record.id, identityId);
+      if (example) updateExampleIdentity(record.id, identityId, 'primary');
+      else await setPrimaryCrmIdentityApi(record.id, identityId);
       onUpdated();
     } catch {
       setError('设置主联系方式失败');
@@ -184,7 +197,7 @@ export function ChannelIdentityManager({
                         <p className="truncate text-sm font-medium">{ident.externalValue}</p>
                       </div>
                     </div>
-                    {isServerBacked && !ident.id.startsWith('derived-') && (
+                    {(isServerBacked || example) && !ident.id.startsWith('derived-') && (
                       <div className="flex shrink-0 items-center gap-1">
                         {!ident.isPrimary && (
                           <Button
@@ -295,7 +308,7 @@ export function ChannelIdentityManager({
               </Button>
               <Button type="submit" disabled={busy}>
                 <Plus className="size-4" />
-                {busy ? '保存中…' : '添加渠道账号'}
+                {busy ? <><Spinner aria-hidden="true" />保存中…</> : '添加渠道账号'}
               </Button>
             </DialogFooter>
           </form>

@@ -1,5 +1,6 @@
 use crate::auth::normalize_server_url;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use futures::{StreamExt, stream};
 use reqwest::{Client, Method, header};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,8 @@ const VAULT_UNLOCK_PATH: &str = "/api/account/integrations/vaultwarden/unlock";
 const VAULT_PIN_PATH: &str = "/api/account/integrations/vaultwarden/pin";
 const VAULT_REQUEST_MAX: usize = 4 * 1024 * 1024;
 const VAULT_HEADER_MAX: usize = 16 * 1024;
+const VAULT_ICON_MAX: usize = 1024 * 1024;
+const VAULT_ICON_BATCH_MAX: usize = 8;
 const DEVICE_COOKIE_PREFIX: &str = "getrich_desktop_device_";
 
 #[derive(Debug, Error)]
@@ -254,6 +257,72 @@ impl DesktopHttpClient {
     ) -> Result<DesktopHttpResponse, NetworkError> {
         let is_write = validate_vault_request(&req)?;
         let generation = self.vault_generation(origin)?;
+        let config = self
+            .checked_vault_config(origin, owner_email, generation)
+            .await?;
+        if is_write && !config.permits_write(origin) {
+            return Err(vault_error("保险库配置已更改或未启用"));
+        }
+        // Prelogin/token/sync may verify the fixed same-host mount before the
+        // user saves its integration; no mutation is permitted in that mode.
+        self.send_vault_request(origin, req, generation).await
+    }
+
+    pub async fn execute_vault_icons(
+        &self,
+        server_url: &str,
+        owner_email: &str,
+        paths: Vec<String>,
+    ) -> Result<Vec<Option<DesktopHttpResponse>>, NetworkError> {
+        let origin = vault_server_origin(server_url)?;
+        self.execute_vault_icons_checked(&origin, owner_email, paths)
+            .await
+    }
+
+    async fn execute_vault_icons_checked(
+        &self,
+        origin: &str,
+        owner_email: &str,
+        paths: Vec<String>,
+    ) -> Result<Vec<Option<DesktopHttpResponse>>, NetworkError> {
+        if paths.is_empty()
+            || paths.len() > VAULT_ICON_BATCH_MAX
+            || paths.iter().any(|path| !vault_icon_path(path))
+        {
+            return Err(vault_error("保险库图标请求不受支持"));
+        }
+        let generation = self.vault_generation(origin)?;
+        let config = self
+            .checked_vault_config(origin, owner_email, generation)
+            .await?;
+        if !config.permits_write(origin) {
+            return Err(vault_error("保险库配置已更改或未启用"));
+        }
+        let icons = stream::iter(paths)
+            .map(|path| async move {
+                let request = DesktopHttpRequest {
+                    method: "GET".into(),
+                    path,
+                    headers: HashMap::new(),
+                    body: None,
+                };
+                self.send_vault_request(origin, request, generation)
+                    .await
+                    .ok()
+            })
+            .buffered(4)
+            .collect()
+            .await;
+        self.ensure_vault_generation(origin, generation)?;
+        Ok(icons)
+    }
+
+    async fn checked_vault_config(
+        &self,
+        origin: &str,
+        owner_email: &str,
+        generation: u64,
+    ) -> Result<VaultBridgeConfig, NetworkError> {
         self.verify_vault_owner(origin, owner_email, generation)
             .await?;
         // Fetch the actual owner's configuration using the pinned GetRich
@@ -274,14 +343,7 @@ impl DesktopHttpClient {
         if config.status != 200 {
             return Err(vault_error("保险库需要当前管理员授权"));
         }
-        let config: VaultBridgeConfig =
-            serde_json::from_str(&config.body).map_err(|_| vault_error("保险库配置无效"))?;
-        if is_write && !config.permits_write(origin) {
-            return Err(vault_error("保险库配置已更改或未启用"));
-        }
-        // Prelogin/token/sync may verify the fixed same-host mount before the
-        // user saves its integration; no mutation is permitted in that mode.
-        self.send_vault_request(origin, req, generation).await
+        serde_json::from_str(&config.body).map_err(|_| vault_error("保险库配置无效"))
     }
 
     // Sensitive account PUT/unlock POST traverse the authenticated account API,
@@ -353,6 +415,7 @@ impl DesktopHttpClient {
         generation: u64,
     ) -> Result<DesktopHttpResponse, NetworkError> {
         self.ensure_vault_generation(origin, generation)?;
+        let is_icon = vault_icon_path(&req.path);
         let method =
             Method::from_bytes(req.method.as_bytes()).map_err(|_| vault_error("保险库请求无效"))?;
         let mut builder = self
@@ -392,6 +455,33 @@ impl DesktopHttpClient {
                 headers.insert(name.as_str().to_owned(), value.to_owned());
             }
         }
+        if is_icon {
+            // Icon requests must never create a generic binary proxy. Only a
+            // successful, bounded image from the configured Vault mount is returned.
+            let body_base64 = if status.as_u16() == 200 {
+                if !headers
+                    .get("content-type")
+                    .is_some_and(|mime| vault_icon_mime(mime))
+                {
+                    return Err(vault_error("保险库图标响应格式无效"));
+                }
+                let bytes = self
+                    .read_vault_bytes(response, origin, generation, VAULT_ICON_MAX)
+                    .await?;
+                if bytes.is_empty() {
+                    return Err(vault_error("保险库图标响应为空"));
+                }
+                Some(BASE64.encode(bytes))
+            } else {
+                None
+            };
+            return Ok(DesktopHttpResponse {
+                status: status.as_u16(),
+                headers,
+                body: String::new(),
+                body_base64,
+            });
+        }
         let body = self.read_vault_body(response, origin, generation).await?;
         Ok(DesktopHttpResponse {
             status: status.as_u16(),
@@ -418,13 +508,26 @@ impl DesktopHttpClient {
 
     async fn read_vault_body(
         &self,
-        mut response: reqwest::Response,
+        response: reqwest::Response,
         origin: &str,
         generation: u64,
     ) -> Result<String, NetworkError> {
+        let bytes = self
+            .read_vault_bytes(response, origin, generation, MAX_DESKTOP_RESPONSE_BYTES)
+            .await?;
+        String::from_utf8(bytes).map_err(|_| vault_error("保险库响应格式无效"))
+    }
+
+    async fn read_vault_bytes(
+        &self,
+        mut response: reqwest::Response,
+        origin: &str,
+        generation: u64,
+        limit: usize,
+    ) -> Result<Vec<u8>, NetworkError> {
         if response
             .content_length()
-            .is_some_and(|len| len > MAX_DESKTOP_RESPONSE_BYTES as u64)
+            .is_some_and(|len| len > limit as u64)
         {
             return Err(vault_error("保险库响应过大"));
         }
@@ -435,13 +538,13 @@ impl DesktopHttpClient {
             .map_err(|_| vault_error("保险库响应中断"))?
         {
             self.ensure_vault_generation(origin, generation)?;
-            if chunk.len() > MAX_DESKTOP_RESPONSE_BYTES.saturating_sub(bytes.len()) {
+            if chunk.len() > limit.saturating_sub(bytes.len()) {
                 return Err(vault_error("保险库响应过大"));
             }
             bytes.extend_from_slice(&chunk);
         }
         self.ensure_vault_generation(origin, generation)?;
-        String::from_utf8(bytes).map_err(|_| vault_error("保险库响应格式无效"))
+        Ok(bytes)
     }
 
     pub async fn check_capabilities(
@@ -1066,6 +1169,60 @@ fn vault_header_allowed(name: &str) -> bool {
     )
 }
 
+/// A public DNS host is the sole variable in the internal icon endpoint.
+fn vault_icon_path(path: &str) -> bool {
+    let Some(host) = path
+        .strip_prefix("/vault/icons/")
+        .and_then(|p| p.strip_suffix("/icon.png"))
+    else {
+        return false;
+    };
+    if host.len() > 253 || !host.contains('.') || !host.is_ascii() {
+        return false;
+    }
+    let Some(tld) = host.rsplit('.').next() else {
+        return false;
+    };
+    if !tld.as_bytes().first().is_some_and(u8::is_ascii_lowercase) {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .as_bytes()
+                .last()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    })
+}
+
+fn vault_icon_mime(value: &str) -> bool {
+    matches!(
+        value
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "image/png"
+            | "image/x-icon"
+            | "image/vnd.microsoft.icon"
+            | "image/webp"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/bmp"
+            | "image/svg+xml"
+    )
+}
+
 /// Return whether a request mutates the vault. Match raw path segments exactly;
 /// never allow URL parsing or percent decoding to expand the operation surface.
 fn validate_vault_request(req: &DesktopHttpRequest) -> Result<bool, NetworkError> {
@@ -1347,6 +1504,226 @@ mod tests {
             "PUT",
             "/api/account/integrations/vaultwarden?extra=1"
         )));
+    }
+
+    #[test]
+    fn vault_icons_use_only_the_batch_path_allowlist() {
+        for path in [
+            "/vault/icons/immersivetranslate.com/icon.png",
+            "/vault/icons/www.jiufanglogistics.cn/icon.png",
+        ] {
+            assert!(vault_icon_path(path));
+            for method in ["GET", "POST", "PUT", "DELETE"] {
+                assert!(validate_vault_request(&vault_req(method, path)).is_err());
+            }
+        }
+        for path in [
+            "/vault/icons/127.0.0.1/icon.png",
+            "/vault/icons/localhost/icon.png",
+            "/vault/icons/../icon.png",
+            "/vault/icons/example.test:443/icon.png",
+            "/vault/icons/example.test/icon.png?x=1",
+            "/vault/icons/name@example.test/icon.png",
+            "/vault/icons/example.test%2f../icon.png",
+            "/vault/icons/example.test/icon.png#x",
+            "/vault/icons/example.test/icon.png/extra",
+            "/vault/icons/-example.test/icon.png",
+        ] {
+            assert!(!vault_icon_path(path), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn vault_icon_transport_only_returns_bounded_images_without_cookies_or_redirects() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let client = Arc::new(DesktopHttpClient::new().unwrap());
+        client.restore_session_cookie(&origin, "getrich_session_fixture=not-vault");
+        let image: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10];
+        for (status, mime, extra, bytes, expected) in [
+            ("200 OK", "image/png", "", image, 1),
+            ("404 Not Found", "text/html", "", &b"not found"[..], 0),
+            ("200 OK", "text/html", "", &b"<html>"[..], -1),
+            (
+                "307 Temporary Redirect",
+                "image/png",
+                "Location: https://example.invalid/unapproved\r\n",
+                &b""[..],
+                -1,
+            ),
+            (
+                "200 OK",
+                "image/png",
+                "Content-Length: 1048577\r\n",
+                &b""[..],
+                -1,
+            ),
+        ] {
+            let request = {
+                let c = Arc::clone(&client);
+                let origin = origin.clone();
+                let generation = c.vault_generation(&origin).unwrap();
+                tokio::spawn(async move {
+                    c.send_vault_request(
+                        &origin,
+                        vault_req("GET", "/vault/icons/example.test/icon.png"),
+                        generation,
+                    )
+                    .await
+                })
+            };
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(stream);
+            let mut request_line = String::new();
+            socket.read_line(&mut request_line).await.unwrap();
+            assert_eq!(
+                request_line,
+                "GET /vault/icons/example.test/icon.png HTTP/1.1\r\n"
+            );
+            loop {
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                assert!(
+                    !lower.starts_with("cookie:")
+                        && !lower.starts_with("authorization:")
+                        && !lower.starts_with("referer:")
+                );
+            }
+            let length_header = if extra.contains("Content-Length") {
+                String::new()
+            } else {
+                format!("Content-Length: {}\r\n", bytes.len())
+            };
+            socket.get_mut().write_all(format!("HTTP/1.1 {status}\r\nContent-Type: {mime}\r\n{length_header}{extra}Connection: close\r\n\r\n").as_bytes()).await.unwrap();
+            socket.get_mut().write_all(bytes).await.unwrap();
+            drop(socket);
+            let response = tokio::time::timeout(Duration::from_secs(3), request)
+                .await
+                .unwrap()
+                .unwrap();
+            if expected < 0 {
+                assert!(response.is_err(), "{status} {mime}");
+            } else {
+                let response = response.unwrap();
+                assert!(response.body.is_empty());
+                if expected == 0 {
+                    assert_eq!(response.status, 404);
+                    assert!(response.body_base64.is_none());
+                } else {
+                    assert_eq!(response.status, 200);
+                    assert_eq!(BASE64.decode(response.body_base64.unwrap()).unwrap(), image);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn vault_icon_batch_checks_session_and_config_once() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let client = DesktopHttpClient::new().unwrap();
+        client.restore_session_cookie(&origin, "getrich_session_fixture=test");
+        let first = "/vault/icons/first.example.test/icon.png";
+        let second = "/vault/icons/second.example.test/icon.png";
+        assert!(
+            client
+                .execute_vault_icons_checked(
+                    &origin,
+                    "owner@example.test",
+                    vec![first.into(); VAULT_ICON_BATCH_MAX + 1]
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .execute_vault_icons_checked(
+                    &origin,
+                    "owner@example.test",
+                    vec!["/vault/api/sync".into()]
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .execute_vault_checked(&origin, "owner@example.test", vault_req("GET", first))
+                .await
+                .is_err()
+        );
+
+        let fixture = async {
+            let mut seen = Vec::new();
+            for index in 0..4 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                let mut cookie = false;
+                loop {
+                    line.clear();
+                    socket.read_line(&mut line).await.unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    cookie |= line.to_ascii_lowercase().starts_with("cookie:");
+                }
+                let (mime, body) = match index {
+                    0 => {
+                        assert_eq!(path, SESSION_PATH);
+                        assert!(cookie);
+                        (
+                            "application/json",
+                            r#"{"email":"owner@example.test"}"#.into(),
+                        )
+                    }
+                    1 => {
+                        assert_eq!(path, VAULT_CONFIG_PATH);
+                        assert!(cookie);
+                        (
+                            "application/json",
+                            format!(r#"{{"enabled":true,"origin":"{origin}/vault"}}"#),
+                        )
+                    }
+                    _ => {
+                        assert!(!cookie);
+                        assert!(path == first || path == second);
+                        ("image/png", path.clone())
+                    }
+                };
+                seen.push(path);
+                socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+            seen
+        };
+        let (seen, responses) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                fixture,
+                client.execute_vault_icons_checked(
+                    &origin,
+                    "owner@example.test",
+                    vec![first.into(), second.into()]
+                )
+            )
+        })
+        .await
+        .unwrap();
+        assert_ne!(seen[2], seen[3]);
+        for (response, path) in responses.unwrap().into_iter().zip([first, second]) {
+            let encoded = response.unwrap().body_base64.unwrap();
+            assert_eq!(BASE64.decode(encoded).unwrap(), path.as_bytes());
+        }
     }
 
     #[tokio::test]

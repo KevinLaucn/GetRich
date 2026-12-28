@@ -389,6 +389,19 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "crmListAddressMail": {
+    "method": "GET",
+    "path": "/api/account/crm/mail/threads",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": [],
+    "queryTypes": {
+      "email": "string",
+      "threadId": "string",
+      "cursor": "string",
+      "limit": "integer"
+    }
+  },
   "crmListContactMail": {
     "method": "GET",
     "path": "/api/account/crm/records/{kind}/{id}/mail",
@@ -444,7 +457,9 @@ export const apiOperationMetadata = {
     "bodyContentTypes": [],
     "queryTypes": {
       "channel": "string",
-      "value": "string"
+      "value": "string",
+      "identityScope": "string",
+      "integrationAccountId": "string"
     }
   },
   "crmPatchRecord": {
@@ -1986,6 +2001,18 @@ export const apiOperationMetadata = {
     "transport": "json",
     "bodyRequired": false,
     "bodyContentTypes": [],
+    "pathTypes": {
+      "id": "string"
+    }
+  },
+  "webdavCredentialRevealPassword": {
+    "method": "POST",
+    "path": "/api/account/webdav/credentials/{id}/reveal-password",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ],
     "pathTypes": {
       "id": "string"
     }

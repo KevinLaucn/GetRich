@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { EyeIcon, EyeOffIcon } from 'lucide-react';
@@ -249,7 +250,7 @@ export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
                 disabled={pending}
                 className="h-9 rounded-full bg-(--shell-auth-submit) text-sm text-(--shell-auth-submit-ink) hover:bg-(--shell-auth-submit-hover)"
               >
-                {pending ? '正在验证…' : '登录'}
+                {pending ? <><Spinner aria-hidden="true" />正在验证…</> : '登录'}
               </Button>
             </form>
           )}

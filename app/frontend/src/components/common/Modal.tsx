@@ -50,7 +50,7 @@ export function Modal({
         bodyLayout={bodyLayout}
         instant={instant}
         className={cn(
-          'flex max-h-[80svh] flex-col overflow-hidden',
+          'flex flex-col overflow-hidden',
           bodyLayout === 'flush' && 'gap-0',
           contentClassName,
         )}

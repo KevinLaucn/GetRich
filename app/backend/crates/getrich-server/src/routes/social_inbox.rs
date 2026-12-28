@@ -908,6 +908,7 @@ mod pagination_tests {
             channel: SocialInboxChannel::Whatsapp,
             name: "测试联系人".repeat(12),
             participant_username: Some("participant".into()),
+            participant_id: None,
             participant_picture: None,
             account_username: Some("account".into()),
             preview: "x".repeat(500),

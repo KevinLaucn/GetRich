@@ -27,6 +27,7 @@ import {
   FrameFooter,
 } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Separator } from '@/components/ui/separator';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import {
@@ -64,6 +65,7 @@ export interface CrmDirectoryGridProps<TData extends { id: string }> {
   fields: CrmFilterField[];
   title: string;
   description: string;
+  loading?: boolean;
   stateKey?: string;
   defaultColumnVisibility?: Record<string, boolean>;
   onCreate?: (type: 'contact' | 'company') => void;
@@ -80,6 +82,7 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
   fields,
   title,
   description,
+  loading = false,
   stateKey = 'crm:default',
   defaultColumnVisibility = {},
   onCreate,
@@ -166,10 +169,12 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
   }
   const selectedCount = table.getSelectedRowModel().rows.length;
   return (
-    <div ref={surfaceRef}>
+    <div ref={surfaceRef} aria-busy={loading}>
     <TooltipProvider>
       <DataGrid
         table={table}
+        isLoading={loading}
+        loadingMode="skeleton"
         recordCount={filtered.length}
         i18n={crmGridI18n}
         onRowClick={onView}
@@ -186,7 +191,11 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
           <FrameHeader className="flex-row flex-wrap items-center justify-between gap-3">
             <div className="flex flex-col gap-1">
               <FrameTitle>{title}</FrameTitle>
-              <FrameDescription>{description}</FrameDescription>
+              {loading ? (
+                <Skeleton className="h-4 w-20" />
+              ) : (
+                <FrameDescription>{description}</FrameDescription>
+              )}
             </div>
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button type="button" disabled={!onCreate} />}>

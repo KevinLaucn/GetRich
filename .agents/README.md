@@ -1,5 +1,7 @@
 # 搞钱办 · 项目技能入口
 
+**各业务技能共用 [CodeGraph 查询流程](../docs/development.md#codegraph)。** 有索引时，先用 `codegraph_explore` 找真实入口、调用方与受影响的测试，再针对缺口查源码。没有索引时直接使用常规检索。
+
 默认通用工程流程由根目录 AGENTS.md 路由至固定版本 pstack；本页仅导航 GetRich 业务技能，不另建通用流程。安装与 IDE 差异见 [pstack 工程工作流](../docs/development.md#pstack-工程工作流)。
 
 项目通用约定以 [根目录 AGENTS.md](../AGENTS.md) 与 [全局架构规范](../docs/architecture.md) 为准（涵盖模块化单体、Rust Crate 依赖方向、实体/ID/时间/金额/状态机、权限审计、新模块 20 项接入清单及 ADR 摘要）。按任务选择相应技能，非 UI 任务不必加载 UI 技能。

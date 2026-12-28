@@ -16,7 +16,7 @@ export interface ContextToolDefinition {
   icon: LucideIcon;
   badge?: string | number;
   placement?: 'top' | 'module';
-  render: () => ReactNode;
+  render: (options: { closeOverlay?: () => void }) => ReactNode;
 }
 
 export interface ContextPanelPreferences {

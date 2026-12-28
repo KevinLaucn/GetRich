@@ -1,10 +1,12 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useState } from 'react';
 import {
-  CheckSquare,
+  ChevronRight,
+  ContactRound,
   Copy,
   ExternalLink,
   Mail,
-  MessageSquare,
+  Building2,
   Settings2,
   StickyNote,
   UsersRound,
@@ -24,11 +26,9 @@ import { ContactAvatar } from '@/components/common/ChatAvatar';
 import { DateTimeText } from '@/components/common/datetime/DateTimeText';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { WorkspaceTextarea } from '@/components/common/WorkspaceField';
+import { SegmentedControl } from '@/components/common/SegmentedControl';
 import { getCrmChannelMeta } from './crm-channels';
-import {
-  contactIdentitiesForRecord,
-  type CrmRecord,
-} from './crm-browser-store';
+import type { CrmRecord } from './crm-browser-store';
 import { contactDetailPath, mailThreadPath, workspacePaths } from '@/config/page-paths';
 import { navigateTo } from '@/lib/browser-navigation';
 import { notify } from '@/components/common/notifications';
@@ -66,10 +66,16 @@ export function ContactOverviewTab({
   const [savingNote, setSavingNote] = useState(false);
   const [commFilter, setCommFilter] = useState<string>('all');
 
-  const identities = contactIdentitiesForRecord(record);
+  const identities = (record.identities ?? []).filter((identity) => identity.linkSource !== 'derived');
+  const primaryContact =
+    identities.find((identity) => identity.isPrimary)?.externalValue || record.contact ||
+    identities[0]?.externalValue;
+  const isContact = record.type === 'contact';
+  const companyId = record.companyId;
   const commChannels = Array.from(new Set(recentCommunications.map((c) => c.channel)));
+  const activeChannel = commChannels.includes(commFilter) ? commFilter : 'all';
   const visibleComms = recentCommunications.filter(
-    (c) => commFilter === 'all' || c.channel === commFilter,
+    (c) => activeChannel === 'all' || c.channel === activeChannel,
   );
 
   async function commitNote() {
@@ -77,41 +83,88 @@ export function ContactOverviewTab({
     try {
       await onSaveNote(noteDraft.trim());
       setEditingNote(false);
+    } catch {
+      notify.error({ title: '保存备注失败，请重试' });
     } finally {
       setSavingNote(false);
     }
   }
 
-  function copyValue(value: string) {
-    void navigator.clipboard?.writeText(value).then(
-      () => notify.success({ title: '已复制联系方式' }),
-      () => notify.error({ title: '复制失败' }),
-    );
+  async function copyValue(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      notify.success({ title: '已复制联系方式' });
+    } catch {
+      notify.error({ title: '复制失败' });
+    }
+  }
+
+  function openChat(id?: string) {
+    navigateTo(id ? workspacePaths.chat + '?conversation=' + encodeURIComponent(id) : workspacePaths.chat);
   }
 
   function openChannelTarget(channel: string, externalValue: string) {
     if (channel === 'email') {
       navigateTo(`${workspacePaths.mail}?to=${encodeURIComponent(externalValue)}`);
     } else {
-      navigateTo(workspacePaths.chat);
+      const unique = identities.filter((item) => item.channel === channel).length === 1;
+      const chat = unique && recentCommunications.find((item) =>
+        item.channel === channel && item.targetType === 'chat_conversation');
+      openChat(chat ? chat.targetId : undefined);
     }
   }
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[38%_1fr]">
-      <div className="flex flex-col gap-4 min-w-0">
-        <Frame spacing="sm">
+    <div className="grid min-w-0 grid-cols-1 gap-4 @2xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <section className="flex min-w-0 flex-col gap-4" aria-label={isContact ? '联系人资料' : '公司资料'}>
+        <Frame spacing="sm" stacked>
           <FrameHeader>
-            <FrameTitle>客户资料</FrameTitle>
+            <FrameTitle className="flex items-center gap-2">
+              {isContact ? (
+                <ContactRound className="size-4" aria-hidden="true" />
+              ) : (
+                <Building2 className="size-4" aria-hidden="true" />
+              )}
+              {isContact ? '联系人资料' : '公司资料'}
+            </FrameTitle>
           </FrameHeader>
-          <FramePanel className="flex flex-col gap-3 text-sm">
-            <dl className="grid grid-cols-[5.5rem_1fr] gap-y-2.5 gap-x-3">
-              <dt className="text-muted-foreground">客户编号</dt>
-              <dd className="truncate font-mono text-xs">{record.externalRef || record.id}</dd>
+          <FramePanel>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 gap-y-3 text-(length:--font-size-ui) wrap-anywhere">
+              <dt className="text-muted-foreground">联系方式</dt>
+              <dd>{primaryContact || '未填写'}</dd>
+              {record.contact && record.contact !== primaryContact && (
+                <>
+                  <dt className="text-muted-foreground">其他联系</dt>
+                  <dd>{record.contact}</dd>
+                </>
+              )}
+              {isContact && (
+                <>
+                  <dt className="text-muted-foreground">所属公司</dt>
+                  <dd>
+                    {companyId && record.company ? (
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="h-auto max-w-full justify-start p-0 text-left whitespace-normal"
+                        onClick={() => navigateTo(contactDetailPath(companyId, 'overview', 'company'))}
+                      >
+                        {record.company}
+                        <ChevronRight className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    ) : (record.company || '未关联')}
+                  </dd>
+                </>
+              )}
+              <dt className="text-muted-foreground">地区</dt>
+              <dd>{record.regionLabel || '未填写'}</dd>
+              <dt className="text-muted-foreground">客户状态</dt>
+              <dd>{record.status || '未设置'}</dd>
               <dt className="text-muted-foreground">客户来源</dt>
-              <dd className="truncate">{record.channel || '未设置'}</dd>
+              <dd>{record.channel || '未设置'}</dd>
               <dt className="text-muted-foreground">负责人</dt>
-              <dd className="truncate">{ownerLabel}</dd>
+              <dd>{ownerLabel}</dd>
               <dt className="text-muted-foreground">上次沟通</dt>
               <dd>
                 {record.lastContactAt || record.lastContact ? (
@@ -124,12 +177,28 @@ export function ContactOverviewTab({
                   '—'
                 )}
               </dd>
+              {record.createdAt && (
+                <>
+                  <dt className="text-muted-foreground">创建时间</dt>
+                  <dd><DateTimeText value={record.createdAt} mode="date" fallback="—" /></dd>
+                </>
+              )}
+              {record.updatedAt && (
+                <>
+                  <dt className="text-muted-foreground">更新时间</dt>
+                  <dd><DateTimeText value={record.updatedAt} mode="date" fallback="—" /></dd>
+                </>
+              )}
+              <dt className="text-muted-foreground">客户编号</dt>
+              <dd className="font-mono text-xs">{record.externalRef || record.id}</dd>
             </dl>
-
-            <div className="border-t border-border/60 pt-3">
+          </FramePanel>
+          <FramePanel>
+            <div className="min-w-0">
               {editingNote ? (
                 <div className="flex flex-col gap-2">
                   <WorkspaceTextarea
+                    aria-label="客户备注"
                     value={noteDraft}
                     onChange={(e) => setNoteDraft(e.target.value)}
                     placeholder="填写客户备注…"
@@ -154,15 +223,16 @@ export function ContactOverviewTab({
                       disabled={savingNote}
                       onClick={() => void commitNote()}
                     >
-                      {savingNote ? '保存中…' : '保存备注'}
+                      {savingNote ? <><Spinner aria-hidden="true" />保存中…</> : '保存备注'}
                     </Button>
                   </div>
                 </div>
               ) : record.note?.trim() ? (
-                <div className="flex items-start gap-2 text-xs text-muted-foreground">
+                <div className="flex items-start gap-2 text-(length:--font-size-ui)">
                   <StickyNote className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                   <WorkspaceAction
-                    className={`min-w-0 flex-1 justify-start text-left ${
+                    aria-expanded={noteExpanded}
+                    className={`min-w-0 flex-1 justify-start text-left wrap-anywhere ${
                       noteExpanded ? 'whitespace-pre-wrap' : 'line-clamp-2'
                     }`}
                     onClick={() => setNoteExpanded((prev) => !prev)}
@@ -200,7 +270,7 @@ export function ContactOverviewTab({
           </FramePanel>
         </Frame>
 
-        {record.type === 'contact' && (
+        {isContact && (
           <Frame spacing="sm">
             <FrameHeader className="flex-row items-center justify-between gap-2">
               <FrameTitle>渠道账号</FrameTitle>
@@ -214,7 +284,7 @@ export function ContactOverviewTab({
                 管理
               </Button>
             </FrameHeader>
-            <FramePanel className="flex flex-col gap-2">
+            <FramePanel className="flex flex-col divide-y divide-(--color-divider)">
               {identities.length === 0 ? (
                 <p className="text-sm text-muted-foreground">暂未关联渠道账号</p>
               ) : (
@@ -224,20 +294,25 @@ export function ContactOverviewTab({
                   return (
                     <div
                       key={ident.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-border/60 px-3 py-2"
+                      className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-xs text-muted-foreground">{meta.name}</span>
                             {ident.isPrimary && (
-                              <Badge variant="primary-light" className="h-4 px-1 text-[10px]">
+                              <Badge variant="primary-light" size="sm">
                                 主联系
                               </Badge>
                             )}
                           </div>
-                          <p className="truncate text-sm font-medium">{ident.externalValue}</p>
+                          <p className="text-sm font-medium wrap-anywhere">
+                            {ident.identityScope && ident.displayName ? ident.displayName : ident.externalValue}
+                          </p>
+                          {!ident.identityScope && ident.displayName && ident.displayName !== ident.externalValue && ident.displayName !== record.name && (
+                            <p className="text-xs text-muted-foreground wrap-anywhere">{ident.displayName}</p>
+                          )}
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
@@ -277,7 +352,7 @@ export function ContactOverviewTab({
             </FramePanel>
           </Frame>
         )}
-      </div>
+      </section>
 
       <div className="flex flex-col gap-4 min-w-0">
         <Frame spacing="sm">
@@ -328,38 +403,22 @@ export function ContactOverviewTab({
         <Frame spacing="sm">
           <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
             <FrameTitle>最近沟通</FrameTitle>
-            {commChannels.length > 0 && (
-              <div className="flex items-center gap-1">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={commFilter === 'all' ? 'secondary' : 'ghost'}
-                  onClick={() => setCommFilter('all')}
-                >
-                  全部
-                </Button>
-                {commChannels.map((ch) => {
-                  const meta = getCrmChannelMeta(ch);
-                  return (
-                    <Button
-                      key={ch}
-                      type="button"
-                      size="xs"
-                      variant={commFilter === ch ? 'secondary' : 'ghost'}
-                      onClick={() => setCommFilter(ch)}
-                    >
-                      {meta.name}
-                    </Button>
-                  );
-                })}
-              </div>
+            {commChannels.length > 1 && (
+              <SegmentedControl
+                label="筛选沟通渠道"
+                className="max-w-full"
+                items={[
+                  { value: 'all', label: '全部' },
+                  ...commChannels.map((ch) => ({ value: ch, label: getCrmChannelMeta(ch).name })),
+                ]}
+                active={activeChannel}
+                select={setCommFilter}
+              />
             )}
           </FrameHeader>
           <FramePanel className="flex flex-col gap-2">
             {visibleComms.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                暂无已同步的沟通记录，可在邮件或聊天中绑定并同步后查看。
-              </p>
+              <p className="text-sm text-muted-foreground">暂无沟通记录</p>
             ) : (
               visibleComms.map((item) => {
                 const meta = getCrmChannelMeta(item.channel);
@@ -372,7 +431,7 @@ export function ContactOverviewTab({
                       if (item.targetType === 'mail_thread') {
                         navigateTo(mailThreadPath(item.targetId));
                       } else {
-                        navigateTo(workspacePaths.chat);
+                        openChat(item.targetType === 'chat_conversation' ? item.targetId : undefined);
                       }
                     }}
                   >
@@ -380,7 +439,7 @@ export function ContactOverviewTab({
                       <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs text-muted-foreground">{meta.name}</span>
+                          <span className="shrink-0 text-xs text-muted-foreground">{meta.name}</span>
                           <span className="truncate text-sm font-medium">{item.subjectOrTitle}</span>
                         </div>
                         {item.snippet && (
@@ -398,7 +457,7 @@ export function ContactOverviewTab({
               })
             )}
           </FramePanel>
-          {recentCommunications.length > 0 && (
+          {commChannels.includes('email') && (
             <FrameFooter className="justify-end">
               <Button type="button" variant="ghost" size="sm" onClick={() => onSwitchTab('mail')}>
                 <Mail className="size-3.5" />
@@ -439,7 +498,7 @@ export function ContactOverviewTab({
                       </p>
                     </div>
                   </div>
-                  <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 </WorkspaceAction>
               ))}
             </FramePanel>

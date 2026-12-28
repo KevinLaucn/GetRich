@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { useScrollTopFade } from '@/hooks/useScrollTopFade';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
@@ -40,7 +41,8 @@ import { mutationUnread, projectMailMutationRows, projectMutationThread } from '
 import { type ResolvedBlockSender } from './mail-block-sender';
 import { type LiveMailComposerSpec } from './LiveMailComposer';
 import { MailListRow } from './MailListRow';
-import { mailListCorrespondent } from './mail-list-correspondent';
+import { mailExternalContacts, mailListCorrespondent } from './mail-list-correspondent';
+import { useMailContact } from './useMailContact';
 import { dateGroup, dayKey } from './mail-time';
 import { useLiveMailPage, type FetchLiveMailPage, type LiveMailPageResponse } from './useLiveMailPage';
 import { mailThreadRevision } from './mail-read-queries';
@@ -572,6 +574,16 @@ export function LiveInbox({
     () => ordered.filter((item) => picked.has(item.id) && !pendingMutations.has(item.id)),
     [ordered, picked, pendingMutations],
   );
+  const selectedThread = selecting && selectedThreads.length === 1 ? selectedThreads[0] : null;
+  useMailContact(
+    opened ? undefined : onContactChange,
+    selectedThread && { id: selectedThread.id, name: subject(selectedThread), live: true },
+    selectedThread ? mailExternalContacts([
+      ...(selectedThread.representativeFrom ?? []),
+      ...(selectedThread.representativeTo ?? []),
+      ...selectedThread.participants,
+    ], address, aliases) : [],
+  );
   useEffect(() => {
     if (!canWrite || opened) return;
     function onListKey(event: KeyboardEvent) {
@@ -1026,7 +1038,7 @@ export function LiveInbox({
                 disabled={page.pending || Boolean(page.error)}
                 onClick={() => void page.load(page.cursor)}
               >
-                {page.pending ? '正在加载…' : '加载更多'}
+                {page.pending ? <><Spinner aria-hidden="true" />正在加载…</> : '加载更多'}
               </Button>
             </div>
           )}

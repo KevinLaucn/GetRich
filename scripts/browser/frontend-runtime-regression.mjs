@@ -14,7 +14,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const directory = await mkdtemp(join(tmpdir(), 'getrich-runtime-regression-'));
 const dist = join(directory, 'dist');
 const email = 'runtime-regression@example.test';
-const nav = (name) => 'nav[aria-label="工作台导航"] button[aria-label="' + name + '"]';
+const nav = (name) => '[data-slot="sidebar-inner"] button[aria-label="' + name + '"]';
 const search = '[aria-label="搜索工作台"]';
 const dialog = '[data-slot=dialog-content][data-open],[data-slot=sheet-content][data-open]';
 const rounds = 20; // 100 real route transitions and 100 global-search open/close pairs.
@@ -255,10 +255,11 @@ try {
           ')'
       : 'document.querySelector(' + JSON.stringify(selector) + ')';
   }
-  async function until(expression) {
+  async function until(expression, returnValue = false) {
     const start = performance.now();
     do {
-      if (await evalJs('Boolean(' + expression + ')').catch(() => false)) return;
+      const result = await evalJs(returnValue ? expression : 'Boolean(' + expression + ')').catch(() => false);
+      if (result) return result;
       await wait(35);
     } while (performance.now() - start < 10000);
     throw Error(
@@ -272,17 +273,16 @@ try {
   }
   async function pointer(selector, text) {
     const target = query(selector, text);
-    await until(target + '?.getClientRects().length');
-    const point = await evalJs(
-      '(()=>{const e=' +
-        target +
-        ';e.scrollIntoView({block:"nearest",inline:"nearest"});const r=e.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2};})()',
-    );
-    // A closing modal may still own the pointer during its exit animation.
-    // Require the actual hit target before dispatching a real pointer event.
-    await until(
-      `(()=>{const e=${target};return e?.contains(document.elementFromPoint(${point.x},${point.y}));})()`,
-    );
+    // The closing modal can both intercept clicks and temporarily move the
+    // underlying toolbar. Dispatch at the point that actually passed hit testing.
+    const point = await until(`(() => {
+      const e = ${target};
+      if (!e?.getClientRects().length) return false;
+      e.scrollIntoView({block:"nearest", inline:"nearest"});
+      const r = e.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return e.contains(document.elementFromPoint(x, y)) && {x, y};
+    })()`, true);
     await call('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       ...point,
@@ -313,6 +313,9 @@ try {
   async function openClose(trigger, popup, text) {
     await pointer(trigger, text);
     await until(query(popup));
+    // A stationary pointer over the search trigger reopens its tooltip
+    // when focus returns, covering the adjacent new-task button.
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 720, y: 450 });
     await escape();
     await until('!' + query(popup));
   }

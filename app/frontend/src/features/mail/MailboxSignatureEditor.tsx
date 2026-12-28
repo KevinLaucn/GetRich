@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Suspense, lazy, useCallback, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Modal } from '@/components/common/Modal';
@@ -281,7 +282,7 @@ export function MailboxSignatureEditor({
             className="cursor-pointer"
             disabled={pending || invalid || unchanged}
           >
-            {pending ? '正在保存…' : '保存签名'}
+            {pending ? <><Spinner aria-hidden="true" />正在保存…</> : '保存签名'}
           </Button>
         </DialogFooter>
       </form>

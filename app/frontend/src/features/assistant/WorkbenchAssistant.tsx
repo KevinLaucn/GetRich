@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/ui/spinner';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { useEffect, useRef } from 'react';
 import { ArrowRight, RotateCcw } from 'lucide-react';
@@ -119,7 +120,7 @@ function AssistantContent({ model, openAlert }: AssistantContentProps) {
               onClick={model.loadMoreSessions}
             >
               {model.loadingMoreSessions
-                ? '加载中…'
+                ? <><Spinner aria-hidden="true" />加载中…</>
                 : model.sessionPageLoadFailed
                   ? '重试加载会话'
                   : '更多会话'}
@@ -150,7 +151,7 @@ function AssistantContent({ model, openAlert }: AssistantContentProps) {
                         disabled={model.loadingMoreHistory}
                         onClick={() => void model.loadOlderMessages()}
                       >
-                        {model.loadingMoreHistory ? '正在加载…' : '加载更早消息'}
+                        {model.loadingMoreHistory ? <><Spinner aria-hidden="true" />正在加载…</> : '加载更早消息'}
                       </Button>
                     </div>
                   )}

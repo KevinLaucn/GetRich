@@ -8,7 +8,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -23,11 +23,17 @@ const TEMP_ATTACHMENT_TTL_SECS: i64 = 7 * 24 * 3600;
 const STALE_PART_FILE_TTL_SECS: i64 = 24 * 3600;
 pub const ATTACHMENT_EVICTION_INTERVAL_SECS: i64 = 24 * 3600;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AttachmentEvictionReport {
     pub executed: bool,
     pub freed_bytes: u64,
     pub had_locked_failures: bool,
+}
+
+enum AttachmentEviction {
+    Write,
+    Manual,
+    Scheduled { force: bool },
 }
 
 static EVICTION_SCOPE_LOCKS: OnceLock<StdMutex<HashMap<String, Arc<StdMutex<()>>>>> =
@@ -207,6 +213,62 @@ pub struct MailSyncStats {
     pub coverage_from: Option<String>,
     pub coverage_to: Option<String>,
     pub last_synced_at: Option<String>,
+}
+
+/// The desktop sync commit fence owns this state. Every page still commits
+/// its checkpoint; only the expensive display totals may be coalesced.
+#[derive(Default)]
+pub struct MailSyncProgress {
+    account: Option<String>,
+    pending: bool,
+    next_refresh: Option<Instant>,
+}
+
+impl MailSyncProgress {
+    pub fn begin(&mut self, account: Option<&str>, reset: bool) {
+        // A replacement job may inherit unpublished committed pages.
+        self.pending |= reset || self.account.as_deref() != account;
+        self.account = account.map(str::to_owned);
+        self.next_refresh = None;
+    }
+
+    pub fn commit_page(
+        &mut self,
+        db: &mut LocalDatabase,
+        mail_account_id: &str,
+        items: &[DesktopMailSyncItemPayload],
+        cursor_resource_key: &str,
+        checkpoint: &MailSyncCheckpoint,
+        new_item_since: Option<u64>,
+    ) -> Result<Option<MailSyncStats>, StorageError> {
+        self.pending |= db.store_mail_sync_page(
+            mail_account_id,
+            items,
+            cursor_resource_key,
+            Some(checkpoint),
+            new_item_since,
+        )?;
+        if self.pending && self.next_refresh.is_none_or(|next| Instant::now() >= next) {
+            return self.refresh(db).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Also flush on failure or pause, since earlier pages remain durable.
+    pub fn finish(&mut self, db_path: &Path) -> Result<Option<MailSyncStats>, StorageError> {
+        if !self.pending {
+            return Ok(None);
+        }
+        self.refresh(&LocalDatabase::open(db_path)?).map(Some)
+    }
+
+    fn refresh(&mut self, db: &LocalDatabase) -> Result<MailSyncStats, StorageError> {
+        let stats = db.read_mail_sync_stats(self.account.as_deref())?;
+        self.pending = false;
+        // DesktopSettings polls progress every two seconds.
+        self.next_refresh = Some(Instant::now() + Duration::from_secs(2));
+        Ok(stats)
+    }
 }
 
 /// An All Mail row represents only non-Trash, non-Spam, non-tombstoned messages
@@ -1122,6 +1184,24 @@ impl LocalDatabase {
         checkpoint: Option<&MailSyncCheckpoint>,
         new_item_since: Option<u64>,
     ) -> Result<MailSyncStats, StorageError> {
+        self.store_mail_sync_page(
+            mail_account_id,
+            items,
+            cursor_resource_key,
+            checkpoint,
+            new_item_since,
+        )?;
+        self.read_mail_sync_stats(Some(mail_account_id))
+    }
+
+    fn store_mail_sync_page(
+        &mut self,
+        mail_account_id: &str,
+        items: &[DesktopMailSyncItemPayload],
+        cursor_resource_key: &str,
+        checkpoint: Option<&MailSyncCheckpoint>,
+        new_item_since: Option<u64>,
+    ) -> Result<bool, StorageError> {
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
         let mut touched_logical_ids: BTreeSet<String> = BTreeSet::new();
@@ -1406,6 +1486,7 @@ impl LocalDatabase {
             )?;
         }
 
+        let projection_changed = !touched_logical_ids.is_empty();
         for thread_id in touched_logical_ids {
             let msgs = read_projected_mail_messages(&tx, mail_account_id, &thread_id, true)?;
             if msgs.is_empty() {
@@ -1478,7 +1559,7 @@ impl LocalDatabase {
         }
 
         tx.commit()?;
-        self.read_mail_sync_stats(Some(mail_account_id))
+        Ok(projection_changed)
     }
 
     pub fn read_mail_sync_stats(
@@ -1497,10 +1578,13 @@ impl LocalDatabase {
                 )?
             } else {
                 self.conn.query_row(
-                    "SELECT COUNT(DISTINCT thread_id),
-                            MIN(CASE WHEN sort_ts > 0 THEN sort_ts END),
-                            MAX(CASE WHEN sort_ts > 0 THEN sort_ts END)
-                     FROM mail_threads_cache",
+                    "SELECT COALESCE(SUM(threads), 0), MIN(first_ts), MAX(last_ts)
+                     FROM (
+                         SELECT COUNT(DISTINCT thread_id) AS threads,
+                                MIN(CASE WHEN sort_ts > 0 THEN sort_ts END) AS first_ts,
+                                MAX(CASE WHEN sort_ts > 0 THEN sort_ts END) AS last_ts
+                         FROM mail_threads_cache GROUP BY account_id
+                     )",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?
@@ -1942,7 +2026,15 @@ impl LocalDatabase {
             ],
         )?;
         if limit_bytes > 0 {
-            let _ = self.run_attachment_cache_eviction(paths, scope, limit_bytes, now_secs);
+            // Keep expiry and the byte cap immediate. Only maintenance walks
+            // the directory tree for temporary files and abandoned writes.
+            self.run_attachment_cache_eviction_inner(
+                paths,
+                scope,
+                limit_bytes,
+                now_secs,
+                AttachmentEviction::Write,
+            )?;
         }
         Ok(true)
     }
@@ -2209,32 +2301,13 @@ impl LocalDatabase {
         now_secs: i64,
         force: bool,
     ) -> Result<AttachmentEvictionReport, StorageError> {
-        if !force
-            && let Some(last) = self.last_attachment_eviction_at(scope)?
-            && now_secs.saturating_sub(last) < ATTACHMENT_EVICTION_INTERVAL_SECS
-        {
-            return Ok(AttachmentEvictionReport {
-                executed: false,
-                freed_bytes: 0,
-                had_locked_failures: false,
-            });
-        }
-
-        let lock = eviction_lock_for_scope(scope);
-        let Ok(_guard) = lock.try_lock() else {
-            return Ok(AttachmentEvictionReport {
-                executed: false,
-                freed_bytes: 0,
-                had_locked_failures: false,
-            });
-        };
-
-        let report =
-            self.run_attachment_cache_eviction_inner(paths, scope, limit_bytes, now_secs)?;
-        if !report.had_locked_failures {
-            let _ = self.record_attachment_eviction_at(scope, now_secs);
-        }
-        Ok(report)
+        self.run_attachment_cache_eviction_inner(
+            paths,
+            scope,
+            limit_bytes,
+            now_secs,
+            AttachmentEviction::Scheduled { force },
+        )
     }
 
     pub fn run_attachment_cache_eviction(
@@ -2244,12 +2317,13 @@ impl LocalDatabase {
         limit_bytes: u64,
         now_secs: i64,
     ) -> Result<u64, StorageError> {
-        let lock = eviction_lock_for_scope(scope);
-        let Ok(_guard) = lock.try_lock() else {
-            return Ok(0);
-        };
-        let report =
-            self.run_attachment_cache_eviction_inner(paths, scope, limit_bytes, now_secs)?;
+        let report = self.run_attachment_cache_eviction_inner(
+            paths,
+            scope,
+            limit_bytes,
+            now_secs,
+            AttachmentEviction::Manual,
+        )?;
         Ok(report.freed_bytes)
     }
 
@@ -2259,7 +2333,18 @@ impl LocalDatabase {
         scope: &str,
         limit_bytes: u64,
         now_secs: i64,
+        eviction: AttachmentEviction,
     ) -> Result<AttachmentEvictionReport, StorageError> {
+        let lock = eviction_lock_for_scope(scope);
+        let Ok(_guard) = lock.try_lock() else {
+            return Ok(AttachmentEvictionReport::default());
+        };
+        if matches!(eviction, AttachmentEviction::Scheduled { force: false })
+            && let Some(last) = self.last_attachment_eviction_at(scope)?
+            && now_secs.saturating_sub(last) < ATTACHMENT_EVICTION_INTERVAL_SECS
+        {
+            return Ok(AttachmentEvictionReport::default());
+        }
         let account_root = paths.account_dir(scope);
         let mut freed = 0u64;
         let mut had_locked_failures = false;
@@ -2301,18 +2386,18 @@ impl LocalDatabase {
         }
 
         // 2. Clean stale temp/attachments files (>7d) and orphaned .part files (>24h).
-        let temp_att_dir = paths.temp_attachments_dir(scope);
-        if temp_att_dir.exists() {
-            freed += cleanup_stale_files_in_dir(&temp_att_dir, now_secs, TEMP_ATTACHMENT_TTL_SECS);
-        }
-        let att_dir = paths.account_attachments_dir(scope);
-        if att_dir.exists() {
-            freed += cleanup_stale_part_files_in_dir(&att_dir, now_secs, STALE_PART_FILE_TTL_SECS);
-        }
-        let thumb_dir = paths.account_thumbnails_dir(scope);
-        if thumb_dir.exists() {
-            freed +=
-                cleanup_stale_part_files_in_dir(&thumb_dir, now_secs, STALE_PART_FILE_TTL_SECS);
+        if !matches!(eviction, AttachmentEviction::Write) {
+            freed += cleanup_stale_files_in_dir(
+                &paths.temp_attachments_dir(scope),
+                now_secs,
+                TEMP_ATTACHMENT_TTL_SECS,
+            );
+            for dir in [
+                paths.account_attachments_dir(scope),
+                paths.account_thumbnails_dir(scope),
+            ] {
+                freed += cleanup_stale_part_files_in_dir(&dir, now_secs, STALE_PART_FILE_TTL_SECS);
+            }
         }
 
         // 3. Enforce capacity cap using LRU (oldest last_accessed_at first).
@@ -2365,6 +2450,9 @@ impl LocalDatabase {
                 }
             }
         }
+        if matches!(eviction, AttachmentEviction::Scheduled { .. }) && !had_locked_failures {
+            self.record_attachment_eviction_at(scope, now_secs)?;
+        }
         Ok(AttachmentEvictionReport {
             executed: true,
             freed_bytes: freed,
@@ -2399,13 +2487,11 @@ impl LocalDatabase {
         drop(stmt);
 
         let mut removed = 0u64;
-        let mut had_locked_failures = false;
         for (mailbox, asset_id, rev, variant, rel, byte_size) in entries {
             if let Ok(full_path) = safe_managed_cache_subpath(&account_root, &rel)
                 && full_path.exists()
             {
                 if fs::remove_file(&full_path).is_err() {
-                    had_locked_failures = true;
                     let _ = self.mark_attachment_cache_pending_delete(
                         scope, &mailbox, &asset_id, &rev, &variant,
                     );
@@ -2415,9 +2501,7 @@ impl LocalDatabase {
             }
             let _ = self.delete_attachment_cache_row(scope, &mailbox, &asset_id, &rev, &variant);
         }
-        if !had_locked_failures {
-            let _ = self.record_attachment_eviction_at(scope, Utc::now().timestamp());
-        }
+        // Only a full scheduled sweep advances the orphan cleanup clock.
         Ok(removed)
     }
 }
@@ -3053,6 +3137,237 @@ mod tests {
             attachments: vec![],
             files: vec![],
         }
+    }
+
+    #[test]
+    fn mail_progress_commits_each_cursor_but_only_samples_changed_totals() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("progress.db");
+        let mut db = LocalDatabase::open(&path).unwrap();
+        let mut progress = MailSyncProgress::default();
+        let mut cp = MailSyncCheckpoint::default();
+        let key = "acc:all";
+        progress.begin(None, false);
+        cp.record_scan_page("2026-01-01T00:00:00Z", true);
+        assert!(
+            progress
+                .commit_page(&mut db, "acc", &[], key, &cp, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(progress.finish(&path).unwrap().is_none());
+        let first = base_msg(1, "m1", "t1", None, 100, "first");
+        let second = base_msg(2, "m2", "t2", None, 200, "second");
+        let old = base_msg(3, "m3", "t3", None, 1, "outside range");
+        assert!(
+            progress
+                .commit_page(&mut db, "acc", &[old], key, &cp, Some(10))
+                .unwrap()
+                .is_none()
+        );
+        let initial = progress
+            .commit_page(&mut db, "acc", &[first], key, &cp, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!((initial.synced_threads, initial.synced_bodies), (1, 1));
+        // The first page can also be the only page, followed by an empty delta.
+        assert!(
+            progress
+                .commit_page(&mut db, "acc", &[], key, &cp, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(progress.finish(&path).unwrap().is_none());
+
+        progress.next_refresh = Some(Instant::now() + Duration::from_secs(60));
+        cp.cursor_id = Some("page-2".into());
+        assert!(
+            progress
+                .commit_page(
+                    &mut db,
+                    "acc",
+                    std::slice::from_ref(&second),
+                    key,
+                    &cp,
+                    None
+                )
+                .unwrap()
+                .is_none()
+        );
+        let reopened = LocalDatabase::open(&path).unwrap();
+        assert_eq!(
+            reopened
+                .load_mail_sync_checkpoint("acc", "all")
+                .unwrap()
+                .cursor_id,
+            cp.cursor_id
+        );
+        assert_eq!(
+            reopened.read_mail_sync_stats(None).unwrap().synced_threads,
+            2
+        );
+        let mut invalid = second.clone();
+        invalid.cache_message_id = None;
+        cp.cursor_id = Some("failed-page".into());
+        assert!(
+            progress
+                .commit_page(&mut db, "acc", &[invalid], key, &cp, None)
+                .is_err()
+        );
+        assert_eq!(
+            reopened
+                .load_mail_sync_checkpoint("acc", "all")
+                .unwrap()
+                .cursor_id
+                .as_deref(),
+            Some("page-2")
+        );
+        let final_stats = progress.finish(&path).unwrap().unwrap();
+        assert_eq!(
+            (final_stats.synced_threads, final_stats.synced_bodies),
+            (2, 2)
+        );
+        assert!(progress.finish(&path).unwrap().is_none());
+
+        progress.next_refresh = Some(Instant::now());
+        let mut deleted = second;
+        deleted.deleted_at = Some("2026-01-02T00:00:00Z".into());
+        let after_delete = progress
+            .commit_page(&mut db, "acc", &[deleted], key, &cp, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (after_delete.synced_threads, after_delete.synced_bodies),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn mail_progress_replacement_preserves_pending_totals_and_separates_mailboxes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("scope.db");
+        let mut db = LocalDatabase::open(&path).unwrap();
+        let mut progress = MailSyncProgress::default();
+        let cp = MailSyncCheckpoint::default();
+        let first = base_msg(1, "m1", "same-thread", None, 100, "first");
+        let second = base_msg(2, "m2", "other-thread", None, 200, "second");
+        progress.begin(Some("a"), false);
+        progress
+            .commit_page(
+                &mut db,
+                "a",
+                std::slice::from_ref(&first),
+                "a:all",
+                &cp,
+                None,
+            )
+            .unwrap();
+        progress.next_refresh = Some(Instant::now() + Duration::from_secs(60));
+        assert!(
+            progress
+                .commit_page(&mut db, "a", &[second], "a:all", &cp, None)
+                .unwrap()
+                .is_none()
+        );
+        progress.begin(Some("a"), false);
+        assert_eq!(progress.finish(&path).unwrap().unwrap().synced_threads, 2);
+        progress.begin(Some("b"), false);
+        let b = progress
+            .commit_page(&mut db, "b", &[first], "b:all", &cp, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!((b.synced_threads, b.synced_bodies), (1, 1));
+        progress.begin(None, false);
+        let all = progress.finish(&path).unwrap().unwrap();
+        assert_eq!((all.synced_threads, all.synced_bodies), (3, 3));
+    }
+
+    #[test]
+    #[ignore = "local comparison of eager and sampled desktop page statistics"]
+    fn benchmark_mail_page_progress() {
+        let dir = tempdir().unwrap();
+        let seed = LocalDatabase::open(&dir.path().join("seed.db")).unwrap();
+        seed.conn().execute_batch(
+            "CREATE TEMP TABLE fixture AS
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+             SELECT i, 'seed-' || i AS id FROM n;
+             INSERT INTO mail_threads_cache
+             SELECT 'acc', v.folder, id, '', '', '', 0, i, '{}', ''
+             FROM fixture CROSS JOIN (SELECT 'all' AS folder UNION ALL SELECT 'inbox') v;
+             INSERT INTO mail_messages_cache
+                 (account_id,cache_message_id,thread_id,message_handle,payload_json,updated_at,body_present)
+             SELECT 'acc',id,id,id,'{}','',1 FROM fixture;"
+        ).unwrap();
+        let items: Vec<_> = (1..=250)
+            .map(|i| {
+                base_msg(
+                    i,
+                    &format!("m{i}"),
+                    &format!("t{i}"),
+                    None,
+                    i as u64,
+                    "subject",
+                )
+            })
+            .collect();
+        let mut timings = [Vec::new(), Vec::new()];
+        for round in 0..6 {
+            for side in [round % 2, 1 - round % 2] {
+                let path = dir.path().join(format!("{round}-{side}.db"));
+                seed.backup_to(&path).unwrap();
+                let account_db = LocalDatabase::open(&path).unwrap();
+                let mut progress = MailSyncProgress::default();
+                progress.begin(Some("acc"), false);
+                let mut totals = None;
+                let mut count = 0;
+                let start = Instant::now();
+                for (i, page) in items.chunks(25).enumerate() {
+                    let cp = MailSyncCheckpoint {
+                        cursor_id: Some(i.to_string()),
+                        ..Default::default()
+                    };
+                    let mut db = LocalDatabase::open(&path).unwrap();
+                    let stats = if side == 0 {
+                        Some(
+                            db.apply_mail_sync_batch("acc", page, "acc:all", Some(&cp))
+                                .unwrap(),
+                        )
+                    } else {
+                        progress
+                            .commit_page(&mut db, "acc", page, "acc:all", &cp, None)
+                            .unwrap()
+                    };
+                    if stats.is_some() {
+                        totals = stats;
+                        count += 1;
+                    }
+                }
+                if side == 1
+                    && let Some(last) = progress.finish(&path).unwrap()
+                {
+                    totals = Some(last);
+                    count += 1;
+                }
+                let elapsed = start.elapsed();
+                let totals = totals.unwrap();
+                assert_eq!(
+                    (totals.synced_threads, totals.synced_bodies),
+                    (100_250, 100_250)
+                );
+                assert_eq!(
+                    account_db
+                        .load_mail_sync_checkpoint("acc", "all")
+                        .unwrap()
+                        .cursor_id
+                        .as_deref(),
+                    Some("9")
+                );
+                if round > 0 {
+                    timings[side].push((elapsed, count));
+                }
+            }
+        }
+        eprintln!("100k + 10 x 25 messages (time, totals reads), eager then sampled: {timings:?}");
     }
 
     #[test]
@@ -3779,6 +4094,134 @@ mod tests {
         fs::write(&user_download, b"user-copy").unwrap();
         let _ = db.clear_managed_attachment_cache(&paths, scope).unwrap();
         assert!(user_download.exists());
+        // Clearing only the manifest must not defer the next directory sweep.
+        assert_eq!(db.last_attachment_eviction_at(scope).unwrap(), None);
+        let next = db
+            .run_attachment_cache_eviction_if_due(&paths, scope, 30, Utc::now().timestamp(), false)
+            .unwrap();
+        assert!(next.executed);
+    }
+
+    #[test]
+    fn attachment_writes_enforce_capacity_without_sweeping_orphan_files() {
+        let dir = tempdir().unwrap();
+        let paths = DesktopPaths::from_roots(dir.path().join("install"), dir.path().join("data"));
+        let scope = "write_eviction";
+        paths.ensure_account_initialized(scope).unwrap();
+        let mut db = LocalDatabase::open(&paths.account_db_path(scope)).unwrap();
+        let orphans = [
+            paths.temp_attachments_dir(scope).join("old.tmp"),
+            paths.account_attachments_dir(scope).join("img.part.old"),
+            paths.account_thumbnails_dir(scope).join("thumb.part.old"),
+        ];
+        for path in &orphans {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"old").unwrap();
+        }
+        let now = Utc::now().timestamp() + TEMP_ATTACHMENT_TTL_SECS + 60;
+        db.record_attachment_eviction_at(scope, now).unwrap();
+        for (i, asset) in ["a", "b"].into_iter().enumerate() {
+            assert!(
+                db.put_attachment_cache_entry(
+                    &paths,
+                    scope,
+                    "acc",
+                    asset,
+                    "rev",
+                    "original",
+                    "cid",
+                    "msg",
+                    1,
+                    "image/png",
+                    b"image",
+                    5,
+                    now + i as i64,
+                )
+                .unwrap()
+            );
+        }
+        let kept: String = db
+            .conn()
+            .query_row(
+                "SELECT group_concat(asset_id) FROM attachment_cache_entries",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, "b");
+        assert!(orphans.iter().all(|p| p.exists()));
+        let report = db
+            .run_attachment_cache_eviction_if_due(&paths, scope, 5, now + 2, true)
+            .unwrap();
+        assert!(report.executed);
+        assert_eq!(report.freed_bytes, 9);
+        assert!(orphans.iter().all(|p| !p.exists()));
+    }
+
+    #[test]
+    #[ignore = "local filesystem benchmark with 5,000 cached images"]
+    fn benchmark_attachment_write_with_populated_directory() {
+        let dir = tempdir().unwrap();
+        let paths = DesktopPaths::from_roots(dir.path().join("install"), dir.path().join("data"));
+        let scope = "bench_write";
+        paths.ensure_account_initialized(scope).unwrap();
+        let mut db = LocalDatabase::open(&paths.account_db_path(scope)).unwrap();
+        for i in 0..5000 {
+            let rel = LocalDatabase::build_managed_cache_rel_path(
+                "cid",
+                "acc",
+                &format!("image-{i}"),
+                "rev",
+                "original",
+            )
+            .unwrap();
+            let file = paths.account_dir(scope).join(rel);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, [0; 128]).unwrap();
+        }
+        let now = Utc::now().timestamp();
+        db.record_attachment_eviction_at(scope, now).unwrap();
+        let mut timings = Vec::new();
+        for i in 0..6 {
+            let asset = format!("new-{i}");
+            let start = std::time::Instant::now();
+            assert!(
+                db.put_attachment_cache_entry(
+                    &paths,
+                    scope,
+                    "acc",
+                    &asset,
+                    "rev",
+                    "original",
+                    "cid",
+                    "msg",
+                    1,
+                    "image/png",
+                    &[1; 128],
+                    1024 * 1024 * 1024,
+                    now + i,
+                )
+                .unwrap()
+            );
+            if i != 0 {
+                timings.push(start.elapsed());
+            }
+            assert_eq!(
+                db.get_attachment_cache_entry(
+                    &paths,
+                    scope,
+                    "acc",
+                    &asset,
+                    "rev",
+                    "original",
+                    1,
+                    now + i,
+                )
+                .unwrap(),
+                Some(vec![1; 128])
+            );
+        }
+        eprintln!("single CID cache write, 5000 existing files: {timings:?}");
     }
 
     #[test]
