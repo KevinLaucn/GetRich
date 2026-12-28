@@ -484,6 +484,60 @@ export const zUpsConfigurationResponse = z.object({
     revision: z.string().nullish()
 });
 
+export const zWechatBotAccount = z.object({
+    connectionId: z.uuid(),
+    displayName: z.string(),
+    enabled: z.boolean(),
+    ownerHint: z.string(),
+    state: z.string()
+});
+
+export const zWechatBotAction = z.enum([
+    'enable',
+    'disable',
+    'unbind'
+]);
+
+export const zWechatBotBindRequest = z.strictObject({
+    displayName: z.string()
+});
+
+export const zWechatBotCancelRequest = z.strictObject({
+    id: z.uuid()
+});
+
+export const zWechatBotCancelled = z.object({
+    ok: z.boolean()
+});
+
+export const zWechatBotLogin = z.object({
+    id: z.uuid(),
+    ownerHint: z.string().nullish(),
+    qrDataUrl: z.string().nullish(),
+    state: z.string()
+});
+
+export const zWechatBotManageRequest = z.strictObject({
+    action: zWechatBotAction,
+    connectionId: z.uuid(),
+    revision: z.uuid()
+});
+
+export const zWechatBotPollRequest = z.strictObject({
+    confirm: z.boolean().optional(),
+    id: z.uuid(),
+    pin: z.string().nullish()
+});
+
+export const zWechatBotStatus = z.object({
+    accounts: z.array(zWechatBotAccount),
+    enabled: z.boolean(),
+    latestVersion: z.string().nullish(),
+    protocolVersion: z.string(),
+    revision: z.uuid(),
+    updateAvailable: z.boolean()
+});
+
 export const zYunTuConfigurationResponse = z.object({
     appId: z.string().nullish(),
     configured: z.boolean(),
@@ -720,6 +774,14 @@ export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
 export const zUpsConfigUpdateBody = zUpsUpdateRequestWritable;
 
 export const zUpsConfigTestBody = zUpsTestRequestWritable;
+
+export const zWechatBotBindStartBody = zWechatBotBindRequest;
+
+export const zWechatBotBindCancelBody = zWechatBotCancelRequest;
+
+export const zWechatBotBindPollBody = zWechatBotPollRequest;
+
+export const zWechatBotManageBody = zWechatBotManageRequest;
 
 export const zYuntuConfigUpdateBody = zYunTuUpdateRequest;
 

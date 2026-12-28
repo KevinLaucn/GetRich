@@ -10,6 +10,7 @@ import {
   readFrankfurterConfig, setIntegrationEnabled, updateFrankfurterConfig,
 } from '../../app/frontend/src/services/integrations/connection-state.ts';
 import { mapZernioStatus } from '../../app/frontend/src/services/integrations/zernio.ts';
+import { beginWechatBinding, cancelWechatBinding, fetchWechatBot, manageWechatAccount, pollWechatBinding } from '../../app/frontend/src/services/integrations/wechat-bot.ts';
 import { appQueryClient, getMemoryCacheScope, toolsSettingsKey, invalidateToolsSettings, resetPersistentCacheScopeForTests, setActiveCacheScope } from '../../app/frontend/src/lib/query-client.ts';
 
 function persistentStoreFixture(t) {
@@ -218,6 +219,44 @@ test('integration directory contains each service once, including Gmail', () => 
     .slice(1)
     .flatMap(({ id }) => listIntegrationCatalog(id));
   assert.deepEqual(categorized.map(({ id }) => id).sort(), all.map(({ id }) => id).sort());
+});
+
+test('WeChat uses only the account API and separates QR, PIN, approval and account revisions', async (t) => {
+  persistentStoreFixture(t);
+  const id = crypto.randomUUID();
+  const revision = crypto.randomUUID();
+  const connectionId = crypto.randomUUID();
+  const signal = new AbortController().signal;
+  const status = {
+    enabled: true, accounts: [{ connectionId, displayName: '工作微信', ownerHint: '***1234', enabled: true, state: 'connected' }],
+    revision, protocolVersion: '2.4.10', latestVersion: '2.5.0', updateAvailable: true,
+  };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (request) => {
+    const url = new URL(request.url);
+    const body = request.method === 'GET' ? null : await request.json();
+    requests.push([request.method, url.pathname + url.search, body]);
+    if (url.pathname.endsWith('/cancel')) return Response.json({ ok: true });
+    if (url.pathname.includes('/bind')) return Response.json({ id, state: 'waiting', qrDataUrl: null, ownerHint: null });
+    return Response.json(status);
+  });
+  assert.deepEqual(await fetchWechatBot(signal), status);
+  await beginWechatBinding('工作微信');
+  await pollWechatBinding(id, signal, '012345');
+  await pollWechatBinding(id, signal, undefined, true);
+  await cancelWechatBinding(id);
+  await manageWechatAccount(connectionId, revision, 'disable');
+  const prefix = '/api/account/integrations/wechat-bot';
+  assert.deepEqual(requests, [
+    ['GET', prefix, null],
+    ['POST', prefix + '/bind', { displayName: '工作微信' }],
+    ['POST', prefix + '/bind/poll', { id, pin: '012345', confirm: false }],
+    ['POST', prefix + '/bind/poll', { id, confirm: true }],
+    ['POST', prefix + '/bind/cancel', { id }],
+    ['POST', prefix + '/manage', { connectionId, revision, action: 'disable' }],
+  ]);
+  await assert.rejects(manageWechatAccount(connectionId, revision, 'delete'));
+  assert.equal(requests.length, 6);
 });
 
 test('the directory retains category filtering', () => {

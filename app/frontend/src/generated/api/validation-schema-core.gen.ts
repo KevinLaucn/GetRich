@@ -10,7 +10,8 @@ export const zChatChannel = z.enum([
     'website',
     'facebook',
     'instagram',
-    'whatsapp'
+    'whatsapp',
+    'wechat'
 ]);
 
 export const zForegroundMailEvent = z.strictObject({

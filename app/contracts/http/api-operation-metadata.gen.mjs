@@ -2124,6 +2124,49 @@ export const apiOperationMetadata = {
       "overwrite": "boolean"
     }
   },
+  "wechatBotBindCancel": {
+    "method": "POST",
+    "path": "/api/account/integrations/wechat-bot/bind/cancel",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "wechatBotBindPoll": {
+    "method": "POST",
+    "path": "/api/account/integrations/wechat-bot/bind/poll",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "wechatBotBindStart": {
+    "method": "POST",
+    "path": "/api/account/integrations/wechat-bot/bind",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "wechatBotManage": {
+    "method": "POST",
+    "path": "/api/account/integrations/wechat-bot/manage",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "wechatBotStatus": {
+    "method": "GET",
+    "path": "/api/account/integrations/wechat-bot",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": []
+  },
   "workspaceCreateLabel": {
     "method": "POST",
     "path": "/api/account/labels",

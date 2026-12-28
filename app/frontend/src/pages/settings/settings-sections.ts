@@ -167,6 +167,7 @@ export function filterSettingsGroups(query: string): SettingsGroupItem[] {
 const integrationSettingsCategories = {
   gmail: 'social',
   zernio: 'social',
+  'wechat-bot': 'social',
   'google-translate': 'tools',
   'openai-codex': 'ai',
 } as const;

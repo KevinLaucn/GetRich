@@ -218,6 +218,11 @@ export declare const apiOperationMetadata: {
   readonly "webdavSettingsGet": ApiOperationMetadata;
   readonly "webdavSettingsUpdate": ApiOperationMetadata;
   readonly "webdavUpload": ApiOperationMetadata;
+  readonly "wechatBotBindCancel": ApiOperationMetadata;
+  readonly "wechatBotBindPoll": ApiOperationMetadata;
+  readonly "wechatBotBindStart": ApiOperationMetadata;
+  readonly "wechatBotManage": ApiOperationMetadata;
+  readonly "wechatBotStatus": ApiOperationMetadata;
   readonly "workspaceCreateLabel": ApiOperationMetadata;
   readonly "workspaceDeleteLabel": ApiOperationMetadata;
   readonly "workspaceListLabelAssignments": ApiOperationMetadata;

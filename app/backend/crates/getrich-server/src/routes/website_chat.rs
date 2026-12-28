@@ -727,6 +727,7 @@ mod tests {
     fn public_projection_never_exposes_internal_messages() {
         let mut row = WebsiteMessageRow {
             id: Uuid::new_v4(),
+            external_id: None,
             workspace_id: Uuid::new_v4(),
             conversation_id: Uuid::new_v4(),
             connection_id: Some(Uuid::new_v4()),

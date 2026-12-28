@@ -52,7 +52,8 @@ export const zChatConnectionSendRequest = z.object({
 export const zChatProviderKind = z.enum([
     'native_website',
     'meta',
-    'zernio'
+    'zernio',
+    'wechat_ilink'
 ]);
 
 export const zChatResolveSendIntentResponse = z.object({

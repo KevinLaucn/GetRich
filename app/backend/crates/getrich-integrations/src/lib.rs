@@ -13,6 +13,7 @@ pub mod outbound;
 pub mod shipping;
 pub mod vaultwarden;
 pub mod web_push;
+pub mod wechat_ilink;
 pub mod zernio;
 
 /// Reqwest 0.13 with rustls-no-provider requires a process crypto provider.

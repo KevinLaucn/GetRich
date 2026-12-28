@@ -410,6 +410,11 @@ impl ZernioChatAdapter {
             ChatChannel::Website => {
                 return Err(ChatCoreError::CapabilityUnsupported("website_via_zernio"));
             }
+            ChatChannel::Wechat => {
+                return Err(ChatCoreError::CapabilityUnsupported(
+                    "provider_channel_pair",
+                ));
+            }
         };
         Ok(SocialInboxAccount {
             id: connection.provider_account_id.clone(),

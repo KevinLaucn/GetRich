@@ -26,6 +26,7 @@ export function chatProviderLabel(provider: ChatProviderKind): string {
     case 'zernio': return 'Zernio';
     case 'meta': return 'Meta 官方';
     case 'native_website': return '独立站';
+    case 'wechat_ilink': return '微信 Bot';
     default: return String(provider);
   }
 }

@@ -748,7 +748,7 @@ export function ChatWorkspace({
           else inbox?.refresh();
         } catch (error: unknown) {
           if (!isCurrent()) return;
-          const failure = socialReplyFailure(error);
+          const failure = socialReplyFailure(error, liveRow.connection?.provider);
           if ((error as { code?: string } | null)?.code === 'inbox_reply_terminal_refused' ||
             (!existingKey && failure.definitelyNotSent)) settle();
           if (!failure.definitelyNotSent && liveRow.connection && chatCapabilities(liveRow.connection).manualSendReconciliation) {

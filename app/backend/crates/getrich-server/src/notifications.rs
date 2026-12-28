@@ -127,6 +127,7 @@ fn parse_chat_channel(raw: Option<&str>) -> Option<ChatChannel> {
         "instagram" => Some(ChatChannel::Instagram),
         "facebook" => Some(ChatChannel::Facebook),
         "whatsapp" => Some(ChatChannel::Whatsapp),
+        "wechat" => Some(ChatChannel::Wechat),
         _ => None,
     }
 }

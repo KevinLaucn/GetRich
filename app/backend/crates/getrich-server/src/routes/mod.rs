@@ -23,6 +23,7 @@ pub mod tasks;
 mod vaultwarden;
 pub mod webdav;
 pub mod website_chat;
+mod wechat_bot;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -151,6 +152,11 @@ pub fn build_openapi_router(
                 account::patch_preferences
             ))
             .routes(routes!(integration_settings::get_zernio_status))
+            .routes(routes!(wechat_bot::status))
+            .routes(routes!(wechat_bot::bind))
+            .routes(routes!(wechat_bot::poll))
+            .routes(routes!(wechat_bot::cancel))
+            .routes(routes!(wechat_bot::manage))
             .routes(routes!(integration_settings::get_lifecycle_list))
             .routes(routes!(vaultwarden::get_config, vaultwarden::put_config))
             .routes(routes!(vaultwarden::test_config))

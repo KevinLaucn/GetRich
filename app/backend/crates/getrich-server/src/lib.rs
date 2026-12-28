@@ -25,3 +25,4 @@ pub mod task_reminders;
 mod translation;
 pub mod webdav_dav;
 pub mod webdav_storage;
+pub mod wechat_bot;

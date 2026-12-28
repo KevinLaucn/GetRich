@@ -101,6 +101,8 @@ start_fixture website_chat_http_fixture
 website_chat_http_address="$fixture_address"
 GETRICH_CHAT_CORE_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$chat_core_address/chat_core_fixture" \
   cargo test --locked -p getrich-db --test chat_core_scope --test chat_send_intents --test chat_native_read -- --ignored
+GETRICH_CHAT_CORE_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$chat_core_address/chat_core_fixture" \
+  cargo test --locked -p getrich-server --lib wechat -- --ignored
 
 
 # Credential cutover owns a separate database with no concurrent app pool.

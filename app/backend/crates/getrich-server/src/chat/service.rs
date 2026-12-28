@@ -116,6 +116,7 @@ impl<'a> ChatCoreService<'a> {
         if !super::meta_lifecycle::project_meta_directory(admin, &mut rows).await {
             unavailable.push(ChatProviderKind::Meta);
         }
+        super::wechat::project_directory(&mut rows);
         Ok((rows, unavailable))
     }
 
