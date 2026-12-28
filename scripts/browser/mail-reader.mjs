@@ -1606,13 +1606,13 @@ regression: try {
     await check("document.querySelector('.mx-thread-letter h2')?.textContent.includes('Independent changed Subject')");
     await check(`window.cidRequests.includes(${JSON.stringify(cid)})`);
     assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(formalCard + ' .mail-attachment-gallery')})`), false);
-    assert.ok(await evaluate(`${replyImageIn(formalCard)}.getBoundingClientRect().width <= 600`));
-    await evaluate(`${replyImageIn(formalCard)}.click()`);
+    await check(`(() => { const img = ${replyImageIn(formalCard)}; return Boolean(img && img.getBoundingClientRect().width <= 600); })()`);
+    await check(`(() => { const img = ${replyImageIn(formalCard)}; if (!img) return false; img.click(); return true; })()`);
     const zoom = "document.querySelector('[data-image-lightbox][data-open] img')";
     await check(`${zoom}?.naturalWidth===1762 && ${zoom}.src===window.originalReplyScreenshot`);
     await click('[aria-label="关闭大图"]');
     await check(`!${zoom}`);
-    await evaluate(`${replyImageIn(formalCard)}.focus()`);
+    await check(`(() => { const img = ${replyImageIn(formalCard)}; if (!img) return false; img.focus(); return document.activeElement?.closest('.mx-provider-message') !== null || img.getRootNode()?.activeElement === img; })()`);
     for (const type of ['keyDown', 'keyUp']) {
       await call('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     }

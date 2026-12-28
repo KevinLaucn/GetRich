@@ -2900,7 +2900,7 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
     for (provider, mut edit) in [
         (
             "amazon-sp-api",
-            json!({"region":"na","clientId":"amzn1.sp.client"}),
+            json!({"region":"fe","clientId":"amzn1.sp.client"}),
         ),
         (
             "amazon-ads",
