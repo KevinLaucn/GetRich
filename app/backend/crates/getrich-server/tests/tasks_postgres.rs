@@ -223,6 +223,63 @@ async fn tasks_lifecycle_reminders_permissions_and_notifications_work_in_postgre
         .expect("update task prefs");
     assert!(!updated_prefs.mail_notifications_enabled);
     assert!(updated_prefs.task_notifications_enabled);
+
+    // 7. Exercise PATCH wire deserialization and persistence together.
+    let rescheduled = store
+        .upsert_reminder(
+            account_a,
+            created.id,
+            &UpsertTaskReminderInput {
+                preset: TaskReminderPreset::Before30m,
+                remind_at: None,
+                recipient_subject: None,
+            },
+        )
+        .await
+        .unwrap();
+    let omitted: UpdateTaskRequest = serde_json::from_value(serde_json::json!({
+        "expectedVersion": rescheduled.version
+    }))
+    .unwrap();
+    let retained = store
+        .update_task(account_a, created.id, &omitted)
+        .await
+        .unwrap();
+    assert_eq!(retained.description, created.description);
+    assert_eq!(retained.assignee, created.assignee);
+    assert_eq!(retained.customer_label, created.customer_label);
+    assert_eq!(retained.order_ref, created.order_ref);
+    assert_eq!(retained.due_at, Some(new_due));
+    assert_eq!(
+        retained.reminder.as_ref().unwrap().status,
+        TaskReminderStatus::Scheduled
+    );
+
+    let cleared: UpdateTaskRequest = serde_json::from_value(serde_json::json!({
+        "expectedVersion": retained.version,
+        "description": null,
+        "assignee": null,
+        "customerLabel": null,
+        "orderRef": null,
+        "dueAt": null,
+        "dueHasTime": false
+    }))
+    .unwrap();
+    store
+        .update_task(account_a, created.id, &cleared)
+        .await
+        .unwrap();
+    let persisted = store.get_task(account_a, created.id).await.unwrap();
+    assert!(persisted.description.is_none());
+    assert!(persisted.assignee.is_none());
+    assert!(persisted.customer_label.is_none());
+    assert!(persisted.order_ref.is_none());
+    assert!(persisted.due_at.is_none());
+    assert!(!persisted.due_has_time);
+    assert_eq!(
+        persisted.reminder.as_ref().unwrap().status,
+        TaskReminderStatus::Cancelled
+    );
 }
 
 #[tokio::test]
