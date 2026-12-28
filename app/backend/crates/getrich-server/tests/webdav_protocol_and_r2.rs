@@ -22,7 +22,10 @@ use getrich_server::r2_storage::{SharedR2Config, sha256_hex};
 use getrich_server::routes::build_router;
 use getrich_server::state::AppState;
 use getrich_server::webdav_dav::{WebDavAuthPort, WebDavRuntime};
-use getrich_server::webdav_storage::{MAX_WEBDAV_FILE_BYTES, R2WebDavBackend, WebDavObjectBackend};
+use getrich_server::webdav_storage::{
+    MAX_WEBDAV_FILE_BYTES, PutConditions, R2WebDavBackend, WebDavObjectBackend, WebDavStorageError,
+    build_webdav_r2_key,
+};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -39,6 +42,7 @@ struct MockR2Object {
 struct MockR2State {
     objects: BTreeMap<String, MockR2Object>,
     fail_copy_for_key_substring: Option<String>,
+    fail_delete_for_key: Option<String>,
     signed_requests: usize,
 }
 
@@ -282,6 +286,9 @@ async fn mock_delete_object(
     let decoded_key = percent_decode_str(&key);
     let mut guard = state.lock().await;
     guard.signed_requests += 1;
+    if guard.fail_delete_for_key.as_deref() == Some(decoded_key.as_str()) {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
     guard.objects.remove(&decoded_key);
     StatusCode::NO_CONTENT
 }
@@ -992,6 +999,96 @@ async fn webdav_protocol_roundtrip_and_r2_prefix_isolation() {
     // Cleanup
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&dist_dir);
+}
+
+#[tokio::test]
+async fn directory_move_keeps_source_when_replacing_old_file_fails() {
+    let workspace_id = Uuid::from_u128(42);
+    let (endpoint, r2_state, server_handle) = spawn_mock_r2().await;
+    let backend = R2WebDavBackend::new(SharedR2Config {
+        bucket: "getrich-storage".to_string(),
+        endpoint,
+        region: "auto".to_string(),
+        access_key_id: "test-r2-key".to_string(),
+        secret_access_key: "test-r2-secret".to_string(),
+        request_timeout: Duration::from_secs(5),
+    });
+    let roots = ["/"];
+    backend
+        .create_directory(workspace_id, "/source", &roots)
+        .await
+        .unwrap();
+    backend
+        .put_file(
+            workspace_id,
+            "/source/item.txt",
+            None,
+            Bytes::from_static(b"source data"),
+            PutConditions::default(),
+            &roots,
+        )
+        .await
+        .unwrap();
+    backend
+        .put_file(
+            workspace_id,
+            "/target",
+            None,
+            Bytes::from_static(b"old target"),
+            PutConditions::default(),
+            &roots,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        backend
+            .move_entry(workspace_id, "/source", "/target", false, &roots)
+            .await,
+        Err(WebDavStorageError::PreconditionFailed)
+    ));
+
+    let target_key = build_webdav_r2_key(workspace_id, "/target", false).unwrap();
+    let source_marker = build_webdav_r2_key(workspace_id, "/source", true).unwrap();
+    let source_key = build_webdav_r2_key(workspace_id, "/source/item.txt", false).unwrap();
+    r2_state.lock().await.fail_delete_for_key = Some(target_key.clone());
+    assert!(matches!(
+        backend
+            .move_entry(workspace_id, "/source", "/target", true, &roots)
+            .await,
+        Err(WebDavStorageError::Unavailable(_))
+    ));
+    {
+        let mut guard = r2_state.lock().await;
+        assert!(guard.objects.contains_key(&source_marker));
+        assert_eq!(guard.objects[&source_key].bytes.as_slice(), b"source data");
+        assert_eq!(guard.objects[&target_key].bytes.as_slice(), b"old target");
+        guard.fail_delete_for_key = None;
+    }
+
+    // A retry succeeds without losing the source on the first failed attempt.
+    backend
+        .move_entry(workspace_id, "/source", "/target", true, &roots)
+        .await
+        .unwrap();
+    assert!(
+        backend
+            .stat_entry(workspace_id, "/target", &roots)
+            .await
+            .unwrap()
+            .is_dir
+    );
+    let (_, contents) = backend
+        .get_file(workspace_id, "/target/item.txt")
+        .await
+        .unwrap();
+    assert_eq!(contents.as_ref(), b"source data");
+    {
+        let guard = r2_state.lock().await;
+        assert!(!guard.objects.contains_key(&source_marker));
+        assert!(!guard.objects.contains_key(&source_key));
+        assert!(!guard.objects.contains_key(&target_key));
+    }
+    server_handle.abort();
 }
 
 #[tokio::test]
