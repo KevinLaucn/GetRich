@@ -1,23 +1,23 @@
 use crate::config::AppConfig;
 use crate::integration_settings::SavedGmailSettings;
 use crate::state::{
-    AppState, MailForegroundHub, NotificationRuntime, PushRuntime, notification_subject,
-    push_encryption_workspace,
+    AppState, MailForegroundHub, NotificationRuntime, NotificationSurface, OnlineOffer,
+    PushRuntime, notification_subject, push_encryption_workspace,
 };
-use futures::{StreamExt, stream};
 use getrich_core::chat::ChatChannel;
 use getrich_core::contracts::{
-    MailAccountHealthSummary, NotificationDeliveryAdapter, NotificationDeliveryEndpoint,
-    NotificationDeliveryOutcome, NotificationKind, NotificationTarget, SocialInboxChannel,
-    WorkspaceNotificationEvent,
+    MailAccountHealthSummary, MailNotice, MailPreferences, NotificationDeliveryAdapter,
+    NotificationDeliveryEndpoint, NotificationDeliveryOutcome, NotificationKind,
+    NotificationTarget, SocialInboxChannel, WorkspaceNotificationEvent,
 };
 use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use getrich_core::navigation::mail_thread_path;
 use getrich_db::mail_archive::MailArchiveStore;
 use getrich_db::notifications::{
-    NewNotificationEvent, NotificationTargetDevice, StoredNotificationEvent,
+    DeliveryReservation, NewNotificationEvent, NotificationTargetDevice, StoredNotificationEvent,
     UnifiedNotificationStore,
 };
+use getrich_db::pool::DbError;
 use getrich_integrations::web_push::send_web_push_with_client;
 use getrich_integrations::zernio::valid_zernio_id;
 use serde_json::json;
@@ -33,9 +33,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
 const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(120);
 const TERMINAL_NOTICE_INTERVAL: Duration = Duration::from_secs(15);
-const DEVICE_FANOUT: usize = 4;
 const LEASE_DURATION_MS: i64 = 120_000;
 const MAIL_SEND_FAILED_KEY: &str = "mail_health:send_failed:";
+const MAIL_SEND_UNCONFIRMED_KEY: &str = "mail_health:send_issue:";
 const MAIL_MUTATION_FAILED_KEY: &str = "mail_health:mutation_failed:";
 const MAIL_MUTATION_FAILED_TITLE: &str = "邮件操作未全部完成";
 const MAIL_MUTATION_FAILED_BODY: &str = "请刷新邮件并核对实际状态。";
@@ -47,8 +47,23 @@ pub(crate) fn mail_send_owner_scope(crypto: &CredentialCrypto, email: &str) -> S
     crypto.stable_id("mail-send-owner-v1", &[email])
 }
 
+/// The subscription envelope is freshly sealed on registration. Even a reused
+/// endpoint changes binding on reassignment. The worker only sees this opaque
+/// marker and has to check it against the current authenticated device.
+pub(crate) fn push_binding(crypto: &CredentialCrypto, device: &str, sealed: &str) -> String {
+    crypto.stable_id("mail-push-binding-v1", &[device, sealed])
+}
+
+/// Allow comparison against a changed mailbox filter without disclosing the
+/// account identifier or providing a stable identifier across subscriptions.
+pub(crate) fn push_mail_scope(crypto: &CredentialCrypto, binding: &str, account: &str) -> String {
+    crypto.stable_id("mail-push-scope-v1", &[binding, account])
+}
+
 pub struct WebPushDeliveryAdapter {
     pub push: Arc<PushRuntime>,
+    binding: String,
+    mail_scope: Option<String>,
 }
 
 impl NotificationDeliveryAdapter for WebPushDeliveryAdapter {
@@ -74,16 +89,29 @@ impl NotificationDeliveryAdapter for WebPushDeliveryAdapter {
                 NotificationKind::ChatMessage => "chat",
                 NotificationKind::TaskReminder => "task",
             };
-            let payload = json!({
+            let title = match event.sender_email.as_deref() {
+                Some(address) if !event.title.eq_ignore_ascii_case(address) => {
+                    format!("{}  {address}", event.title)
+                }
+                _ => event.title.clone(),
+            };
+            let mut payload = json!({
                 "notificationId": event.id,
+                "binding": self.binding,
                 "kind": kind_tag,
-                "title": event.title,
+                "title": title,
                 "body": body,
                 "path": event.path,
                 "tag": format!("{kind_tag}:{}", event.id),
                 "topic": event.id,
                 "channel": event.channel,
             });
+            if let Some(scope) = &self.mail_scope {
+                payload["mailScope"] = json!(scope);
+            }
+            if let Some(notice) = event.mail_notice {
+                payload["mailNotice"] = json!(notice);
+            }
             match send_web_push_with_client(
                 &self.push.http_client,
                 &self.push.vapid,
@@ -134,19 +162,24 @@ fn parse_chat_channel(raw: Option<&str>) -> Option<ChatChannel> {
 
 fn resolve_target_and_path(stored: &StoredNotificationEvent) -> (NotificationTarget, String) {
     if stored.event_key.starts_with("mail_health:") {
-        let path = stored
-            .target_payload
-            .get("path")
-            .and_then(|v| v.as_str())
-            .filter(|p| p.starts_with('/'))
-            .unwrap_or("/app/settings/mail")
-            .to_owned();
-        return (
-            NotificationTarget::MailThread {
-                thread_id: String::new(),
-            },
-            path,
-        );
+        let mut thread_id = String::new();
+        let path = if stored.event_key.starts_with(MAIL_MUTATION_FAILED_KEY) {
+            // Older queued mutations contain only a path. Rebuild a typed
+            // target so the native, web, and in-app routes agree.
+            let raw = stored.target_payload["path"].as_str().unwrap_or_default();
+            let (page, search) = raw.split_once('?').unwrap_or((raw, ""));
+            if let Some(id) = getrich_core::navigation::mail_thread_id_from_location(page, search) {
+                thread_id = id.to_owned();
+            }
+            mail_thread_path(&thread_id)
+        } else if stored.event_key.starts_with(MAIL_SEND_FAILED_KEY)
+            || stored.event_key.starts_with(MAIL_SEND_UNCONFIRMED_KEY)
+        {
+            MAIL_SENT_PATH.to_owned()
+        } else {
+            "/app/settings/mail".to_owned()
+        };
+        return (NotificationTarget::MailThread { thread_id }, path);
     }
     match stored.target_type.as_str() {
         "mail_thread" => {
@@ -157,7 +190,11 @@ fn resolve_target_and_path(stored: &StoredNotificationEvent) -> (NotificationTar
                 .filter(|id| Uuid::parse_str(id).is_ok())
                 .unwrap_or_default()
                 .to_owned();
-            let path = mail_thread_path(&thread_id);
+            let path = if thread_id.is_empty() && is_mail_opened(stored) {
+                MAIL_SENT_PATH.to_string()
+            } else {
+                mail_thread_path(&thread_id)
+            };
             (NotificationTarget::MailThread { thread_id }, path)
         }
         "chat_conversation" => {
@@ -266,6 +303,19 @@ fn generic_copy(kind: NotificationKind) -> (&'static str, &'static str) {
     }
 }
 
+fn is_mail_opened(stored: &StoredNotificationEvent) -> bool {
+    stored.kind == "mail_new"
+        && stored.target_type == "mail_thread"
+        && stored.target_payload["opened"] == true
+}
+
+fn recent_open(stored: &StoredNotificationEvent) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&stored.created_at).is_ok_and(|created| {
+        (chrono::Duration::zero()..=chrono::Duration::seconds(45))
+            .contains(&chrono::Utc::now().signed_duration_since(created))
+    })
+}
+
 pub fn build_event_for_target(
     stored: &StoredNotificationEvent,
     allow_preview: bool,
@@ -295,6 +345,8 @@ pub fn build_event_for_target(
             channel: None,
             created_at: stored.created_at.clone(),
             title: "邮件同步恢复".into(),
+            sender_email: None,
+            mail_notice: Some(MailNotice::Recovered),
             subtitle: None,
             description: format!("已同步 {count} 封离线期间的新邮件。"),
             preview_redacted: !allow_preview,
@@ -312,19 +364,54 @@ pub fn build_event_for_target(
         .event_key
         .strip_prefix(MAIL_MUTATION_FAILED_KEY)
         .and_then(|id| Uuid::parse_str(id).ok());
-    let (generic_title, generic_body) = if failed_send.is_some() {
-        (MAIL_SEND_FAILED_TITLE, MAIL_SEND_FAILED_BODY)
+    let (mail_notice, (generic_title, generic_body)) = if failed_send.is_some() {
+        (
+            Some(MailNotice::SendFailed),
+            (MAIL_SEND_FAILED_TITLE, MAIL_SEND_FAILED_BODY),
+        )
     } else if failed_mutation.is_some() {
-        (MAIL_MUTATION_FAILED_TITLE, MAIL_MUTATION_FAILED_BODY)
+        (
+            Some(MailNotice::MutationFailed),
+            (MAIL_MUTATION_FAILED_TITLE, MAIL_MUTATION_FAILED_BODY),
+        )
+    } else if stored.event_key.starts_with("mail_health:disconnected:") {
+        (
+            Some(MailNotice::Disconnected),
+            ("邮箱授权已断开", "请到邮箱设置重新授权。"),
+        )
+    } else if stored.event_key.starts_with("mail_health:sync_failed:") {
+        (
+            Some(MailNotice::SyncFailed),
+            ("邮件同步失败", "请到邮箱设置查看同步状态。"),
+        )
+    } else if stored.event_key.starts_with(MAIL_SEND_UNCONFIRMED_KEY) {
+        (
+            Some(MailNotice::SendUnconfirmed),
+            ("发件核对尚未完成", "请先核对发送记录，避免重复发送。"),
+        )
+    } else if stored.event_key.starts_with("mail_health:") {
+        (
+            Some(MailNotice::Health),
+            ("邮件服务需要处理", "请到邮箱设置查看。"),
+        )
+    } else if is_mail_opened(stored) {
+        (
+            Some(MailNotice::Opened),
+            ("邮件有打开记录", "请到「已发送」查看。"),
+        )
     } else {
-        generic_copy(kind)
+        (None, generic_copy(kind))
     };
     let (target, path) = resolve_target_and_path(stored);
     let channel = parse_chat_channel(stored.channel.as_deref());
 
     let event_id = if let Some(job_id) = failed_send.or(failed_mutation) {
         job_id.simple().to_string()
-    } else if stored.event_key.starts_with("mail_health:") {
+    } else if stored.event_key.starts_with("mail_health:")
+        || is_mail_opened(stored)
+        || kind == NotificationKind::TaskReminder
+    {
+        // Task dedupe keys include the revision and are too long for a Web Push topic.
         stored.id.simple().to_string()
     } else {
         stored.event_key.clone()
@@ -341,6 +428,8 @@ pub fn build_event_for_target(
             channel,
             created_at: stored.created_at.clone(),
             title: generic_title.to_owned(),
+            sender_email: None,
+            mail_notice,
             subtitle: None,
             description: generic_body.to_owned(),
             preview_redacted: !allow_preview,
@@ -350,8 +439,46 @@ pub fn build_event_for_target(
     }
 
     let sender = compact_text(stored.sender_label.as_deref(), 120);
+    let sender_email = if kind == NotificationKind::MailNew && mail_notice.is_none() {
+        stored.target_payload["senderEmail"]
+            .as_str()
+            .map(str::trim)
+            .filter(|addr| {
+                addr.len() <= 254
+                    && addr.contains('@')
+                    && !addr.chars().any(|c| c.is_control() || c.is_whitespace())
+            })
+            .map(str::to_owned)
+    } else {
+        None
+    };
     let subtitle = compact_text(stored.title_label.as_deref(), 180);
     let snippet = compact_text(stored.preview_snippet.as_deref(), 240);
+    let (title, description) = if mail_notice == Some(MailNotice::Opened) {
+        (
+            generic_title.to_owned(),
+            if sender.is_empty() {
+                generic_body.to_owned()
+            } else {
+                sender
+            },
+        )
+    } else {
+        (
+            if sender.is_empty() {
+                sender_email
+                    .clone()
+                    .unwrap_or_else(|| generic_title.to_owned())
+            } else {
+                sender
+            },
+            if snippet.is_empty() {
+                generic_body.to_owned()
+            } else {
+                snippet
+            },
+        )
+    };
 
     WorkspaceNotificationEvent {
         id: event_id,
@@ -362,20 +489,35 @@ pub fn build_event_for_target(
         source_account_id: stored.source_account_id.clone(),
         channel,
         created_at: stored.created_at.clone(),
-        title: if sender.is_empty() {
-            generic_title.to_owned()
-        } else {
-            sender
-        },
+        title,
+        sender_email,
+        mail_notice,
         subtitle: (!subtitle.is_empty()).then_some(subtitle),
-        description: if snippet.is_empty() {
-            generic_body.to_owned()
-        } else {
-            snippet
-        },
+        description,
         preview_redacted: false,
         target,
         path,
+    }
+}
+
+fn system_mail_alert(stored: &StoredNotificationEvent) -> bool {
+    stored.source_account_id == "system" && stored.event_key.starts_with("mail_health:")
+}
+
+fn within_mail_scope(stored: &StoredNotificationEvent, scope: &str) -> bool {
+    scope == "all" || scope == stored.source_account_id || system_mail_alert(stored)
+}
+
+fn source_enabled(stored: &StoredNotificationEvent, prefs: &MailPreferences) -> bool {
+    match stored.kind.as_str() {
+        "mail_new" => {
+            prefs.mail_notifications_enabled
+                && (!is_mail_opened(stored) || prefs.mail_open_tracking_enabled)
+                && within_mail_scope(stored, &prefs.mail_notification_scope)
+        }
+        "chat_message" => prefs.chat_notifications_enabled,
+        "task_reminder" => prefs.task_notifications_enabled,
+        _ => false,
     }
 }
 
@@ -383,22 +525,137 @@ fn target_allows_event(
     target: &NotificationTargetDevice,
     stored: &StoredNotificationEvent,
 ) -> bool {
-    if target.quiet_now {
-        return false;
-    }
-    if stored.event_key.starts_with("mail_health:") {
-        return target.mail_notifications_enabled;
-    }
-    match stored.kind.as_str() {
-        "mail_new" => {
-            target.mail_notifications_enabled
-                && (target.mail_notification_scope == "all"
-                    || target.mail_notification_scope == stored.source_account_id)
+    !target.quiet_now
+        && match stored.kind.as_str() {
+            "mail_new" => {
+                target.mail_notifications_enabled
+                    && within_mail_scope(stored, &target.mail_notification_scope)
+            }
+            "chat_message" => target.chat_notifications_enabled,
+            "task_reminder" => target.task_notifications_enabled,
+            _ => false,
         }
-        "chat_message" => target.chat_notifications_enabled,
-        "task_reminder" => target.task_notifications_enabled,
-        _ => true,
+}
+
+/// A long poll is an offer only. The receipt is single-use, session bound, and
+/// acknowledged to the client only after the event has a durable winner.
+async fn offer_online(
+    store: &UnifiedNotificationStore,
+    foreground: &MailForegroundHub,
+    stored: &StoredNotificationEvent,
+    surface: NotificationSurface,
+    attempt: i16,
+) -> Result<Option<DeliveryReservation>, DbError> {
+    // The critical and ordinary lanes can see the same single-shot long
+    // poll. Refresh the snapshot once if the other lane took that client.
+    for _ in 0..2 {
+        let candidates = foreground
+            .online_candidates(&stored.recipient_subject, surface)
+            .await;
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let zones = candidates
+            .iter()
+            .map(|(_, zone)| zone.clone())
+            .collect::<Vec<_>>();
+        let (prefs, awake) = store
+            .online_preferences(&stored.recipient_subject, &zones)
+            .await?;
+        if !source_enabled(stored, &prefs)
+            || (surface != NotificationSurface::Foreground && !prefs.browser_notifications_enabled)
+        {
+            return Ok(None);
+        }
+        let mut replaced = false;
+        // Bound stale tab timeouts within the notification job lease.
+        for (id, _) in candidates
+            .into_iter()
+            .filter(|(_, zone)| awake.as_ref().is_none_or(|zones| zones.contains(zone)))
+            .take(4)
+        {
+            if is_mail_opened(stored) && !recent_open(stored) {
+                return Ok(None);
+            }
+            let event = build_event_for_target(stored, prefs.mail_notification_preview);
+            match foreground.offer_online(id, event).await {
+                OnlineOffer::Replaced => replaced = true,
+                OnlineOffer::Declined => {}
+                OnlineOffer::Accepted(decision) => {
+                    if is_mail_opened(stored) && !recent_open(stored) {
+                        let _ = decision.send(false);
+                        return Ok(None);
+                    }
+                    if decision.is_closed() {
+                        continue;
+                    }
+                    let result = store.reserve_delivery(stored.id, id, attempt, true).await?;
+                    if decision
+                        .send(result == DeliveryReservation::Selected)
+                        .is_err()
+                        && result == DeliveryReservation::Selected
+                    {
+                        // The HTTP waiter disappeared before it could obtain
+                        // permission. No client is authorized by this receipt.
+                        store
+                            .release_unclaimed_offer(stored.id, id, attempt)
+                            .await?;
+                        continue;
+                    }
+                    return Ok(Some(result));
+                }
+            }
+        }
+        if !replaced {
+            break;
+        }
     }
+    Ok(None)
+}
+
+async fn offer_handoff(
+    store: &UnifiedNotificationStore,
+    foreground: &MailForegroundHub,
+    stored: &StoredNotificationEvent,
+    attempt: i16,
+) -> Result<bool, DbError> {
+    let opened = is_mail_opened(stored);
+    if !foreground
+        .wait_for_handoff(&stored.recipient_subject, opened)
+        .await
+    {
+        return Ok(false);
+    }
+    for surface in [
+        NotificationSurface::Foreground,
+        NotificationSurface::Windows,
+        NotificationSurface::Browser,
+    ] {
+        if opened && surface != NotificationSurface::Foreground {
+            break;
+        }
+        if let Some(result) = offer_online(store, foreground, stored, surface, attempt).await? {
+            return Ok(result == DeliveryReservation::Busy);
+        }
+    }
+    // A background browser can decline because it gained focus after the
+    // first check. Its new waiter might still be opening the request.
+    if !opened
+        && foreground
+            .wait_for_handoff(&stored.recipient_subject, true)
+            .await
+        && let Some(result) = offer_online(
+            store,
+            foreground,
+            stored,
+            NotificationSurface::Foreground,
+            attempt,
+        )
+        .await?
+    {
+        return Ok(result == DeliveryReservation::Busy);
+    }
+    Ok(false)
 }
 
 pub async fn deliver_stored_event(
@@ -410,6 +667,34 @@ pub async fn deliver_stored_event(
     stored: &StoredNotificationEvent,
     attempt: i16,
 ) -> Result<bool, getrich_db::pool::DbError> {
+    // Task ownership is stored as the login email. Preferences, subscribers
+    // and live clients use the environment-qualified subject instead.
+    let scoped_task;
+    let stored = if stored.kind == "task_reminder"
+        && !stored.recipient_subject.contains(':')
+        && let Some(email) =
+            getrich_core::validation::normalize_login_email(&stored.recipient_subject)
+    {
+        scoped_task = StoredNotificationEvent {
+            recipient_subject: notification_subject(config, &email),
+            ..stored.clone()
+        };
+        &scoped_task
+    } else {
+        stored
+    };
+    let workspace = push_encryption_workspace(config);
+    let Some((scope, email)) = stored.recipient_subject.split_once(':') else {
+        return Ok(false);
+    };
+    let task_workspace =
+        stored.kind == "task_reminder" && Uuid::parse_str(&stored.workspace_scope).is_ok();
+    if scope != workspace
+        || email.is_empty()
+        || (!task_workspace && stored.workspace_scope != workspace)
+    {
+        return Ok(false);
+    }
     // A queued notification can outlive an account's authorization. New
     // normalized events carry the canonical connection and authorization generation;
     // preserve delivery semantics of historical Zernio notifications without them.
@@ -445,18 +730,20 @@ pub async fn deliver_stored_event(
             _ => false,
         }
     } else if stored.kind == "chat_message"
-        && let Some(connection) = stored.target_payload.get("connectionId")
-        && let Some(generation) = stored.target_payload.get("authGeneration")
+        && (stored.target_payload.get("connectionId").is_some()
+            || stored.target_payload.get("authGeneration").is_some())
     {
         match (
-            connection
+            stored.target_payload["connectionId"]
                 .as_str()
                 .and_then(|value| Uuid::parse_str(value).ok()),
-            generation
+            stored.target_payload["authGeneration"]
                 .as_str()
                 .and_then(|value| Uuid::parse_str(value).ok()),
         ) {
-            (Some(connection), Some(generation)) => {
+            (Some(connection), Some(generation))
+                if stored.source_account_id == connection.to_string() =>
+            {
                 store
                     .chat_generation_current(connection, generation)
                     .await?
@@ -466,161 +753,228 @@ pub async fn deliver_stored_event(
     } else {
         true
     };
-    let targets = store
+    if !current_chat_generation
+        || (is_mail_opened(stored) && !recent_open(stored))
+        || store
+            .has_acknowledged_or_accepted_delivery(stored.id)
+            .await?
+    {
+        return Ok(false);
+    }
+    let retry_device = store.retry_device(stored.id).await?;
+    if retry_device.is_none()
+        && let Some(outcome) = offer_online(
+            store,
+            foreground,
+            stored,
+            NotificationSurface::Foreground,
+            attempt,
+        )
+        .await?
+    {
+        return Ok(outcome == DeliveryReservation::Busy);
+    }
+    // Tracking pixels indicate an open signal, never a guaranteed read. Do
+    // not generate a background push or replay old signals on the next login.
+    if is_mail_opened(stored) {
+        return if retry_device.is_none() && recent_open(stored) {
+            offer_handoff(store, foreground, stored, attempt).await
+        } else {
+            Ok(false)
+        };
+    }
+
+    let mut targets = store
         .list_pending_targets(stored.id, &stored.recipient_subject)
         .await?;
-    let adapter = push.map(|p| WebPushDeliveryAdapter {
-        push: Arc::clone(p),
+    targets.retain(|target| {
+        retry_device.is_none_or(|id| id == target.device_id) && target_allows_event(target, stored)
     });
-    let mut outcomes = stream::iter(targets)
-        .map(|target| {
-            let adapter = &adapter;
-            async move {
-                let device_str = target.device_id.to_string();
-                if !current_chat_generation || !target_allows_event(&target, stored) {
+    targets.sort_by_key(|target| target.device_id);
+    if retry_device.is_none() {
+        // Compatibility with subscribed browsers still on the legacy stream.
+        let mut legacy_attempts = 0;
+        for target in &targets {
+            let device = target.device_id.to_string();
+            if !foreground.has_stream(&device).await {
+                continue;
+            }
+            if legacy_attempts >= 4 {
+                break;
+            }
+            legacy_attempts += 1;
+            match store
+                .reserve_legacy_stream(stored.id, target.device_id, attempt)
+                .await?
+            {
+                DeliveryReservation::AlreadyDelivered => return Ok(false),
+                DeliveryReservation::Busy => return Ok(true),
+                DeliveryReservation::Selected => {}
+            }
+            let event = build_event_for_target(stored, target.mail_notification_preview);
+            if foreground.offer_unified(&device, event).await {
+                store
+                    .record_delivery(
+                        stored.id,
+                        target.device_id,
+                        "foreground_sent",
+                        attempt,
+                        None,
+                    )
+                    .await?;
+                return Ok(false);
+            }
+            store
+                .record_delivery(
+                    stored.id,
+                    target.device_id,
+                    "failed",
+                    attempt,
+                    Some("foreground_not_acknowledged"),
+                )
+                .await?;
+        }
+        if let Some(outcome) = offer_online(
+            store,
+            foreground,
+            stored,
+            NotificationSurface::Windows,
+            attempt,
+        )
+        .await?
+        {
+            return Ok(outcome == DeliveryReservation::Busy);
+        }
+    }
+
+    if let (Some(push), Some(crypto)) = (push, crypto) {
+        // A window can take focus while an older client declines a receipt.
+        // Check the preferred surface before committing to a push endpoint.
+        if retry_device.is_none()
+            && targets
+                .iter()
+                .any(|target| target.browser_notifications_enabled)
+            && let Some(result) = offer_online(
+                store,
+                foreground,
+                stored,
+                NotificationSurface::Foreground,
+                attempt,
+            )
+            .await?
+        {
+            return Ok(result == DeliveryReservation::Busy);
+        }
+        for target in targets
+            .iter()
+            .filter(|target| target.browser_notifications_enabled)
+        {
+            let device_id = target.device_id;
+            let device = device_id.to_string();
+            match store
+                .reserve_delivery(stored.id, device_id, attempt, false)
+                .await?
+            {
+                DeliveryReservation::AlreadyDelivered => return Ok(false),
+                DeliveryReservation::Busy => return Ok(true),
+                DeliveryReservation::Selected => {}
+            }
+            let ctx = EncryptionContext {
+                purpose: "mail-web-push",
+                workspace_id: push_encryption_workspace(config),
+                record_id: &device,
+            };
+            let subscription = crypto
+                .decrypt(&target.encrypted_subscription, &ctx)
+                .map_err(|_| "subscription_scope_mismatch")
+                .and_then(|text| serde_json::from_str(&text).map_err(|_| "invalid_subscription"));
+            let subscription = match subscription {
+                Ok(subscription) => subscription,
+                Err(code) => {
+                    store.remove_device(device_id).await?;
                     store
-                        .record_delivery(stored.id, target.device_id, "suppressed", attempt, None)
+                        .record_delivery(stored.id, device_id, "gone", attempt, Some(code))
+                        .await?;
+                    continue;
+                }
+            };
+            let payload = build_event_for_target(stored, target.mail_notification_preview);
+            let binding = push_binding(crypto, &device, &target.encrypted_subscription);
+            let mail_scope = (stored.kind == "mail_new").then(|| {
+                if system_mail_alert(stored) {
+                    "system".to_owned()
+                } else {
+                    push_mail_scope(crypto, &binding, &stored.source_account_id)
+                }
+            });
+            let adapter = WebPushDeliveryAdapter {
+                push: Arc::clone(push),
+                binding,
+                mail_scope,
+            };
+            let endpoint = NotificationDeliveryEndpoint::WebPush {
+                device_id: device,
+                subscription,
+            };
+            match adapter.deliver(&payload, &endpoint).await {
+                NotificationDeliveryOutcome::Sent => {
+                    store
+                        .record_delivery(stored.id, device_id, "push_sent", attempt, None)
                         .await?;
                     return Ok(false);
                 }
-                let payload = build_event_for_target(stored, target.mail_notification_preview);
-                if foreground.offer_unified(&device_str, payload.clone()).await {
+                NotificationDeliveryOutcome::Retry => {
+                    // Service acceptance may have happened before the response was lost.
+                    // Keep the next attempt on this endpoint with the same receipt ID.
                     store
                         .record_delivery(
                             stored.id,
-                            target.device_id,
-                            "foreground_sent",
+                            device_id,
+                            "failed",
                             attempt,
-                            None,
+                            Some("push_delivery_retry"),
                         )
                         .await?;
-                    return Ok(false);
+                    return Ok(true);
                 }
-                if !target.browser_notifications_enabled {
-                    store
-                        .record_delivery(stored.id, target.device_id, "suppressed", attempt, None)
-                        .await?;
-                    return Ok(false);
-                }
-                let (Some(adapter_ref), Some(crypto_ref)) = (adapter.as_ref(), crypto) else {
+                NotificationDeliveryOutcome::Gone => {
+                    store.remove_device(device_id).await?;
                     store
                         .record_delivery(
                             stored.id,
-                            target.device_id,
+                            device_id,
+                            "gone",
+                            attempt,
+                            Some("endpoint_gone"),
+                        )
+                        .await?;
+                }
+                NotificationDeliveryOutcome::Unsupported => {
+                    store
+                        .record_delivery(
+                            stored.id,
+                            device_id,
                             "suppressed",
                             attempt,
-                            Some("web_push_unconfigured"),
+                            Some("unsupported_endpoint"),
                         )
                         .await?;
-                    return Ok(false);
-                };
-                let ctx = EncryptionContext {
-                    purpose: "mail-web-push",
-                    workspace_id: push_encryption_workspace(config),
-                    record_id: &device_str,
-                };
-                let Ok(plain) = crypto_ref.decrypt(&target.encrypted_subscription, &ctx) else {
-                    let _ = store.remove_device(target.device_id).await;
-                    store
-                        .record_delivery(
-                            stored.id,
-                            target.device_id,
-                            "gone",
-                            attempt,
-                            Some("subscription_scope_mismatch"),
-                        )
-                        .await?;
-                    return Ok(false);
-                };
-                let Ok(subscription) = serde_json::from_str(&plain) else {
-                    let _ = store.remove_device(target.device_id).await;
-                    store
-                        .record_delivery(
-                            stored.id,
-                            target.device_id,
-                            "gone",
-                            attempt,
-                            Some("invalid_subscription"),
-                        )
-                        .await?;
-                    return Ok(false);
-                };
-                let endpoint = NotificationDeliveryEndpoint::WebPush {
-                    device_id: device_str,
-                    subscription,
-                };
-                let mut needs_retry = false;
-                match adapter_ref.deliver(&payload, &endpoint).await {
-                    NotificationDeliveryOutcome::Sent => {
-                        store
-                            .record_delivery(
-                                stored.id,
-                                target.device_id,
-                                "push_sent",
-                                attempt,
-                                None,
-                            )
-                            .await?;
-                    }
-                    NotificationDeliveryOutcome::Gone => {
-                        let _ = store.remove_device(target.device_id).await;
-                        store
-                            .record_delivery(
-                                stored.id,
-                                target.device_id,
-                                "gone",
-                                attempt,
-                                Some("endpoint_gone"),
-                            )
-                            .await?;
-                    }
-                    NotificationDeliveryOutcome::Retry => {
-                        needs_retry = true;
-                        store
-                            .record_delivery(
-                                stored.id,
-                                target.device_id,
-                                "failed",
-                                attempt,
-                                Some("push_delivery_retry"),
-                            )
-                            .await?;
-                    }
-                    NotificationDeliveryOutcome::Unsupported => {
-                        store
-                            .record_delivery(
-                                stored.id,
-                                target.device_id,
-                                "suppressed",
-                                attempt,
-                                Some("unsupported_endpoint"),
-                            )
-                            .await?;
-                    }
                 }
-
-                Ok::<_, getrich_db::pool::DbError>(needs_retry)
-            }
-        })
-        .buffer_unordered(DEVICE_FANOUT);
-    let mut retry = false;
-    let mut first_error = None;
-    while let Some(outcome) = outcomes.next().await {
-        // Let other in-flight devices finish even if one durable write fails.
-        // A retry only sees unfinished devices and reuses the event identity.
-        match outcome {
-            Ok(value) => retry |= value,
-            Err(error) => {
-                first_error.get_or_insert(error);
             }
         }
     }
-    first_error.map_or(Ok(retry), Err)
+    // No secondary device or browser-page fallback after an ambiguous POST,
+    // even when the original subscription has since disappeared.
+    if retry_device.is_some() {
+        return Ok(false);
+    }
+    offer_handoff(store, foreground, stored, attempt).await
 }
 
 async fn check_mail_health_alerts(
     store: &UnifiedNotificationStore,
     config: &AppConfig,
+    crypto: Option<&CredentialCrypto>,
     archive: &MailArchiveStore,
     cfg: &SavedGmailSettings,
 ) {
@@ -638,17 +992,26 @@ async fn check_mail_health_alerts(
     let bucket = chrono::Utc::now().timestamp() / 21_600;
 
     for alert in mail_health_alerts(&raw, cfg.sync_enabled, bucket) {
+        let path = if alert.key.starts_with(MAIL_SEND_UNCONFIRMED_KEY) {
+            MAIL_SENT_PATH
+        } else {
+            "/app/settings/mail"
+        };
         let event = NewNotificationEvent {
             event_key: alert.key,
             kind: "mail_new".to_owned(),
             workspace_scope: workspace_scope.clone(),
             recipient_subject: recipient_subject.clone(),
-            source_account_id: alert.account_id,
+            source_account_id: if alert.account_id == "system" {
+                alert.account_id
+            } else {
+                crate::gmail_mail_ops::gmail_account_opaque_id(crypto, &alert.account_id)
+            },
             channel: None,
             target_type: "mail_thread".to_owned(),
-            target_payload: json!({ "path": "/app/settings/mail" }),
-            sender_label: Some("邮件系统健康监控".to_owned()),
-            title_label: Some(alert.title),
+            target_payload: json!({ "path": path }),
+            sender_label: Some(alert.title),
+            title_label: None,
             preview_snippet: Some(alert.preview),
         };
         let _ = store.enqueue_event_tx(&event).await;
@@ -702,6 +1065,28 @@ struct MailHealthAlert {
     preview: String,
 }
 
+pub(crate) fn mail_health_accounts(raw: &serde_json::Value) -> Vec<MailAccountHealthSummary> {
+    let mut accounts: Vec<MailAccountHealthSummary> = raw
+        .get("accounts")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
+    // Gmail sets connected from disconnected_at only. Revocation leaves
+    // that timestamp unset and reports the lost authorization in syncState.
+    for account in &mut accounts {
+        if matches!(
+            account.sync_state.as_str(),
+            "revoked" | "reauth_required" | "auth_blocked" | "disconnected"
+        ) {
+            account.connected = false;
+        }
+    }
+    accounts
+}
+
+pub(crate) fn sync_failed(account: &MailAccountHealthSummary) -> bool {
+    matches!(account.sync_state.as_str(), "failed" | "error")
+}
+
 fn mail_health_alerts(
     raw: &serde_json::Value,
     receive_sync_enabled: bool,
@@ -713,41 +1098,28 @@ fn mail_health_alerts(
     let send_unconfirmed = raw["sendUnconfirmed"].as_i64().unwrap_or(0);
     if send_unconfirmed > 0 {
         alerts.push(MailHealthAlert {
-            key: format!("mail_health:send_issue:{bucket}"),
+            key: format!("{MAIL_SEND_UNCONFIRMED_KEY}{bucket}"),
             account_id: "system".to_owned(),
             title: "发件核对尚未完成".to_owned(),
             preview: format!("有 {send_unconfirmed} 封邮件尚未完成发送核对，可能是服务商已受理但尚未核实已发送箱，也可能是提交结果未知。核实前请勿重复发送。"),
         });
     }
 
-    if receive_sync_enabled {
-        let accounts: Vec<MailAccountHealthSummary> = raw
-            .get("accounts")
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
-            .unwrap_or_default();
-        for account in accounts {
-            let label = if account.address.is_empty() {
-                account.account_id.as_str()
-            } else {
-                account.address.as_str()
-            };
-            if !account.connected {
-                alerts.push(MailHealthAlert {
-                    key: format!("mail_health:disconnected:{}:{bucket}", account.account_id),
-                    account_id: account.account_id.clone(),
-                    title: format!("邮箱授权已断开：{label}"),
-                    preview: "请前往系统设置重新授权邮箱，以免影响收发与同步。".to_owned(),
-                });
-            } else if account.sync_state == "failed" {
-                alerts.push(MailHealthAlert {
-                    key: format!("mail_health:sync_failed:{}:{bucket}", account.account_id),
-                    account_id: account.account_id.clone(),
-                    title: format!("邮件同步异常：{label}"),
-                    preview: account
-                        .sync_error
-                        .unwrap_or_else(|| "邮件后台同步暂停，请检查邮箱连接状态。".to_owned()),
-                });
-            }
+    for account in mail_health_accounts(raw) {
+        if !account.connected {
+            alerts.push(MailHealthAlert {
+                key: format!("mail_health:disconnected:{}:{bucket}", account.account_id),
+                account_id: account.account_id,
+                title: "邮箱授权已断开".to_owned(),
+                preview: "请前往系统设置重新授权邮箱，以免影响收发与同步。".to_owned(),
+            });
+        } else if receive_sync_enabled && sync_failed(&account) {
+            alerts.push(MailHealthAlert {
+                key: format!("mail_health:sync_failed:{}:{bucket}", account.account_id),
+                account_id: account.account_id,
+                title: "邮件同步失败".to_owned(),
+                preview: "请到邮箱设置查看同步状态。".to_owned(),
+            });
         }
     }
 
@@ -859,51 +1231,52 @@ impl NotificationWorker {
     }
 
     async fn relay_wakeup(&self, wake: broadcast::Sender<()>, mut stop_rx: watch::Receiver<bool>) {
-        let queue = self.runtime.store.job_queue();
-        let channel = queue.notify_channel_name();
-        let mut listener = if let Some(pool) = &self.listener_pool {
-            if let Ok(mut listener) = PgListener::connect_with(pool).await {
-                listener.listen(&channel).await.ok().map(|_| listener)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let mut signals = self
-            .infra
-            .client
-            .mode()
-            .queue_enabled()
-            .then(|| self.infra.subscribe_signals());
-        // LISTEN reserves a pooled connection. Both lanes share one listener
-        // and one Redis subscription; delivery capacities remain independent.
-        while !*stop_rx.borrow() {
-            tokio::select! {
-                _ = stop_rx.changed() => return,
-                sig = async {
-                    match signals.as_mut() {
-                        Some(rx) => rx.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    match sig {
-                        Ok(getrich_infra::InfraSignal::QueueDue { queue: ref q })
-                            if q == "notifications" => { let _ = wake.send(()); }
-                        Ok(_) => {}
-                        Err(broadcast::error::RecvError::Lagged(_)) => { let _ = wake.send(()); }
-                        Err(broadcast::error::RecvError::Closed) => { signals = None; }
-                    }
-                }
-                msg = async {
-                    match listener.as_mut() {
-                        Some(listener) => listener.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    if msg.is_err() { listener = None; }
+        // LISTEN reserves one pooled connection shared by both lanes. Retry
+        // independently so a full pool never delays Redis signals or shutdown.
+        let postgres = async {
+            let Some(pool) = &self.listener_pool else {
+                return;
+            };
+            let channel = self.runtime.store.job_queue().notify_channel_name();
+            let mut delay = Duration::from_secs(1);
+            while !pool.is_closed() {
+                if let Ok(mut listener) = PgListener::connect_with(pool).await
+                    && listener.listen(&channel).await.is_ok()
+                {
+                    // NOTIFY does not replay commits made before LISTEN or
+                    // during a disconnect. Rescan on every new subscription.
+                    listener.eager_reconnect(false);
+                    delay = Duration::from_secs(1);
                     let _ = wake.send(());
+                    while let Ok(Some(_)) = listener.try_recv().await {
+                        let _ = wake.send(());
+                    }
                 }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(POLL_INTERVAL);
+            }
+        };
+        let redis = async {
+            if !self.infra.client.mode().queue_enabled() {
+                return;
+            }
+            let mut signals = self.infra.subscribe_signals();
+            let _ = wake.send(());
+            loop {
+                match signals.recv().await {
+                    Ok(getrich_infra::InfraSignal::QueueDue { queue })
+                        if queue == "notifications" => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                    _ => continue,
+                }
+                let _ = wake.send(());
+            }
+        };
+        if !*stop_rx.borrow() {
+            tokio::select! {
+                _ = stop_rx.changed() => {}
+                _ = async { tokio::join!(postgres, redis); } => {}
             }
         }
     }
@@ -960,6 +1333,24 @@ impl NotificationWorker {
                     let owner = mail_send_owner_scope(crypto, admin);
                     let workspace = push_encryption_workspace(&self.config);
                     let subject = notification_subject(&self.config, admin);
+                    if cfg.tracking_enabled {
+                        match crate::mail_open_notices::enqueue(
+                            &self.runtime.store,
+                            crypto,
+                            &owner,
+                            &cfg.client_id,
+                            workspace,
+                            &subject,
+                        )
+                        .await
+                        {
+                            Ok(count) if count > 0 => {
+                                let _ = wake.send(());
+                            }
+                            Ok(_) => {}
+                            Err(_) => tracing::warn!("Failed to queue mail open notices"),
+                        }
+                    }
                     match self
                         .runtime
                         .store
@@ -979,8 +1370,14 @@ impl NotificationWorker {
                 }
                 if health_checked_at.elapsed() >= HEALTH_CHECK_INTERVAL {
                     if let Some(archive) = archive.as_ref() {
-                        check_mail_health_alerts(&self.runtime.store, &self.config, archive, cfg)
-                            .await;
+                        check_mail_health_alerts(
+                            &self.runtime.store,
+                            &self.config,
+                            self.crypto.as_ref(),
+                            archive,
+                            cfg,
+                        )
+                        .await;
                     }
                     health_checked_at = Instant::now();
                 }
@@ -1014,14 +1411,16 @@ pub fn start(state: &AppState, stop_rx: watch::Receiver<bool>) -> Option<JoinHan
     let settings = state.integrations.as_ref().map(|i| i.gmail.subscribe());
     let (wake, _) = broadcast::channel(8);
     Some(tokio::spawn(async move {
-        // Critical and ordinary device fanout each have independent bounded
-        // capacity. Neither ordinary delivery nor a healthy perpetually busy
-        // queue can delay durable failure intake or critical dispatch.
+        // Each priority has two independent claimers. A slow client cannot
+        // monopolize its lane or interfere with the independent intake loop.
+        let lane = |critical| worker.delivery_lane(critical, wake.subscribe(), stop_rx.clone());
         tokio::join!(
-            worker.delivery_lane(false, wake.subscribe(), stop_rx.clone()),
-            worker.delivery_lane(true, wake.subscribe(), stop_rx.clone()),
+            lane(false),
+            lane(false),
+            lane(true),
+            lane(true),
             worker.relay_wakeup(wake.clone(), stop_rx.clone()),
-            worker.intake(archive, settings, wake, stop_rx),
+            worker.intake(archive, settings, wake.clone(), stop_rx.clone()),
         );
     }))
 }
@@ -1029,6 +1428,260 @@ pub fn start(state: &AppState, stop_rx: watch::Receiver<bool>) -> Option<JoinHan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "isolated PostgreSQL push fixture"]
+    async fn listener_startup_rescans_after_the_first_notify_was_missed() {
+        use crate::config::{MailProviderMode, RuntimeMode};
+        let dsn = std::env::var("GETRICH_PUSH_TEST_APP_URL").expect("isolated push fixture");
+        let url = url::Url::parse(&dsn).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        assert!(url.port().is_some_and(|port| port > 1023 && port != 5432));
+        assert_eq!(url.path(), "/getrich_push_test");
+        assert_eq!(url.username(), "getrich_mail_app");
+        let pool = getrich_db::pool::open_url_pool(&dsn, 2).await.unwrap();
+        // Exhaust only the listener's private test pool through its first
+        // acquire timeout. An initial outage must not disable LISTEN forever.
+        let listeners = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(300))
+            .connect(&dsn)
+            .await
+            .unwrap();
+        let occupied = listeners.acquire().await.unwrap();
+        let store = UnifiedNotificationStore::new(pool.clone());
+        let queue = store.job_queue();
+        let worker = NotificationWorker {
+            runtime: Arc::new(NotificationRuntime {
+                store,
+                foreground: Arc::new(MailForegroundHub::new()),
+            }),
+            config: AppConfig {
+                runtime: RuntimeMode::Host,
+                mail_provider: MailProviderMode::None,
+                dev_mode: true,
+                port: 0,
+                public_port: 0,
+                public_origin: String::new(),
+                allowed_hosts: vec![],
+                admin_email: None,
+                admin_verifier: None,
+                production_admin: false,
+                local_mail_sync: false,
+                frankfurter_defaults: None,
+                web_push_enabled: false,
+                web_push_vapid_file: String::new(),
+                mail_pixel_origin: None,
+                app_data_dir: Default::default(),
+                dist_dir: Default::default(),
+            },
+            crypto: None,
+            push: None,
+            infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
+            listener_pool: Some(listeners),
+        };
+        // Occupy the gap between the initial empty scan and PostgreSQL LISTEN.
+        // NOTIFY commits before there is a listener and cannot be replayed.
+        let (wake, mut scans) = broadcast::channel(8);
+        let (_stop, stopping) = watch::channel(false);
+        queue.notify_due().await.unwrap();
+        tokio::select! {
+            _ = worker.relay_wakeup(wake, stopping) => panic!("listener stopped"),
+            _ = async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                drop(occupied);
+                tokio::time::timeout(Duration::from_secs(4), scans.recv()).await
+                    .expect("missed startup enqueue would wait for the 30s fallback").unwrap();
+                queue.notify_due().await.unwrap();
+                tokio::time::timeout(Duration::from_secs(2), scans.recv()).await
+                    .expect("later inserts must wake an already listening worker").unwrap();
+            } => {}
+        }
+    }
+
+    fn inbox_event() -> StoredNotificationEvent {
+        StoredNotificationEvent {
+            id: Uuid::new_v4(),
+            event_key: Uuid::new_v4().simple().to_string(),
+            kind: "mail_new".into(),
+            workspace_scope: "local-preview".into(),
+            recipient_subject: "fixture-owner".into(),
+            source_account_id: "mailbox".into(),
+            channel: None,
+            target_type: "mail_thread".into(),
+            target_payload: json!({"senderEmail":"sender@example.test","threadId":Uuid::new_v4()}),
+            sender_label: Some("sender".into()),
+            title_label: Some("subject".into()),
+            preview_snippet: Some("snippet".into()),
+            created_at: chrono::Utc::now().to_rfc3339(),
+        }
+    }
+
+    #[test]
+    fn mail_identity_and_open_signals_are_redacted_before_offer() {
+        let mut event = inbox_event();
+        let mail = build_event_for_target(&event, true);
+        assert_eq!(mail.sender_email.as_deref(), Some("sender@example.test"));
+        assert_eq!(mail.mail_notice, None);
+        let redacted = build_event_for_target(&event, false);
+        assert_eq!(redacted.sender_email, None);
+        assert_eq!(redacted.subtitle, None);
+        assert_eq!(redacted.title, "收到新邮件");
+
+        event.target_payload = json!({"opened":true});
+        event.sender_label = Some("发给多位收件人".into());
+        event.event_key = format!("mail_opened:{}", Uuid::new_v4());
+        let opened = build_event_for_target(&event, true);
+        assert_eq!(opened.id, event.id.simple().to_string());
+        assert_eq!(opened.mail_notice, Some(MailNotice::Opened));
+        assert_eq!(opened.title, "邮件有打开记录");
+        assert_eq!(opened.description, "发给多位收件人");
+        assert_eq!(opened.subtitle.as_deref(), Some("subject"));
+        assert_eq!(opened.path, MAIL_SENT_PATH);
+        let hidden = build_event_for_target(&event, false);
+        assert_eq!(hidden.title, opened.title);
+        assert_eq!(hidden.description, "请到「已发送」查看。");
+        assert_eq!(hidden.subtitle, None);
+        assert!(recent_open(&event));
+        event.created_at = (chrono::Utc::now() - chrono::Duration::seconds(46)).to_rfc3339();
+        assert!(!recent_open(&event));
+    }
+
+    #[test]
+    fn task_reminder_uses_a_valid_stable_notification_topic() {
+        let mut event = inbox_event();
+        event.kind = "task_reminder".into();
+        event.target_type = "task_detail".into();
+        event.event_key = format!("task-reminder:{}:{}", Uuid::new_v4(), Uuid::new_v4());
+        let payload = build_event_for_target(&event, true);
+        assert_eq!(payload.id, event.id.simple().to_string());
+        assert_eq!(payload.id, build_event_for_target(&event, false).id);
+        assert_eq!(payload.sender_email, None);
+    }
+
+    #[test]
+    fn mailbox_specific_alerts_obey_scope_while_account_wide_failures_remain_visible() {
+        let mut event = inbox_event();
+        event.event_key = "mail_health:disconnected:other".into();
+        event.source_account_id = "other".into();
+        assert!(!within_mail_scope(&event, "selected"));
+        assert!(within_mail_scope(&event, "other"));
+        assert!(within_mail_scope(&event, "all"));
+        event.source_account_id = "system".into();
+        event.event_key = "mail_health:send_issue:123".into();
+        assert!(within_mail_scope(&event, "selected"));
+        event.target_payload = json!({"path": "/app/settings/mail"});
+        for preview in [false, true] {
+            let notice = build_event_for_target(&event, preview);
+            assert_eq!(notice.path, MAIL_SENT_PATH);
+            assert_eq!(notice.mail_notice, Some(MailNotice::SendUnconfirmed));
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_waits_for_the_same_recipient_and_respects_foreground_only() {
+        let hub = MailForegroundHub::new();
+        let watch = |owner: &str, surface| {
+            hub.wait_notification(owner.into(), "session".into(), surface, "UTC".into())
+        };
+        let other = watch("other", NotificationSurface::Foreground);
+        let browser = watch("owner", NotificationSurface::Browser);
+        let foreground = watch("owner", NotificationSurface::Foreground);
+        let handoff = hub.wait_for_handoff("owner", true);
+        tokio::pin!(handoff, other, browser, foreground);
+        assert!(futures::poll!(&mut handoff).is_pending());
+        assert!(futures::poll!(&mut other).is_pending());
+        assert!(futures::poll!(&mut browser).is_pending());
+        assert!(futures::poll!(&mut handoff).is_pending());
+        assert!(futures::poll!(&mut foreground).is_pending());
+        assert!(handoff.await);
+    }
+
+    #[tokio::test]
+    async fn stale_and_rejected_offers_never_authorize_a_late_display() {
+        let event = inbox_event();
+        let hub = MailForegroundHub::new();
+        let subject = &event.recipient_subject;
+        let surface = NotificationSurface::Foreground;
+        for decline in [true, false] {
+            let wait =
+                hub.wait_notification(subject.clone(), "session".into(), surface, "UTC".into());
+            tokio::pin!(wait);
+            assert!(futures::poll!(&mut wait).is_pending());
+            assert!(
+                hub.online_candidates("another-user", surface)
+                    .await
+                    .is_empty()
+            );
+            let id = hub.online_candidates(subject, surface).await[0].0;
+            let payload = build_event_for_target(&event, true);
+            let receipt = payload.receipt.clone();
+            let (offer, ()) = tokio::join!(hub.offer_online(id, payload), async {
+                assert_eq!(wait.await.unwrap().receipt, receipt);
+                assert!(
+                    !hub.claim_notification("another-user", "session", &receipt, true)
+                        .await
+                );
+                if decline {
+                    assert!(
+                        !hub.claim_notification(subject, "session", &receipt, false)
+                            .await
+                    );
+                }
+            });
+            assert!(matches!(offer, OnlineOffer::Declined));
+            assert!(
+                !hub.claim_notification(subject, "session", &receipt, true)
+                    .await
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_one_session_bound_claim_can_obtain_permission() {
+        let event = inbox_event();
+        let hub = MailForegroundHub::new();
+        let subject = &event.recipient_subject;
+        let surface = NotificationSurface::Windows;
+        let wait = hub.wait_notification(subject.clone(), "session".into(), surface, "UTC".into());
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        let id = hub.online_candidates(subject, surface).await[0].0;
+        let ((), ()) = tokio::join!(
+            async {
+                let OnlineOffer::Accepted(offer) = hub
+                    .offer_online(id, build_event_for_target(&event, true))
+                    .await
+                else {
+                    panic!("live claim was rejected")
+                };
+                offer.send(true).unwrap();
+            },
+            async {
+                let receipt = wait.await.unwrap().receipt;
+                assert!(
+                    !hub.claim_notification(subject, "retired", &receipt, true)
+                        .await
+                );
+                let (a, b) = tokio::join!(
+                    hub.claim_notification(subject, "session", &receipt, true),
+                    hub.claim_notification(subject, "session", &receipt, true)
+                );
+                assert_ne!(a, b);
+            },
+        );
+        // The next burst member must not skip the desktop while it renews.
+        let candidates = hub.online_candidates(subject, surface);
+        tokio::pin!(candidates);
+        assert!(futures::poll!(&mut candidates).is_pending());
+        let renewed =
+            hub.wait_notification(subject.clone(), "session".into(), surface, "UTC".into());
+        tokio::pin!(renewed);
+        assert!(futures::poll!(&mut renewed).is_pending());
+        assert_eq!(candidates.await.len(), 1);
+        hub.close().await;
+        assert!(renewed.await.is_none());
+    }
 
     #[test]
     fn normalized_website_notification_preserves_channel_and_opaque_thread_key() {
@@ -1104,6 +1757,12 @@ mod tests {
             assert_eq!(payload.description, MAIL_MUTATION_FAILED_BODY);
             assert_eq!(payload.subtitle, None);
             assert_eq!(payload.path, mail_thread_path(&thread.to_string()));
+            assert_eq!(
+                payload.target,
+                NotificationTarget::MailThread {
+                    thread_id: thread.to_string()
+                }
+            );
         }
     }
 
@@ -1137,6 +1796,36 @@ mod tests {
             assert_eq!(payload.subtitle, None);
             assert_eq!(payload.path, "/app/mail?tab=sent");
             assert_eq!(payload.preview_redacted, !allow_preview);
+        }
+    }
+
+    #[test]
+    fn gmail_health_distinguishes_sync_errors_from_expired_authorization() {
+        for (state, alert) in [
+            ("error", Some("sync_failed")),
+            ("auth_blocked", Some("disconnected")),
+            ("revoked", Some("disconnected")),
+            ("reauth_required", Some("disconnected")),
+            ("repair_needed", None),
+            ("idle", None),
+        ] {
+            let raw = json!({"accounts":[{
+                "accountId": "mailbox", "address": "fixture@example.test", "provider": "gmail",
+                "connected": true, "syncState": state, "syncAttempts":0, "localMessageCount":1
+            }]});
+            let alerts = mail_health_alerts(&raw, true, 42);
+            assert_eq!(
+                mail_health_accounts(&raw)[0].connected,
+                alert != Some("disconnected")
+            );
+            assert_eq!(
+                alerts.first().map(|entry| entry.key.clone()),
+                alert.map(|key| format!("mail_health:{key}:mailbox:42")),
+                "{state}",
+            );
+            assert_eq!(alerts.len(), usize::from(alert.is_some()));
+            let paused = mail_health_alerts(&raw, false, 42);
+            assert_eq!(paused.len(), usize::from(alert == Some("disconnected")));
         }
     }
 

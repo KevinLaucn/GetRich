@@ -1,4 +1,9 @@
 export declare const signInPath = '/sign-in';
+export declare const publicDocumentPaths: Readonly<{
+  privacy: '/privacy';
+  terms: '/terms';
+  dataDeletion: '/data-deletion';
+}>;
 export declare const workspaceRoot = '/app';
 export declare const workspacePaths: Readonly<{
   home: string;
@@ -8,9 +13,13 @@ export declare const workspacePaths: Readonly<{
   tasks: string;
   vault: string;
   tools: string;
-  webdav: string;
   settings: string;
 }>;
+export declare const toolPaths: Readonly<{
+  shippingRates: string;
+  webdav: string;
+}>;
+export declare function isToolPath(path: string): boolean;
 export declare function taskDetailPath(taskId: string): string;
 export declare function taskIdFromLocation(path: string, search: string): string | null;
 export declare function workspaceSettingsPath(section: string): string;

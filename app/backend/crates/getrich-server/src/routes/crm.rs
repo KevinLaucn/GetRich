@@ -8,10 +8,11 @@ use getrich_core::contracts::{
     CrmClassificationDto, CrmClassificationReorderRequest, CrmClassificationUpdateRequest,
     CrmContactDetailResponse, CrmFileDto, CrmFileListResponse, CrmFileUploadRequest,
     CrmIdentityAddResponse, CrmIdentityInput, CrmIdentityLookupResponse, CrmImportSnapshotRequest,
-    CrmImportSnapshotResponse, CrmMailListResponse, CrmRecordCreateRequest, CrmRecordDto,
-    CrmRecordPatchRequest, CrmResolveIdentitiesRequest, CrmResolvedIdentities, CrmSearchResponse,
-    CrmSnapshotResponse, CrmTaskCreateRequest, CrmTaskDto, CrmTaskListResponse,
-    CrmTaskPatchRequest, EmptyObject,
+    CrmImportSnapshotResponse, CrmLinkIdentitiesRequest, CrmLinkIdentitiesResponse,
+    CrmMailListResponse, CrmMailParticipantsResponse, CrmRecordCreateRequest, CrmRecordDto,
+    CrmRecordPatchRequest, CrmResolveIdentitiesRequest, CrmResolvedIdentities,
+    CrmSaveSourcesRequest, CrmSearchResponse, CrmSnapshotResponse, CrmTaskCreateRequest,
+    CrmTaskDto, CrmTaskListResponse, CrmTaskPatchRequest, EmptyObject,
 };
 use getrich_db::crm::{CrmError, CrmStore, MAX_CRM_FILE_BYTES};
 use serde::Deserialize;
@@ -22,6 +23,26 @@ use uuid::Uuid;
 use crate::routes::account::{require_auth_and_origin, require_auth_and_origin_with_query};
 use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok};
 use crate::state::AppState;
+
+mod source_accounts;
+
+async fn catalog_store(
+    state: &AppState,
+    subject: &str,
+    include_connections: bool,
+) -> Result<CrmStore, Response> {
+    let store = require_crm_store(state)?;
+    let admin = state
+        .sessions
+        .as_ref()
+        .is_some_and(|sessions| sessions.is_super_admin(subject));
+    let accounts = if include_connections && admin {
+        source_accounts::source_accounts(state, subject).await?
+    } else {
+        Default::default()
+    };
+    Ok(store.for_catalog(admin, accounts))
+}
 
 const CRM_BODY_LIMIT: usize = 512 * 1024;
 pub(crate) const CRM_UPLOAD_BODY_LIMIT: usize = MAX_CRM_FILE_BYTES * 4 / 3 + 16384;
@@ -42,6 +63,15 @@ pub struct CrmIdentityLookupQuery {
 pub struct CrmAddressMailQuery {
     pub email: String,
     pub thread_id: Uuid,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct CrmMailParticipantsQuery {
+    pub q: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
 }
@@ -171,7 +201,7 @@ pub async fn crm_get_snapshot(
             Ok(v) => v,
             Err(res) => return res,
         };
-    let store = match require_crm_store(&state) {
+    let store = match catalog_store(&state, &session.email, true).await {
         Ok(s) => s,
         Err(res) => return res,
     };
@@ -225,6 +255,8 @@ pub async fn crm_import_snapshot(
         (status = 201, body = CrmRecordDto),
         (status = 400, body = ApiErrorResponse),
         (status = 401, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse),
     ),
     operation_id = "crmCreateRecord"
 )]
@@ -243,7 +275,7 @@ pub async fn crm_create_record(
         Ok(r) => r,
         Err(res) => return res,
     };
-    let store = match require_crm_store(&state) {
+    let store = match catalog_store(&state, &session.email, req.source_id.is_some()).await {
         Ok(s) => s,
         Err(res) => return res,
     };
@@ -265,6 +297,8 @@ pub async fn crm_create_record(
         (status = 200, body = CrmRecordDto),
         (status = 404, body = ApiErrorResponse),
         (status = 409, body = ApiErrorResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse),
     ),
     operation_id = "crmPatchRecord"
 )]
@@ -284,7 +318,13 @@ pub async fn crm_patch_record(
         Ok(r) => r,
         Err(res) => return res,
     };
-    let store = match require_crm_store(&state) {
+    let store = match catalog_store(
+        &state,
+        &session.email,
+        req.source_id.as_ref().is_some_and(Option::is_some),
+    )
+    .await
+    {
         Ok(s) => s,
         Err(res) => return res,
     };
@@ -335,6 +375,8 @@ pub async fn crm_delete_record(
     responses(
         (status = 200, body = CrmBulkPatchResponse),
         (status = 400, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse),
     ),
     operation_id = "crmBulkPatch"
 )]
@@ -353,7 +395,7 @@ pub async fn crm_bulk_patch(
         Ok(r) => r,
         Err(res) => return res,
     };
-    let store = match require_crm_store(&state) {
+    let store = match catalog_store(&state, &session.email, req.source_id.is_some()).await {
         Ok(s) => s,
         Err(res) => return res,
     };
@@ -393,6 +435,59 @@ pub async fn crm_get_detail(
     };
     match store.read_detail(&session.email, &kind, &id).await {
         Ok(detail) => json_ok(StatusCode::OK, &detail),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/account/crm/mail/participants",
+    params(CrmMailParticipantsQuery),
+    responses(
+        (status = 200, body = CrmMailParticipantsResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+        (status = 500, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse)
+    ),
+    operation_id = "crmMailParticipants"
+)]
+pub async fn crm_mail_participants(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    query: Result<Query<CrmMailParticipantsQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    let (_, cfg, session) =
+        match super::mail::guard_mail_request_with_session(&state, &headers, "GET", &uri).await {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+    if session.is_none() {
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    }
+    if !cfg.enabled {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    }
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store
+        .mail_participants(
+            query.q.as_deref().unwrap_or_default(),
+            query.cursor.as_deref(),
+            query.limit.unwrap_or(20),
+        )
+        .await
+    {
+        Ok(page) => json_ok(StatusCode::OK, &page),
         Err(err) => map_crm_error(err),
     }
 }
@@ -583,6 +678,47 @@ pub async fn crm_list_files(
 }
 
 #[utoipa::path(
+    put,
+    path = "/api/account/crm/sources",
+    request_body = CrmSaveSourcesRequest,
+    responses(
+        (status = 200, body = EmptyObject),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+        (status = 413, body = ApiErrorResponse),
+        (status = 415, body = ApiErrorResponse),
+        (status = 500, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse),
+    ),
+    operation_id = "crmSaveSources"
+)]
+pub async fn crm_save_sources(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "PUT", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmSaveSourcesRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match catalog_store(&state, &session.email, false).await {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.save_sources(&session.email, &req).await {
+        Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
     post,
     path = "/api/account/crm/classifications",
     request_body = CrmClassificationCreateRequest,
@@ -629,6 +765,7 @@ pub async fn crm_create_classification(
         (status = 200, body = CrmClassificationDto),
         (status = 404, body = ApiErrorResponse),
         (status = 409, body = ApiErrorResponse),
+        (status = 400, body = ApiErrorResponse),
     ),
     operation_id = "crmUpdateClassification"
 )]
@@ -639,7 +776,7 @@ pub async fn crm_update_classification(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (_, _, _, _) = match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
+    let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
         Ok(v) => v,
         Err(res) => return res,
     };
@@ -651,11 +788,14 @@ pub async fn crm_update_classification(
         Ok(r) => r,
         Err(res) => return res,
     };
-    let store = match require_crm_store(&state) {
+    let store = match catalog_store(&state, &session.email, false).await {
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.update_classification(&kind, uuid, &req).await {
+    match store
+        .update_classification(&session.email, &kind, uuid, &req)
+        .await
+    {
         Ok(item) => json_ok(StatusCode::OK, &item),
         Err(err) => map_crm_error(err),
     }
@@ -671,6 +811,7 @@ pub async fn crm_update_classification(
     responses(
         (status = 200, body = EmptyObject),
         (status = 409, body = ApiErrorResponse),
+        (status = 404, body = ApiErrorResponse),
     ),
     operation_id = "crmDeleteClassification"
 )]
@@ -680,7 +821,7 @@ pub async fn crm_delete_classification(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (_, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+    let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
         Ok(v) => v,
         Err(res) => return res,
     };
@@ -688,11 +829,14 @@ pub async fn crm_delete_classification(
         Ok(u) => u,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_id"),
     };
-    let store = match require_crm_store(&state) {
+    let store = match catalog_store(&state, &session.email, false).await {
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.delete_classification(&kind, uuid).await {
+    match store
+        .delete_classification(&session.email, &kind, uuid)
+        .await
+    {
         Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
         Err(err) => map_crm_error(err),
     }
@@ -704,6 +848,9 @@ pub async fn crm_delete_classification(
     request_body = CrmClassificationReorderRequest,
     responses(
         (status = 200, body = EmptyObject),
+        (status = 400, body = ApiErrorResponse),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
     ),
     operation_id = "crmReorderClassifications"
 )]
@@ -713,7 +860,7 @@ pub async fn crm_reorder_classifications(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (_, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+    let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(res) => return res,
     };
@@ -721,11 +868,11 @@ pub async fn crm_reorder_classifications(
         Ok(r) => r,
         Err(res) => return res,
     };
-    let store = match require_crm_store(&state) {
+    let store = match catalog_store(&state, &session.email, false).await {
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.reorder_classifications(&req).await {
+    match store.reorder_classifications(&session.email, &req).await {
         Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
         Err(err) => map_crm_error(err),
     }
@@ -818,6 +965,78 @@ pub async fn crm_resolve_identities(
         .await
     {
         Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/identities/link",
+    request_body = CrmLinkIdentitiesRequest,
+    responses(
+        (status = 200, body = CrmLinkIdentitiesResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+        (status = 413, body = ApiErrorResponse),
+        (status = 415, body = ApiErrorResponse),
+        (status = 500, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse)
+    ),
+    operation_id = "crmLinkIdentities"
+)]
+pub async fn crm_link_identities(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    if !state
+        .sessions
+        .as_ref()
+        .is_some_and(|sessions| sessions.is_super_admin(&session.email))
+    {
+        return json_error(StatusCode::FORBIDDEN, "request_not_allowed");
+    }
+    let req: CrmLinkIdentitiesRequest = match parse_json(&headers, &body, 64 * 1024) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let links = match CrmStore::validate_links(&req) {
+        Ok(links) => links,
+        Err(err) => return map_crm_error(err),
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    let chat = crate::chat::service::ChatCoreService::new(&state);
+    for id in links.connections() {
+        let connection = match chat.get_connection(id).await {
+            Ok(connection) => connection,
+            Err(err) => return super::chat::map_chat_error(err),
+        };
+        if let Err(err) =
+            crate::chat::routing::resolve_connection_authority(&state, &connection).await
+        {
+            return super::chat::map_chat_error(err);
+        }
+    }
+    let mail_enabled = state
+        .integrations
+        .as_ref()
+        .is_some_and(|admin| admin.gmail.borrow().as_ref().is_some_and(|cfg| cfg.enabled));
+    match store
+        .link_identities(&session.email, links, mail_enabled)
+        .await
+    {
+        Ok(result) => json_ok(StatusCode::OK, &result),
         Err(err) => map_crm_error(err),
     }
 }

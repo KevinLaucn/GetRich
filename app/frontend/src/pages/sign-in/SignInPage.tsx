@@ -8,6 +8,7 @@ import { GLASS_LEAN, SHELL_TOKENS } from '@/components/blocks/app-shell/componen
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
+import { publicDocumentPaths } from '@/config/page-paths';
 import {
   desktopPlatform,
   getActiveDesktopServer,
@@ -24,6 +25,12 @@ export interface SignInPageProps {
 const PROVIDERS = [
   { name: 'Google', Icon: GoogleLogo },
   { name: 'Apple', Icon: AppleLogo },
+];
+
+const publicDocuments = [
+  { label: '隐私政策', href: publicDocumentPaths.privacy },
+  { label: '服务条款', href: publicDocumentPaths.terms },
+  { label: '数据删除', href: publicDocumentPaths.dataDeletion },
 ];
 
 const controlSkeleton = 'h-9 rounded-full motion-reduce:animate-none';
@@ -255,6 +262,36 @@ export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
               </Button>
             </form>
           )}
+          <nav aria-label="服务与隐私" className="mt-4 flex flex-wrap justify-center">
+            {publicDocuments.map(({ label, href }) =>
+              desktopMode ? (
+                <Button
+                  key={href}
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  disabled={!serverStatus}
+                  onClick={() => {
+                    if (!serverStatus) return;
+                    void desktopPlatform.openExternalUrl(new URL(href, serverStatus.serverOrigin).href)
+                      .catch(() => setError('无法打开页面，请检查默认浏览器设置。'));
+                  }}
+                >
+                  {label}
+                </Button>
+              ) : (
+                <Button
+                  key={href}
+                  variant="link"
+                  size="xs"
+                  nativeButton={false}
+                  render={<a href={href} target="_blank" rel="noopener noreferrer" />}
+                >
+                  {label}
+                </Button>
+              ),
+            )}
+          </nav>
         </div>
       </section>
     </main>

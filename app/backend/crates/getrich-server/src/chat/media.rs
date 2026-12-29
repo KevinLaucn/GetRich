@@ -82,12 +82,14 @@ impl MediaStore {
             req = req.header("content-type", mime).body(data);
         }
         let res = req.send().await.map_err(unavailable)?;
-        if !res.status().is_success()
-            && !(method == reqwest::Method::DELETE && res.status().as_u16() == 404)
+        let status = res.status();
+        if status.is_success()
+            || (method == reqwest::Method::DELETE && status == reqwest::StatusCode::NOT_FOUND)
         {
-            return Err(Error::UpstreamUnavailable);
+            Ok(res)
+        } else {
+            Err(Error::UpstreamUnavailable)
         }
-        Ok(res)
     }
 
     async fn put(
@@ -146,11 +148,10 @@ async fn metadata(
     }
     let name = safe_name(name);
     let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
-    if upload
-        && !ext.eq_ignore_ascii_case(info.extension)
-        && !(info.extension == "jpg" && ext.eq_ignore_ascii_case("jpeg"))
-        && !(info.extension == "ogg" && ext.eq_ignore_ascii_case("opus"))
-    {
+    let extension_matches = ext.eq_ignore_ascii_case(info.extension)
+        || (info.extension == "jpg" && ext.eq_ignore_ascii_case("jpeg"))
+        || (info.extension == "ogg" && ext.eq_ignore_ascii_case("opus"));
+    if upload && !extension_matches {
         return Err(Error::CapabilityUnsupported("media_format"));
     }
     let stem = stem.trim_matches([' ', '.']);

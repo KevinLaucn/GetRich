@@ -6,6 +6,7 @@ COPY package.json package-lock.json ./
 COPY app/frontend/package.json ./app/frontend/
 RUN npm ci --ignore-scripts --no-audit --no-fund && mkdir -p app/frontend/node_modules
 COPY app/frontend/index.html app/frontend/vite.config.js app/frontend/tsconfig.json ./app/frontend/
+COPY app/frontend/privacy.html app/frontend/terms.html app/frontend/data-deletion.html ./app/frontend/
 COPY app/frontend/src ./app/frontend/src
 COPY app/frontend/public ./app/frontend/public
 COPY app/contracts/http ./app/contracts/http

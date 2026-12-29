@@ -6,6 +6,55 @@ use getrich_core::chat::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+    let mut request = Vec::new();
+    loop {
+        let mut buf = [0; 1024];
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(n > 0);
+        request.extend_from_slice(&buf[..n]);
+        if let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+            let headers = std::str::from_utf8(&request[..pos]).unwrap();
+            let length = headers
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_, val)| val.trim().parse::<usize>().unwrap())
+                .unwrap_or(0);
+            if request.len() >= pos + 4 + length {
+                break;
+            }
+        }
+    }
+    String::from_utf8(request).unwrap()
+}
+
+async fn write_json(socket: &mut tokio::net::TcpStream, payload: &str) {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    socket.write_all(response.as_bytes()).await.unwrap();
+}
+
+pub(super) async fn graph_fixture<const N: usize>(
+    responses: [&'static str; N],
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for payload in responses {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            requests.push(read_request(&mut socket).await);
+            write_json(&mut socket, payload).await;
+        }
+        requests
+    });
+    (base, fixture)
+}
+
 async fn run_peer_identity_roundtrip(channel: ChatChannel) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -59,27 +108,11 @@ async fn run_peer_identity_roundtrip(channel: ChatChannel) {
                 continue;
             }
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            loop {
-                let mut buf = [0; 1024];
-                let n = socket.read(&mut buf).await.unwrap();
-                assert!(n > 0);
-                request.extend_from_slice(&buf[..n]);
-                if let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let headers = std::str::from_utf8(&request[..pos]).unwrap();
-                    let length = headers
-                        .lines()
-                        .filter_map(|line| line.split_once(':'))
-                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                        .map(|(_, val)| val.trim().parse::<usize>().unwrap())
-                        .unwrap_or(0);
-                    if request.len() >= pos + 4 + length {
-                        break;
-                    }
-                }
-            }
-            let req = String::from_utf8(request).unwrap();
+            let req = read_request(&mut socket).await;
             let line = req.lines().next().unwrap();
+            if channel == ChatChannel::Instagram {
+                assert!(line.contains("/v27.0/"));
+            }
             match step {
                 0 => assert!(line.contains("/100/conversations?")),
                 1 => {
@@ -141,12 +174,7 @@ async fn run_peer_identity_roundtrip(channel: ChatChannel) {
                 5 => assert!(line.contains("/100/conversations?") && line.contains("user_id=777")),
                 _ => unreachable!(),
             }
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                payload.len(),
-                payload
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
+            write_json(&mut socket, payload).await;
         }
     });
     let adapter: Box<dyn ChatProviderAdapter> = match channel {
@@ -342,16 +370,35 @@ fn pagination_and_oauth_contract_fail_closed() {
     );
     let url = reqwest::Url::parse(&instagram::build_instagram_oauth_url(
         "app",
+        "1234",
         "https://example.test/callback",
         "state",
     ))
     .unwrap();
     let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
-    assert_eq!(params.get("force_reauth").map(|s| s.as_ref()), Some("true"));
-    assert_eq!(
-        params.get("enable_fb_login").map(|s| s.as_ref()),
-        Some("false")
-    );
+    assert_eq!(url.host_str(), Some("www.facebook.com"));
+    assert_eq!(url.path(), "/dialog/oauth");
+    assert_eq!(params["config_id"], "1234");
+    assert_eq!(params["client_id"], "app");
+    assert_eq!(params["redirect_uri"], "https://example.test/callback");
+    assert_eq!(params["state"], "state");
+    assert_eq!(params["response_type"], "code");
+    assert_eq!(params["prompt"], "login");
+    for legacy in ["force_reauth", "enable_fb_login", "scope"] {
+        assert!(!params.contains_key(legacy));
+    }
+    for config in [None, Some("5555")] {
+        let url = reqwest::Url::parse(&facebook::build_facebook_oauth_url(
+            "app",
+            config,
+            "https://example.test/facebook",
+            "state",
+        ))
+        .unwrap();
+        let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(params.get("config_id").map(|id| id.as_ref()), config);
+        assert_eq!(params.contains_key("scope"), config.is_none());
+    }
     let encoded =
         client::graph_object_url("https://example.test", "opaque+/id=", Some("messages")).unwrap();
     assert_eq!(encoded.path_segments().unwrap().count(), 3);

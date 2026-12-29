@@ -12,6 +12,7 @@ pub mod meta;
 pub mod oauth;
 pub mod outbound;
 pub mod shipping;
+pub mod threads;
 pub mod vaultwarden;
 pub mod web_push;
 pub mod wechat_ilink;

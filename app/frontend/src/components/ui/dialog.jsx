@@ -99,11 +99,15 @@ function DialogCornerClose({ Close = DialogClose, disabled = false, label = '关
   );
 }
 
-function DialogHeader({ className, ...props }) {
+function DialogHeader({ className, variant = 'default', ...props }) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn('workspace-dialog-header workspace-card-surface flex flex-col', className)}
+      className={cn(
+        'workspace-dialog-header flex flex-col',
+        variant === 'brand' ? 'items-center pt-5 text-center' : 'workspace-card-surface',
+        className,
+      )}
       {...props}
     />
   );

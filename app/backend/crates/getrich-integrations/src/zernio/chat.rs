@@ -551,6 +551,7 @@ impl ChatProviderAdapter for ZernioChatAdapter {
         let items = rows
             .into_iter()
             .map(|row| ChatConversation {
+                starred: false,
                 connection_id: connection.connection_id,
                 conversation_id: None,
                 display_number: None,

@@ -278,6 +278,8 @@ regression: try {
         mailBlockedSenders: [],
       });
     }
+    // Exercise backward compatibility with an SSE-only server without the delivery endpoint.
+    if (chatOnly && path === '/api/account/notifications/wait') return reply(404, { error: 'missing_route' });
     if (chatOnly && path === '/api/account/mail-push/foreground/ack') {
       receipts.push(JSON.parse(request.postData).receipt);
       return reply(200, { accepted: true });
@@ -535,7 +537,8 @@ regression: try {
       if (await evaluate("document.body?.innerText.includes('Cold Inbox Thread') && !!window.stream")) break;
       await wait(80);
     }
-    assert.equal(await evaluate('window.stream?.url'), '/api/account/mail-push/foreground');
+    const streamUrl = await evaluate('window.stream?.url');
+    assert.equal(new URL(streamUrl, BASE_URL).href, `${BASE_URL}/api/account/mail-push/foreground`);
     const receipt = '11111111-2222-4333-8444-555555555555';
     await evaluate(`(async () => {
       await navigator.serviceWorker.register('/mail-push-sw.js', { scope: '/app/' });
@@ -735,12 +738,12 @@ regression: try {
     assert.equal(await evaluate("document.querySelectorAll('[data-mail-send-failure]').length"), 2);
     assert.ok(!await evaluate("document.body.innerText.includes('发送待处理')"));
     await evaluate(`document.querySelector('${failedRow}').click()`);
-    await until("document.querySelector('[role=dialog]')?.innerText.includes('邮箱服务限流，未发送')");
+    await until("document.querySelector('[role=dialog]')?.innerText.includes('邮箱服务限流，邮件未发送')");
     assert.equal(await evaluate("document.querySelector('[role=dialog] ul')?.children.length"), 1);
     await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
     await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
     await until("!document.querySelector('[role=dialog]')");
-    await evaluate("document.querySelector('button[aria-label^=发送记录]').click()");
+    await evaluate(`document.querySelector('${sentNav} [data-mail-folder-send-failure][role=button][title=查看发送记录]').click()`);
     await until("document.querySelector('[role=dialog] ul')?.children.length === 3");
     assert.equal(sendRequests.length, 0);
     console.log('Verified normal Sent rows, exact bounce marker, sidebar/failed-attempt indicators and no resend.');
@@ -827,6 +830,7 @@ regression: try {
     };
     const defaultArchive = process.argv.includes('--default-archive');
     for (const alternate of [false, true]) {
+      const previousSendCount = sendRequests.length;
       const button = '[data-mail-action=reply]:not(:disabled)';
       if (!await evaluate(`!!document.querySelector('${button}')`)) {
         await click('.mx-row');
@@ -850,11 +854,17 @@ regression: try {
         await click(send);
       }
       await until(`!document.querySelector('${modal}')`);
+      // Closing the composer precedes the async POST reaching the fixture.
+      for (let i = 0; i < 100 && sendRequests.length === previousSendCount; i++) await wait(30);
+      assert.equal(sendRequests.length, previousSendCount + 1);
       const sent = sendRequests.at(-1);
       assert.equal(sent.kind, 'reply');
       assert.equal(sent.archiveAfterSend === true, alternate ? !defaultArchive : defaultArchive);
       if (sent.archiveAfterSend && process.argv.includes('--archive-failure')) {
-        await until("document.body.innerText.includes('邮箱服务已受理，归档尚未确认')");
+        await until("[...document.querySelectorAll('[data-sonner-toast] [data-placement=corner]')].some(el => el.textContent.includes('发送已受理，归档未完成') && el.textContent.includes('无须重新发送'))");
+      } else {
+        // The confirmed result invalidates this thread's compose source.
+        await until("[...document.querySelectorAll('[data-event=mailSent][data-placement=top]')].some(el => el.textContent.includes('已受理'))");
       }
     }
     assert.equal(sendRequests.length, 2);
@@ -920,8 +930,9 @@ regression: try {
     await waitFor(`Boolean(${allMailRow})`);
     for (let n = 0; n < 100 && !mailTotalRequests; n++) await wait(40);
     assert.ok(mailTotalRequests, 'The sidebar must request the all-mail count');
-    const expectedTotalLabel = mailTotalCount === null ? null : String(mailTotalCount);
-    await waitFor(`((${allMailRow})?.querySelector('.workspace-nav-count')?.textContent ?? null) === ${JSON.stringify(expectedTotalLabel)}`);
+    // Mailbox totals are not unread badges. Verify both the visible unread count and the unbadged archive.
+    await waitFor(`document.querySelector('[data-workspace-row="收件箱"] .workspace-nav-count')?.textContent === '3'`);
+    assert.equal(await evaluate(`(${allMailRow}).querySelector('.workspace-nav-count') === null`), true);
     await waitFor(`document.querySelector(${JSON.stringify(fixtureRow + ' .mx-from')})?.textContent.trim() === 'Customer With A Very Long Name → 我'`);
     await waitFor(`Boolean(document.querySelector('.mx-account-trigger img')?.naturalWidth)`);
     // The list toolbar shows live sync status while syncing and a refresh
@@ -1018,7 +1029,7 @@ regression: try {
     assert.ok(inboxRequests.length > beforeRefresh, 'Refresh button must reload the list');
     await evaluate(`[...document.querySelectorAll('a,button')].find((el) => el.textContent.trim() === '已发送')?.click()`);
     await waitFor(`document.querySelector('.mx-from')?.textContent.trim() === '我 → Customer'`);
-    console.log(JSON.stringify({ wide, narrow, avatar: true, refreshControl: true, incoming: true, outgoing: true, allMailCount: true }));
+    console.log(JSON.stringify({ wide, narrow, avatar: true, refreshControl: true, incoming: true, outgoing: true, unreadBadge: true }));
     break regression;
   }
   const initialCount = inboxRequests.filter((r) => r.account === ACC_1 && (r.view === 'inbox' || r.view === 'all')).length;
@@ -1161,8 +1172,16 @@ regression: try {
       assert.ok(saved[0].body.includes('Hello from browser test'));
       const reconnect = `document.querySelector('a[href="/app/settings/mail"][aria-label="重新授权"]')`;
       await waitFor(`!!${reconnect}`);
-      await evaluate(`${reconnect}.click()`);
-      await waitFor("location.pathname === '/app/settings/mail'");
+      if (process.argv.includes('--admission-reopen')) {
+        await evaluate("history.pushState(null, '', '/app/home'); window.dispatchEvent(new Event('workspace:navigate'))");
+        await waitFor("location.pathname === '/app/home' && !document.querySelector('.mx-nav')");
+        await evaluate(`${btn('打开草稿')}.click()`);
+        await waitFor(`location.search === '?tab=drafts' && ${subject}?.value === 'Durable Send Test' && !!${btn('发送')}`);
+        assert.ok((await evaluate('document.body.innerText')).includes('Hello from browser test'));
+      } else {
+        await evaluate(`${reconnect}.click()`);
+        await waitFor("location.pathname === '/app/settings/mail'");
+      }
       await navigateDocument(call, evaluate, BASE_URL + '/app/mail?tab=drafts');
       await waitFor(`!!${row}`);
       await evaluate(`${row}.click()`);
@@ -1182,6 +1201,8 @@ regression: try {
       await evaluate(`${btn('立即查看状态')}.click()`);
       await waitFor("document.body.innerText.includes('发送结果需人工核对') && document.body.innerText.includes('自动核对已结束') && document.body.innerText.includes('不要再次发送')");
       assert.ok(admissionStatusReads.length > reads, 'Manual status wake must issue a read of the existing attempt');
+      // The top status card exits while the permanent corner alert enters.
+      await waitFor(`!!document.querySelector('[data-event="mailSendFailed"][data-placement="corner"]') && !${btn('立即查看状态')}`);
       assert.ok(!await evaluate(`!!${btn('立即查看状态')}`), 'Terminal state must not offer another automatic status wake');
       assert.ok(await evaluate(`!!${btn('查看发送记录')}`), 'Terminal state must offer read-only send history');
       assert.ok(!await evaluate(`!!${btn('打开草稿')}`), 'Unproven rejection must not restore an editable draft');
@@ -1233,7 +1254,8 @@ regression: try {
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 5000;
     const tick = () => {
-      if (document.body.innerText.includes('等待发送') && document.body.innerText.includes('撤销')) return resolve(true);
+      if ([...document.querySelectorAll('[data-sonner-toast] [data-placement=top]')].some(el =>
+        el.textContent.includes('等待发送') && el.textContent.includes('撤销发送') && /[1-5] *秒/.test(el.textContent))) return resolve(true);
       if (Date.now() > deadline) return reject(new Error('Undo toast did not appear: ' + document.body.innerText.slice(0, 400)));
       setTimeout(tick, 30);
     };
@@ -1244,7 +1266,7 @@ regression: try {
 
   // Click Undo
   await evaluate(`(() => {
-    const undoBtn = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '撤销');
+    const undoBtn = [...document.querySelectorAll('[data-placement=top] button')].find((b) => b.textContent?.trim() === '撤销发送');
     if (!undoBtn) throw new Error('Undo button missing');
     undoBtn.click();
   })()`);

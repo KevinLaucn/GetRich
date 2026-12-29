@@ -291,6 +291,15 @@ export const apiOperationMetadata = {
     "bodyRequired": false,
     "bodyContentTypes": []
   },
+  "configureMetaFacebookWebhook": {
+    "method": "POST",
+    "path": "/api/account/integrations/meta/facebook/webhook",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
   "crmAddIdentity": {
     "method": "POST",
     "path": "/api/account/crm/contacts/{id}/identities",
@@ -418,6 +427,15 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "crmLinkIdentities": {
+    "method": "POST",
+    "path": "/api/account/crm/identities/link",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
   "crmListAddressMail": {
     "method": "GET",
     "path": "/api/account/crm/mail/threads",
@@ -491,6 +509,18 @@ export const apiOperationMetadata = {
       "integrationAccountId": "string"
     }
   },
+  "crmMailParticipants": {
+    "method": "GET",
+    "path": "/api/account/crm/mail/participants",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": [],
+    "queryTypes": {
+      "q": "string",
+      "cursor": "string",
+      "limit": "integer"
+    }
+  },
   "crmPatchRecord": {
     "method": "PATCH",
     "path": "/api/account/crm/records/{kind}/{id}",
@@ -539,6 +569,15 @@ export const apiOperationMetadata = {
   "crmResolveIdentities": {
     "method": "POST",
     "path": "/api/account/crm/identities/resolve",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "crmSaveSources": {
+    "method": "PUT",
+    "path": "/api/account/crm/sources",
     "transport": "json",
     "bodyRequired": true,
     "bodyContentTypes": [
@@ -736,9 +775,23 @@ export const apiOperationMetadata = {
     "bodyRequired": false,
     "bodyContentTypes": []
   },
+  "getMetaFacebookWebhook": {
+    "method": "GET",
+    "path": "/api/account/integrations/meta/facebook/webhook",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": []
+  },
   "getMetaInstagramConfig": {
     "method": "GET",
     "path": "/api/account/integrations/meta/instagram/configuration",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": []
+  },
+  "getMetaThreadsConfig": {
+    "method": "GET",
+    "path": "/api/account/integrations/meta/threads/configuration",
     "transport": "json",
     "bodyRequired": false,
     "bodyContentTypes": []
@@ -1446,6 +1499,24 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "notificationClaim": {
+    "method": "POST",
+    "path": "/api/account/notifications/claim",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "notificationWait": {
+    "method": "POST",
+    "path": "/api/account/notifications/wait",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
   "postConnectionChanges": {
     "method": "POST",
     "path": "/api/account/chat/connections/changes",
@@ -1512,6 +1583,15 @@ export const apiOperationMetadata = {
   "postConnectionSendIntent": {
     "method": "POST",
     "path": "/api/account/chat/connections/send-intent",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "postConnectionStar": {
+    "method": "POST",
+    "path": "/api/account/chat/connections/star",
     "transport": "json",
     "bodyRequired": true,
     "bodyContentTypes": [
@@ -1600,7 +1680,10 @@ export const apiOperationMetadata = {
     "path": "/api/account/mail-push/foreground",
     "transport": "sse",
     "bodyRequired": false,
-    "bodyContentTypes": []
+    "bodyContentTypes": [],
+    "queryTypes": {
+      "signalsOnly": "boolean"
+    }
   },
   "pushStatus": {
     "method": "GET",
@@ -1654,6 +1737,15 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "putMetaThreadsConfig": {
+    "method": "PUT",
+    "path": "/api/account/integrations/meta/threads/configuration",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
   "putNativeWebsiteConnection": {
     "method": "PUT",
     "path": "/api/account/chat/connections/native-website",
@@ -1673,6 +1765,15 @@ export const apiOperationMetadata = {
       "account": "string",
       "id": "string"
     }
+  },
+  "refreshMetaThreads": {
+    "method": "POST",
+    "path": "/api/account/integrations/meta/threads/refresh",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
   },
   "saveMailDraft": {
     "method": "POST",
@@ -1780,6 +1881,13 @@ export const apiOperationMetadata = {
   "startMetaInstagramOauth": {
     "method": "GET",
     "path": "/api/account/integrations/meta/instagram/oauth/start",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": []
+  },
+  "startMetaThreadsOauth": {
+    "method": "GET",
+    "path": "/api/account/integrations/meta/threads/oauth/start",
     "transport": "json",
     "bodyRequired": false,
     "bodyContentTypes": []

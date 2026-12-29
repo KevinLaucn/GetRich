@@ -12,6 +12,7 @@ pub mod integration_settings;
 pub mod mail_asset_reader;
 mod mail_avatar_cache;
 pub mod mail_notifications;
+mod mail_open_notices;
 pub mod mail_r2_cache;
 pub mod mail_translation;
 pub mod notifications;

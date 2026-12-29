@@ -57,7 +57,6 @@ export function AppShell({
   navigationHost,
   vaultEnabled = false,
   toolsEnabled = false,
-  webdavEnabled = false,
   onActiveChange,
   children,
   assistant,
@@ -86,8 +85,7 @@ export function AppShell({
         showTrigger={!navigationHost}
         active={railItem}
         vaultEnabled={vaultEnabled}
-          toolsEnabled={toolsEnabled}
-          webdavEnabled={webdavEnabled}
+        toolsEnabled={toolsEnabled}
         onActiveChange={setRailItem}
         onSearch={onSearch}
         onSettings={onSettings}

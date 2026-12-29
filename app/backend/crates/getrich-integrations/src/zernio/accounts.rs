@@ -35,9 +35,32 @@ impl Account {
             return None;
         }
         let channel = channel(&self.platform)?;
-        let label = compact(self.display_name, 120)
-            .or_else(|| compact(self.username, 120))
-            .unwrap_or_else(|| platform(channel).to_owned());
+        let username = compact(self.username, 120);
+        let name = compact(self.display_name, 120);
+        let label = match channel {
+            SocialInboxChannel::Instagram => username
+                .map(|value| format!("@{}", value.trim_start_matches('@')))
+                .or(name),
+            SocialInboxChannel::Whatsapp => {
+                // Only use a number actually supplied by the provider, never a platform ID.
+                let phone = |value: &String| {
+                    let digits = value.bytes().filter(u8::is_ascii_digit).count();
+                    (7..=15).contains(&digits)
+                        && value
+                            .trim_start_matches('+')
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || matches!(b, b' ' | b'-' | b'(' | b')'))
+                };
+                username
+                    .as_ref()
+                    .filter(|s| phone(s))
+                    .cloned()
+                    .or(name)
+                    .or(username)
+            }
+            SocialInboxChannel::Facebook => name.or(username),
+        }
+        .unwrap_or_else(|| platform(channel).to_owned());
         Some(SocialInboxAccount {
             id: self.id,
             channel,
@@ -156,5 +179,30 @@ pub(crate) fn social_channel_to_chat(ch: SocialInboxChannel) -> ChatChannel {
         SocialInboxChannel::Facebook => ChatChannel::Facebook,
         SocialInboxChannel::Instagram => ChatChannel::Instagram,
         SocialInboxChannel::Whatsapp => ChatChannel::Whatsapp,
+    }
+}
+
+#[cfg(test)]
+mod inbox_account_tests {
+    use super::*;
+
+    #[test]
+    fn account_labels_distinguish_channel_identities() {
+        let label = |platform: &str, username: &str, display: &str| {
+            let account: Account = serde_json::from_value(serde_json::json!({
+                "id": "internal-only", "status": "connected", "platform": platform,
+                "username": username, "displayName": display,
+            }))
+            .unwrap();
+            account.inbox_account().unwrap().label
+        };
+        assert_eq!(label("instagram", "@shop", "Name"), "@shop");
+        assert_eq!(label("instagram", "shop", "Name"), "@shop");
+        assert_eq!(
+            label("whatsapp", "+1 202 555 0146", "Sales"),
+            "+1 202 555 0146"
+        );
+        assert_eq!(label("whatsapp", "sales", "+12025550182"), "+12025550182");
+        assert_eq!(label("facebook", "store", "Shop Page"), "Shop Page");
     }
 }

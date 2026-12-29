@@ -70,7 +70,7 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
         id: 'chat',
         name: '渠道',
         icon: MessagesSquare,
-        keywords: '聊天 Chat 渠道 实时聊天 聊天小部件 回复偏好',
+        keywords: '聊天 Chat 渠道 实时聊天 聊天小部件 回复偏好 Facebook Instagram Threads',
       },
       {
         id: 'ai',
@@ -86,9 +86,9 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
       { id: 'features', name: '功能管理', icon: Wrench, keywords: '工具 运费查询 WebDAV 文件同步 备份 功能 开启 关闭 实验性 物流 FedEx UPS 云途 发货地' },
       {
         id: 'crm',
-        name: 'CRM',
+        name: '联系人',
         icon: UsersRound,
-        keywords: '客户 联系人 公司 来源 拖拽 排序 公海 ETSY INS WhatsApp',
+        keywords: 'CRM 客户 公司 分类 标签 来源 自动同步 手动添加 Etsy Instagram INS WhatsApp',
       },
       { id: 'labels', name: '标签', icon: Tags, keywords: '全局标签 分类 邮件标签 Chat 会话' },
     ],

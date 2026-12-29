@@ -1,3 +1,5 @@
+import type { NotificationInput } from '@/components/common/notifications';
+
 export type MailSyncState = 'idle' | 'running' | 'retrying' | 'complete' | 'failed';
 
 export interface MailSyncStatusInput {
@@ -118,8 +120,9 @@ export function mailSyncStatusChanged(last: NormalizedMailSyncStatus | null, nex
 }
 
 export function mailSyncRequestNotice(value: MailSyncStatusInput & { requested?: boolean | null }) {
+  // The POST persists an intent and may return the previous idle snapshot.
   if (value.requested) return value.state === 'bootstrapping' || value.state === 'syncing'
-    ? '已开始重新同步' : '同步检查已完成';
+    ? '已开始重新同步' : '已提交同步请求';
   if (value.state === 'rate_limited') return '邮箱服务暂时限流，请稍后重试。';
   if (['auth_blocked', 'revoked', 'reauth_required'].includes(value.state ?? '') || value.error === 'provider_auth')
     return '邮箱授权已失效，请重新授权。';
@@ -233,4 +236,43 @@ export function syncNotification(
     return 'failed';
   }
   return null;
+}
+
+/** Only a job observed during this session may announce completion. A
+ * changing Gmail denominator or a fresh idle snapshot alone is not proof. */
+export function mailSyncFeedback(
+  previous: NormalizedMailSyncStatus | undefined,
+  current: NormalizedMailSyncStatus,
+  request?: MailSyncStatusInput & { requested?: boolean | null },
+  resumeProgress = false,
+): NotificationInput | 'dismiss' | null {
+  const running = previous?.enabled && isSyncInProgress(previous);
+  if (request && !request.requested && (!current.enabled || current.state !== 'running')) {
+    return { tone: 'error', event: 'syncFailed', title: mailSyncRequestNotice(request) };
+  }
+  if (!current.enabled) return running ? 'dismiss' : null;
+  if (current.state === 'running' || (current.state === 'retrying' && running)) {
+    if (!request && !resumeProgress && running && current.state === previous.state && current.syncedCount === previous.syncedCount &&
+      current.totalCount === previous.totalCount && current.error === previous.error) return null;
+    const progress = syncProgress(current);
+    const label = syncProgressLabel(current);
+    return {
+      event: 'syncRunning', tone: 'progress',
+      title: current.state === 'running' ? '正在同步邮件' : current.error === 'provider_limit' ? '同步限流，等待重试' : '等待同步重试',
+      description: label ? `已同步 ${label}` : undefined,
+      progress: progress ? Math.floor(progress.value * 100 / progress.max) : undefined,
+    };
+  }
+  if (request) return { tone: 'info', title: mailSyncRequestNotice(request) };
+  const terminal = syncNotification(previous, current);
+  if (terminal === 'failed' || (running && current.state === 'failed')) {
+    return { tone: 'error', event: 'syncFailed', title: '邮件同步失败', description: syncFailureHint(current) };
+  }
+  if (!running) return null;
+  const advanced = current.lastSyncedAt &&
+    (!previous.lastSyncedAt || Date.parse(current.lastSyncedAt) > Date.parse(previous.lastSyncedAt));
+  if (terminal === 'complete' || (current.state === 'idle' && advanced)) {
+    return { tone: 'success', event: 'syncCompleted', title: '邮件同步完成', description: syncCountLabel(current) };
+  }
+  return 'dismiss';
 }

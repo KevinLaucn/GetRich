@@ -1,4 +1,5 @@
 import { useRef, useState, type ChangeEvent } from 'react';
+import { ListError } from '@/components/list';
 import { useQuery } from '@tanstack/react-query';
 import {
   Download,
@@ -147,9 +148,9 @@ export function ContactFilesTab({ kind, recordId, profile }: ContactFilesTabProp
         <FrameHeader className="flex-row flex-wrap items-center justify-between gap-3">
           <FrameTitle>客户文件</FrameTitle>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="w-48">
+            <div className="w-48 max-w-full">
               <WorkspaceSearch
-                expanded
+                appearance="surface"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索文件名…"
@@ -219,13 +220,15 @@ export function ContactFilesTab({ kind, recordId, profile }: ContactFilesTabProp
         <FramePanel className="flex flex-col gap-2">
           {!isLive ? (
             <p className="py-6 text-center text-sm text-muted-foreground">
-              当前为本地演示/浏览器模式，连接服务端数据库与邮箱归档后可统一管理邮件附件与上传文件。
+              连接账号后，可在这里查看邮件附件和上传的文件。
             </p>
           ) : filesQuery.isLoading ? (
             <div className="flex flex-col gap-2">
               <Skeleton className="h-12 w-full" />
               <Skeleton className="h-12 w-full" />
             </div>
+          ) : filesQuery.isError && !filesQuery.data ? (
+            <ListError message="暂时无法读取客户文件。" onRetry={() => void filesQuery.refetch()} />
           ) : files.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">暂无关联文件。</p>
           ) : (

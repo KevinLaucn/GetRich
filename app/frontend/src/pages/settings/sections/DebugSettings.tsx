@@ -265,7 +265,7 @@ export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
             {notifications && (
               <SettingsRow
                 title="通知投递"
-                description={`最早到期：${formatHealthTime(notifications.oldestDueAt)}${notifications.activeSubscriptions !== undefined ? ` · 有效订阅 ${notifications.activeSubscriptions} 个` : ''} · 近 7 天前台已确认 ${notifications.foregroundAcknowledged7d} 次 · 推送服务已受理 ${notifications.pushServiceAccepted7d} 次`}
+                description={`最早到期：${formatHealthTime(notifications.oldestDueAt)}${notifications.activeSubscriptions !== undefined ? ` · 浏览器后台订阅 ${notifications.activeSubscriptions} 个` : ''} · 近 7 天在线端已领取 ${notifications.foregroundAcknowledged7d} 次 · 推送服务已受理 ${notifications.pushServiceAccepted7d} 次`}
               >
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <span className="text-sm text-muted-foreground tabular-nums">
@@ -279,7 +279,7 @@ export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
                       size="xs"
                       onClick={() => navigateTo(settingsSectionPath('notifications'))}
                     >
-                      去开启或重新订阅
+                      查看通知设置
                     </Button>
                   )}
                 </div>
@@ -289,7 +289,7 @@ export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
             {missingPushSubscription && (
               <div className="px-4 pb-2">
                 <p className="text-xs text-muted-foreground">
-                  检测到当前账号缺少有效的浏览器推送订阅，请前往「通知」设置开启通知或重新订阅；旧通知默认不补发。
+                  当前没有浏览器后台订阅。工作台或客户端在线时仍可接收提醒，旧通知不会补发。
                 </p>
               </div>
             )}
@@ -335,13 +335,13 @@ export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
                           setResyncingAccountId(acc.accountId);
                           try {
                             const res = await resyncMail(acc.accountId);
-                            if (res.requested) notify.success({ title: '已开始手动对账与同步' });
-                            else notify.info({ title: '同步正在进行中' });
+                            if (res.requested) notify.success({ title: '已请求邮箱对账与同步' });
+                            else notify.info({ title: '未启动新的邮箱同步', placement: 'top' });
                             await loadHealthSummary();
                           } catch (err) {
                             notify.error({
-                              title:
-                                err instanceof Error && err.message ? err.message : '触发对账失败',
+                              title: '未能启动邮箱对账',
+                              description: err instanceof Error && err.message ? err.message : '请稍后重试。',
                             });
                           } finally {
                             setResyncingAccountId(null);

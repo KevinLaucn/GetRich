@@ -1,4 +1,12 @@
-import type { ComponentPropsWithoutRef, ComponentType, ReactNode } from 'react';
+import { useWorkspaceWidth } from '@/hooks/useWorkspaceWidth';
+import {
+  useCallback,
+  useLayoutEffect,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ComponentType,
+  type ReactNode,
+} from 'react';
 import {
   WorkspaceSplit,
   WorkspaceSplitSidebar,
@@ -6,7 +14,11 @@ import {
   WorkspaceSidebarToggleButton,
   useWorkspaceSidebarCollapsed,
 } from './WorkspaceSplit';
-import { WorkspaceNavigation, WorkspaceNavigationCount, type WorkspaceNavigationRow } from './WorkspaceNavigation';
+import {
+  WorkspaceNavigation,
+  WorkspaceNavigationCount,
+  type WorkspaceNavigationRow,
+} from './WorkspaceNavigation';
 import { WorkspaceSearch, type WorkspaceSearchProps } from './WorkspaceField';
 import { Button } from '@/components/ui/button';
 
@@ -14,8 +26,10 @@ const TypedButton = Button as ComponentType<
   ComponentPropsWithoutRef<'button'> & { variant?: string; size?: string }
 >;
 
-export interface WorkspaceDirectoryCountedItem<TId extends string = string>
-  extends Omit<WorkspaceNavigationRow<TId>, 'compact' | 'trailing'> {
+export interface WorkspaceDirectoryCountedItem<TId extends string = string> extends Omit<
+  WorkspaceNavigationRow<TId>,
+  'compact' | 'trailing'
+> {
   count: ReactNode;
 }
 
@@ -37,7 +51,7 @@ export interface WorkspaceDirectoryProps<
   channels: ReadonlyArray<WorkspaceDirectoryCountedItem<TChannel>>;
   channel: TChannel;
   onChannelChange: (channel: TChannel) => void;
-  title?: ReactNode;
+  title: ReactNode;
   resultText: ReactNode;
   filtered?: boolean;
   onClear?: () => void;
@@ -45,8 +59,15 @@ export interface WorkspaceDirectoryProps<
   sidebarAction?: ReactNode;
   channelLabel?: string;
   sidebarFooter?: ReactNode;
-  showHeading?: boolean;
-  children: ReactNode;
+  collapseBelow?: number;
+  shortcuts?: {
+    label: string;
+    rows: ReadonlyArray<WorkspaceDirectoryCountedItem>;
+    active: string;
+    onSelect: (value: string) => void;
+  };
+  headerAction?: ReactNode;
+  children: ReactNode | ((search: ReactNode, toolbarHost: HTMLDivElement | null) => ReactNode);
 }
 
 const paneClass = 'workspace-pane-inset workspace-split-scroll workspace-scroll-no-gutter';
@@ -54,7 +75,11 @@ const countedRows = <TId extends string>(
   rows: ReadonlyArray<WorkspaceDirectoryCountedItem<TId>>,
   compact = true,
 ): WorkspaceNavigationRow<TId>[] =>
-  rows.map((row) => ({ ...row, compact, trailing: <WorkspaceNavigationCount>{row.count}</WorkspaceNavigationCount> }));
+  rows.map((row) => ({
+    ...row,
+    compact,
+    trailing: <WorkspaceNavigationCount>{row.count}</WorkspaceNavigationCount>,
+  }));
 
 // Shared directory chrome; the business page owns the query and filter rules.
 export function WorkspaceDirectory<
@@ -83,33 +108,66 @@ export function WorkspaceDirectory<
   sidebarAction,
   channelLabel = '沟通渠道',
   sidebarFooter,
-  showHeading = true,
+  collapseBelow,
+  shortcuts,
+  headerAction,
   children,
 }: WorkspaceDirectoryProps<TCategory, TChannel>) {
-  const [sidebarCollapsed, setSidebarCollapsed] = useWorkspaceSidebarCollapsed(
+  const [desktopCollapsed, setDesktopCollapsed] = useWorkspaceSidebarCollapsed(
     `getrich.directory.sidebar.collapsed:${sidebarLabel}`,
   );
+  // Compact navigation is transient. Resizing must not change the saved desktop preference.
+  const [pane, setPane] = useState<'sidebar' | 'main' | null>(null);
+  const onCompactChange = useCallback((next: boolean) => {
+    setPane(next ? 'main' : null);
+  }, []);
+  const compact = pane !== null;
+  const { ref: frame, width } = useWorkspaceWidth(Boolean(collapseBelow));
+  const constrained = Boolean(collapseBelow && width < collapseBelow);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => setExpanded(false), [constrained, compact]);
+  const sidebarCollapsed = compact ? pane === 'main' : constrained ? !expanded : desktopCollapsed;
+  function finishSelection() {
+    if (compact) setPane('main');
+    if (constrained) setExpanded(false);
+  }
+  const toggleSidebar = () => {
+    if (compact) setPane(sidebarCollapsed ? 'sidebar' : 'main');
+    else if (constrained) setExpanded(!expanded);
+    else setDesktopCollapsed(!desktopCollapsed);
+  };
+  const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
+  const searchInContent = typeof children === 'function';
+  const search = (
+    <WorkspaceSearch
+      appearance="surface"
+      className={searchInContent ? 'min-w-0 flex-1 @2xl/workspace-pane:max-w-xs' : 'shrink-0'}
+      aria-label={searchLabel}
+      placeholder={searchPlaceholder}
+      value={query}
+      onChange={(event) => onQueryChange(event.target.value)}
+      {...searchComposition}
+    />
+  );
   return (
-    <WorkspaceSplit sheetEdges="start end">
-      {!sidebarCollapsed && (
+    <WorkspaceSplit
+      ref={frame}
+      sheetEdges="start end"
+      narrow="switch"
+      activePane={pane ?? 'main'}
+      onCompactChange={onCompactChange}
+    >
+      {(compact || !sidebarCollapsed) && (
         <WorkspaceSplitSidebar className="workspace-split-scroll" aria-label={sidebarLabel}>
-          <header className="workspace-split-toolbar workspace-pane-header workspace-sidebar-header">
+          <header
+            className="workspace-split-toolbar workspace-pane-header workspace-sidebar-header"
+            data-compact-navigation=""
+          >
             <h2 className="text-sm font-semibold">{mainLabel}</h2>
-            <WorkspaceSidebarToggleButton
-              collapsed={false}
-              onToggle={() => setSidebarCollapsed(true)}
-            />
+            <WorkspaceSidebarToggleButton collapsed={false} onToggle={toggleSidebar} />
           </header>
           {sidebarAction && <div className="mb-3">{sidebarAction}</div>}
-          <WorkspaceSearch
-            appearance="surface"
-            className="shrink-0"
-            aria-label={searchLabel}
-            placeholder={searchPlaceholder}
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            {...searchComposition}
-          />
+          {!searchInContent && search}
           <p className="workspace-nav-section" data-first="">
             {categoryLabel}
           </p>
@@ -117,50 +175,72 @@ export function WorkspaceDirectory<
             label={categoryLabel}
             rows={countedRows(categories, true)}
             current={category}
-            onSelect={onCategoryChange}
+            onSelect={(next) => {
+              onCategoryChange(next);
+              finishSelection();
+            }}
           />
+          {shortcuts && (
+            <>
+              <p className="workspace-nav-section">{shortcuts.label}</p>
+              <WorkspaceNavigation
+                label={shortcuts.label}
+                current={shortcuts.active}
+                rows={countedRows(shortcuts.rows)}
+                onSelect={(value) => {
+                  shortcuts.onSelect(value);
+                  finishSelection();
+                }}
+              />
+            </>
+          )}
           <p className="workspace-nav-section">{channelLabel}</p>
           <WorkspaceNavigation
             label={`${mainLabel}${channelLabel}`}
             rows={countedRows(channels, false)}
             current={channel}
-            onSelect={onChannelChange}
+            onSelect={(next) => {
+              onChannelChange(next);
+              finishSelection();
+            }}
           />
           {sidebarFooter}
-          <p className="mt-6 px-2 text-xs text-muted-foreground">{demoNote}</p>
+          {demoNote && <p className="mt-6 px-2 text-xs text-muted-foreground">{demoNote}</p>}
         </WorkspaceSplitSidebar>
       )}
       <WorkspaceSplitMain aria-label={mainLabel}>
         <header className="workspace-split-toolbar workspace-pane-header">
           <div className="flex min-w-0 items-center gap-1.5">
             {sidebarCollapsed && (
-              <WorkspaceSidebarToggleButton
-                collapsed
-                onToggle={() => setSidebarCollapsed(false)}
-              />
+              <WorkspaceSidebarToggleButton collapsed onToggle={toggleSidebar} />
             )}
-            {showHeading && (
-              <div className="flex min-w-0 items-baseline gap-2">
-                <h1 className="truncate text-sm font-semibold">{title}</h1>
-                <span className="truncate text-xs text-muted-foreground" role="status">
-                  {resultText}
-                </span>
-              </div>
-            )}
-          </div>
-          {filtered && (
-            <TypedButton variant="ghost" size="xs" onClick={onClear}>
-              清除筛选
-            </TypedButton>
-          )}
-        </header>
-        <div className={paneClass}>
-          {!showHeading && (
-            <span className="sr-only" role="status">
+            <h1 className="shrink-0 text-sm font-semibold">{title}</h1>
+            <span className="truncate text-xs text-muted-foreground" role="status">
               {resultText}
             </span>
+          </div>
+          {searchInContent && constrained && sidebarCollapsed && width >= 720 && (
+            <div ref={setToolbarHost} className="min-w-0 flex-1 empty:hidden" />
           )}
-          {children}
+          {(filtered || headerAction) && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {filtered && (
+                <TypedButton variant="ghost" size="xs" onClick={onClear}>
+                  清除筛选
+                </TypedButton>
+              )}
+              {headerAction}
+            </div>
+          )}
+        </header>
+        <div
+          className={
+            searchInContent
+              ? 'workspace-pane-inset flex min-h-0 min-w-0 flex-1 flex-col'
+              : paneClass
+          }
+        >
+          {searchInContent ? children(search, toolbarHost) : children}
         </div>
       </WorkspaceSplitMain>
     </WorkspaceSplit>

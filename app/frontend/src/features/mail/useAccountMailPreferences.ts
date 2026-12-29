@@ -1,11 +1,13 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { notify } from '@/components/common/notifications';
 import {
   broadcastQueryInvalidation,
   cachePolicies,
   getActiveCacheScopeKey,
   getActiveLiveCacheOwner,
   getCacheSessionGeneration,
+  getMemoryCacheScope,
   queryKeys,
   readPersistentCache,
   removePersistentCacheEntry,
@@ -68,6 +70,11 @@ function errorStatus(reason: unknown): number | undefined {
     : undefined;
 }
 
+function retryablePreferencesError(error: unknown): boolean {
+  const status = errorStatus(error);
+  return status === undefined || status === 408 || status === 429 || status >= 500;
+}
+
 export function useAccountMailPreferences(accountEmail: string | null | undefined) {
   const queryClient = useQueryClient();
   const [saveError, setSaveError] = useState('');
@@ -79,7 +86,14 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
     enabled,
     staleTime: cachePolicies.userPreferences.staleTime,
     gcTime: cachePolicies.userPreferences.gcTime,
-    retry: (failureCount, error) => errorStatus(error) !== 401 && failureCount < 1,
+    retry: (failureCount, error) => retryablePreferencesError(error) && failureCount < 1,
+    // This read gates every online notification source. A temporary outage
+    // must not leave a running browser or tray client silent until reload.
+    refetchOnWindowFocus: query => query.state.status === 'error' && retryablePreferencesError(query.state.error),
+    refetchInterval: query => query.state.status === 'error' && retryablePreferencesError(query.state.error)
+      ? Math.min(30_000, 2_000 * 2 ** Math.min(4, query.state.errorUpdateCount - 1))
+      : false,
+    refetchIntervalInBackground: true,
     queryFn: async ({ signal }) => {
       const session = await readAccountSession(signal);
       if (session?.email !== accountEmail) {
@@ -106,8 +120,6 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
       if (errorStatus(reason) === 401) {
         queryClient.removeQueries({ queryKey });
         setSaveError(loginRequired);
-      } else {
-        setSaveError('未能保存邮件偏好，请重试。');
       }
     },
   });
@@ -120,11 +132,16 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
   const update = useCallback(
     async (patch: MailPreferencesPatch): Promise<boolean> => {
       if (!query.isSuccess || mutation.isPending) return false;
+      const scopeKey = getMemoryCacheScope();
       setSaveError('');
       try {
         await mutation.mutateAsync(patch);
         return true;
-      } catch {
+      } catch (reason) {
+        // Block/unblock callers report their own operation-specific result.
+        if (errorStatus(reason) !== 401 && patch.mailBlockedSenders === undefined) {
+          notify.error({ title: '未能保存邮件偏好，请重试。', scopeKey });
+        }
         return false;
       }
     },

@@ -17,6 +17,19 @@
 
 已有约定：[页面路径与回退边界](../../app/contracts/navigation/page-paths.mjs)、[邮件通知摘要](../../app/contracts/mail/notification-content.mjs)、[邮件设置](account-mail-preferences.md)、[邮件归档](mail-archive.md)、[聊天](chat-conversations.md)、[集成](integrations.md)。
 
+## 在线通知
+
+能力标识为 `notification-claims-v1`。请求使用当前登录会话和同源校验，通过生成的 SDK 与共享 HTTP 层调用。
+
+1. `POST /api/account/notifications/wait` 提交 `surface`（`foreground`、`windows` 或 `browser`）和设备 `timeZone`。服务端决定接收主体，返回可选 `event`。等待超时返回空对象。切换会话或窗口焦点时取消旧等待。
+2. `POST /api/account/notifications/claim` 提交一次性 `receipt` 和 `accept`。同一主体、同一会话并在有效期内才可申领。只有服务端确认 `accepted: true` 才可展示。超时、拒绝、已领取或网络结果未知均不得自行补弹。未升级服务明确返回 404 或 405 时，才回退到旧版通知通道。
+3. `GET /api/account/mail-push/foreground?signalsOnly=true` 仅接收工作台变更提示，无需浏览器推送订阅。省略或传 false 保留旧版订阅模式。Web Push 和传输确认都不能证明用户已看到通知。
+4. `HEAD /api/account/mail-push` 由 Axum 复用 `pushStatus` 的同源会话、设备和订阅验证，无响应正文。有效订阅的 GET 和 HEAD 返回 `X-GetRich-Push-Binding`，与推送载荷中的 `binding` 对照。它只用于识别订阅变化，不提供登录或授权能力。独立 Service Worker 在没有页面时也需验证，契约检查仅允许它对该路径发起同源、禁缓存、拒绝重定向的 HEAD。页面仍经共享 HTTP 层使用 GET。
+
+HEAD 返回的 `X-GetRich-Push-Policy` 按设备时区与当前偏好计算。关闭通知或处于免打扰时返回 `muted`。允许时返回空格分隔的 `enabled` 和可用的 `mail`、`chat`、`task`、`preview`、`sound` 标志。无法核实策略时只显示静音通用提示。
+
+`WorkspaceNotificationEvent` 通过 `kind` 和 `mailNotice` 区分业务和状态，`senderEmail` 仅供允许预览的新邮件使用。站内跳转从 `target` 及已知状态重建，禁止直接使用任意地址。
+
 ## WebDAV 应用密码
 
 访问凭据列表只增加 `generation` 和 `passwordAvailable`。复制时使用 `POST /api/account/webdav/credentials/{id}/reveal-password`，提交所选代次和当前管理员的 `accountPassword`。沿用集成服务的同源校验、账户密码验证、限流和访问审计。服务开启且凭据仍有效、代次一致时才返回 `{ value }`。前端直接写入剪贴板。密码不进入列表、查询缓存、持久化或日志，接口响应使用 `Cache-Control: no-store`。
@@ -33,6 +46,18 @@
 
 ### 全局客户搜索
 
-全局搜索仅在用户输入后调用 `GET /api/account/crm/search?q=…`。该接口沿用登录账号的 CRM 作用域，匹配联系人、公司、主联系方式与关联公司名称，每次最多返回 11 个只含 `id`、`type`、`name` 的导航结果，不传备注、渠道身份或完整 CRM 快照。输入为空时不请求；客户端缓存只保留在当前会话内存中。助手按同一入口查找已有记录时只接受精确 ID 匹配。客户模块原有快照与详情契约不变。
+全局搜索仅在用户输入后调用 `GET /api/account/crm/search?q=…`。该接口沿用登录账号的 CRM 作用域，匹配联系人、公司、主联系方式与关联公司名称，每次最多返回 11 个只含 `id`、`type`、`name` 的导航结果，不传备注、渠道身份或完整 CRM 快照。输入为空时不请求；客户端缓存只保留在当前会话内存中。助手按同一入口查找已有记录时只接受精确 ID 匹配。
+
+### 客户目录
+
+「设置 → 联系人」复用工作区标签接口。来源取自 `crmGetSnapshot` 的 `sources`。管理员按当前工作区的本地授权、店铺和会话连接读取账号展示名，同一平台多账号合为一项。自动来源带 `integration`、`accounts`、`inactive`、`readOnly`，不传凭据。未接入且无历史引用的平台不显示。停用后保留历史引用，重新接入复用原 ID。普通成员只管理本人手动来源，共享预置项只读。
+
+`PUT /api/account/crm/sources`（`crmSaveSources`）只提交手动来源，`previous` 为打开时的 ID 和名称列表，`items` 为保存后的有序列表，新增项 ID 为空。服务端在同一事务校验版本、作用域、重名和联系人或公司的引用。冲突返回 409，整批回滚。新渠道档案按首个已验证身份记录来源，后续关联不改写原来源。
+
+CRM 快照中的联系人和公司可带 `hasPendingTask`。该字段按当前工作区和账号的任务关联计算，仅表示是否有未完成且未取消的任务，不包含任务内容。完成、取消或重新关联任务后，客户端刷新当前作用域的客户目录。详情继续使用 `pendingTaskCount`。
 
 联系人名片通过 `crmLookupIdentity` 按账号和渠道查询。可选参数 `identityScope`、`integrationAccountId` 限定收件连接。只有唯一匹配才返回 `record`。已关联客户使用 `crmListContactMail`，未关联邮箱使用 `GET /api/account/crm/mail/threads`，传入 `email`、本地 `threadId` 和可选分页参数。后者要求已登录、邮件已启用，且该地址出现在当前可见线程的发件人、收件人或抄送人中。两个列表均按本地逻辑线程 UUID 跳转，`totalCount` 统计线程数，`thread.count` 统计合并后的邮件数。
+
+打开「关联」后，`crmMailParticipants` 在已启用的共享 Gmail 邮箱内按姓名或地址查询外部联系人，排除自有地址和发信别名。按邮箱地址升序分页，单页最多 50 条。Instagram 和 Facebook 候选来自有权限的 Chat Core 连接，参与者身份以渠道、提供方、收件连接及外部参与者 ID 确定。
+
+管理员通过 `crmLinkIdentities` 一次提交当前身份、要新增的身份和要移除的身份 ID，新增和移除各限 32 个。服务器按工作区及登录账号检查归属，在一个事务内保存。当前身份和主身份受保护，选中不同档案或共享身份存在歧义时返回冲突。没有现有档案时，至少两种不同身份才能形成仅用于渠道关联的联系人（`isChannelProfile`），不计入 CRM 客户列表或全局客户搜索。若已有一个明确归属的档案，则沿用它。详情沿用 `/app/contacts/{id}`。

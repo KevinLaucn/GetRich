@@ -1810,28 +1810,81 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
     assert_eq!(ads_cfg["authorized"], true);
     assert_eq!(ads_cfg["selectedProfileId"], "99887766");
 
-    // Both Meta callback paths use the same durable, one-time browser intent.
+    // All Meta callback paths use the same durable, one-time browser intent.
     // Use provider denial (no authorization code) so this never contacts Meta.
-    for service in ["facebook", "instagram"] {
+    for service in ["facebook", "instagram", "threads"] {
         let prefix = format!("/api/account/integrations/meta/{service}");
-        let (st, _, _) = req_json(
+        let mut body = json!({
+            "enabled": true, "appId": "1234567890", "appSecret": "synthetic-fixture-secret"
+        });
+        if service != "threads" {
+            body["verifyToken"] = json!("synthetic-fixture-token");
+            body["configId"] = json!(if service == "instagram" { "555" } else { "666" });
+        }
+        if service == "instagram" {
+            body["appSecret"] = Value::Null;
+            body["reuseFacebookSecret"] = json!(true);
+            body["confirmNonExpiring"] = json!(true);
+            body["appId"] = json!("999");
+            let (status, _, _) = req_json(
+                &app,
+                "PUT",
+                &format!("{prefix}/configuration"),
+                cookie,
+                Some(body.clone()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            body["appId"] = json!("1234567890");
+        }
+        let (st, _, configured) = req_json(
             &app,
             "PUT",
             &format!("{prefix}/configuration"),
             cookie,
-            Some(json!({
-                "enabled": true,
-                "appId": "1234567890",
-                "appSecret": "synthetic-fixture-secret",
-                "verifyToken": "synthetic-fixture-token"
-            })),
+            Some(body),
         )
         .await;
         assert_eq!(st, StatusCode::OK, "{service} config");
+        let (st, _, summary) = req_json(
+            &app,
+            "GET",
+            &format!("{prefix}/configuration"),
+            cookie,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        for data in [&summary, &configured] {
+            assert!(!data.to_string().contains("synthetic-fixture"));
+            assert_eq!(data["hasAppSecret"], true);
+            if service != "threads" {
+                assert_eq!(data["hasVerifyToken"], true);
+                assert_eq!(data["configured"], true);
+                assert_eq!(data["hasAccessToken"], false);
+                assert_eq!(data["connectedAccounts"], 0);
+            }
+        }
         let (st, headers, started) =
             req_json(&app, "GET", &format!("{prefix}/oauth/start"), cookie, None).await;
         assert_eq!(st, StatusCode::OK, "{service} oauth start");
         let url = Url::parse(started["authorizeUrl"].as_str().unwrap()).unwrap();
+        let params = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(params["client_id"], "1234567890");
+        assert!(params["redirect_uri"].ends_with(&format!("{prefix}/oauth/callback")));
+        if service == "threads" {
+            assert_eq!(url.host_str(), Some("threads.com"));
+            assert_eq!(params["scope"], "threads_basic");
+        } else {
+            assert_eq!(url.host_str(), Some("www.facebook.com"));
+            assert_eq!(
+                params["config_id"],
+                if service == "instagram" { "555" } else { "666" }
+            );
+            assert!(!params.contains_key("scope"));
+        }
         let state = url
             .query_pairs()
             .find(|(k, _)| k == "state")

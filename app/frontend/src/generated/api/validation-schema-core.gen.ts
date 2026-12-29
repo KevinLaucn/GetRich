@@ -24,6 +24,17 @@ export const zForegroundMailEvent = z.strictObject({
     title: z.string()
 });
 
+export const zMailNotice = z.enum([
+    'send_failed',
+    'mutation_failed',
+    'health',
+    'disconnected',
+    'sync_failed',
+    'send_unconfirmed',
+    'recovered',
+    'opened'
+]);
+
 export const zMailbox = z.strictObject({
     aliases: z.array(z.string()).nullish(),
     authStatus: z.string().nullish(),
@@ -116,10 +127,12 @@ export const zWorkspaceNotificationEvent = z.strictObject({
     description: z.string(),
     id: z.string(),
     kind: zNotificationKind,
+    mailNotice: zMailNotice.nullish(),
     path: z.string(),
     previewRedacted: z.boolean(),
     receipt: z.string(),
     recipient: z.string(),
+    senderEmail: z.string().nullish(),
     sourceAccountId: z.string(),
     subtitle: z.string().nullish(),
     target: zNotificationTarget,

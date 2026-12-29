@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BellOff, Mail, Monitor } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { notify } from '@/components/common/notifications';
+import { getMemoryCacheScope } from '@/lib/query-client';
 import { isMailThreadId, mailThreadPath } from '@/config/page-paths';
 import { navigateTo } from '@/lib/browser-navigation';
 import {
@@ -68,6 +69,7 @@ export function NotificationSettings({
 }: NotificationSettingsProps) {
   const [feedback, setFeedback] = useState<string>('');
   const [previewPending, setPreviewPending] = useState<boolean>(false);
+  const previewRequest = useRef<AbortController | null>(null);
   const [previewState, setPreviewState] = useState<keyof typeof mailPreviewMessages>();
   const live = usesLiveData(profile) && canUseMailEndpoint();
   const example = usesExampleData(profile);
@@ -99,10 +101,20 @@ export function NotificationSettings({
   const anySourceEnabled = mailEnabled || chatEnabled || taskEnabled;
   const saving = usesAccountApi && (!accountMailPreferences?.ready || Boolean(accountMailPreferences.pending));
 
+  useEffect(() => {
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    return () => {
+      controller.abort();
+      notify.dismiss('facai-notification-preview');
+    };
+  }, [mailEnabled, scopeValue, profile.mailNotificationPreview, profile.browserNotificationsEnabled]);
+
   const persist = async (patch: Partial<LocalProfile>): Promise<boolean> => {
     setFeedback('');
+    const scopeKey = getMemoryCacheScope();
     const saved = await updateNotificationPreferences(patch);
-    if (!saved) setFeedback('未能保存，请重试');
+    if (!saved && !usesAccountApi) notify.error({ title: '未能保存通知设置，请重试', scopeKey });
     return Boolean(saved);
   };
   const changeQuiet = (patch: Partial<LocalProfile>): void => {
@@ -128,19 +140,24 @@ export function NotificationSettings({
       } : { state: 'empty' };
     }
     if (!live) return { state: usesLiveData(profile) ? 'unsupported' : 'empty' };
+    const scopeKey = getMemoryCacheScope();
+    const signal = previewRequest.current?.signal;
+    const current = () => !signal?.aborted && scopeKey === getMemoryCacheScope();
     try {
-      const { accounts } = await readMailAccounts();
+      const { accounts } = await readMailAccounts(signal);
+      if (!current()) return { state: 'unavailable' };
       if (!accounts.length) return { state: 'not_connected' };
       const targets = accounts.filter(({ id }) => scopeValue === 'all' || scopeValue === id);
       if (!targets.length) return { state: 'scope_unavailable' };
       const results = await Promise.allSettled(
         targets.map(async ({ id }) => ({
           accountId: id,
-          messages: ((await readMailNotificationPreview(id)) as {
+          messages: ((await readMailNotificationPreview(id, signal)) as {
             messages?: Array<{ timestamp?: number } & Record<string, unknown>>;
           } | null)?.messages ?? [],
         })),
       );
+      if (!current()) return { state: 'unavailable' };
       const latest = newestMailNotification(results) as LatestNotificationMail | null;
       if (latest) return { state: 'ready', mail: latest };
       return { state: results.some(({ status }) => status === 'rejected') ? 'unavailable' : 'empty' };
@@ -153,10 +170,14 @@ export function NotificationSettings({
   };
   const previewLatestMail = async (): Promise<void> => {
     if (previewPending) return;
+    const scopeKey = getMemoryCacheScope();
+    const signal = previewRequest.current?.signal;
+    const current = () => !signal?.aborted && scopeKey === getMemoryCacheScope();
     setPreviewPending(true);
     setPreviewState(undefined);
     try {
       const result = await loadLatestMail();
+      if (!current()) return;
       if (result.state !== 'ready') {
         setPreviewState(result.state);
         return;
@@ -167,10 +188,11 @@ export function NotificationSettings({
       const senderEmail = latest.senderEmail ?? latest.fromEmail ?? '';
       let avatarSrc: string | undefined;
       if (showContent && live && latest.accountId && senderEmail) {
-        avatarSrc = await readMailContactPicture(latest.accountId, senderEmail)
+        avatarSrc = await readMailContactPicture(latest.accountId, senderEmail, signal)
           .then((res: { source?: string | null; url?: string | null } | null) => res?.url || undefined)
           .catch(() => undefined);
       }
+      if (!current()) return;
       const { title, subtitle, description } = mailNotificationContent(profile, latest);
       if (profile.mailNotificationSound === true) {
         primeNotificationSound();
@@ -178,19 +200,20 @@ export function NotificationSettings({
       }
       notify.show({
         id: 'facai-notification-preview',
+        scopeKey,
         event: 'mailReceived',
         source: 'mail',
         tone: 'info',
         title,
         subtitle,
-        description,
+        preview: description,
         email: showContent ? senderEmail : '',
         avatarSrc,
         href: isMailThreadId(threadId) ? mailThreadPath(threadId) : undefined,
         linkLabel: subtitle ? `打开邮件线程：${subtitle}` : '打开邮件线程',
       });
     } catch {
-      setPreviewState('unavailable');
+      if (current()) setPreviewState('unavailable');
     } finally {
       setPreviewPending(false);
     }
@@ -284,7 +307,7 @@ export function NotificationSettings({
       <SettingsGroup
         id="notification-quiet"
         title="免打扰与内容预览"
-        description="共用于邮件与 Chat 通知；免打扰按当前设备时间，可跨午夜。"
+        description="邮件、私信和任务共用这些设置。免打扰按当前设备时间生效，可跨午夜。"
         icon={BellOff}
       >
         <SettingsRow

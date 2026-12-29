@@ -2,7 +2,7 @@ import type { LocalProfile, WorkspaceRecord } from '@/app/App';
 import { chatChannelForTab } from '@/config/chat-channels';
 import { ChatWorkspace } from '@/features/chat/ChatWorkspace';
 import { usesExampleData, usesLiveData } from '@/config/data-source';
-import type { SocialInboxState } from '@/features/chat/useSocialInbox';
+import type { SocialInboxState } from '@/hooks/useSocialInbox';
 
 export interface ChatPageProps {
   tab: string;

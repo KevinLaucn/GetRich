@@ -1,15 +1,11 @@
 import { lazy, Suspense, useSyncExternalStore, type ComponentType, type Dispatch, type SetStateAction } from 'react';
 import { WorkspaceRouteBoundary } from '@/components/common/WorkspaceRouteBoundary';
-import { useToolsSettings } from '@/features/tools/useToolsSettings';
-import { useWebDavSettings } from '@/features/webdav/useWebDavSettings';
-import { Button } from '@/components/ui/button';
-import { navigateTo } from '@/lib/browser-navigation';
-import { workspaceSettingsPath } from '@/config/page-paths';
+import { ToolsWorkspace, type WorkspaceTools } from './ToolsWorkspace';
 import { PageLoading } from '@/components/ui/spinner';
 import type { WorkspaceRoute } from '@/config/navigation';
 import type { AccountMailPreferencesState, LocalProfile, WorkspaceRecord } from '@/app/App';
 import { normalizeDataSource } from '@/config/data-source';
-import type { SocialInboxState } from '@/features/chat/useSocialInbox';
+import type { SocialInboxState } from '@/hooks/useSocialInbox';
 import { readLocation, subscribeToPath } from '@/lib/browser-navigation';
 import {
   contactDetailFromPath,
@@ -36,55 +32,7 @@ export interface WorkspacePageProps {
   onContactChange: (contact: WorkspaceRecord | null) => void;
 }
 
-const ToolsPage = lazy(() => import('@/features/tools/ToolsPage'));
-function GuardedToolsPage({profile}: WorkspacePageProps) {
-  const live = normalizeDataSource(profile?.dataSource) === 'live';
-  const query = useToolsSettings(live);
-  if (live && query.eligible && query.isPending && !query.isError) return <PageLoading label="正在读取功能设置" />;
-  if (live && query.eligible && query.data?.effectiveEnabled && !query.isError) return <ToolsPage />;
-  return <div className="workspace-content-width p-4 space-y-3" data-content-width="settings">
-    <h1>工具</h1>
-    <p className="text-muted-foreground">{query.isError ? '暂时无法读取功能配置。' : '当前没有启用的工具。'}</p>
-    <div className="flex gap-2">
-      {query.isError && <Button variant="outline" onClick={()=>void query.refetch()}>重试</Button>}
-      <Button variant="outline" onClick={()=>navigateTo(workspaceSettingsPath('features'))}>前往功能管理</Button>
-    </div>
-  </div>;
-}
-
-const WebDavPage = lazy(() => import('@/features/webdav/WebDavPage'));
-function GuardedWebDavPage({ profile }: WorkspacePageProps) {
-  const live = normalizeDataSource(profile?.dataSource) === 'live';
-  const query = useWebDavSettings(live);
-  if (live && query.eligible && query.isPending && !query.isError) {
-    return (
-      <PageLoading label="正在读取 WebDAV 配置" />
-    );
-  }
-  if (live && query.eligible && query.data?.enabled && !query.isError) {
-    return <WebDavPage scope={query.scope} settings={query.data} />;
-  }
-  return (
-    <div className="workspace-content-width space-y-3 p-4" data-content-width="settings">
-      <h1>WebDAV</h1>
-      <p className="text-muted-foreground">
-        {query.isError ? '暂时无法读取 WebDAV 功能配置。' : 'WebDAV 服务尚未启用。'}
-      </p>
-      <div className="flex gap-2">
-        {query.isError && (
-          <Button variant="outline" onClick={() => void query.refetch()}>
-            重试
-          </Button>
-        )}
-        <Button variant="outline" onClick={() => navigateTo(workspaceSettingsPath('features'))}>
-          前往功能管理
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
+const pages: Record<Exclude<WorkspaceRoute, 'tools'>, ComponentType<WorkspacePageProps>> = {
   home: lazy(() => import('./dashboard/HomePage').then(({ HomePage }) => ({ default: HomePage }))),
   contacts: lazy(() =>
     import('./contacts/ContactsPage').then(({ ContactsPage }) => ({ default: ContactsPage })),
@@ -94,8 +42,6 @@ const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
   ),
   mail: lazy(() => import('./mail/MailPage').then(({ MailPage }) => ({ default: MailPage }))),
   chat: lazy(() => import('./chat/ChatPage').then(({ ChatPage }) => ({ default: ChatPage }))),
-  tools: GuardedToolsPage,
-  webdav: GuardedWebDavPage,
   vault: lazy(() => import('./vault/VaultPage').then(({ VaultPage }) => ({ default: VaultPage }))),
   settings: lazy(() =>
     import('./settings/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })),
@@ -108,7 +54,7 @@ const ContactDetailPage = lazy(() =>
 );
 const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'tasks', 'vault']);
 
-export function WorkspacePage(props: WorkspacePageProps) {
+export function WorkspacePage({ tools, ...props }: WorkspacePageProps & { tools: WorkspaceTools }) {
   const { route } = props;
   const locationHref = useSyncExternalStore(subscribeToPath, readLocation);
   const [pathname, rawSearch = ''] = locationHref.split('?');
@@ -120,28 +66,37 @@ export function WorkspacePage(props: WorkspacePageProps) {
     new URLSearchParams(rawSearch).get('tab'),
   ) as ContactDetailTab;
   const isSplit = splitRoutes.has(route) && !contactMatch;
-  const Page = pages[route] ?? pages.home;
+  const Page = route === 'tools' ? null : pages[route] ?? pages.home;
+  const resetKey =
+    route === 'tools'
+      ? pathname
+      : `${route}:${props.tab}:${contactMatch ? contactMatch.kind + ':' + contactMatch.id : ''}`;
   return (
     <div
       className={`business-content workspace-content-width ${isSplit ? 'split-workspace-surface' : ''}`}
     >
-      <WorkspaceRouteBoundary key={normalizeDataSource(props.profile?.dataSource)} resetKey={route+':'+props.tab+':'+(contactMatch?contactMatch.kind+':'+contactMatch.id:'')} label="页面">
-      <Suspense
-        fallback={<PageLoading />}
+      <WorkspaceRouteBoundary
+        key={normalizeDataSource(props.profile?.dataSource)}
+        resetKey={resetKey}
+        label="页面"
       >
-        {contactMatch ? (
-          <ContactDetailPage
-            kind={contactMatch.kind}
-            id={contactMatch.id}
-            tab={detailTab}
-            accountEmail={props.accountEmail}
-            profile={props.profile}
-            onContactChange={props.onContactChange}
-          />
-        ) : (
-          <Page {...props} />
-        )}
-      </Suspense>
+        <Suspense fallback={<PageLoading />}>
+          {contactMatch ? (
+            <ContactDetailPage
+              canChat={props.isSuperAdmin}
+              kind={contactMatch.kind}
+              id={contactMatch.id}
+              tab={detailTab}
+              accountEmail={props.accountEmail}
+              profile={props.profile}
+              onContactChange={props.onContactChange}
+            />
+          ) : Page ? (
+            <Page {...props} />
+          ) : (
+            <ToolsWorkspace pathname={pathname} tools={tools} />
+          )}
+        </Suspense>
       </WorkspaceRouteBoundary>
     </div>
   );

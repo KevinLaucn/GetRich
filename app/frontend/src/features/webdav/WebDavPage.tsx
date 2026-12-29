@@ -1,12 +1,5 @@
 import { useState } from 'react';
-import {
-  Activity,
-  ArrowUpRight,
-  Copy,
-  Folder,
-  KeyRound,
-  Link2,
-} from 'lucide-react';
+import { Activity, ArrowLeft, ArrowUpRight, Copy, Folder, KeyRound, Link2 } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
@@ -20,6 +13,8 @@ import {
 } from '@/components/common/WorkspaceTabs';
 import { Modal } from '@/components/common/Modal';
 import { notify } from '@/components/common/notifications';
+import { workspacePaths } from '@/config/page-paths';
+import { navigateTo } from '@/lib/browser-navigation';
 import type { WebDavSettingsResponse } from '@/services/http-client';
 import { WebDavActivityTab } from './WebDavActivityTab';
 import { WebDavCredentialsTab } from './WebDavCredentialsTab';
@@ -53,10 +48,18 @@ export function WebDavPage({ scope, settings }: WebDavPageProps) {
 
   return (
     <main className="min-h-0 flex-1 overflow-auto">
-      <div className="workspace-content-width mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+      <div className="workspace-content-width flex flex-col gap-6" data-content-width="page">
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">WebDAV</h1>
+          <div className="flex items-center gap-3">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="返回工具"
+              onClick={() => navigateTo(workspacePaths.tools)}
+            >
+              <ArrowLeft aria-hidden="true" />
+            </Button>
+            <h1 className="text-lg font-medium">WebDAV</h1>
           </div>
           <Badge variant={storageHealthy ? 'success-light' : 'destructive-light'}>
             {storageHealthy
@@ -71,7 +74,8 @@ export function WebDavPage({ scope, settings }: WebDavPageProps) {
           <Alert variant="destructive">
             <AlertTitle>WebDAV 存储状态异常</AlertTitle>
             <AlertDescription>
-              {settings.storageMessage || 'Cloudflare R2 存储连接异常，请检查环境变量配置及存储桶权限。'}
+              {settings.storageMessage ||
+                'Cloudflare R2 存储连接异常，请检查环境变量配置及存储桶权限。'}
             </AlertDescription>
           </Alert>
         )}
@@ -88,7 +92,7 @@ export function WebDavPage({ scope, settings }: WebDavPageProps) {
             </Button>
           </FrameHeader>
           <FramePanel fit>
-            <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+            <div className="flex flex-col gap-5 @2xl:flex-row @2xl:items-center">
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="text-xs text-muted-foreground">WebDAV 服务地址</div>
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-1.5">
@@ -132,17 +136,17 @@ export function WebDavPage({ scope, settings }: WebDavPageProps) {
             }
           }}
         >
-          <WorkspaceTabList>
+          <WorkspaceTabList className="h-auto max-w-full flex-wrap justify-start" density="comfortable">
             <WorkspaceTab value="files" className="gap-1.5">
-              <Folder className="size-3.5" aria-hidden="true" />
+              <Folder className="hidden size-3.5 @xs:block" aria-hidden="true" />
               文件管理
             </WorkspaceTab>
             <WorkspaceTab value="credentials" className="gap-1.5">
-              <KeyRound className="size-3.5" aria-hidden="true" />
+              <KeyRound className="hidden size-3.5 @xs:block" aria-hidden="true" />
               访问凭据
             </WorkspaceTab>
             <WorkspaceTab value="activity" className="gap-1.5">
-              <Activity className="size-3.5" aria-hidden="true" />
+              <Activity className="hidden size-3.5 @xs:block" aria-hidden="true" />
               活动记录
             </WorkspaceTab>
           </WorkspaceTabList>
@@ -181,7 +185,8 @@ export function WebDavPage({ scope, settings }: WebDavPageProps) {
         >
           <div className="space-y-4 text-sm">
             <p className="text-muted-foreground">
-              在 Tampermonkey、Clash Verge Rev、KeePass 或其他支持标准 WebDAV 协议的应用中启用 WebDAV 同步，填写对应凭据的目录地址、用户名与独立应用密码。
+              在 Tampermonkey、Clash Verge Rev、KeePass 或其他支持标准 WebDAV 协议的应用中启用
+              WebDAV 同步，填写对应凭据的目录地址、用户名与独立应用密码。
             </p>
             <div className="space-y-1.5">
               <div className="text-xs font-medium">服务根地址</div>

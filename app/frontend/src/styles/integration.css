@@ -44,6 +44,13 @@
   .workspace-content-width[data-content-width='reading'] {
     --workspace-content-limit: var(--width-workspace-reading);
   }
+  /* The shell already supplies the outer gutter. Spend only surplus space
+     on the second inset, keeping tool and detail pages on the same grid. */
+  .workspace-content-width[data-content-width='page'] {
+    --workspace-content-limit: var(--width-workspace-page);
+    container-type: inline-size;
+    padding: clamp(0%, (100% - var(--width-workspace-page-compact)) / 2, var(--space-workspace-shell-max));
+  }
 
   .business-content {
     min-width: 0;
@@ -105,6 +112,14 @@
 .desktop-window [data-slot='sidebar-container'] {
   top: var(--size-desktop-titlebar);
   padding-block: var(--space-workspace-edge);
+}
+
+.desktop-window[data-platform='windows'] [data-slot='sidebar-inset'] {
+  margin-block-start: 0;
+}
+
+.desktop-window[data-platform='windows'] [data-slot='sidebar-container'] {
+  padding-block-start: 0;
 }
 
 .desktop-window[data-platform='windows'] [data-slot='sidebar'][data-collapsible='icon'] {

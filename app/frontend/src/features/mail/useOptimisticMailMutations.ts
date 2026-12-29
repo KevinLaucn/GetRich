@@ -1,4 +1,5 @@
-import { useMemo, useSyncExternalStore } from 'react';
+import { createElement, useMemo, useSyncExternalStore } from 'react';
+import { Archive, RotateCcw, Trash2 } from 'lucide-react';
 import type { InfiniteData } from '@tanstack/react-query';
 import { notify } from '@/components/common/notifications';
 import {
@@ -14,6 +15,8 @@ import {
 } from '@/services/integrations/mail';
 import type { BaseThread, MailInboxResponse, MailThread, MailView } from '@/services/http-client';
 import { settleMailMutationViews } from './mail-mutation-reconcile-budget';
+import { mailMutationFailure, mailMutationFeedback, type MailMutationResult } from './mail-mutation-feedback';
+import { hasMailFeedback, markMailFeedback } from './mail-feedback-receipts';
 import {
   mutationCountDeltas, mutationUnread, projectMailMutationRows, type MailMutationAction,
   type MailMutationChange, type MailMutationCountKey, type MailMutationCounts, type MailMutationDeltas,
@@ -286,12 +289,9 @@ async function admit<T>(entry: Pending, submit: () => Promise<T>): Promise<T> {
   }
 }
 
-const labels = {
-  trash: ['移至废纸篓', '已移至废纸篓'], restore: ['恢复邮件', '已恢复到收件箱'],
-  archive: ['归档', '已完成并归档'], restoreArchive: ['取消归档', '已恢复到收件箱'],
-  spam: ['移入垃圾邮件', '已移入垃圾邮件'], read: ['标记已读', ''], unread: ['标记未读', ''],
-  star: ['收藏', ''], unstar: ['取消收藏', ''],
-} as const;
+const successIcons: Partial<Record<MailMutationAction, typeof Archive>> = {
+  archive: Archive, trash: Trash2, restore: RotateCcw, restoreArchive: RotateCcw,
+};
 
 export interface StartMailMutation {
   account: string;
@@ -299,14 +299,15 @@ export interface StartMailMutation {
   row?: MailThread;
   action: MailMutationAction;
   view: string;
-  silent?: boolean;
+  /** A caller summarising several results records these when the summary appears. */
+  failureIds?: Map<string, string>;
   onStage?: () => void;
   beforeSubmit?: Promise<unknown>;
   knownMessageIds?: readonly string[];
 }
 
-export async function startMailMutation(options: StartMailMutation): Promise<boolean> {
-  const { account, thread, action, view, silent } = options;
+export async function startMailMutation(options: StartMailMutation): Promise<MailMutationResult> {
+  const { account, thread, action, view, failureIds } = options;
   const scope = getMemoryCacheScope();
   const memberViews = new Set([view]);
   let row = options.row;
@@ -333,15 +334,13 @@ export async function startMailMutation(options: StartMailMutation): Promise<boo
     }
   }
   const entry = stage({ scope, account, thread, row, action, sourceView: view, memberViews, knownMessageIds });
-  if (!entry) return false;
+  if (!entry) return 'unknown';
   options.onStage?.();
-  let succeeded = false;
-  let partial = false;
-  let outcomeUnknown = false;
-  let failure: unknown;
+  let result: MailMutationResult;
+  let id: string | undefined;
   try {
     await options.beforeSubmit;
-    if (scope !== getMemoryCacheScope()) return false;
+    if (scope !== getMemoryCacheScope()) return 'unknown';
     const receipt = await admit<object>(entry, async () => action === 'trash' || action === 'restore'
       ? trashMailThread(account, thread.id, action === 'restore')
       : action === 'archive' || action === 'restoreArchive'
@@ -349,35 +348,27 @@ export async function startMailMutation(options: StartMailMutation): Promise<boo
         : action === 'spam' ? spamMailThread(account, thread.id)
           : action === 'star' || action === 'unstar' ? updateMailStar(account, thread.id, action === 'star')
             : updateMailUnread(account, thread.id, action === 'unread'));
+    if ('mutationId' in receipt && typeof receipt.mutationId === 'string') id = `mail-mutation:${receipt.mutationId}`;
     await awaitMailMutation(account, receipt, scope);
-    succeeded = true;
+    result = 'success';
   } catch (error) {
-    failure = error;
-    const code = (error as { code?: string } | null)?.code;
-    // A partial or unknown outcome needs actual server state, not an inverse
-    // request or stale snapshot rollback. No pending receipt counts as success.
-    const terminal = (error as { mutationTerminal?: boolean } | null)?.mutationTerminal === true;
-    const http = (error as { status?: number } | null)?.status;
-    outcomeUnknown = !terminal && (code === 'mail_mutation_pending' || !http || http >= 500 || http === 408);
-    partial = terminal || outcomeUnknown || code === 'mail_mutation_partial';
+    result = mailMutationFailure(error);
   }
-  if (scope !== getMemoryCacheScope()) return false;
-  const reconciled = await reconcile(entry, succeeded, partial);
-  if (scope !== getMemoryCacheScope()) return false;
-  finish(entry, succeeded);
-  if (!silent) {
-    const [actionLabel, successLabel] = labels[action];
-    if (succeeded) {
-      if (successLabel) notify.success({ title: successLabel });
-    } else if (outcomeUnknown) {
-      notify.warning({ title: `${actionLabel}状态未确认`,
-        description: reconciled ? '暂按服务器最新状态显示，不会自动重新提交。' : '暂时无法核对服务器状态，请稍后查看。' });
-    } else if (partial) {
-      notify.warning({ title: `${actionLabel}未能完全完成`,
-        description: reconciled ? '已核对服务器最新状态。' : '暂时无法核对服务器状态，请稍后查看。' });
-    } else {
-      notify.error({ title: `${actionLabel}失败`, description: failure instanceof Error ? failure.message : undefined });
-    }
+  if (scope !== getMemoryCacheScope()) return 'unknown';
+  // Even a terminal provider failure can have changed some of the members.
+  const partial = result === 'partial' || result === 'unknown' || (result === 'failed' && Boolean(id));
+  const reconciled = await reconcile(entry, result === 'success', partial);
+  if (scope !== getMemoryCacheScope()) return 'unknown';
+  finish(entry, result === 'success');
+  if (id && (result === 'failed' || result === 'partial')) {
+    if (failureIds) failureIds.set(thread.id, id);
+    else if (hasMailFeedback(id, scope)) return result;
+    else markMailFeedback(id, scope);
   }
-  return succeeded;
+  if (!failureIds) {
+    const feedback = mailMutationFeedback(action, result, reconciled);
+    const icon = result === 'success' ? successIcons[action] : undefined;
+    if (feedback) notify.show({ id, source: 'mail', ...feedback, icon: icon && createElement(icon) });
+  }
+  return result;
 }

@@ -2,6 +2,8 @@ import { cn } from 'cn';
 import { DateTimeText } from '@/components/common/datetime';
 import { Fragment, useEffect, useState, type KeyboardEvent } from 'react';
 import { ChevronDown, CircleAlert, CircleCheck, PlugZap } from 'lucide-react';
+import { notify } from '@/components/common/notifications';
+import { getMemoryCacheScope } from '@/lib/query-client';
 import { WorkspaceDialogContent } from '@/components/common/WorkspaceDialogContent';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { Alert, AlertDescription } from '@/components/reui/alert';
@@ -55,7 +57,6 @@ const frankfurterStatusLabels: Record<string, string> = {
   error: '连接异常',
   unverified: '待检测',
 };
-const savedNoticeDuration = 3000;
 
 export interface FrankfurterSettingsDialogProps {
   app: IntegrationCardApp;
@@ -74,7 +75,6 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [loadFailed, setLoadFailed] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
   const [assetQuery, setAssetQuery] = useState('');
   const anchor = useComboboxAnchor();
 
@@ -105,12 +105,6 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
     return () => controller.abort();
   }, [live]);
 
-  useEffect(() => {
-    if (!savedNotice) return undefined;
-    const timer = window.setTimeout(() => setSavedNotice(false), savedNoticeDuration);
-    return () => window.clearTimeout(timer);
-  }, [savedNotice, saved]);
-
   const selectedAssets = enabledAssets.filter((code) => code !== baseCurrency);
   const savedMatches =
     saved?.apiUrl === apiUrl &&
@@ -121,7 +115,6 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
   const clearFeedback = () => {
     setTestResult(null);
     setError('');
-    setSavedNotice(false);
   };
 
   const assetMap = new Map(
@@ -176,6 +169,7 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
 
   async function handleSave() {
     if (!live || busy || loadFailed || !selectedAssets.length) return;
+    const scopeKey = getMemoryCacheScope();
     clearFeedback();
     setBusy('save');
     try {
@@ -185,7 +179,11 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
         enabledAssets: selectedAssets,
       });
       setSaved(next);
-      setSavedNotice(true);
+      if (next.lastStatus === 'error') {
+        notify.warning({ title: '配置已保存，但部分参考汇率未通过验证。', placement: 'corner', scopeKey });
+      } else {
+        notify.success({ title: 'Frankfurter 配置已保存。', scopeKey });
+      }
     } catch (reason: unknown) {
       setError((reason instanceof Error ? reason.message : '') || '保存配置失败');
     } finally {
@@ -436,23 +434,6 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
                 <CircleAlert aria-hidden="true" />
               )}
               <AlertDescription className={undefined}>{testResult.message}</AlertDescription>
-            </Alert>
-          ) : savedNotice ? (
-            <Alert
-              variant={saved?.lastStatus === 'error' ? 'warning' : 'success'}
-              className={undefined}
-              render={undefined}
-            >
-              {saved?.lastStatus === 'error' ? (
-                <CircleAlert aria-hidden="true" />
-              ) : (
-                <CircleCheck aria-hidden="true" />
-              )}
-              <AlertDescription className={undefined}>
-                {saved?.lastStatus === 'error'
-                  ? '配置已保存，但部分参考汇率未通过验证。'
-                  : 'Frankfurter 配置已保存。'}
-              </AlertDescription>
             </Alert>
           ) : null}
         </div>

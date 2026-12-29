@@ -76,6 +76,7 @@ export function matchesChat(
     from?: string;
     participantName?: string;
     handle?: string;
+    accountLabel?: string;
     body?: string;
     topic?: string;
   },
@@ -86,10 +87,11 @@ export function matchesChat(
   return (
     (channel === 'all' || record.channel === channel) &&
     record.status === status &&
-    [record.name, record.from, record.body, record.topic, record.participantName, record.handle]
-      .join(' ')
-      .toLowerCase()
-      .includes(query.trim().toLowerCase())
+    ([record.name, record.from, record.body, record.topic, record.participantName, record.handle, record.accountLabel]
+      .join(' ').toLowerCase().includes(query.trim().toLowerCase()) ||
+      (record.channel === 'whatsapp' && /^[+0-9 ()-]+$/.test(query) && /\d/.test(query) &&
+        [record.handle, record.accountLabel].some((number) =>
+          number?.replace(/\D/g, '').includes(query.replace(/\D/g, '')))))
   );
 }
 

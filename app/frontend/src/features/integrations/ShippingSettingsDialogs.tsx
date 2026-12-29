@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Calculator, CircleAlert, CircleCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
+import { notify } from '@/components/common/notifications';
 import { CountryCombobox, isIsoCountryCode } from '@/components/common/CountryCombobox';
 import { shippingAddressFields, type ShippingAddressField } from '@/components/common/shipping-address-model';
 import { ShippingCustomsFields } from '@/components/common/ShippingCustomsFields';
@@ -568,7 +569,6 @@ export function FedExSettingsDialog({
   const [testResult, setTestResult] = useState<ShippingTestResponse | null>(null);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
 
   const apiReveal = useCredentialReveal('fedex_api_key', config?.revision, open && canManage && !loading && hasProductionConfig);
   const secretReveal = useCredentialReveal('fedex_secret_key', config?.revision, open && canManage && !loading && hasProductionConfig);
@@ -581,7 +581,6 @@ export function FedExSettingsDialog({
     setLoadError('');
     setError('');
     setTestResult(null);
-    setSavedNotice(false);
     setAccountNumber('');
     setApiKey('');
     setSecretKey('');
@@ -611,7 +610,6 @@ export function FedExSettingsDialog({
     if (!ready || !signal || signal.aborted || secretReveal.accountScope !== getMemoryCacheScope()) return;
     setBusy('test');
     setError('');
-    setSavedNotice(false);
     setTestResult(null);
     try {
       const res = await shippingIntegrationsApi.testFedEx({
@@ -641,7 +639,6 @@ export function FedExSettingsDialog({
     }
     setBusy('save');
     setError('');
-    setSavedNotice(false);
     try {
       const updated = await shippingIntegrationsApi.saveFedEx({
         environment: 'production',
@@ -657,7 +654,7 @@ export function FedExSettingsDialog({
         setSecretKey('');
         apiReveal.clear();
         secretReveal.clear();
-        setSavedNotice(true);
+        notify.success({ title: 'FedEx 配置已保存。', scopeKey: secretReveal.accountScope });
       }
       await refreshIntegrationAfterWrite('lifecycle');
     } catch {
@@ -795,12 +792,6 @@ export function FedExSettingsDialog({
                       <AlertDescription>{testResult.message}</AlertDescription>
                     </Alert>
                   ) : null}
-                  {!loading && savedNotice ? (
-                    <Alert variant="success">
-                      <CircleCheck className="size-4" />
-                      <AlertDescription>FedEx 配置已保存。</AlertDescription>
-                    </Alert>
-                  ) : null}
                   {!loading && (error || apiReveal.revealError || secretReveal.revealError) ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
@@ -844,7 +835,6 @@ export function UpsSettingsDialog({
   const [testResult, setTestResult] = useState<ShippingTestResponse | null>(null);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
 
   const secretReveal = useCredentialReveal('ups_client_secret', config?.revision, open && canManage && !loading && hasProductionConfig);
 
@@ -856,7 +846,6 @@ export function UpsSettingsDialog({
     setLoadError('');
     setError('');
     setTestResult(null);
-    setSavedNotice(false);
     setAccountNumber('');
     setClientId('');
     setClientSecret('');
@@ -886,7 +875,6 @@ export function UpsSettingsDialog({
     if (!ready || !signal || signal.aborted || secretReveal.accountScope !== getMemoryCacheScope()) return;
     setBusy('test');
     setError('');
-    setSavedNotice(false);
     setTestResult(null);
     try {
       const res = await shippingIntegrationsApi.testUps({
@@ -916,7 +904,6 @@ export function UpsSettingsDialog({
     }
     setBusy('save');
     setError('');
-    setSavedNotice(false);
     try {
       const updated = await shippingIntegrationsApi.saveUps({
         environment: 'production',
@@ -930,7 +917,7 @@ export function UpsSettingsDialog({
         setConfig(updated);
         setClientSecret('');
         secretReveal.clear();
-        setSavedNotice(true);
+        notify.success({ title: 'UPS 配置已保存。', scopeKey: secretReveal.accountScope });
       }
       await refreshIntegrationAfterWrite('lifecycle');
     } catch {
@@ -1065,12 +1052,6 @@ export function UpsSettingsDialog({
                       <AlertDescription>{testResult.message}</AlertDescription>
                     </Alert>
                   ) : null}
-                  {!loading && savedNotice ? (
-                    <Alert variant="success">
-                      <CircleCheck className="size-4" />
-                      <AlertDescription>UPS 配置已保存。</AlertDescription>
-                    </Alert>
-                  ) : null}
                   {!loading && (error || secretReveal.revealError) ? (
                     <Alert variant="error">
                       <CircleAlert className="size-4" />
@@ -1115,7 +1096,6 @@ export function YunTuSettingsDialog({
   const [testResult, setTestResult] = useState<ShippingTestResponse | null>(null);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
 
   const secretReveal = useCredentialReveal('yuntu_app_secret', config?.revision, open && canManage && !loading && hasProductionConfig);
 
@@ -1127,7 +1107,6 @@ export function YunTuSettingsDialog({
     setLoadError('');
     setError('');
     setTestResult(null);
-    setSavedNotice(false);
     setAppId('');
     setSourceKey('');
     setOriginCode('');
@@ -1159,7 +1138,6 @@ export function YunTuSettingsDialog({
     if (!ready || !signal || signal.aborted || secretReveal.accountScope !== getMemoryCacheScope()) return;
     setBusy('test');
     setError('');
-    setSavedNotice(false);
     setTestResult(null);
     try {
       const res = await shippingIntegrationsApi.testYunTu({
@@ -1189,7 +1167,6 @@ export function YunTuSettingsDialog({
     }
     setBusy('save');
     setError('');
-    setSavedNotice(false);
     try {
       const updated = await shippingIntegrationsApi.saveYunTu({
         environment: 'production',
@@ -1204,7 +1181,7 @@ export function YunTuSettingsDialog({
         setConfig(updated);
         setAppSecret('');
         secretReveal.clear();
-        setSavedNotice(true);
+        notify.success({ title: '云途 (YunTu) 配置已保存。', scopeKey: secretReveal.accountScope });
       }
       await refreshIntegrationAfterWrite('lifecycle');
     } catch {
@@ -1348,12 +1325,6 @@ export function YunTuSettingsDialog({
                     <Alert variant={testResult.state === 'verified' ? 'success' : 'error'}>
                       {testResult.state === 'verified' ? <CircleCheck className="size-4" /> : <CircleAlert className="size-4" />}
                       <AlertDescription>{testResult.message}</AlertDescription>
-                    </Alert>
-                  ) : null}
-                  {!loading && savedNotice ? (
-                    <Alert variant="success">
-                      <CircleCheck className="size-4" />
-                      <AlertDescription>云途 (YunTu) 配置已保存。</AlertDescription>
                     </Alert>
                   ) : null}
                   {!loading && (error || secretReveal.revealError) ? (

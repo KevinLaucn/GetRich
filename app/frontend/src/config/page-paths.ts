@@ -1,6 +1,7 @@
 import {
   contactDetailFromPath,
   isSettingsSubpath,
+  isToolPath,
   mailThreadIdFromPath,
   workspacePaths,
 } from '../../../contracts/navigation/page-paths.mjs';
@@ -16,6 +17,7 @@ export interface ContactDetailRouteMatch {
 
 export function workspaceRouteKey(path: string): WorkspacePathKey {
   if (isSettingsSubpath(path)) return 'settings';
+  if (isToolPath(path)) return 'tools';
   if (mailThreadIdFromPath(path)) return 'mail';
   if (contactDetailFromPath(path)) return 'contacts';
   return (

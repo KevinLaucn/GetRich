@@ -87,6 +87,18 @@ try {
     assert.equal(response.status, 200, pathname);
     assert.match(response.contentType, /text\/html/i, pathname);
   }
+  for (const [path, title] of [
+    ['/privacy', '隐私政策'],
+    ['/terms', '服务条款'],
+    ['/data-deletion', '数据删除说明'],
+  ]) {
+    const response = await request(path);
+    assert.equal(response.status, 200, path);
+    assert.match(response.contentType, /text\/html/i, path);
+    const document = response.body.toString('utf8');
+    assert.ok(document.includes(`>${title}</h1>`), path);
+    assert.doesNotMatch(document, /id="root"/, path);
+  }
   const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"\s]+\.(?:js|css))"/g)].map((match) => match[1]);
   assert.ok(assets.some((asset) => asset.endsWith('.js')), 'Built script referenced by homepage');
   for (const asset of assets) {

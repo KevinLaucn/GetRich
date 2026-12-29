@@ -112,6 +112,7 @@ impl ChatProviderAdapter for WechatChatAdapter {
         let items = rows
             .into_iter()
             .map(|row| ChatConversation {
+                starred: false,
                 connection_id: connection.connection_id,
                 conversation_id: Some(row.id),
                 display_number: None,

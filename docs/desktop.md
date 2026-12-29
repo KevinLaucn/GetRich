@@ -46,6 +46,14 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 - 睡眠唤醒、联网或重开客户端后重新验证。临时网络错误不退出；仅用已经保存在本机的账号缓存，不在离线时授予管理员权限。Gmail 授权失效只影响邮箱连接。
 - 新版客户端连接旧服务端时仍使用旧会话机制。上线新镜像及数据库迁移后，桌面端需重新登录一次才能获得设备凭据。
 
+### 在线通知
+
+Windows 原生桥在重新等待时取消前一条等待，继续处理已提交的申领。原生桥用应用标识检查 WinRT 通知设置，在后台线程提交，成功后才登记去重。系统拒绝时，当前会话在有效期内回到前台可补显一张脱敏卡片。系统接受请求仍可能受专注模式影响。点击正在显示的系统横幅会唤起主窗口。平台只回传事件 ID，当前会话仅能打开本机内存中与该 ID 对应的站内目标。重复点击和会话切换后的旧 ID 不触发导航。通知中心历史横幅的点击回调需单独实机验收。
+
+Windows 客户端运行期间通过现有平台 HTTP 桥接[在线通知](contracts/README.md#在线通知)。窗口聚焦时显示工作台卡片，后台或托盘模式下申领成功才调用 `desktop_notify_native`。浏览器和客户端共用账号偏好，Windows 由系统管理权限，不申请浏览器授权或注册 Web Push。只有用户主动发送的测试通知允许在窗口聚焦时调用原生桥。退出进程后不会继续等待。
+
+验收时用隔离 Chrome 的 `scripts/browser/settings-sections.mjs --desktop-account-only` 测试模拟桥接，另以真实 Windows 客户端验证系统权限、静音、托盘和与 Chrome 的同一事件互斥。系统管理应用身份和布局。
+
 ## 4. 本地开发预览（macOS / Windows）
 
 在项目根目录运行：
@@ -56,7 +64,7 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 ## 5. 版本管理与自动发布
 
 - 根目录 `VERSION` 为全局唯一产品版本来源，使用 `node scripts/release/sync-version.mjs <version>` 同步各端配置，使用 `node scripts/release/check-version-consistency.mjs` 校验一致性。
-- 推送 `main` 前按 AGENTS.md 同步版本、CHANGELOG 及对应标签；`.github/workflows/desktop-windows.yml` 自动校验、编译和签名，通过后发布匹配 `vX.Y.Z` 的 Release。提交消息 `[docker-only]` 跳过 Windows 构建和稳定更新源；审查分支的无签名验收产物不用于正式发布。
+- 推送 `main` 前按 AGENTS.md 同步版本、CHANGELOG 及对应标签。`.github/workflows/desktop-windows.yml` 自动校验、编译和签名，通过后发布匹配 `vX.Y.Z` 的 Release。提交消息 `[docker-only]` 跳过 Windows 构建和稳定更新源。验证阶段生成的无签名安装包仅供验收。
 
 - Windows 稳定更新清单使用 [GitHub Release HTTPS 地址](https://github.com/KevinLaucn/GetRich/releases/latest/download/latest.json)，安装包、签名、更新说明及准确源码和许可证均随同一正式 Release 发布，可匿名获取。当前客户端只接入 Stable：可自动检查并由用户确认下载安装；未实现的 Beta、自动下载和退出安装选项不在设置界面显示。预发行不标记为 Latest。
 - CI 在草稿 Release 生成包含真实更新说明和固定版本链接的 latest.json，验证下载产物 SHA256 与本地签名安装包一致后才公开发布。Windows 不再重复上传到 R2；旧 R2 更新源客户端须手动下载并安装 GitHub 新版，现有 R2 文件不由代码删除。邮件等业务 R2 配置不受影响。
@@ -70,6 +78,6 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 
 - 安装器外层和安装进度使用 `installer/brand-ui.rc` 的 NSIS 原生窗口资源，保留 NSIS 的原生控制 ID、系统窗口管理和真实安装进度；不再依赖 MUI 的旧向导内容区。
 - `npm run desktop:prepare-installer` 在 Windows SDK / MSVC 环境从 `theme.css` 和共用品牌 PNG 生成位图、颜色宏和资源 PE；Tauri 构建前自动执行。生成目录不纳入 Git。跨平台可运行 `node scripts/release/prepare-installer-ui.mjs --assets-only` 验证品牌资源，无需 Windows SDK。
-- PR 的 Desktop / Windows Client 工作流会构建不发布、不需要正式签名密钥的 NSIS 安装包，并上传 `getrich-windows-pr-installer` 供验收。打包后运行真实安装器，对窗口、主按钮与两行目录进行检查，截图存放于 `getrich-installer-screenshots`。实际更新包仍走原有正式签名和版本发布流程。
+- Desktop / Windows Client 仅由推送到 `main` 触发。PR 和其他分支不构建，带 `[docker-only]` 的提交仍跳过 Windows。验证阶段先构建无签名 NSIS 安装包，运行真实安装器，检查窗口、主按钮与两行目录，截图存放于 `getrich-installer-screenshots`。验证通过后再构建并发布正式签名包。
 - 在 Windows 10/11 的 100%、125%、150% DPI 下验证：启动时在当前显示器工作区居中，以 500 × 480 逻辑像素显示品牌窗口，标题栏和底部共用渐变背景。点击“选择安装位置”展开两个 268 × 30 的目录框，浏览选择父目录时自动补齐 `GetRich` 和 `GetRichData`，同名末级目录不重复追加，手动输入按最终路径处理；可键入和浏览；空、相对、系统保护、无写入权限以及互相嵌套的目录错误显示在对应输入下方；安装进度由 NSIS 驱动；成功后可以打开客户端。运行卸载时保留默认数据保护行为。
 - 使用两个真实签名版本验证在线更新：应用内显示最新版本及实际发布说明；下载已知总量时仅展示实际字节百分比，未知总量或校验时展示处理中；被动更新安装器不询问目录、沿用注册表中的两处路径，更新完成由安装器重新启动客户端；检查数据库、配置和凭据未被移除。断网、签名不匹配以及版本发生变化时应停留在可恢复状态，不展示虚假成功。

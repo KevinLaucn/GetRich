@@ -6,7 +6,8 @@ use axum::response::{IntoResponse, Response};
 use getrich_core::contracts::{
     ApiErrorResponse, EmptyObject, FrankfurterLastStatus, FrankfurterSettings,
     FrankfurterTestRequest, FrankfurterUpdateRequest, LoginRequest, MailPreferences,
-    MailPreferencesPatch, PREFERENCES_PATCH_BODY_LIMIT, PushAckRequest, PushAckResponse,
+    MailPreferencesPatch, NotificationClaimRequest, NotificationWaitRequest,
+    NotificationWaitResponse, PREFERENCES_PATCH_BODY_LIMIT, PushAckRequest, PushAckResponse,
     PushStatusResponse, PushSubscribeRequest, PushTestRequest, PushTestResponse, SessionResponse,
     SystemCapabilitiesResponse,
 };
@@ -156,6 +157,7 @@ pub async fn get_system_capabilities(State(state): State<Arc<AppState>>) -> Resp
     }
     if state.notifications.is_some() {
         capabilities.push("unified-notifications".to_string());
+        capabilities.push("notification-claims-v1".to_string());
     }
     json_ok(
         StatusCode::OK,
@@ -732,6 +734,7 @@ pub async fn post_frankfurter_test(
 )]
 pub async fn get_push_status(
     State(state): State<Arc<AppState>>,
+    method: axum::http::Method,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
@@ -745,6 +748,8 @@ pub async fn get_push_status(
     };
     let subject = notification_subject(&state.config, &session.email);
     let mut endpoint_hash = None;
+    let mut binding = None;
+    let mut policy = None;
     if let Some(dev_str) = device.as_deref().filter(|s| is_uuid(s))
         && let Ok(uuid) = Uuid::parse_str(dev_str)
         && let Ok(Some(rec)) = push.store.read_device(&subject, uuid).await
@@ -759,15 +764,71 @@ pub async fn get_push_status(
                 serde_json::from_str::<getrich_core::contracts::PushSubscription>(&plain)
         {
             endpoint_hash = Some(push_endpoint_digest(&sub.endpoint));
+            let current_binding =
+                crate::notifications::push_binding(crypto, dev_str, &rec.encrypted_subscription);
+            // A delayed push may predate a preview opt-out or a quiet period.
+            // Share the live receiver's time-zone and preference evaluation.
+            if method == axum::http::Method::HEAD
+                && let Some(runtime) = &state.notifications
+                && let Ok((prefs, awake)) = runtime
+                    .store
+                    .online_preferences(&subject, std::slice::from_ref(&rec.time_zone))
+                    .await
+            {
+                let mut flags = vec![];
+                let scope_flag;
+                if prefs.browser_notifications_enabled
+                    && awake.is_none_or(|zones| zones.contains(&rec.time_zone))
+                {
+                    flags.push("enabled");
+                    for (name, on) in [
+                        ("mail", prefs.mail_notifications_enabled),
+                        ("chat", prefs.chat_notifications_enabled),
+                        ("task", prefs.task_notifications_enabled),
+                        ("preview", prefs.mail_notification_preview),
+                        ("sound", prefs.mail_notification_sound),
+                    ] {
+                        if on {
+                            flags.push(name);
+                        }
+                    }
+                    if prefs.mail_notifications_enabled && prefs.mail_notification_scope != "all" {
+                        let scope = crate::notifications::push_mail_scope(
+                            crypto,
+                            &current_binding,
+                            &prefs.mail_notification_scope,
+                        );
+                        scope_flag = format!("mail-scope:{scope}");
+                        flags.push(&scope_flag);
+                    }
+                } else {
+                    flags.push("muted");
+                }
+                policy = HeaderValue::from_str(&flags.join(" ")).ok();
+            }
+            binding = Some(current_binding);
         }
     }
-    json_ok(
+    let mut response = json_ok(
         StatusCode::OK,
         &PushStatusResponse {
             public_key: push.vapid.public_key.clone(),
             endpoint_hash,
         },
-    )
+    );
+    // Axum serves HEAD through this same authenticated GET and strips the
+    // body. Keep the service worker independent of the JSON status schema.
+    if let Some(binding) = binding.and_then(|value| HeaderValue::from_str(&value).ok()) {
+        response
+            .headers_mut()
+            .insert("x-getrich-push-binding", binding);
+        if let Some(policy) = policy {
+            response
+                .headers_mut()
+                .insert("x-getrich-push-policy", policy);
+        }
+    }
+    response
 }
 
 #[utoipa::path(
@@ -989,6 +1050,7 @@ pub async fn post_push_test(
         "body": "邮件通知通道连接正常。",
         "path": "/app/mail",
         "tag": "mail-push-test",
+        "binding": crate::notifications::push_binding(crypto, dev_str, &rec.encrypted_subscription),
         "testId": req.test_id,
     });
     let outcome =
@@ -1057,37 +1119,148 @@ pub async fn post_push_ack(
     )
 }
 
+/// A live client may wait without a Web Push subscription. The account is
+/// always derived from the authenticated session, never from the client.
+#[utoipa::path(
+    post,
+    path = "/api/account/notifications/wait",
+    operation_id = "notificationWait",
+    request_body = NotificationWaitRequest,
+    responses(
+        (status = 200, description = "One offer or an empty timeout", body = NotificationWaitResponse),
+        (status = 400, body = ApiErrorResponse), (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse), (status = 503, body = ApiErrorResponse)
+    )
+)]
+pub async fn post_notification_wait(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (_, account, token, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await
+    {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Ok(request) = parse_json_body::<NotificationWaitRequest>(&headers, &body, 1024) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    let Some(zone) = valid_push_timezone(&request.time_zone) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    let (Some(runtime), Some(token), Some(sessions)) =
+        (&state.notifications, token, &state.sessions)
+    else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "not_available");
+    };
+    let subject = notification_subject(&state.config, &account.email);
+    let event = runtime
+        .foreground
+        .wait_notification(subject.clone(), token.clone(), request.surface, zone)
+        .await;
+    if let Some(offer) = &event
+        && sessions
+            .get_session(&token)
+            .await
+            .is_none_or(|s| s.email != account.email)
+    {
+        runtime
+            .foreground
+            .claim_notification(&subject, &token, &offer.receipt, false)
+            .await;
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    }
+    json_ok(StatusCode::OK, &NotificationWaitResponse { event })
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/notifications/claim",
+    operation_id = "notificationClaim",
+    request_body = NotificationClaimRequest,
+    responses(
+        (status = 200, description = "Only an accepted receipt may display", body = PushAckResponse),
+        (status = 400, body = ApiErrorResponse), (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse), (status = 503, body = ApiErrorResponse)
+    )
+)]
+pub async fn post_notification_claim(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (_, account, token, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await
+    {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Ok(request) = parse_json_body::<NotificationClaimRequest>(&headers, &body, 1024) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    let (Some(runtime), Some(token)) = (&state.notifications, token) else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "not_available");
+    };
+    let subject = notification_subject(&state.config, &account.email);
+    let accepted = runtime
+        .foreground
+        .claim_notification(
+            &subject,
+            &token,
+            &request.receipt.to_string(),
+            request.accept,
+        )
+        .await;
+    json_ok(StatusCode::OK, &PushAckResponse { accepted })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForegroundQuery {
+    #[serde(default)]
+    signals_only: bool,
+}
+
 #[utoipa::path(
     get,
     path = "/api/account/mail-push/foreground",
+    params(("signalsOnly" = Option<bool>, Query, description = "Receive invalidations without registering a second delivery channel")),
     operation_id = "pushForeground",
     responses((status = 200, description = "Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; chat.changed carries the literal invalidate; ready/ping are comments", body = ForegroundNotificationItem, content_type = "text/event-stream"))
 )]
 pub async fn get_push_foreground(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: Uri,
+    query: axum::extract::Query<ForegroundQuery>,
 ) -> Response {
-    let (_origin, _session, tok, device) =
-        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
-            Ok(v) => v,
-            Err(r) => return r,
-        };
+    let signals_only = query.signals_only;
+    let auth = require_auth_and_origin_with_query(&state, &headers, "GET", &query).await;
+    let (_origin, _session, tok, device) = match auth {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let foreground = state
         .notifications
         .as_ref()
         .map(|n| Arc::clone(&n.foreground))
         .or_else(|| state.push.as_ref().map(|p| Arc::clone(&p.foreground)));
-    let (Some(foreground), Some(dev_str), Some(session_tok)) = (foreground, device, tok) else {
+    let (Some(foreground), Some(session_tok)) = (foreground, tok) else {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     };
-    if !is_uuid(&dev_str) {
+    let dev_str = device.unwrap_or_default();
+    if !signals_only && !is_uuid(&dev_str) {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     }
 
-    let (stream_id, mut rx) = foreground
-        .register(dev_str.clone(), session_tok.clone())
-        .await;
+    let (stream_id, mut rx) = if signals_only {
+        (None, tokio::sync::mpsc::channel(1).1)
+    } else {
+        let (id, rx) = foreground
+            .register(dev_str.clone(), session_tok.clone())
+            .await;
+        (Some(id), rx)
+    };
     let sessions = state.sessions.clone();
     let mut changes = state.infra.subscribe_signals();
     let chat_workspace = if sessions
@@ -1136,7 +1309,7 @@ pub async fn get_push_foreground(
                     }
                     yield Ok(Event::default().event("chat.changed").data("invalidate"));
                 }
-                msg = rx.recv() => {
+                msg = rx.recv(), if stream_id.is_some() => {
                     match msg {
                         Some(item) => {
                             let valid = match sessions.as_ref() {
@@ -1164,7 +1337,9 @@ pub async fn get_push_foreground(
                 }
             }
         }
-        push_hub.unregister_stream(&dev_str, stream_id).await;
+        if let Some(id) = stream_id {
+            push_hub.unregister_stream(&dev_str, id).await;
+        }
     };
 
     let mut res = Sse::new(stream)

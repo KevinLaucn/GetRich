@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDownCircleIcon } from 'lucide-react';
 import brandLogoUrl from '@/assets/brand/getrich-logo-round.png';
+import { notify } from '@/components/common/notifications';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -15,6 +16,7 @@ import { parseDesktopReleaseNotes, releaseNoteBlocks } from './desktop-release-n
 import { desktopPlatform, isDesktopRuntime, type UpdateStatusSnapshot } from '@/lib/platform';
 
 const OPEN_UPDATE_DIALOG_EVENT = 'getrich:open-desktop-update-dialog';
+const updateNoticeId = 'desktop-update-available';
 
 function hasActionableUpdate(status: UpdateStatusSnapshot | null): boolean {
   if (!status) return false;
@@ -112,16 +114,21 @@ export function DesktopUpdateDialog() {
   const [pending, setPending] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const dialogOpen = useRef(false);
+  dialogOpen.current = open;
 
   useEffect(() => {
     if (!desktopMode) return;
     let active = true;
+    let promptedVersion: string | undefined;
 
     const unlisten = desktopPlatform.onUpdateStatus((next) => {
       if (active) setStatus(next);
     });
 
     const onOpenRequest = () => {
+      notify.dismiss(updateNoticeId);
+      dialogOpen.current = true;
       setRequestError(null);
       setOpen(true);
       void desktopPlatform
@@ -133,22 +140,34 @@ export function DesktopUpdateDialog() {
     };
     window.addEventListener(OPEN_UPDATE_DIALOG_EVENT, onOpenRequest);
 
+    async function checkInBackground(ignoredVersion?: string | null) {
+      if (!active || dialogOpen.current || inFlight.current) return;
+      const checked = await desktopPlatform.checkUpdates();
+      if (!active || dialogOpen.current || inFlight.current) return;
+      setStatus(checked);
+      const version = checked.available?.version;
+      if (checked.state !== 'available' || !version || ignoredVersion === version) {
+        notify.dismiss(updateNoticeId);
+        return;
+      }
+      if (version === promptedVersion) return;
+      promptedVersion = version;
+      notify.info({
+        id: updateNoticeId,
+        event: 'updateAvailable',
+        source: 'update',
+        title: `发现新版本 v${version}`,
+        action: { label: '查看更新', onClick: openDesktopUpdateDialog },
+      });
+    }
+
     async function initAndCheck() {
       try {
         const boot = await desktopPlatform.bootstrapState();
         if (!active) return;
         setStatus(boot.updateStatus);
         if (!boot.settings.autoCheckUpdates) return;
-        const checked = await desktopPlatform.checkUpdates();
-        if (!active) return;
-        setStatus(checked);
-        if (
-          checked.state === 'available' &&
-          checked.available &&
-          boot.settings.ignoredUpdateVersion !== checked.available.version
-        ) {
-          setOpen(true);
-        }
+        await checkInBackground(boot.settings.ignoredUpdateVersion);
       } catch {
         // Silent fail on startup background check
       }
@@ -161,16 +180,7 @@ export function DesktopUpdateDialog() {
           .getSettings()
           .then(async (settings) => {
             if (!active || !settings.autoCheckUpdates) return;
-            const checked = await desktopPlatform.checkUpdates();
-            if (!active) return;
-            setStatus(checked);
-            if (
-              checked.state === 'available' &&
-              checked.available &&
-              settings.ignoredUpdateVersion !== checked.available.version
-            ) {
-              setOpen(true);
-            }
+            await checkInBackground(settings.ignoredUpdateVersion);
           })
           .catch(() => {});
       },
@@ -180,6 +190,7 @@ export function DesktopUpdateDialog() {
     return () => {
       active = false;
       unlisten();
+      notify.dismiss(updateNoticeId);
       window.removeEventListener(OPEN_UPDATE_DIALOG_EVENT, onOpenRequest);
       window.clearInterval(timer);
     };
@@ -282,8 +293,12 @@ export function DesktopUpdateDialog() {
         showCloseButton={!isLocked}
         className="min-w-0 overflow-x-hidden gap-5 sm:max-w-lg [background:var(--shell-page-background)] shadow-lg"
       >
-        <DialogHeader className="items-center text-center">
-          <img src={brandLogoUrl} alt="搞钱办" className="mb-2 size-16 object-contain" />
+        <DialogHeader variant="brand">
+          <img
+            src={brandLogoUrl}
+            alt="搞钱办"
+            className="mb-2 size-16 rounded-full object-contain shadow-md ring-3 ring-card/90"
+          />
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             全域运营平台 ·{' '}

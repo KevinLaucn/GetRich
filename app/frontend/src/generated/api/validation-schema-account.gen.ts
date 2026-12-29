@@ -17,6 +17,22 @@ export const zLabelEntityType = z.enum([
     'task'
 ]);
 
+export const zNotificationClaimRequest = z.strictObject({
+    accept: z.boolean(),
+    receipt: z.uuid()
+});
+
+export const zNotificationClient = z.enum([
+    'foreground',
+    'windows',
+    'browser'
+]);
+
+export const zNotificationWaitRequest = z.strictObject({
+    surface: zNotificationClient,
+    timeZone: z.string().min(1).max(80).regex(/^[A-Za-z0-9_+\/-]+$/)
+});
+
 export const zPushAckRequest = z.strictObject({
     receipt: z.string().regex(/^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$/)
 });
@@ -271,6 +287,10 @@ export const zForegroundNotificationItem = z.union([
     zWorkspaceNotificationEvent
 ]);
 
+export const zNotificationWaitResponse = z.strictObject({
+    event: zWorkspaceNotificationEvent.nullish()
+});
+
 export const zLoginRequestWritable = z.strictObject({
     email: z.string().max(254).regex(/^[^@\s]+@[^@\s]+$/),
     password: z.string().min(1).max(128)
@@ -305,9 +325,17 @@ export const zPreferencesUpdateBody = zMailPreferencesPatch;
 
 export const zPushSubscribeBody = zPushSubscribeRequest;
 
+export const zPushForegroundQuery = z.object({
+    signalsOnly: z.boolean().optional()
+});
+
 export const zPushAckBody = zPushAckRequest;
 
 export const zPushTestBody = zPushTestRequest;
+
+export const zNotificationClaimBody = zNotificationClaimRequest;
+
+export const zNotificationWaitBody = zNotificationWaitRequest;
 
 export const zToolsSettingsUpdateBody = zToolsSettingsUpdateRequest;
 

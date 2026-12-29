@@ -1,6 +1,8 @@
 node_modules/
 dist/
 .preview/
+# 本地独立 HTML 样稿及预览资源。
+/ui-previews/
 .DS_Store
 # 本机环境和编排不进 Git，仅提交示例。
 .env

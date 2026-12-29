@@ -16,5 +16,5 @@ export function useToolsSettings(active = true) {
     refetchInterval: false,
     refetchOnWindowFocus: true,
   });
-  return { ...query, eligible };
+  return { ...query, eligible, scope };
 }

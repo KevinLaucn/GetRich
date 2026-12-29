@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from 'react';
 import { notify } from '@/components/common/notifications';
+import { workspaceSettingsPath } from '@/config/page-paths';
 import { appQueryClient, getActiveCacheScopeKey, getMemoryCacheScope, queryKeys, subscribeCacheScope } from '@/lib/query-client';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import { integrationStatuses } from '@/services/integrations/connection-state';
@@ -29,7 +30,7 @@ import {
   isSyncInProgress,
   lastSyncTimestamp,
   mailSyncStatusChanged,
-  mailSyncRequestNotice,
+  mailSyncFeedback,
   normalizeMailSyncStatus,
   syncFreshnessAdvanced,
   type MailSyncStatusInput,
@@ -43,7 +44,7 @@ export interface SyncAccountEntry {
 
 interface MailSyncRegistration {
   watchAccounts: (mailboxes: SyncAccountEntry[]) => void;
-  setQuietHours: (quiet: boolean) => void;
+  setNotificationPolicy: (quiet: boolean, mailbox: string | null) => void;
 }
 
 interface MailSyncService {
@@ -61,9 +62,11 @@ const MailSendQueueContext = createContext<MailSendQueue | null>(null);
 const activePollInterval = 4_000;
 const inactivePollInterval = 30_000;
 const healthPollInterval = 120_000;
-const alertCooldownMs = 5 * 60_000;
 const seenKey = 'getrich-mail-sync-observed:v2:';
 const requestStatus = '暂时无法读取同步进度';
+const syncNoticeId = (id: string) => `mail-sync:${id}`;
+const disconnectedId = (id: string) => `mail-health:disconnected:${id}`;
+const unconfirmedId = 'mail-health:send:unconfirmed';
 
 function previousStatus(id: string): NormalizedMailSyncStatus | null {
   try {
@@ -110,42 +113,51 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
   const latest = useRef(new Map<string, NormalizedMailSyncStatus>());
   const retryRequests = useRef(new Map<string, AbortController>());
   const version = useRef(new Map<string, number>());
-  const notifiedAlerts = useRef(new Map<string, number>());
-  const activeToastIds = useRef(new Map<string, Set<string>>());
+  const notifiedAlerts = useRef(new Map<string, string>());
+  const dismissedProgress = useRef(new Set<string>());
+  const syncSequence = useRef(0);
   const quietHoursRef = useRef(false);
+  const notificationMailbox = useRef<string | null>('all');
+  const resumeHealth = useRef<(() => void) | null>(null);
 
-  const setQuietHours = useCallback((quiet: boolean) => {
+  const setNotificationPolicy = useCallback((quiet: boolean, mailbox: string | null) => {
     quietHoursRef.current = quiet;
+    if (notificationMailbox.current === mailbox) return;
+    notificationMailbox.current = mailbox;
+    if (mailbox !== null) resumeHealth.current?.();
+    for (const id of notifiedAlerts.current.keys()) {
+      if (mailbox === null || (mailbox !== 'all' && id !== unconfirmedId && id !== disconnectedId(mailbox))) {
+        notifiedAlerts.current.delete(id);
+        notify.dismiss(id);
+      }
+    }
+    notify.dismissWhere(item => {
+      if (item.id === unconfirmedId) return mailbox === null;
+      if (item.id.startsWith('mail-health:disconnected:')) return mailbox !== 'all' && item.id !== disconnectedId(mailbox ?? '');
+      return item.event === 'syncRunning' && item.id.startsWith('mail-sync:') &&
+        mailbox !== 'all' && item.id !== syncNoticeId(mailbox ?? '');
+    });
   }, []);
 
-  const dismissAlerts = useCallback((scopeKey: string) => {
-    const ids = activeToastIds.current.get(scopeKey);
-    if (!ids?.size) return;
-    for (const toastId of ids) {
-      notify.dismiss(toastId);
-    }
-    activeToastIds.current.delete(scopeKey);
+  const dismissAlert = useCallback((id: string) => {
+    // The same health card can originate from foreground delivery or a local poll.
+    notifiedAlerts.current.delete(id);
+    if (notify.has(id)) notify.dismiss(id);
   }, []);
 
   const emitErrorToast = useCallback(
-    (scopeKey: string, key: string, title: string, description: string) => {
-      if (quietHoursRef.current) return;
-      const now = Date.now();
-      const lastSent = notifiedAlerts.current.get(key);
-      if (lastSent !== undefined && now - lastSent < alertCooldownMs) return;
-      notifiedAlerts.current.set(key, now);
-      let ids = activeToastIds.current.get(scopeKey);
-      if (!ids) {
-        ids = new Set();
-        activeToastIds.current.set(scopeKey, ids);
-      }
-      ids.add(key);
-      notify.error({
-        id: key,
-        event: key.includes('disconnected') ? 'connectionLost' : 'syncFailed',
-        source: 'sync',
-        title,
-        description,
+    (id: string, title: string, description: string) => {
+      const previous = notifiedAlerts.current.get(id);
+      if (quietHoursRef.current || !document.hasFocus() || previous === description) return;
+      notifiedAlerts.current.set(id, description);
+      if (!previous && notify.has(id)) return;
+      const disconnected = id !== unconfirmedId;
+      notify.show({
+        id, title, description, source: 'sync', placement: 'corner',
+        tone: disconnected ? 'error' : 'warning', event: disconnected ? 'authorizationExpired' : 'mailSendFailed',
+        duration: Infinity,
+        href: disconnected ? workspaceSettingsPath('mail') : '/app/mail?tab=sent',
+        linkLabel: disconnected ? '前往邮箱设置' : '查看发件记录',
       });
     },
     [],
@@ -155,13 +167,14 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     // Scope generations can change while this provider stays mounted.
     sendQueue.deactivate();
     sendQueue.activate();
+    for (const id of latest.current.keys()) notify.dismiss(syncNoticeId(id));
     latest.current.clear();
+    dismissedProgress.current.clear();
     version.current.clear();
     for (const request of retryRequests.current.values()) request.abort();
     retryRequests.current.clear();
+    for (const id of notifiedAlerts.current.keys()) notify.dismiss(id);
     notifiedAlerts.current.clear();
-    for (const keys of activeToastIds.current.values()) for (const key of keys) notify.dismiss(key);
-    activeToastIds.current.clear();
     store.reset(scope);
     setAccounts([]);
   }, [scope, sendQueue, store]);
@@ -179,9 +192,22 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     );
   }, [scope]);
 
-  const apply = useCallback(({ id }: SyncAccountEntry, payload: MailSyncStatusInput) => {
+  useEffect(() => {
+    const watched = new Set(accounts.map(account => account.id));
+    for (const id of latest.current.keys()) {
+      if (watched.has(id)) continue;
+      latest.current.delete(id);
+      dismissedProgress.current.delete(id);
+      notify.dismiss(syncNoticeId(id));
+      dismissAlert(disconnectedId(id));
+    }
+    if (!watched.size) dismissAlert(unconfirmedId);
+  }, [accounts, dismissAlert]);
+
+  const apply = useCallback(({ id }: SyncAccountEntry, payload: MailSyncStatusInput & { requested?: boolean | null }, manual = false) => {
     if (scope !== getMemoryCacheScope()) return;
-    const last = latest.current.get(id) ?? previousStatus(id);
+    const previous = latest.current.get(id);
+    const last = previous ?? previousStatus(id);
     const next = normalizeMailSyncStatus(payload);
     if (!next) {
       store.update(scope, id, (current) => current?.unavailable === requestStatus
@@ -194,6 +220,34 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       next.dataRevision = last.dataRevision;
     }
     latest.current.set(id, next);
+    const key = syncNoticeId(id);
+    const running = next.enabled && isSyncInProgress(next);
+    const ongoing = previous?.enabled && isSyncInProgress(previous);
+    if (manual || !running || !ongoing) dismissedProgress.current.delete(id);
+    const hidden = dismissedProgress.current.has(id);
+    const selected = notificationMailbox.current === 'all' || notificationMailbox.current === id;
+    const focused = selected && !quietHoursRef.current && document.hasFocus() && document.visibilityState === 'visible';
+    const resume = running && !hidden && focused && !notify.has(key, 'syncRunning');
+    const notice = mailSyncFeedback(previous, next, manual ? payload : undefined, resume);
+    const recovered = !notice && next.enabled && (next.state === 'idle' || next.state === 'complete');
+    if (notice === 'dismiss' || (recovered && notify.has(key, 'syncFailed'))) {
+      notify.dismiss(key);
+    } else if (notice) {
+      const active = notify.has(key);
+      // Absence of a card can mean that this run started in a background tab.
+      // Only an explicit dismissal mutes later progress for this run.
+      const duplicateFailure = !manual && notice.tone === 'error' && notify.has(key, 'syncFailed');
+      const canAnnounce = focused && (!ongoing || resume || notice.tone === 'error');
+      if (!duplicateFailure && (manual || active || canAnnounce)) {
+        notify.show({
+          ...notice, id: key, source: 'sync', placement: 'corner', sequence: ++syncSequence.current,
+          onDismiss: notice.event === 'syncRunning' ? () => {
+            if (scope === getMemoryCacheScope()) dismissedProgress.current.add(id);
+          } : undefined,
+          ...(notice.tone === 'error' ? { href: workspaceSettingsPath('mail'), linkLabel: '查看同步状态' } : {}),
+        });
+      }
+    }
     const changed = mailSyncStatusChanged(last, next);
     if (changed) rememberStatus(id, next);
     if (syncFreshnessAdvanced(last, next)) {
@@ -249,10 +303,12 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     const resume = () => poller.resume();
     resumeMailboxPoll.current = (id) => { void poller.kick(id); };
     document.addEventListener('visibilitychange', resume);
+    window.addEventListener('focus', resume);
     window.addEventListener('online', resume);
     poller.resume();
     return () => {
       document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('focus', resume);
       window.removeEventListener('online', resume);
       resumeMailboxPoll.current = () => {};
       controller.abort();
@@ -269,33 +325,35 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     let inFlight = false;
 
     async function checkHealth(): Promise<void> {
-      if (inFlight || signal.aborted || scope !== getMemoryCacheScope() || document.visibilityState !== 'visible') return;
+      if (inFlight || signal.aborted || scope !== getMemoryCacheScope() || document.visibilityState !== 'visible' ||
+          !document.hasFocus() || notificationMailbox.current === null) return;
       window.clearTimeout(timer);
       inFlight = true;
       try {
         const summary = await readMailHealthSummary(signal);
         if (signal.aborted || scope !== getMemoryCacheScope()) return;
+        const mailbox = notificationMailbox.current;
+        if (mailbox === null) return;
         for (const item of summary.accounts ?? []) {
-          if (!item.connected) {
+          if (mailbox !== 'all' && item.accountId !== mailbox) continue;
+          if (item.connected === false) {
             emitErrorToast(
-              `health:disconnected:${item.accountId}`,
-              `mail-health:disconnected:${item.accountId}`,
+              disconnectedId(item.accountId),
               '邮箱授权已断开',
-              `${item.address || item.accountId} · 请前往系统设置重新授权`,
+              '请前往邮箱设置重新授权。',
             );
-          } else {
-            dismissAlerts(`health:disconnected:${item.accountId}`);
+          } else if (item.connected === true) {
+            dismissAlert(disconnectedId(item.accountId));
           }
         }
         if (summary.sendUnconfirmed > 0) {
           emitErrorToast(
-            'health:send-unconfirmed',
-            `mail-health:send:unconfirmed:${summary.sendUnconfirmed}`,
-            '邮件发件存在待确认任务',
-            `当前有 ${summary.sendUnconfirmed} 封邮件尚未完成发送核对，请勿重复发送`,
+            unconfirmedId,
+            '发送结果待核对',
+            `有 ${summary.sendUnconfirmed} 封邮件尚未核对，请勿重复发送。`,
           );
         } else {
-          dismissAlerts('health:send-unconfirmed');
+          dismissAlert(unconfirmedId);
         }
       } catch {
         // Ignore transient network errors here; sync poll already reports connectivity issues.
@@ -310,14 +368,18 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     const resume = () => {
       if (document.visibilityState === 'visible') void checkHealth();
     };
+    resumeHealth.current = resume;
     document.addEventListener('visibilitychange', resume);
+    window.addEventListener('focus', resume);
     void checkHealth();
     return () => {
+      resumeHealth.current = null;
+      window.removeEventListener('focus', resume);
       document.removeEventListener('visibilitychange', resume);
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [accounts, dismissAlerts, emitErrorToast, scope]);
+  }, [accounts, dismissAlert, emitErrorToast, scope]);
 
   useEffect(
     () => () => {
@@ -341,13 +403,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
           controller.signal,
         );
         if (!controller.signal.aborted && scope === getMemoryCacheScope()) {
-          apply(account, value);
-          if (action === 'resync') {
-            if (value.requested)
-              notify.success({ event: 'syncCompleted', source: 'sync', title: mailSyncRequestNotice(value) });
-            else
-              notify.info({ source: 'sync', title: mailSyncRequestNotice(value) });
-          }
+          apply(account, value, true);
         }
       } catch (error: unknown) {
         if (!controller.signal.aborted && scope === getMemoryCacheScope()) {
@@ -358,18 +414,14 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
           if (['mail_not_connected', 'mail_sync_unavailable'].includes(code)) {
             apply(account, { enabled: false });
           }
-          const message =
-            code === 'mail_sync_unavailable'
-              ? '后台同步已关闭。'
-              : error instanceof Error
-                ? error.message
-                : '';
-          store.update(scope, id, (current) => ({
-            ...current,
-            retryError: action === 'resync'
-              ? message || '未能启动同步，请稍后再试。'
-              : message || '未能重试，请稍后再试。',
-          }));
+          const retryError = code === 'mail_sync_unavailable' ? '后台同步已关闭。'
+            : code === 'mail_not_connected' ? '请检查邮箱授权。'
+            : '未能确认同步请求，请稍后查看同步状态。';
+          store.update(scope, id, (current) => ({ ...current, retryError }));
+          notify.error({
+            id: syncNoticeId(id), event: 'syncFailed', source: 'sync', sequence: ++syncSequence.current,
+            title: action === 'resync' ? '未能启动邮件同步' : '未能重试邮件同步', description: retryError,
+          });
         }
       } finally {
         if (retryRequests.current.get(id) === controller) retryRequests.current.delete(id);
@@ -383,7 +435,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     [accounts, apply, scope, store],
   );
 
-  const registration = useMemo(() => ({ watchAccounts, setQuietHours }), [watchAccounts, setQuietHours]);
+  const registration = useMemo(() => ({ watchAccounts, setNotificationPolicy }), [watchAccounts, setNotificationPolicy]);
   const service = useMemo(() => ({ scope, store, retry }), [scope, store, retry]);
   return (
     <MailSendQueueContext.Provider value={sendQueue}>
@@ -405,14 +457,15 @@ export function useMailSendQueue(): MailSendQueue {
 export function useWatchMailSyncAccounts(
   accounts: SyncAccountEntry[] | null | undefined,
   quietHours?: boolean,
+  mailbox: string | null = 'all',
 ): void {
-  const { watchAccounts, setQuietHours } = useContext(MailSyncRegistrationContext) ?? {};
+  const { watchAccounts, setNotificationPolicy } = useContext(MailSyncRegistrationContext) ?? {};
   useEffect(() => {
     if (Array.isArray(accounts)) watchAccounts?.(accounts);
   }, [accounts, watchAccounts]);
-  useEffect(() => {
-    if (typeof quietHours === 'boolean') setQuietHours?.(quietHours);
-  }, [quietHours, setQuietHours]);
+  useLayoutEffect(() => {
+    if (typeof quietHours === 'boolean') setNotificationPolicy?.(quietHours, mailbox);
+  }, [quietHours, mailbox, setNotificationPolicy]);
 }
 
 export function useMailSyncStatus(accountId: string) {

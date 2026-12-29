@@ -9,15 +9,18 @@
     --dialog-current-body-inset: 0px;
   }
 
-  .workspace-dialog-header.workspace-card-surface {
+  .workspace-dialog-header {
     position: relative;
     flex-shrink: 0;
     min-inline-size: 0;
     margin-block-start: calc(-1 * var(--dialog-current-body-inset, 0px));
     margin-inline: calc(-1 * var(--dialog-current-body-inset, 0px));
-    padding-block: var(--space-dialog-header-block);
     padding-inline: var(--space-dialog-header-inline);
     gap: var(--space-dialog-header-gap);
+  }
+
+  .workspace-dialog-header.workspace-card-surface {
+    padding-block: var(--space-dialog-header-block);
     border-block-end: 1px solid var(--color-divider);
   }
 
@@ -26,7 +29,7 @@
     border-start-end-radius: var(--radius-xl);
   }
 
-  [data-dialog-has-close] > .workspace-dialog-header {
+  [data-dialog-has-close] > .workspace-dialog-header.workspace-card-surface {
     padding-inline-end: calc(
       var(--size-dialog-close) + var(--space-dialog-close-offset) + var(--space-dialog-header-gap)
     );

@@ -6,6 +6,7 @@ import {
   PRIORITY_RANK,
   resolveNotificationDuration,
   resolveNotificationPriority,
+  resolveNotificationPlacement,
 } from './notification-policy';
 import type {
   NotificationInput,
@@ -15,8 +16,14 @@ import type {
 
 const activeNotifications = new Map<string, ResolvedNotification>();
 const recentDedupeAt = new Map<string, number>();
-const pendingLoadingTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const pendingFinishTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingLoadingTimers = new Map<string, {
+  timer: ReturnType<typeof setTimeout>;
+  input: NotificationInput;
+}>();
+const pendingFinishTimers = new Map<string, {
+  timer: ReturnType<typeof setTimeout>;
+  input: NotificationInput;
+}>();
 let currentScopeKey = '';
 let sequence = 0;
 
@@ -31,12 +38,12 @@ function isProgressTone(tone: NotificationTone): boolean {
 function clearTimers(id: string): void {
   const loadingTimer = pendingLoadingTimers.get(id);
   if (loadingTimer !== undefined) {
-    clearTimeout(loadingTimer);
+    clearTimeout(loadingTimer.timer);
     pendingLoadingTimers.delete(id);
   }
   const finishTimer = pendingFinishTimers.get(id);
   if (finishTimer !== undefined) {
-    clearTimeout(finishTimer);
+    clearTimeout(finishTimer.timer);
     pendingFinishTimers.delete(id);
   }
 }
@@ -48,29 +55,125 @@ function nextNotificationId(input: NotificationInput): string {
   return `workspace-notification-${sequence}`;
 }
 
-function renderToast(resolved: ResolvedNotification): string {
-  const dismiss = (targetId: string) => {
-    if (activeNotifications.get(targetId) !== resolved) return;
-    clearTimers(targetId);
-    activeNotifications.delete(targetId);
-    toast.dismiss(targetId);
+const issueSlot = Symbol('persistent-notification');
+type Slot = string | typeof issueSlot;
+type Visible = {
+  toastId: string;
+  notification: ResolvedNotification;
+  issues?: ResolvedNotification[];
+};
+
+const visible = new Map<Slot, Visible>();
+let toastSequence = 0;
+let queueTimer: ReturnType<typeof setTimeout> | undefined;
+let visibleLimit: number = NOTIFICATION_INTERACTION_POLICY.maxVisible;
+
+export function setNotificationLimit(limit: number) {
+  if (limit === visibleLimit) return;
+  visibleLimit = limit;
+  refreshVisible();
+}
+
+function isIssue(item: ResolvedNotification): boolean {
+  return item.placement === 'corner' && item.duration === Infinity &&
+    (item.tone === 'warning' || item.tone === 'error' || item.priority === 'critical');
+}
+
+function renderToast(key: Slot, item: ResolvedNotification, issues?: ResolvedNotification[]) {
+  const previous = visible.get(key);
+  if (previous?.notification === item && previous.issues?.length === issues?.length &&
+      !issues?.some((issue, index) => previous.issues?.[index] !== issue)) return;
+
+  // Reuse the Sonner id only for an in-place update. An exiting toast can still
+  // schedule deletion after another task (or account) has reused the business id.
+  const toastId = previous?.toastId ?? `workspace-toast-${++toastSequence}`;
+  const slot = { toastId, notification: item, issues };
+  visible.set(key, slot);
+  const forgetIfCurrent = (manual: boolean) => {
+    if (visible.get(key) !== slot) return;
+    visible.delete(key);
+    if (!issues) {
+      clearTimers(item.id);
+      activeNotifications.delete(item.id);
+      if (manual) item.onDismiss?.();
+    }
+    refreshVisible();
   };
-  const forgetIfCurrent = () => {
-    // Sonner's exit animation may call an old card's callback after its id
-    // has been reused in a newly authenticated scope.
-    if (activeNotifications.get(resolved.id) !== resolved) return;
-    clearTimers(resolved.id);
-    activeNotifications.delete(resolved.id);
+  const onDismiss = (id: string, manual = false) => {
+    const expected = issues?.find(issue => issue.id === id) ?? item;
+    if (activeNotifications.get(id) !== expected) return;
+    notify.dismiss(id);
+    if (manual) expected.onDismiss?.();
   };
 
-  toast.custom(() => createElement(NotificationCard, { notification: resolved, onDismiss: dismiss }), {
-    id: resolved.id,
-    duration: resolved.duration,
-    onDismiss: forgetIfCurrent,
-    onAutoClose: forgetIfCurrent,
+  toast.custom(() => createElement(NotificationCard, { notification: item, issues, onDismiss }), {
+    id: toastId,
+    duration: item.expiresAt === undefined ? item.duration : Math.max(1, item.expiresAt - Date.now()),
+    position: item.placement === 'top' ? 'top-center' : 'bottom-right',
+    dismissible: !issues,
+    onDismiss: () => forgetIfCurrent(true),
+    onAutoClose: () => forgetIfCurrent(false),
   });
+}
 
-  return resolved.id;
+// Pending alerts share one slot. Keep their individual ids until the service
+// recovers or the user handles them. A sync progress update must not evict them.
+function refreshVisible() {
+  clearTimeout(queueTimer);
+  const now = Date.now();
+  // Sonner owns hover/pause while visible. Off-screen time still counts:
+  // queued or preempted notices must never receive a second full lifetime.
+  for (const [id, item] of activeNotifications) {
+    if (!visible.has(id) && item.expiresAt !== undefined && item.expiresAt <= now) {
+      clearTimers(id);
+      activeNotifications.delete(id);
+    }
+  }
+  const items = [...activeNotifications.values()];
+  const issues = items.filter(isIssue);
+  const selected = new Map<Slot, ResolvedNotification>();
+  const transient = items.filter(item => !isIssue(item));
+  for (const placement of ['top', 'corner'] as const) {
+    const candidates = transient.filter(item => item.placement === placement);
+    const persistent = placement === 'corner' && issues.length > 0 &&
+      (visibleLimit > 1 || !candidates.some(item => item.duration !== Infinity) ||
+        (issues.some(item => item.event === 'mailSendFailed' || item.priority === 'critical') &&
+          !candidates.some(item => item.tone === 'error')));
+    if (persistent) selected.set(issueSlot, issues[0]);
+    const capacity = visibleLimit - (persistent ? NOTIFICATION_INTERACTION_POLICY.maxPersistentVisible : 0);
+    if (capacity === 0) continue;
+    // An expiring undo action cannot wait behind ordinary acknowledgments.
+    candidates.sort((a, b) => Number(b.undoUntil !== undefined) - Number(a.undoUntil !== undefined) ||
+      PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority] ||
+      Number(a.duration === Infinity) - Number(b.duration === Infinity) ||
+      Number(visible.has(b.id)) - Number(visible.has(a.id)));
+    const next = candidates.slice(0, capacity);
+    // Never starve an incoming message behind several long-running jobs.
+    if (next.every(item => item.duration === Infinity) && next.at(-1)?.undoUntil === undefined) {
+      const finite = candidates.find(item => item.duration !== Infinity);
+      if (finite) next[next.length - 1] = finite;
+    }
+    for (const item of next) selected.set(item.id, item);
+  }
+  for (const [key, slot] of visible) {
+    if (!selected.has(key)) {
+      visible.delete(key);
+      toast.dismiss(slot.toastId);
+    }
+  }
+  let nearest = Infinity;
+  const queued = transient.filter(item => !selected.has(item.id) && item.expiresAt !== undefined);
+  // Bound a burst even when every visible notification is paused by the user.
+  queued.reverse().sort((a, b) => PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority]);
+  for (const [index, item] of queued.entries()) {
+    if (item.expiresAt === undefined) continue;
+    if (index >= NOTIFICATION_INTERACTION_POLICY.maxQueued || item.expiresAt <= now) {
+      clearTimers(item.id);
+      activeNotifications.delete(item.id);
+    } else nearest = Math.min(nearest, item.expiresAt);
+  }
+  if (nearest !== Infinity) queueTimer = setTimeout(refreshVisible, nearest - now);
+  for (const [key, item] of selected) renderToast(key, item, key === issueSlot ? issues : undefined);
 }
 
 function resolveInput(
@@ -78,55 +181,23 @@ function resolveInput(
   previous?: ResolvedNotification,
 ): ResolvedNotification {
   const id = previous?.id ?? nextNotificationId(input);
-  const tone: NotificationTone = input.tone ?? previous?.tone ?? 'default';
+  const tone = input.tone ?? 'default';
   const duration = resolveNotificationDuration(input.event, tone, input.duration);
-  const priority = resolveNotificationPriority(tone, input.priority ?? previous?.priority);
+  const priority = resolveNotificationPriority(tone, input.priority);
+  const placement = resolveNotificationPlacement({ ...input, tone, duration, priority });
 
   return {
-    ...previous,
     ...input,
     id,
     tone,
     priority,
     duration,
-    scopeKey: input.scopeKey ?? previous?.scopeKey ?? currentScopeKey,
+    placement,
+    scopeKey: input.scopeKey ?? currentScopeKey,
     createdAt: input.createdAt ?? previous?.createdAt ?? Date.now(),
     shownAt: previous?.shownAt ?? Date.now(),
+    expiresAt: Number.isFinite(duration) ? Date.now() + duration : undefined,
   };
-}
-
-function enforceVisibleSlots(incoming: ResolvedNotification, isUpdate: boolean): void {
-  if (isUpdate) return;
-  if (incoming.duration === Infinity) {
-    const persistent = [...activeNotifications.values()].filter(
-      (item) => item.duration === Infinity && item.id !== incoming.id,
-    );
-    if (persistent.length >= NOTIFICATION_INTERACTION_POLICY.maxPersistentVisible) {
-      const evict = persistent.find(
-        (item) => PRIORITY_RANK[item.priority] <= PRIORITY_RANK[incoming.priority],
-      );
-      if (evict) {
-        clearTimers(evict.id);
-        activeNotifications.delete(evict.id);
-        toast.dismiss(evict.id);
-      }
-    }
-  }
-  if (activeNotifications.size >= NOTIFICATION_INTERACTION_POLICY.maxVisible) {
-    const hasCritical = [...activeNotifications.values()].some(
-      (item) => item.priority === 'critical' || item.duration === Infinity,
-    );
-    if (hasCritical && PRIORITY_RANK[incoming.priority] < PRIORITY_RANK.high) {
-      const oldestDisposable = [...activeNotifications.values()].find(
-        (item) => item.priority !== 'critical' && item.duration !== Infinity,
-      );
-      if (oldestDisposable) {
-        clearTimers(oldestDisposable.id);
-        activeNotifications.delete(oldestDisposable.id);
-        toast.dismiss(oldestDisposable.id);
-      }
-    }
-  }
 }
 
 function emitWithTone(
@@ -139,23 +210,19 @@ function emitWithTone(
 export const notify = {
   setScope(scopeKey: string): void {
     if (scopeKey === currentScopeKey) return;
-    const prevScope = currentScopeKey;
+    notify.clearScope(currentScopeKey);
     currentScopeKey = scopeKey;
-    notify.clearScope(prevScope);
-    // Delayed loading cards have not reached activeNotifications yet. All
-    // pending timers belong to the retired scope, so cancel them immediately.
-    for (const id of [...pendingLoadingTimers.keys(), ...pendingFinishTimers.keys()]) clearTimers(id);
-    recentDedupeAt.clear();
   },
 
   clearScope(scopeKey: string): void {
-    for (const [id, item] of activeNotifications.entries()) {
-      if (item.scopeKey === scopeKey) {
-        clearTimers(id);
-        activeNotifications.delete(id);
-        toast.dismiss(id);
-      }
-    }
+    if (scopeKey !== currentScopeKey) return;
+    notify.dismissWhere(() => true);
+    recentDedupeAt.clear();
+  },
+
+  has(id: string, event?: NotificationInput['event']): boolean {
+    const input = activeNotifications.get(id) ?? pendingLoadingTimers.get(id)?.input;
+    return !!input && (event === undefined || event === input.event);
   },
 
   show(input: NotificationInput): string {
@@ -176,7 +243,7 @@ export const notify = {
 
     const nextTone: NotificationTone = input.tone ?? previous?.tone ?? 'default';
     if (previous && isTerminalTone(previous.tone) && isProgressTone(nextTone)) {
-      if (input.sequence === undefined || previous.sequence === undefined || input.sequence <= previous.sequence) {
+      if (input.sequence === undefined || (previous.sequence !== undefined && input.sequence <= previous.sequence)) {
         return previous.id;
       }
     }
@@ -213,21 +280,20 @@ export const notify = {
       input.loadingDelayMs > 0
     ) {
       const timer = setTimeout(() => {
-        if (pendingLoadingTimers.get(resolved.id) !== timer) return;
+        if (pendingLoadingTimers.get(resolved.id)?.timer !== timer) return;
         pendingLoadingTimers.delete(resolved.id);
         if (resolved.scopeKey !== currentScopeKey) return;
         const stamped = { ...resolved, shownAt: Date.now() };
-        enforceVisibleSlots(stamped, false);
         activeNotifications.set(stamped.id, stamped);
-        renderToast(stamped);
+        refreshVisible();
       }, input.loadingDelayMs);
-      pendingLoadingTimers.set(resolved.id, timer);
+      pendingLoadingTimers.set(resolved.id, { timer, input });
       return resolved.id;
     }
 
-    enforceVisibleSlots(resolved, Boolean(previous));
     activeNotifications.set(resolved.id, resolved);
-    return renderToast(resolved);
+    refreshVisible();
+    return resolved.id;
   },
 
   success(input: Omit<NotificationInput, 'tone'> & { tone?: NotificationTone }): string {
@@ -256,14 +322,21 @@ export const notify = {
 
   update(id: string, input: Partial<NotificationInput>): string {
     if (input.scopeKey !== undefined && input.scopeKey !== currentScopeKey) return id;
-    const pendingTimer = pendingLoadingTimers.get(id);
-    if (pendingTimer !== undefined) {
-      clearTimeout(pendingTimer);
-      pendingLoadingTimers.delete(id);
-      return notify.show({ ...input, id, loadingDelayMs: 0 } as NotificationInput);
-    }
-
     const previous = activeNotifications.get(id);
+    const base = previous ?? pendingLoadingTimers.get(id)?.input;
+    if (base?.sequence !== undefined && input.sequence !== undefined && input.sequence < base.sequence) {
+      return id;
+    }
+    const changed = (input.event !== undefined && input.event !== base?.event) ||
+      (input.tone !== undefined && input.tone !== base?.tone);
+    const next: NotificationInput = {
+      ...base,
+      ...(changed && {
+        event: undefined, placement: undefined, duration: undefined, priority: undefined,
+        undoUntil: undefined, action: undefined, progress: undefined, onDismiss: undefined,
+      }),
+      ...input, id, loadingDelayMs: 0,
+    };
     if (
       previous &&
       isProgressTone(previous.tone) &&
@@ -277,35 +350,54 @@ export const notify = {
       const remaining = NOTIFICATION_INTERACTION_POLICY.loadingMinVisibleMs - elapsed;
       if (remaining > 0) {
         const existingFinish = pendingFinishTimers.get(id);
-        if (existingFinish !== undefined) clearTimeout(existingFinish);
+        if (existingFinish !== undefined) clearTimeout(existingFinish.timer);
         const timer = setTimeout(() => {
-          if (pendingFinishTimers.get(id) !== timer) return;
+          if (pendingFinishTimers.get(id)?.timer !== timer) return;
           pendingFinishTimers.delete(id);
           const latestPrev = activeNotifications.get(id);
           if (!latestPrev || latestPrev.scopeKey !== currentScopeKey) return;
-          const resolved = resolveInput({ ...latestPrev, ...input, id } as NotificationInput, latestPrev);
-          activeNotifications.set(resolved.id, resolved);
-          renderToast(resolved);
+          notify.show(next);
         }, remaining);
-        pendingFinishTimers.set(id, timer);
+        pendingFinishTimers.set(id, { timer, input: next });
         return id;
       }
     }
 
-    return notify.show({ ...previous, ...input, id } as NotificationInput);
+    return notify.show(next);
+  },
+
+  dismissWhere(matches: (item: Readonly<NotificationInput> & { id: string }) => boolean): void {
+    const ids = new Set<string>();
+    for (const item of activeNotifications.values()) if (matches(item)) ids.add(item.id);
+    for (const pending of [pendingLoadingTimers, pendingFinishTimers]) {
+      for (const [id, { input }] of pending) if (matches({ ...input, id })) ids.add(id);
+    }
+    if (ids.size === 0) return;
+    for (const id of ids) {
+      clearTimers(id);
+      activeNotifications.delete(id);
+    }
+    // Remove old content before Sonner starts its asynchronous exit transition.
+    for (const slot of visible.values()) {
+      if (ids.has(slot.notification.id) || slot.issues?.some(item => ids.has(item.id))) {
+        toast.custom(() => createElement('span', { hidden: true }), {
+          id: slot.toastId, onDismiss: undefined, onAutoClose: undefined,
+        });
+      }
+    }
+    refreshVisible();
   },
 
   dismiss(id?: string): void {
     if (id) {
       clearTimers(id);
       activeNotifications.delete(id);
-      toast.dismiss(id);
     } else {
       for (const key of [...pendingLoadingTimers.keys(), ...pendingFinishTimers.keys()]) {
         clearTimers(key);
       }
       activeNotifications.clear();
-      toast.dismiss();
     }
+    refreshVisible();
   },
 };

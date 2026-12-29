@@ -22,6 +22,7 @@ interface TauriInternals {
     options?: { headers?: Record<string, string> },
   ) => Promise<T>;
   transformCallback?: <T>(callback: (payload: T) => void, once?: boolean) => number;
+  unregisterCallback?: (handler: number) => void;
 }
 
 const ACTIVE_SERVER_STORAGE_KEY = 'getrich.desktop.activeServer';
@@ -78,6 +79,48 @@ export function setActiveDesktopServer(serverUrl: string | null): void {
   } catch {
     // Ignore storage unavailability
   }
+}
+
+function listenDesktop<T>(event: string, listener: (value: T) => void): () => void {
+  const internals = getTauriInternals();
+  if (!internals || typeof internals.transformCallback !== 'function') {
+    return () => {};
+  }
+  let disposed = false;
+  let eventId: number | null = null;
+  const handler = internals.transformCallback<{ payload: T }>((event) => {
+    if (!disposed && event?.payload) {
+      listener(event.payload);
+    }
+  });
+  const unlisten = (id: number) => {
+    void internals.invoke('plugin:event|unlisten', { event, eventId: id }).catch(() => {});
+  };
+  void internals
+    .invoke<number>('plugin:event|listen', {
+      event,
+      target: { kind: 'Any' },
+      handler,
+    })
+    .then((id) => {
+      if (disposed) {
+        unlisten(id);
+      } else {
+        eventId = id;
+      }
+    })
+    .catch(() => {
+      if (!disposed) internals.unregisterCallback?.(handler);
+      disposed = true;
+    });
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    // Tauri's unlisten command releases the Rust subscription only. The JS
+    // callback holds the session's click routes even if listen is still pending.
+    internals.unregisterCallback?.(handler);
+    if (eventId !== null) unlisten(eventId);
+  };
 }
 
 export const desktopPlatform = {
@@ -437,47 +480,11 @@ export const desktopPlatform = {
 
   restartApp: (): Promise<void> => invokeDesktop<void>('desktop_restart_app'),
 
-  onUpdateStatus: (listener: (status: UpdateStatusSnapshot) => void): (() => void) => {
-    const internals = getTauriInternals();
-    if (!internals || typeof internals.transformCallback !== 'function') {
-      return () => {};
-    }
-    let disposed = false;
-    let eventId: number | null = null;
-    const handler = internals.transformCallback<{ payload: UpdateStatusSnapshot }>((event) => {
-      if (!disposed && event?.payload) {
-        listener(event.payload);
-      }
-    });
-    void internals
-      .invoke<number>('plugin:event|listen', {
-        event: 'desktop://update-status',
-        target: { kind: 'Any' },
-        handler,
-      })
-      .then((id) => {
-        if (disposed) {
-          void internals.invoke('plugin:event|unlisten', {
-            event: 'desktop://update-status',
-            eventId: id,
-          });
-        } else {
-          eventId = id;
-        }
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      if (eventId !== null) {
-        void internals
-          .invoke('plugin:event|unlisten', {
-            event: 'desktop://update-status',
-            eventId,
-          })
-          .catch(() => {});
-      }
-    };
-  },
+  onUpdateStatus: (listener: (status: UpdateStatusSnapshot) => void) =>
+    listenDesktop('desktop://update-status', listener),
+
+  onNotificationClick: (listener: (id: string) => void) =>
+    listenDesktop('desktop://notification-click', listener),
 
   aboutInfo: (): Promise<DesktopAboutInfo> => invokeDesktop<DesktopAboutInfo>('desktop_about_info'),
 
@@ -486,5 +493,7 @@ export const desktopPlatform = {
     title: string;
     body: string;
     path?: string;
+    test?: boolean;
+    sound?: boolean;
   }): Promise<boolean> => invokeDesktop<boolean>('desktop_notify_native', { payload }),
 };

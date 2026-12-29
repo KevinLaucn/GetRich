@@ -1,5 +1,9 @@
 import { createId } from '../lib/id.ts';
-import type { CrmIdentityInput, CrmIdentityKey } from '../generated/api/types.gen.ts';
+import type {
+  CrmIdentityInput,
+  CrmIdentityKey,
+  CrmLinkIdentitiesRequest,
+} from '../generated/api/types.gen.ts';
 import {
   contactIdentitiesForRecord,
   normalizeChannelKey,
@@ -33,7 +37,10 @@ export type ContactSource = {
   externalContacts?: readonly ExternalContactSummary[];
 };
 
-type ContactReference = Pick<ContactSource, 'contact' | 'identityScope' | 'integrationAccountId'> & {
+type ContactReference = Pick<
+  ContactSource,
+  'contact' | 'identityScope' | 'integrationAccountId'
+> & {
   channel: string;
 };
 
@@ -44,14 +51,23 @@ export function contactIdentityKey(source: ContactReference): CrmIdentityKey {
   return {
     channel,
     externalValue: (source.contact ?? '').trim(),
-    identityScope: identityScope && integrationAccountId
-      ? identityScope + ':' + integrationAccountId : undefined,
+    identityScope:
+      identityScope && integrationAccountId
+        ? identityScope + ':' + integrationAccountId
+        : undefined,
     integrationAccountId,
   };
 }
 
 export function contactIdentityToken(key: CrmIdentityKey) {
-  return JSON.stringify([key.channel, key.identityScope, key.integrationAccountId, key.externalValue]);
+  const raw = key.externalValue.trim();
+  const value = key.channel === 'email' && !key.identityScope ? raw.toLowerCase() : raw;
+  return JSON.stringify([
+    key.channel,
+    key.identityScope || '',
+    key.integrationAccountId || '',
+    value,
+  ]);
 }
 
 export function contactBatches(keys: CrmIdentityKey[]) {
@@ -90,6 +106,73 @@ export function matchingContacts(records: readonly CrmRecord[], input: CrmIdenti
   );
 }
 
+// Keep the whole selection atomic, including in the sample directory.
+export function linkExampleIdentities({
+  anchor,
+  add,
+  removeIds,
+  contactId,
+  name,
+}: CrmLinkIdentitiesRequest) {
+  const snapshot = readCRM();
+  const incoming = [anchor, ...add];
+  const owners = new Set(incoming.flatMap((input) => matchingContacts(snapshot.contacts, input)));
+  const current = contactId
+    ? snapshot.contacts.find((item) => item.id === contactId)
+    : [...owners][0];
+  if ((contactId && !current) || [...owners].some((owner) => owner !== current)) {
+    throw new Error('identity_conflict');
+  }
+  const id = current?.id ?? createId('contact');
+  const existing = current ? contactIdentitiesForRecord(current) : [];
+  const removed = existing.filter((item) => removeIds.includes(item.id));
+  if (
+    removed.length !== removeIds.length ||
+    removed.some(
+      (item) =>
+        item.isPrimary ||
+        item.linkSource === 'derived' ||
+        contactIdentityToken(anchor) === contactIdentityToken(item),
+    )
+  )
+    throw new Error('identity_conflict');
+  const identities = existing.filter((item) => !removed.includes(item));
+  for (const input of incoming) {
+    if (!input.externalValue.trim()) throw new Error('invalid_identity');
+    if (identities.some((i) => contactIdentityToken(i) === contactIdentityToken(input))) continue;
+    identities.push({
+      id: createId('identity'),
+      contactId: id,
+      channel: input.channel,
+      externalValue: input.externalValue,
+      identityScope: input.identityScope ?? '',
+      integrationAccountId: input.integrationAccountId ?? '',
+      displayName: input.displayName ?? undefined,
+      linkSource: input.linkSource ?? 'manual',
+      isPrimary: identities.length === 0,
+    });
+  }
+  if (!current && identities.length < 2) throw new Error('invalid_identity');
+  const record: CrmRecord = {
+    id,
+    type: 'contact',
+    name,
+    status: '',
+    isChannelProfile: true,
+    sourceId: '',
+    contact: anchor.externalValue,
+    ...current,
+    identities,
+  };
+  saveCRM({
+    ...snapshot,
+    contacts: current
+      ? snapshot.contacts.map((c) => (c === current ? record : c))
+      : [record, ...snapshot.contacts],
+  });
+  return id;
+}
+
 // Only called in sample mode. Keep edits on the same store as the customer directory.
 export function linkExampleContact(identity: CrmIdentityInput, name: string, contactId?: string) {
   const snapshot = readCRM();
@@ -121,8 +204,8 @@ export function linkExampleContact(identity: CrmIdentityInput, name: string, con
     type: 'contact',
     sourceId: sourceId ?? '',
     status: '潜在客户',
-    contact: item.externalValue,
     ...current,
+    contact: primary ? item.externalValue : current?.contact,
     identities: [
       ...(primary ? existing.map((item) => ({ ...item, isPrimary: false })) : existing),
       item,
@@ -153,7 +236,7 @@ export function updateExampleIdentity(
   const updated = {
     ...current,
     contact:
-      action === 'remove' && current.contact === target.externalValue
+      action === 'primary' || current.contact === target.externalValue
         ? (primary?.externalValue ?? '')
         : current.contact,
     identities: remaining.map((item) => ({ ...item, isPrimary: item === primary })),

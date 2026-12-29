@@ -1,6 +1,6 @@
-import { useState } from 'react';
 import { Database } from 'lucide-react';
 import type { LocalProfile } from '@/app/App';
+import { notify } from '@/components/common/notifications';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
 import { dataSourceOptions, normalizeDataSource } from '@/config/data-source';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
@@ -11,7 +11,6 @@ export interface DataSourceSettingsProps {
 }
 
 export function DataSourceSettings({ profile, updateProfile }: DataSourceSettingsProps) {
-  const [saveError, setSaveError] = useState<boolean>(false);
   return (
     <SettingsGroup
       id="settings-workspace-source"
@@ -27,9 +26,10 @@ export function DataSourceSettings({ profile, updateProfile }: DataSourceSetting
           label="工作区数据来源"
           items={dataSourceOptions}
           active={normalizeDataSource(profile?.dataSource)}
-          select={(dataSource: string) => setSaveError(!updateProfile({ dataSource }))}
+          select={(dataSource: string) => {
+            if (!updateProfile({ dataSource })) notify.error({ title: '未能保存数据来源，请重试' });
+          }}
         />
-        {saveError && <small role="status">未能保存，请重试。</small>}
       </SettingsRow>
     </SettingsGroup>
   );

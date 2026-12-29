@@ -202,6 +202,8 @@ function ShippingSettingsForm({ data, scope }: { data: Settings; scope: string }
   );
 }
 
+const webdavDescription = '启用后，可在「工具」中打开 WebDAV，管理远程文件与访问凭据。';
+
 function WebDavFeatureGroup({ live }: { live: boolean }) {
   const query = useWebDavSettings(live);
   const [pending, setPending] = useState(false);
@@ -212,7 +214,7 @@ function WebDavFeatureGroup({ live }: { live: boolean }) {
       <SettingsGroup
         id="webdav-feature"
         title="WebDAV"
-        description="提供远程文件同步与备份服务。开启后在左侧显示 WebDAV 入口。"
+        description={webdavDescription}
         icon={HardDrive}
       >
         <SettingsRow title="切换到真实数据后可配置" />
@@ -225,7 +227,7 @@ function WebDavFeatureGroup({ live }: { live: boolean }) {
       <SettingsGroup
         id="webdav-feature"
         title="WebDAV"
-        description="提供远程文件同步与备份服务。开启后在左侧显示 WebDAV 入口。"
+        description={webdavDescription}
         icon={HardDrive}
       >
         <SettingsRow title="启用 WebDAV" description="允许通过 WebDAV 协议访问和同步文件。" loading>
@@ -240,7 +242,7 @@ function WebDavFeatureGroup({ live }: { live: boolean }) {
       <SettingsGroup
         id="webdav-feature"
         title="WebDAV"
-        description="提供远程文件同步与备份服务。开启后在左侧显示 WebDAV 入口。"
+        description={webdavDescription}
         icon={HardDrive}
       >
         <SettingsRow title="暂时无法读取 WebDAV 功能配置">
@@ -301,7 +303,7 @@ function WebDavFeatureGroup({ live }: { live: boolean }) {
     <SettingsGroup
       id="webdav-feature"
       title="WebDAV"
-      description="提供远程文件同步与备份服务。开启后在左侧显示 WebDAV 入口。"
+      description={webdavDescription}
       icon={HardDrive}
     >
       <SettingsRow

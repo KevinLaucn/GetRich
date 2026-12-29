@@ -37,6 +37,8 @@ import { isMailThreadId } from '@/config/page-paths';
 import { isClassifiedMailFolder, isInboxMailFolder, mailLocation, openMailWindow } from './mail-location';
 import { useMailReadingScrollAnchor } from './MailThreadReader';
 import { startMailMutation, useMailMutations } from './useOptimisticMailMutations';
+import { mailBatchFeedback, type MailMutationResult } from './mail-mutation-feedback';
+import { hasMailFeedback, markMailFeedback } from './mail-feedback-receipts';
 import { mutationUnread, projectMailMutationRows, projectMutationThread } from './mail-mutation-projection';
 import { type ResolvedBlockSender } from './mail-block-sender';
 import { type LiveMailComposerSpec } from './LiveMailComposer';
@@ -137,7 +139,6 @@ export function LiveInbox({
   const readerDrafts = useMemo(() => opened
     ? projectThreadDrafts(formalDrafts, opened.id, activeComposerDraftId) : [], [formalDrafts, opened?.id, activeComposerDraftId]);
   const draftSummaries = useMemo(() => projectThreadDraftSummaries(formalDrafts), [formalDrafts]);
-  const [notice, setNotice] = useState('');
   const { changes: pendingMutations } = useMailMutations(account);
   const canBlockSender = typeof onUpdateBlockedSenders === 'function';
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -253,10 +254,10 @@ export function LiveInbox({
     openedMutation,
   ) : null;
 
-  function setStar(thread: BaseThread, starred: boolean, options?: { silent?: boolean }) {
-    if (!canWrite || pendingMutations.has(thread.id) || thread.starred === starred) return Promise.resolve(false);
+  function setStar(thread: BaseThread, starred: boolean, failureIds?: Map<string, string>): Promise<MailMutationResult> {
+    if (!canWrite || pendingMutations.has(thread.id) || thread.starred === starred) return Promise.resolve('unknown');
     const row = page.entries.find((entry) => entry.id === thread.id);
-    return startMailMutation({ account, thread, row, view, action: starred ? 'star' : 'unstar', silent: options?.silent });
+    return startMailMutation({ account, thread, row, view, action: starred ? 'star' : 'unstar', failureIds });
   }
   useEffect(() => {
     if (!account || filterQuery || searchBlocked || view !== 'inbox' || page.fetching || !page.pages || page.error || opened) return;
@@ -351,12 +352,12 @@ export function LiveInbox({
   function moveThread(
     thread: BaseThread,
     kind: 'trash' | 'restore' | 'spam' | 'archive' | 'restoreArchive',
-    options?: { silent?: boolean },
-  ): Promise<boolean> {
-    if (!canWrite || pendingMutations.has(thread.id)) return Promise.resolve(false);
+    failureIds?: Map<string, string>,
+  ): Promise<MailMutationResult> {
+    if (!canWrite || pendingMutations.has(thread.id)) return Promise.resolve('unknown');
     const row = page.entries.find((item) => item.id === thread.id);
     return startMailMutation({
-      account, thread, row, view, action: kind, silent: options?.silent,
+      account, thread, row, view, action: kind, failureIds,
       onStage: () => {
         if (opened?.id === thread.id) closeThread();
       },
@@ -388,10 +389,16 @@ export function LiveInbox({
       return;
     }
     if (moveToSpam && thread) {
-      const moved = await moveThread(thread, 'spam', { silent: true });
+      const failureIds = new Map<string, string>();
+      const moved = await moveThread(thread, 'spam', failureIds);
       if (session !== getCacheSessionGeneration()) return;
-      if (moved) {
-        notify.success({ title: '已屏蔽该发件人并将当前邮件移入垃圾邮件' });
+      const job = failureIds.get(thread.id);
+      if (job && hasMailFeedback(job, inboxScope)) return;
+      if (job) markMailFeedback(job, inboxScope);
+      if (moved === 'success') {
+        notify.success({ title: '已屏蔽发件人并移至垃圾邮件' });
+      } else if (moved === 'unknown') {
+        notify.info({ placement: 'top', title: '已屏蔽发件人，移动结果待确认' });
       } else {
         notify.warning({ title: '已屏蔽该发件人，但未能将当前邮件移入垃圾邮件。' });
       }
@@ -401,11 +408,13 @@ export function LiveInbox({
   }
 
   async function handleUnblockSender(sender: ResolvedBlockSender): Promise<void> {
+    const session = getCacheSessionGeneration();
     const email = sender.email;
     if (!email || !onUpdateBlockedSenders) return;
     const normalizedEmail = email.trim().toLowerCase();
     const next = blockedSenders.filter((item) => item.email?.toLowerCase() !== normalizedEmail);
     const saved = await onUpdateBlockedSenders(next);
+    if (session !== getCacheSessionGeneration()) return;
     if (saved) notify.success({ title: '已取消屏蔽' });
     else notify.error({ title: '取消屏蔽失败，请重试' });
   }
@@ -413,14 +422,14 @@ export function LiveInbox({
   function setUnread(
     thread: BaseThread,
     desiredUnread: boolean,
-    options?: { silent?: boolean; beforeSubmit?: Promise<unknown>; knownMessageIds?: readonly string[] },
-  ): Promise<boolean> {
-    if (!canWrite || pendingMutations.has(thread.id) || thread.unread === desiredUnread) return Promise.resolve(false);
+    options?: { failureIds?: Map<string, string>; beforeSubmit?: Promise<unknown>; knownMessageIds?: readonly string[] },
+  ): Promise<MailMutationResult> {
+    if (!canWrite || pendingMutations.has(thread.id) || thread.unread === desiredUnread) return Promise.resolve('unknown');
     clearMailReadProjection(inboxScope, account, thread.id);
     const row = page.entries.find(item => item.id === thread.id);
     return startMailMutation({
       account, thread, row, view, action: desiredUnread ? 'unread' : 'read',
-      silent: options?.silent, beforeSubmit: options?.beforeSubmit, knownMessageIds: options?.knownMessageIds,
+      failureIds: options?.failureIds, beforeSubmit: options?.beforeSubmit, knownMessageIds: options?.knownMessageIds,
     });
   }
 
@@ -610,8 +619,9 @@ export function LiveInbox({
     }
     return listenForShortcuts(document, onListKey, { capture: true });
   }, [canWrite, opened, ordered, pendingMutations, selecting, clearSelection, navigation.list]);
-  async function applyBatch(actionId: MailBatchAction, label: string) {
+  async function applyBatch(actionId: MailBatchAction) {
     if (!canWrite || selectedThreads.length === 0) return;
+    const session = getCacheSessionGeneration();
     const targets = selectedThreads.filter((item) => {
       if (actionId === 'read') return item.unread;
       if (actionId === 'unread') return !item.unread;
@@ -621,38 +631,34 @@ export function LiveInbox({
     });
     clearSelection();
     if (!targets.length) return;
+    const failureIds = new Map<string, string>();
     const results = await Promise.all(
       targets.map((item) => {
-        if (actionId === 'read') return setUnread(item, false, { silent: true });
-        if (actionId === 'unread') return setUnread(item, true, { silent: true });
-        if (actionId === 'star' || actionId === 'unstar') return setStar(item, actionId === 'star', { silent: true });
-        if (actionId === 'archive') return moveThread(item, 'archive', { silent: true });
-        if (actionId === 'restoreArchive') return moveThread(item, 'restoreArchive', { silent: true });
-        if (actionId === 'trash') return moveThread(item, 'trash', { silent: true });
-        if (actionId === 'restoreTrash') return moveThread(item, 'restore', { silent: true });
-        return Promise.resolve(false);
+        if (actionId === 'read') return setUnread(item, false, { failureIds });
+        if (actionId === 'unread') return setUnread(item, true, { failureIds });
+        if (actionId === 'star' || actionId === 'unstar') return setStar(item, actionId === 'star', failureIds);
+        return moveThread(item, actionId === 'restoreTrash' ? 'restore' : actionId, failureIds);
       }),
     );
-    const succeededCount = results.filter(Boolean).length;
-    const failedCount = results.length - succeededCount;
-    const starAction = actionId === 'star' || actionId === 'unstar';
-    if (failedCount === 0 && succeededCount > 0) {
-      notify.success({ title: `已对 ${succeededCount} 个会话执行「${label}」` });
-    } else if (succeededCount > 0 && failedCount > 0) {
-      notify.warning({
-        title: `部分会话「${label}」未同步`,
-        description: starAction
-          ? `成功 ${succeededCount} 个，${failedCount} 个未能完全同步，请查看刷新后的状态`
-          : `成功 ${succeededCount} 个，${failedCount} 个未能完成，已核对实际状态`,
-      });
-    } else if (failedCount > 0) {
-      notify.error({
-        title: `「${label}」失败`,
-        description: starAction
-          ? `${failedCount} 个会话未能完全同步，请查看刷新后的状态`
-          : `${failedCount} 个会话未能完成，已核对实际状态`,
-      });
-    }
+    if (session !== getCacheSessionGeneration()) return;
+    const failures = targets.filter((_, index) => results[index] === 'failed' || results[index] === 'partial');
+    const unseen = failures.filter(({ id }) => {
+      const job = failureIds.get(id);
+      if (!job) return true;
+      if (hasMailFeedback(job, inboxScope)) return false;
+      markMailFeedback(job, inboxScope);
+      return true;
+    });
+    if (failures.length && !unseen.length && !results.includes('unknown')) return;
+    const first = unseen[0]?.id;
+    notify.show({
+      source: 'mail',
+      ...mailBatchFeedback(actionId === 'restoreTrash' ? 'restore' : actionId, results),
+      ...(first && isMailThreadId(first) ? {
+        href: mailLocation(first),
+        linkLabel: unseen.length === 1 ? '查看未完成项' : '查看首个未完成项',
+      } : {}),
+    });
   }
   const groups = useMemo(
     () => Map.groupBy(listEntries, (item) => {
@@ -789,11 +795,6 @@ export function LiveInbox({
           </div>
         </div>
       </header>
-      {notice && (
-        <p role="status" className="mx-notice">
-          {notice}
-        </p>
-      )}
       {opened ? (
         <div ref={readerScroll} className="mx-scroll workspace-split-scroll workspace-scroll-no-gutter">
           <LiveThread
@@ -805,7 +806,8 @@ export function LiveInbox({
             thread={projectedOpened ?? opened}
             folder={folder}
             canWrite={canWrite}
-            setUnread={(thread, unread, beforeSubmit, knownMessageIds) => setUnread(thread, unread, { beforeSubmit, knownMessageIds })}
+            setUnread={async (thread, unread, beforeSubmit, knownMessageIds) =>
+              (await setUnread(thread, unread, { beforeSubmit, knownMessageIds })) === 'success'}
             onStar={canWrite && !openedMutation ? (item) => void setStar(item, !item.starred) : undefined}
             onArchive={(isInboxMailFolder(folder) || folder === '已归档') && canWrite && !openedMutation ? (item) => {
               void moveThread(item, folder === '已归档' ? 'restoreArchive' : 'archive');
@@ -819,7 +821,7 @@ export function LiveInbox({
             blockTrackers={blockTrackers}
             showTracking={showTracking}
             onPopout={(id) => {
-              if (!openMailWindow(id)) setNotice('浏览器拦截了新窗口。');
+              if (!openMailWindow(id)) notify.error({ source: 'mail', title: '浏览器拦截了新窗口', description: '请允许此站点弹出窗口。' });
             }}
             onContactChange={onContactChange}
             blockedSenders={blockedSenders}
@@ -991,7 +993,7 @@ export function LiveInbox({
                   onAction={async (action) => {
                     if (action === 'open') openThread(item);
                     if (action === 'popout') {
-                      if (!openMailWindow(item.id)) setNotice('浏览器拦截了新窗口。');
+                      if (!openMailWindow(item.id)) notify.error({ source: 'mail', title: '浏览器拦截了新窗口', description: '请允许此站点弹出窗口。' });
                     }
                     if (action === 'unread') void setUnread(item, !item.unread);
                     if (action === 'star') void setStar(item, !item.starred);
@@ -1005,6 +1007,7 @@ export function LiveInbox({
                       action === 'copyThreadLink' ||
                       action === 'copyId'
                     ) {
+                      const session = getCacheSessionGeneration();
                       try {
                         const text =
                           action === 'copyThreadLink'
@@ -1013,15 +1016,17 @@ export function LiveInbox({
                               ? item.id
                               : subject(item);
                         await navigator.clipboard.writeText(text);
-                        setNotice(
-                          action === 'copyThreadLink'
-                            ? '已复制线程链接。'
+                        if (session !== getCacheSessionGeneration()) return;
+                        notify.success({
+                          source: 'mail',
+                          title: action === 'copyThreadLink'
+                            ? '已复制线程链接'
                             : action === 'copyId'
-                              ? '已复制邮件 ID。'
-                              : '已复制邮件主题。',
-                        );
+                              ? '已复制邮件 ID'
+                              : '已复制邮件主题',
+                        });
                       } catch {
-                        setNotice('未能访问剪贴板。');
+                        if (session === getCacheSessionGeneration()) notify.error({ source: 'mail', title: '未能访问剪贴板' });
                       }
                     }
                   }}
@@ -1056,7 +1061,7 @@ export function LiveInbox({
           open={bulkMenuOpen}
           setOpen={setBulkMenuOpen}
           onClear={clearSelection}
-          onApply={(actionId, label) => void applyBatch(actionId, label)}
+          onApply={(actionId) => void applyBatch(actionId)}
         />
       )}
     </WorkspaceSplitMain>

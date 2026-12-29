@@ -1,4 +1,5 @@
-import { useMemo, type MouseEvent } from 'react';
+import { useWorkspaceWidth } from '@/hooks/useWorkspaceWidth';
+import { useMemo, type MouseEvent, type ReactNode } from 'react';
 import { MoreHorizontal, Star } from 'lucide-react';
 import type { ColumnDef, TableFeatures } from '@tanstack/react-table';
 import { CrmDirectoryGrid, type CrmFilterField } from './CrmDirectoryGrid';
@@ -24,9 +25,11 @@ import { bulkPatchCrmRecordsApi, type CrmDataProfile } from '@/services/crm';
 
 export interface ContactsDataGridProps {
   rows: CrmRecord[];
+  search: ReactNode;
+  toolbarHost: HTMLDivElement | null;
+  filterKey: string;
   type?: 'contact' | 'company';
   onEdit: (row: CrmRecord) => void;
-  onCreate?: (type: 'contact' | 'company') => void;
   onSelect: (row: CrmRecord) => void;
   accountEmail?: string;
   profile?: CrmDataProfile | null;
@@ -68,14 +71,23 @@ function numericValue(value: unknown): number {
 
 export function ContactsDataGrid({
   rows,
+  search,
+  toolbarHost,
+  filterKey,
   type = 'contact',
   onEdit,
-  onCreate,
   onSelect,
   accountEmail,
   profile,
   storageKey,
 }: ContactsDataGridProps) {
+  const { ref: host, width: space } = useWorkspaceWidth();
+  // Only collapse defaults. Optional columns explicitly enabled by the user can still scroll.
+  const compact = space < 900;
+  const merged = space < 780;
+  const hideChannels = space < 470;
+  const slim = space < 564;
+  const minimal = space < 418;
   const crm = useCRM(storageKey, profile, accountEmail);
   const ownerOptions = useMemo(
     () => [
@@ -112,6 +124,7 @@ export function ContactsDataGrid({
         cell: ({ row }) => {
           const item = row.original;
           const secondaryText =
+            (merged && item.company !== item.name && item.company) ||
             item.identities?.find((identity) => identity.isPrimary)?.externalValue ||
             item.contact ||
             item.identities?.[0]?.externalValue ||
@@ -130,46 +143,34 @@ export function ContactsDataGrid({
                   type="button"
                   variant="link"
                   size="sm"
-                  className="h-auto max-w-full justify-start p-0"
+                  className="h-auto max-w-full justify-start p-0 text-foreground"
                   onClick={(event: MouseEvent<HTMLButtonElement>) => {
                     event.stopPropagation();
                     onSelect(item);
                   }}
                 >
                   <span className="truncate">{item.name}</span>
-                  {item.starred && <Star className="size-3.5 fill-warning text-warning" aria-label="已标星" />}
+                  {item.starred && (
+                    <Star className="size-3.5 fill-warning text-warning" aria-label="已标星" />
+                  )}
                 </Button>
                 <ActionTooltip
                   label={secondaryText}
-                  trigger={<p className="truncate text-xs text-muted-foreground">{secondaryText}</p>}
+                  trigger={
+                    <p className="truncate text-xs text-muted-foreground">{secondaryText}</p>
+                  }
                 />
               </div>
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      className="workspace-data-grid-name"
-                      aria-label={`${item.name} 的更多操作`}
-                    />
-                  }
-                  onClick={(event: MouseEvent<HTMLButtonElement>) => event.stopPropagation()}
-                >
-                  <MoreHorizontal />
-                </DropdownMenuTrigger>
-                <WorkspaceMenuContent align="end">
-                  <WorkspaceMenuItem label="查看详情" onClick={() => onSelect(item)} />
-                  <WorkspaceMenuItem label="编辑资料" onClick={() => onEdit(item)} />
-                </WorkspaceMenuContent>
-              </DropdownMenu>
             </div>
           );
         },
       },
       {
         id: 'channels',
-        accessorFn: (row) => groupRecordChannels(row).map((g) => g.meta.name).join(' '),
+        accessorFn: (row) =>
+          groupRecordChannels(row)
+            .map((g) => g.meta.name)
+            .join(' '),
         header: ({ column }) => <DataGridColumnHeader title="沟通渠道" column={column} />,
         size: 160,
         enableSorting: false,
@@ -178,15 +179,15 @@ export function ContactsDataGrid({
         cell: ({ row }) => {
           const groups = groupRecordChannels(row.original);
           if (!groups.length) return <span className="text-muted-foreground">—</span>;
-          const visible = groups.slice(0, 4);
-          const overflow = groups.slice(4);
+          const limit = compact ? 2 : 3;
+          const visible = groups.slice(0, limit);
+          const overflow = groups.slice(limit);
           return (
             <div
               className="flex items-center gap-1.5"
               onClick={(event: MouseEvent<HTMLDivElement>) => event.stopPropagation()}
             >
               {visible.map((group) => {
-                const Icon = group.meta.icon;
                 const tooltipText = `${group.meta.name}: ${group.items
                   .map((i) => i.externalValue)
                   .join(', ')}`;
@@ -195,11 +196,8 @@ export function ContactsDataGrid({
                     key={group.channel}
                     label={tooltipText}
                     trigger={
-                      <span
-                        className="inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/40 text-muted-foreground"
-                        aria-label={tooltipText}
-                      >
-                        <Icon className="size-3.5" aria-hidden="true" />
+                      <span className="inline-flex shrink-0 items-center" aria-label={tooltipText}>
+                        <group.meta.icon className="size-4 text-muted-foreground" />
                       </span>
                     }
                   />
@@ -228,12 +226,15 @@ export function ContactsDataGrid({
         enableSorting: true,
         enableHiding: true,
         meta: { headerTitle: '订单数' },
-        sortingFn: (a: { getValue: (id: string) => unknown }, b: { getValue: (id: string) => unknown }, columnId: string) =>
-          numericValue(a.getValue(columnId)) - numericValue(b.getValue(columnId)),
+        sortingFn: (
+          a: { getValue: (id: string) => unknown },
+          b: { getValue: (id: string) => unknown },
+          columnId: string,
+        ) => numericValue(a.getValue(columnId)) - numericValue(b.getValue(columnId)),
         cell: ({ getValue }) => {
           const val = getValue();
           return (
-            <span className="tabular-nums">
+            <span className="block truncate tabular-nums">
               {typeof val === 'number' && Number.isFinite(val) ? String(val) : '—'}
             </span>
           );
@@ -246,8 +247,11 @@ export function ContactsDataGrid({
         enableSorting: true,
         enableHiding: true,
         meta: { headerTitle: '销售额' },
-        sortingFn: (a: { getValue: (id: string) => unknown }, b: { getValue: (id: string) => unknown }, columnId: string) =>
-          numericValue(a.getValue(columnId)) - numericValue(b.getValue(columnId)),
+        sortingFn: (
+          a: { getValue: (id: string) => unknown },
+          b: { getValue: (id: string) => unknown },
+          columnId: string,
+        ) => numericValue(a.getValue(columnId)) - numericValue(b.getValue(columnId)),
         cell: ({ row }) => (
           <span className="block truncate tabular-nums">{formatSalesValue(row.original)}</span>
         ),
@@ -266,8 +270,12 @@ export function ContactsDataGrid({
           }
           const isVip = /vip|重点|核心/i.test(value);
           return (
-            <Badge variant={isVip ? 'warning-light' : 'secondary'} className="font-normal">
-              {value}
+            <Badge
+              variant={isVip ? 'warning-light' : 'secondary'}
+              className="max-w-full font-normal"
+              title={value}
+            >
+              <span className="truncate">{value}</span>
             </Badge>
           );
         },
@@ -281,8 +289,17 @@ export function ContactsDataGrid({
         meta: { headerTitle: '上次沟通' },
         cell: ({ row }) => {
           const raw = row.original.lastContactAt || row.original.lastContact;
-          if (!raw) return <span className="text-muted-foreground">—</span>;
-          return <DateTimeText value={raw} mode="compact" fallback="—" />;
+          const owner = row.original.owner;
+          return (
+            <div className="grid min-w-0 gap-0.5">
+              {raw ? <DateTimeText value={raw} mode="compact" fallback="—" /> : '—'}
+              {merged && owner && (
+                <span className="truncate text-xs text-muted-foreground">
+                  {ownerOptions.find((o) => o.value === owner)?.label ?? owner}
+                </span>
+              )}
+            </div>
+          );
         },
       },
       ...(
@@ -309,12 +326,27 @@ export function ContactsDataGrid({
         cell: ({ getValue }) => {
           const value = getValue();
           if (accessorKey === 'status') {
-            return value ? <Badge variant="secondary">{String(value)}</Badge> : '—';
+            return value ? (
+              <Badge variant="secondary" className="max-w-full" title={String(value)}>
+                <span className="truncate">{String(value)}</span>
+              </Badge>
+            ) : (
+              '—'
+            );
           }
           if (accessorKey === 'owner') {
-            return (
+            const label =
               ownerOptions.find((owner) => owner.value === value)?.label ??
-              (typeof value === 'string' && value ? value : '未分配')
+              (typeof value === 'string' && value ? value : '');
+            return label ? (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <ContactAvatar size="sm" identity={String(value)} displayName={label} />
+                <span className="truncate" title={label}>
+                  {label}
+                </span>
+              </span>
+            ) : (
+              <span className="text-muted-foreground">未分配</span>
             );
           }
           if (accessorKey === 'createdAt') {
@@ -325,14 +357,45 @@ export function ContactsDataGrid({
             );
           }
           return (
-            <span className="block truncate">
+            <span className="block truncate" title={typeof value === 'string' ? value : undefined}>
               {value != null && String(value) !== '' ? String(value) : '—'}
             </span>
           );
         },
       })),
+      {
+        id: 'actions',
+        header: () => null,
+        size: 40,
+        enableHiding: false,
+        enableSorting: false,
+        cell: ({ row }) => {
+          const item = row.original;
+          return (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    className="workspace-data-grid-name"
+                    aria-label={`${item.name} 的更多操作`}
+                  />
+                }
+                onClick={(event: MouseEvent<HTMLButtonElement>) => event.stopPropagation()}
+              >
+                <MoreHorizontal />
+              </DropdownMenuTrigger>
+              <WorkspaceMenuContent align="end">
+                <WorkspaceMenuItem label="查看详情" onClick={() => onSelect(item)} />
+                <WorkspaceMenuItem label="编辑资料" onClick={() => onEdit(item)} />
+              </WorkspaceMenuContent>
+            </DropdownMenu>
+          );
+        },
+      },
     ],
-    [type, title, onEdit, onSelect, ownerOptions],
+    [type, title, onEdit, onSelect, ownerOptions, merged, compact],
   );
 
   const fields = useMemo<CrmFilterField[]>(
@@ -391,7 +454,9 @@ export function ContactsDataGrid({
     {
       id: 'sourceId',
       label: '客户来源',
-      options: crm.sources.map((source) => ({ value: source.id, label: source.name })),
+      options: crm.sources
+        .filter((source) => !source.inactive)
+        .map((source) => ({ value: source.id, label: source.name })),
     },
     {
       id: 'levelId',
@@ -421,50 +486,79 @@ export function ContactsDataGrid({
     );
   }
 
-  const gridColumns = useMemo(
-    () => columns.map((column) => ({
-      ...column,
-      meta: {
-        ...column.meta,
-        skeleton: 'accessorKey' in column && column.accessorKey === 'name' ? (
-          <div className="flex items-center gap-2">
-            <Skeleton className="size-8 shrink-0 rounded-full" />
-            <div className="grid flex-1 gap-1">
+  const gridColumns = useMemo(() => {
+    const relation = type === 'company' ? 'contactCount' : 'company';
+    const sizes: Record<string, number> = {
+      select: 36,
+      name: minimal ? 164 : compact ? 180 : 232,
+      [relation]: compact ? 110 : 138,
+      channels: compact ? 100 : 128,
+      level: 104,
+      lastContact: 104,
+      owner: compact ? 102 : 118,
+      actions: 40,
+    };
+    const removed = new Set([
+      ...(merged ? [relation, 'owner'] : []),
+      ...(slim ? ['level'] : []),
+      ...(minimal ? ['lastContact'] : []),
+      ...(hideChannels ? ['channels'] : []),
+    ]);
+    const key = (column: (typeof columns)[number]) =>
+      'accessorKey' in column ? String(column.accessorKey) : (column.id ?? '');
+    const order = Object.keys(sizes).slice(0, -1);
+    const position = (id: string) =>
+      id === 'actions' ? order.length + 1 : order.includes(id) ? order.indexOf(id) : order.length;
+    return columns
+      .filter((column) => !removed.has(key(column)))
+      .sort((a, b) => position(key(a)) - position(key(b)))
+      .map((column) => ({
+        ...column,
+        size: sizes[key(column)] ?? column.size,
+        meta: {
+          ...column.meta,
+          skeleton:
+            'accessorKey' in column && column.accessorKey === 'name' ? (
+              <div className="flex items-center gap-2">
+                <Skeleton className="size-8 shrink-0 rounded-full" />
+                <div className="grid flex-1 gap-1">
+                  <Skeleton className="h-4 w-2/3" />
+                  <Skeleton className="h-3 w-5/6" />
+                </div>
+              </div>
+            ) : (
               <Skeleton className="h-4 w-2/3" />
-              <Skeleton className="h-3 w-5/6" />
-            </div>
-          </div>
-        ) : (
-          <Skeleton className="h-4 w-2/3" />
-        ),
-      },
-    })),
-    [columns],
-  );
+            ),
+        },
+      }));
+  }, [columns, merged, minimal, slim, hideChannels, compact, type]);
 
   return (
-    <CrmDirectoryGrid
-      stateKey={`contacts:${type}`}
-      defaultColumnVisibility={{
-        contact: false,
-        channel: false,
-        orderCount: false,
-        sales: false,
-        status: false,
-        note: false,
-        createdAt: false,
-      }}
-      loading={crm.isLoading}
-      matchesFilter={matchesCRMQuery}
-      rows={rows}
-      columns={gridColumns}
-      fields={fields}
-      title={title}
-      description={type === 'contact' ? `${rows.length} 位联系人` : `${rows.length} 家公司`}
-      onCreate={onCreate}
-      onView={onSelect}
-      bulkFields={bulkFields}
-      onBulk={handleBulk}
-    />
+    <div className="flex min-w-0 min-h-0 flex-1 flex-col" ref={host}>
+      <CrmDirectoryGrid
+        search={search}
+        toolbarHost={toolbarHost}
+        compactPagination={slim}
+        filterKey={filterKey}
+        stateKey={`contacts:${type}`}
+        defaultColumnVisibility={{
+          contact: false,
+          channel: false,
+          orderCount: false,
+          sales: false,
+          status: false,
+          note: false,
+          createdAt: false,
+        }}
+        loading={crm.isLoading}
+        matchesFilter={matchesCRMQuery}
+        rows={rows}
+        columns={gridColumns}
+        fields={fields}
+        onView={onSelect}
+        bulkFields={bulkFields}
+        onBulk={handleBulk}
+      />
+    </div>
   );
 }

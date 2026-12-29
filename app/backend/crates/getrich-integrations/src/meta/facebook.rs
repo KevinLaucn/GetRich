@@ -1,6 +1,6 @@
 use super::client::{
-    META_GRAPH_VERSION, MetaGraphErrorEnvelope, build_meta_http_client, map_meta_error,
-    read_bounded_json,
+    META_GRAPH_BASE as FB_GRAPH_BASE, META_GRAPH_VERSION, MetaGraphErrorEnvelope, app_access_token,
+    build_meta_http_client, graph_json, map_meta_error, read_bounded_json,
 };
 use async_trait::async_trait;
 use getrich_core::chat::{
@@ -10,8 +10,8 @@ use getrich_core::chat::{
 };
 use serde::Deserialize;
 
-const FB_GRAPH_BASE: &str = "https://graph.facebook.com";
 const FB_OAUTH_BASE: &str = "https://www.facebook.com";
+const PAGE_FIELDS: &str = "messages,message_echoes,message_deliveries,message_reads";
 
 /// Facebook Messenger 官方最小权限集。
 pub const FACEBOOK_REQUIRED_SCOPES: &[&str] = &[
@@ -22,8 +22,20 @@ pub const FACEBOOK_REQUIRED_SCOPES: &[&str] = &[
 ];
 
 /// 构造 Facebook Messenger OAuth 授权 URL。
-pub fn build_facebook_oauth_url(app_id: &str, redirect_uri: &str, state: &str) -> String {
-    let scopes = FACEBOOK_REQUIRED_SCOPES.join(",");
+pub fn build_facebook_oauth_url(
+    app_id: &str,
+    config_id: Option<&str>,
+    redirect_uri: &str,
+    state: &str,
+) -> String {
+    // Optional Facebook Login for Business configuration must request a User
+    // token for Pages. Never substitute an Instagram system user config.
+    let scopes = if config_id.is_some() {
+        String::new()
+    } else {
+        FACEBOOK_REQUIRED_SCOPES.join(",")
+    };
+    let extras = config_id.map(|id| ("config_id", id));
     crate::oauth::authorization_url(
         &format!("{FB_OAUTH_BASE}/{META_GRAPH_VERSION}/dialog/oauth"),
         app_id,
@@ -31,7 +43,7 @@ pub fn build_facebook_oauth_url(app_id: &str, redirect_uri: &str, state: &str) -
         state,
         &scopes,
         None,
-        &[],
+        extras.as_slice(),
     )
     .expect("valid static facebook oauth url")
 }
@@ -195,8 +207,134 @@ pub async fn exchange_facebook_long_lived_token(
     read_bounded_json(resp).await
 }
 
-/// Subscribe this specific Page. Account subscription is not proof that a
-/// dashboard callback is live, so UI keeps the status pending until a real event.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SubscribedField {
+    Name(String),
+    Versioned { name: String },
+}
+
+impl SubscribedField {
+    fn name(&self) -> &str {
+        match self {
+            Self::Name(name) | Self::Versioned { name } => name,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AppSubscription {
+    object: String,
+    active: bool,
+    callback_url: String,
+    fields: Vec<SubscribedField>,
+}
+
+impl AppSubscription {
+    fn matches(&self, callback: &str) -> bool {
+        self.object == "page"
+            && self.active
+            && self.callback_url == callback
+            && PAGE_FIELDS
+                .split(',')
+                .all(|required| self.fields.iter().any(|field| field.name() == required))
+    }
+}
+
+async fn read_page_hook(
+    http: &reqwest::Client,
+    url: &str,
+    app_token: &str,
+) -> Result<Option<AppSubscription>, ChatCoreError> {
+    let list: GraphList<AppSubscription> = graph_json(http.get(url).bearer_auth(app_token)).await?;
+    let mut pages = list.data.into_iter().filter(|hook| hook.object == "page");
+    let hook = pages.next();
+    // A partial or ambiguous list cannot establish that the callback is free.
+    if pages.next().is_some() || list.paging.is_some_and(|p| p.next.is_some()) {
+        return Err(ChatCoreError::UpstreamUnavailable);
+    }
+    Ok(hook)
+}
+
+pub async fn page_webhook_matches(
+    http: &reqwest::Client,
+    app_id: &str,
+    app_secret: &str,
+    callback_url: &str,
+) -> Result<bool, ChatCoreError> {
+    let token = app_access_token(http, FB_GRAPH_BASE, app_id, app_secret).await?;
+    let url = format!("{FB_GRAPH_BASE}/{META_GRAPH_VERSION}/{app_id}/subscriptions");
+    Ok(read_page_hook(http, &url, &token)
+        .await?
+        .is_some_and(|hook| hook.matches(callback_url)))
+}
+
+/// Explicit administrator action. Never repoint an existing app's callback
+/// to a different deployment or apply this endpoint to Instagram.
+pub async fn configure_page_webhook(
+    http: &reqwest::Client,
+    app_id: &str,
+    app_secret: &str,
+    callback_url: &str,
+    verify_token: &str,
+) -> Result<(), ChatCoreError> {
+    if !callback_url.starts_with("https://") || verify_token.trim().is_empty() {
+        return Err(ChatCoreError::InvalidTarget);
+    }
+    let token = app_access_token(http, FB_GRAPH_BASE, app_id, app_secret).await?;
+    let url = format!("{FB_GRAPH_BASE}/{META_GRAPH_VERSION}/{app_id}/subscriptions");
+    set_page_hook(http, &url, &token, callback_url, verify_token).await
+}
+
+async fn set_page_hook(
+    http: &reqwest::Client,
+    url: &str,
+    token: &str,
+    callback_url: &str,
+    verify_token: &str,
+) -> Result<(), ChatCoreError> {
+    let mut fields = PAGE_FIELDS.to_owned();
+    if let Some(hook) = read_page_hook(http, url, token).await? {
+        if hook.callback_url != callback_url {
+            return Err(ChatCoreError::Conflict("meta_page_callback_conflict"));
+        }
+        if hook.matches(callback_url) {
+            return Ok(());
+        }
+        // The same app may also receive unrelated Page events at this URL.
+        for field in &hook.fields {
+            let name = field.name();
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return Err(ChatCoreError::UpstreamUnavailable);
+            }
+            if !fields.split(',').any(|f| f == name) {
+                fields.push(',');
+                fields.push_str(name);
+            }
+        }
+    }
+    #[derive(Deserialize)]
+    struct Confirmation {
+        success: bool,
+    }
+    let confirmation: Confirmation = graph_json(http.post(url).bearer_auth(token).form(&[
+        ("object", "page"),
+        ("callback_url", callback_url),
+        ("verify_token", verify_token),
+        ("fields", fields.as_str()),
+        ("include_values", "true"),
+    ]))
+    .await?;
+    if !confirmation.success
+        || !read_page_hook(http, url, token)
+            .await?
+            .is_some_and(|h| h.matches(callback_url))
+    {
+        return Err(ChatCoreError::UpstreamUnavailable);
+    }
+    Ok(())
+}
+
 /// Verify the actual bound messaging account, not merely a generic profile.
 pub async fn check_facebook_page_authorization(
     http: &reqwest::Client,
@@ -244,14 +382,7 @@ pub async fn subscribe_facebook_page(
         AuthorizationState::InsufficientPermissions => return Err(ChatCoreError::PermissionDenied),
         _ => return Err(ChatCoreError::UpstreamUnavailable),
     }
-    super::client::subscribe_account(
-        http,
-        FB_GRAPH_BASE,
-        page_id,
-        token,
-        "messages,message_echoes,message_deliveries,message_reads",
-    )
-    .await
+    super::client::subscribe_account(http, FB_GRAPH_BASE, page_id, token, PAGE_FIELDS).await
 }
 
 /// 获取用户可管理的 Facebook Pages 及对应的 Page Access Token。
@@ -308,7 +439,26 @@ pub async fn fetch_facebook_pages(
         }
         after = Some(cursor);
     }
+    validate_page_grants(&pages)?;
     Ok(pages)
+}
+
+// Never let a partial enumeration replace the previous working page set.
+fn validate_page_grants(pages: &[FacebookPageInfo]) -> Result<(), ChatCoreError> {
+    let mut ids = std::collections::HashSet::new();
+    if pages.is_empty()
+        || pages.iter().any(|page| {
+            !super::client::valid_meta_peer_id(&page.id)
+                || !ids.insert(&page.id)
+                || page
+                    .access_token
+                    .as_deref()
+                    .is_none_or(|token| token.trim().is_empty())
+        })
+    {
+        return Err(ChatCoreError::UpstreamUnavailable);
+    }
+    Ok(())
 }
 
 /// Facebook Messenger 官方 `ChatProviderAdapter`。
@@ -482,6 +632,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
                             .and(m.message)
                     });
                 Ok(ChatConversation {
+                    starred: false,
                     connection_id: connection.connection_id,
                     conversation_id: None,
                     display_number: None,
@@ -693,9 +844,8 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
         let resp = self
             .http
             .post(format!(
-                "{}/{}/{page_id}/messages",
-                self.graph_base,
-                super::client::send_version(command)
+                "{}/{META_GRAPH_VERSION}/{page_id}/messages",
+                self.graph_base
             ))
             .bearer_auth(&auth.access_token)
             .json(&super::client::send_body(command, false)?)
@@ -739,6 +889,100 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::meta::tests::graph_fixture;
+
+    #[tokio::test]
+    async fn configure_page_uses_app_token_then_checks_active_fields() {
+        let (base, fixture) = graph_fixture([
+            r#"{"data":[]}"#,
+            r#"{"success":true}"#,
+            r#"{"data":[{"object":"page","callback_url":"https://example.test/webhooks/meta/facebook","active":true,"fields":[{"name":"messages","version":"v27.0"},"message_reads","message_echoes","message_deliveries"]}]}"#,
+        ]).await;
+        let http = build_meta_http_client().unwrap();
+        let url = format!("{base}/v27.0/123/subscriptions");
+        set_page_hook(
+            &http,
+            &url,
+            "app-fixture",
+            "https://example.test/webhooks/meta/facebook",
+            "verify-fixture",
+        )
+        .await
+        .unwrap();
+        let requests = fixture.await.unwrap();
+        assert!(requests[0].starts_with("GET /v27.0/123/subscriptions "));
+        assert!(requests[1].starts_with("POST /v27.0/123/subscriptions "));
+        assert!(requests[2].starts_with("GET /v27.0/123/subscriptions "));
+        assert!(requests.iter().all(|r| r.contains("Bearer app-fixture")));
+        let body = requests[1].split_once("\r\n\r\n").unwrap().1;
+        let form: std::collections::HashMap<_, _> =
+            url::form_urlencoded::parse(body.as_bytes()).collect();
+        assert_eq!(form["fields"], PAGE_FIELDS);
+        assert_eq!(form["object"], "page");
+        assert_eq!(form["verify_token"], "verify-fixture");
+        assert_eq!(form["include_values"], "true");
+    }
+
+    #[tokio::test]
+    async fn adding_message_fields_keeps_existing_page_fields() {
+        let (base, fixture) = graph_fixture([
+            r#"{"data":[{"object":"page","callback_url":"https://example.test/cb","active":true,"fields":["feed","messages"]}]}"#,
+            r#"{"success":true}"#,
+            r#"{"data":[{"object":"page","callback_url":"https://example.test/cb","active":true,"fields":["feed","messages","message_reads","message_echoes","message_deliveries"]}]}"#,
+        ]).await;
+        set_page_hook(
+            &build_meta_http_client().unwrap(),
+            &base,
+            "app-fixture",
+            "https://example.test/cb",
+            "verify-fixture",
+        )
+        .await
+        .unwrap();
+        let requests = fixture.await.unwrap();
+        let body = requests[1].split_once("\r\n\r\n").unwrap().1;
+        let form: std::collections::HashMap<_, _> =
+            url::form_urlencoded::parse(body.as_bytes()).collect();
+        assert_eq!(form["fields"], format!("{PAGE_FIELDS},feed"));
+    }
+
+    #[test]
+    fn rejects_incomplete_or_duplicate_page_grants_before_subscribing() {
+        let valid = || {
+            serde_json::from_str::<FacebookPageInfo>(
+                r#"{"id":"100","name":"Allowed","access_token":"fixture","tasks":["MESSAGING"]}"#,
+            )
+            .unwrap()
+        };
+        let missing = serde_json::from_str::<FacebookPageInfo>(
+            r#"{"id":"101","name":"Incomplete","tasks":["MESSAGING"]}"#,
+        )
+        .unwrap();
+        assert!(validate_page_grants(&[valid()]).is_ok());
+        assert!(validate_page_grants(&[]).is_err());
+        assert!(validate_page_grants(&[valid(), missing]).is_err());
+        assert!(validate_page_grants(&[valid(), valid()]).is_err());
+    }
+
+    #[tokio::test]
+    async fn configure_page_preserves_an_existing_different_callback() {
+        let (base, fixture) = graph_fixture([
+            r#"{"data":[{"object":"page","callback_url":"https://other.test","active":true,"fields":["messages"]}]}"#,
+        ]).await;
+        let http = build_meta_http_client().unwrap();
+        assert!(matches!(
+            set_page_hook(
+                &http,
+                &base,
+                "app-fixture",
+                "https://example.test/webhooks/meta/facebook",
+                "fixture"
+            )
+            .await,
+            Err(ChatCoreError::Conflict("meta_page_callback_conflict"))
+        ));
+        assert_eq!(fixture.await.unwrap().len(), 1);
+    }
     #[test]
     fn page_messaging_task_is_required_for_reply_capability() {
         let messaging: FacebookPageInfo = serde_json::from_str(r#"{"id":"100","name":"Allowed","access_token":"fixture","tasks":["ANALYZE","MESSAGING"]}"#).unwrap();

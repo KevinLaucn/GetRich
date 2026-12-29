@@ -411,6 +411,43 @@ impl ChatConnectionStore {
         Ok(res.rows_affected())
     }
 
+    /// A settings save must not replay an out-of-transaction snapshot over a
+    /// concurrent Webhook promotion or an authorization failure.
+    pub async fn toggle_meta_accounts_within_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        workspace_id: Uuid,
+        integration: &str,
+        accounts: &[String],
+        enabled: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE facai.chat_connections
+             SET enabled=$4, auth_generation=gen_random_uuid(), configuration_revision=gen_random_uuid(),
+                 updated_at=now(), connection_state=CASE WHEN NOT $4 THEN 'disabled'
+                 WHEN authorization_state='authorized' THEN 'pending_verification' ELSE 'disconnected' END
+             WHERE workspace_id=$1 AND provider='meta' AND provider_integration_ref=$2
+               AND provider_account_id=ANY($3) AND enabled<>$4",
+        )
+        .bind(workspace_id).bind(integration).bind(accounts).bind(enabled)
+        .execute(&mut **tx).await?;
+        Ok(())
+    }
+
+    /// A single BISU reauthorization must not invalidate other businesses' connections.
+    pub async fn rotate_instagram_accounts_within_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        workspace_id: Uuid,
+        accounts: &[String],
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE facai.chat_connections
+             SET auth_generation=gen_random_uuid(), configuration_revision=gen_random_uuid(), updated_at=now()
+             WHERE workspace_id=$1 AND provider='meta' AND provider_integration_ref='meta-instagram'
+               AND provider_account_id=ANY($2)"
+        ).bind(workspace_id).bind(accounts).execute(&mut **tx).await?;
+        Ok(())
+    }
+
     /// Retire connections absent from a successful authoritative provider enumeration.
     /// Preserve history and identity references; caller must not invoke on a partial/failed list.
     pub async fn disable_missing_for_integration(

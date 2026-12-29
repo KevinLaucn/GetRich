@@ -26,13 +26,13 @@ function LeafNavItem({
   )
 }
 
-export function NavMain({ active, vaultEnabled = false, toolsEnabled = false, webdavEnabled = false, onActiveChange }) {
+export function NavMain({ active, vaultEnabled = false, toolsEnabled = false, onActiveChange }) {
   const { isMobile, setOpenMobile } = useSidebar()
   function selectRoute(id) {
     if (isMobile) setOpenMobile(false)
     onActiveChange(id)
   }
-  const items = availableRailItems(vaultEnabled, toolsEnabled, webdavEnabled)
+  const items = availableRailItems(vaultEnabled, toolsEnabled)
   return (
     <SidebarGroup className="workspace-rail-nav group-data-[collapsible=icon]:px-1.5">
       <SidebarGroupLabel className="in-data-[state=collapsed]:hidden">工作台</SidebarGroupLabel>

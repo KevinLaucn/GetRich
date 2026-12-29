@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { notify } from '@/components/common/notifications';
+import { Archive, Send } from 'lucide-react';
+import { NOTIFICATION_INTERACTION_POLICY, notify } from '@/components/common/notifications';
 import { EmptyTrayIllustration } from '@/components/list';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import { getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope, subscribeCacheScope, getUiViewState, invalidateMailAfterSend, removePersistentIdbEntries, setUiViewState } from '@/lib/query-client';
@@ -39,6 +40,13 @@ import type { MailComposeDraft } from './MailComposeForm';
 import { type LiveThreadItem, type LiveMessageDetail, type LiveMailbox, type OptimisticMailReply, type LocalSentAttempt, pendingSentAttempt, optimisticReplySnippet, type LiveMailWorkspaceProps, dateFields, subject, getErrorInfo, folderEmptyCopy, MailState, MailLoading, MailReadError, type OpenedThread } from './live-mail-workspace-shared';
 import { LiveInbox } from './LiveInboxList';
 import { useMailDraftProjections } from './useMailDraftProjections';
+import { hasMailFeedback, markMailFeedback } from './mail-feedback-receipts';
+import { consumeMailTarget, openMailTarget, useMailTarget } from './mail-feedback-navigation';
+
+function reopenSavedDraft(spec: LiveMailComposerSpec, scope: string) {
+  const { localDraftMailbox: mailbox, localDraftId: id, localDraftUpdatedAt: updatedAt } = spec;
+  if (mailbox && id && updatedAt !== undefined) openMailTarget({ folder: '草稿', mailbox, id, updatedAt }, scope);
+}
 
 export function LocalInbox({
   accountEmail,
@@ -79,7 +87,7 @@ export function LocalInbox({
     setUiViewState('mail:query', query);
   }, [query]);
   const routeId = useSyncExternalStore(subscribeToPath, readMailThreadRoute);
-  const [sidebarCollapsed, toggleSidebarCollapsed] = useWorkspaceSidebarCollapsed(
+  const [sidebarCollapsed, toggleSidebarCollapsed, setCompact] = useWorkspaceSidebarCollapsed(
     'getrich.mail.sidebar.collapsed',
   );
   const [openRecord, setOpened] = useState<OpenedThread | null>(null);
@@ -504,7 +512,7 @@ export function LocalInbox({
     if (isMailThreadId(thread.id)) enterMailThread(thread.id);
   };
 
-  async function openMailDraft(row: typeof draftRows[number]) {
+  async function openMailDraft(row: Pick<MailDraftIndexRow, 'id' | 'updatedAt'>) {
     if (!mailboxId) return;
     if (draftProjections[draftTombstone(mailboxId, row.id)]) {
       notify.info({ title: '草稿正在保存，请稍候。' });
@@ -555,8 +563,35 @@ export function LocalInbox({
       : null;
     if (targetThread && targetThread !== originRoute) enterMailThread(targetThread);
     setDraftFeedback({ id: row.id, text: '已保存到本机' });
-    setComposer(item);
+    setComposer(active => active ?? item);
   }
+
+  const target = useMailTarget();
+  useEffect(() => {
+    if (!target || accountsQuery.isPending) return;
+    if (composer || accountsQuery.error || !accounts.some(({ id }) => id === target.mailbox)) {
+      if (consumeMailTarget(target)) notify.warning({
+        source: 'mail',
+        title: composer ? '请先关闭当前写信窗口' : accountsQuery.error ? '暂时无法读取邮箱，请稍后重试' : '原邮箱未连接',
+      });
+      return;
+    }
+    if (mailboxId !== target.mailbox || folder !== target.folder || opened || workflow) {
+      setOpened(null);
+      setSelectedId(target.mailbox);
+      setFolder(target.folder);
+      if (workflow) selectView?.(defaultMailView);
+      return;
+    }
+    if (!consumeMailTarget(target)) return;
+    setQuery('');
+    setSearchComposing(false);
+    if (target.folder === '已发送') openOutboxHistory(target.jobId);
+    else {
+      setOutboxSelection(null);
+      void openMailDraft(target);
+    }
+  }, [target, accountsQuery.isPending, accountsQuery.error, accounts, mailboxId, folder, opened, workflow, composer, selectView, openOutboxHistory]);
 
   const finishSent = useCallback(
     ({ accountId, thread, archived }: { accountId: string; thread?: string; archived: boolean }) => {
@@ -647,15 +682,29 @@ export function LocalInbox({
     const editableDraft = { ...pendingComposer, temporary: undefined, accountId, retryPayload: undefined, sendError: undefined };
     let jobId = initial.jobId;
     addSentAttempt(payload, accountId, jobId);
+    const scope = getMemoryCacheScope();
     const generation = getCacheSessionGeneration();
     const sameSession = () => generation === getCacheSessionGeneration() &&
       accountEmail === currentDraftOwner.current;
-    const id = `mail-outbox:${jobId ?? payload.requestKey}`;
-    const archivePending = 'mail_sent_archive_pending';
-    const archiveFailed = 'mail_sent_archive_failed';
-    const remainingMs = Math.max(0, (Date.parse(initial.undoUntil ?? '') || 0) - Date.now());
+    let id = `mail-outbox:${jobId ?? payload.requestKey}`;
+    const undoUntil = Date.parse(initial.undoUntil ?? '') || 0;
+    const remainingMs = Math.max(0, undoUntil - Date.now());
+    let cancellation: Promise<void> | undefined;
     const controller = new AbortController();
-    const showDraftRecoveryError = () => { if (sameSession()) notify.error({ title: '未能更新本地草稿，请刷新后再查看发送状态。' }); };
+    const identifyJob = (confirmedJobId?: string | null) => {
+      if (jobId || !confirmedJobId || !sameSession() || controller.signal.aborted) return;
+      notify.dismiss(id);
+      jobId = confirmedJobId;
+      id = `mail-outbox:${jobId}`;
+    };
+    const reportCancellation = (restored: boolean) => {
+      if (restored) notify.success({ id, source: 'mail', title: '已撤销发送' });
+      else notify.warning({ id, source: 'mail', title: '已撤销发送，未能恢复草稿', description: '请刷新后查看本机草稿。' });
+    };
+    const viewHistory = () => {
+      if (!sameSession()) return;
+      openMailTarget({ folder: '已发送', mailbox: accountId, jobId: jobId ?? null }, scope);
+    };
     const restoreReleasedDraft = async () => {
       const restoredAt = await persistDraft(editableDraft, payload.requestKey);
       if (restoredAt !== undefined && sameSession()) {
@@ -671,10 +720,19 @@ export function LocalInbox({
     const reportConfirmedSend = (errorCode?: string | null, messageId?: string | null, threadId?: string | null) => {
       if (!jobId || !sameSession()) return;
       const archived = payload.archiveAfterSend === true && !errorCode;
-      if (errorCode === archiveFailed || errorCode === archivePending) {
-        notify.warning({ id, action: undefined, title: '邮箱服务已受理，归档尚未确认' });
+      const copy = mailSendPresentation('sent', errorCode);
+      if (copy.detail) {
+        const thread = pendingComposer.thread;
+        notify.warning({
+          id, source: 'mail', placement: 'corner', title: copy.title, description: copy.detail,
+          icon: <Archive aria-hidden="true" />,
+          action: thread && isMailThreadId(thread)
+            ? { label: '打开原会话', onClick: () => { if (sameSession()) enterMailThread(thread); } }
+            : { label: '查看发送记录', onClick: viewHistory },
+        });
       } else {
-        notify.success({ id, action: undefined, title: archived ? '发送已受理，原邮件已归档' : '邮箱服务已受理' });
+        notify.success({ id, event: 'mailSent', source: 'mail', placement: 'top',
+          title: archived ? '发送已受理，原邮件已归档' : copy.title });
       }
       if (payload.kind === 'new') {
         const receipt = pendingSentAttempt(payload, accountId);
@@ -712,7 +770,8 @@ export function LocalInbox({
     const confirmation = createMailConfirmation({
       read: async () => {
         const status = await readMailSendStatus(jobId ?? payload.requestKey, controller.signal);
-        jobId = status.jobId || jobId;
+        // A recovered request may acquire its canonical job ID on the first GET.
+        identifyJob(status.jobId);
         return status;
       },
       signal: controller.signal,
@@ -735,16 +794,26 @@ export function LocalInbox({
       const optimisticState = (accepted || acceptedReconciling) ? 'sent_syncing' : waiting ? 'sending' : 'unconfirmed';
       updateOptimisticReplyStatus(payload.requestKey, optimisticState, { jobId });
       updateSentAttempt(payload.requestKey, { status: optimisticState, jobId });
+      if (accepted || acceptedReconciling || reason === 'unconfirmed') {
+        notify.info({
+          id, source: 'mail', placement: 'top',
+          title: accepted ? '已受理，正在核对归档状态' :
+            acceptedReconciling ? '已受理，正在核对已发送箱' : '暂未确认邮件已发送',
+          ...(reason === 'unconfirmed' ? {
+            description: '系统将继续在后台检查状态，不会重新提交邮件。',
+            action: { label: '立即查看状态', onClick: () => { if (sameSession()) sendQueue.wake(payload.requestKey); } },
+          } : {}),
+        });
+        return;
+      }
       notify.warning({
         id,
-        event: accepted || acceptedReconciling || waiting ? 'mailSending' : 'mailSendFailed',
+        event: waiting ? 'mailSending' : 'mailSendFailed',
         source: 'mail',
-        duration: Infinity,
-        title: accepted ? '邮箱服务已受理，归档尚未确认' :
-          acceptedReconciling ? '邮箱服务已受理，已发送箱待核对' :
-          reason === 'waiting_provider_limit' ? '邮箱服务暂时限流' : reason === 'waiting_database' ? '服务暂不可用，等待恢复' : reason === 'waiting_auth_retry' ? '凭据已刷新，等待重试' :
-          reason === 'missing' ? '发送记录暂无法核实' : reason === 'pending' ? '发送状态待确认' : '暂未确认邮件已发送',
-        description: waiting ? '系统会安全恢复原任务，无需再次发送。' : reason === 'missing' ? '请手动查看发送状态；未经确认不会重新提交邮件。' : '系统将继续在后台检查状态，不会重新提交邮件。',
+        placement: 'corner', duration: Infinity,
+        title: reason === 'waiting_provider_limit' ? '邮箱服务暂时限流' : reason === 'waiting_database' ? '服务暂不可用，等待恢复' : reason === 'waiting_auth_retry' ? '凭据已刷新，等待重试' :
+          reason === 'missing' ? '发送记录暂无法核实' : '发送状态待确认',
+        description: waiting ? '系统会安全恢复原任务，无需再次发送。' : reason === 'missing' ? '请手动查看发送状态，未经确认不会重新提交邮件。' : '系统将继续在后台检查状态，不会重新提交邮件。',
         action: {
           label: '立即查看状态',
           onClick: () => {
@@ -759,12 +828,18 @@ export function LocalInbox({
       key: payload.requestKey,
       delay: remainingMs,
       draft: editableDraft,
-      send: (background) => confirmation.run(background, initial.recovered === true),
+      send: async (background) => {
+        // A timely cancel may still be in flight at the deadline. Let its
+        // authoritative answer settle before polling or restoring the draft.
+        if (cancellation) await cancellation;
+        return confirmation.run(background, initial.recovered === true);
+      },
       wake: confirmation.wake,
       adoptExisting: true,
       onBackground: showCheckAgain,
       onStart: () => {
-        notify.loading({ id, event: 'mailSending', source: 'mail', title: '正在确认发送状态…', action: undefined });
+        if (!sameSession() || cancellation || hasMailFeedback(id, scope)) return;
+        notify.loading({ id, event: 'mailSending', source: 'mail', placement: 'top', title: '正在确认发送状态' });
       },
       onSuccess: (status) => {
         if (!sameSession() || !status) return;
@@ -772,17 +847,19 @@ export function LocalInbox({
           invalidateOutboxHistory();
           clearOptimisticReply(payload.requestKey);
           settleSentAttempts([payload.requestKey]);
-          void restoreReleasedDraft().then(restored => {
+          void restoreReleasedDraft().catch(() => false).then(restored => {
             if (!sameSession()) return;
             const copy = mailSendPresentation('failed', 'mail_send_intent_released', restored ? 'saved' : 'unknown');
             notify.error({ id, event: 'mailSendFailed', source: 'mail', duration: Infinity,
-              title: '原邮件未进入发送队列', description: copy.detail ?? undefined,
-              action: restored ? { label: '打开草稿', onClick: () => { if (sameSession()) setComposer(current => current ?? editableDraft); } } : undefined,
+              title: '原邮件未进入发送队列', description: restored ? copy.detail ?? undefined : '未能恢复草稿，请刷新后查看本机草稿。',
+              action: restored ? { label: '打开草稿', onClick: () => reopenSavedDraft(editableDraft, scope) } : undefined,
             });
-          }, showDraftRecoveryError);
+          });
           return;
         }
-        jobId = status.jobId || jobId;
+        // A remounted inbox may adopt a watcher whose read callback still
+        // belongs to the previous route.
+        identifyJob(status.jobId);
         invalidateOutboxHistory();
         if (status.state === 'sent') {
           reportConfirmedSend(status.errorCode, status.messageId, status.threadId);
@@ -793,21 +870,19 @@ export function LocalInbox({
           updateSentAttempt(payload.requestKey, { status: 'unconfirmed', jobId });
           const copy = mailSendPresentation('unconfirmed', status.errorCode);
           notify.warning({
-            id, event: 'mailSendFailed', source: 'mail', duration: Infinity,
+            id, event: 'mailSendFailed', source: 'mail', placement: 'corner', duration: Infinity,
             title: copy.title, description: copy.detail ?? undefined,
-            action: { label: '查看发送记录', onClick: () => {
-              if (!sameSession()) return;
-              setOutboxSelection({ mailbox: accountId, owner: accountEmail, jobId: jobId ?? null });
-              invalidateOutboxHistory();
-            } },
+            action: { label: '查看发送记录', onClick: viewHistory },
           });
         } else if (status?.state === 'cancelled' || status?.state === 'failed') {
           clearOptimisticReply(payload.requestKey);
           if (status.state === 'cancelled') settleSentAttempts([payload.requestKey]);
           else updateSentAttempt(payload.requestKey, { status: 'failed', jobId });
-          void restoreReleasedDraft().then((restored) => {
+          void restoreReleasedDraft().catch(() => false).then((restored) => {
             if (!sameSession()) return;
             if (status.state === 'failed') {
+              if (hasMailFeedback(id, scope) && !notify.has(id, 'mailSendFailed')) return;
+              markMailFeedback(id, scope);
               const copy = mailSendPresentation('failed', status.errorCode, restored ? 'saved' : 'unknown');
               notify.error({
                 id,
@@ -815,16 +890,16 @@ export function LocalInbox({
                 source: 'mail',
                 duration: Infinity,
                 title: copy.title,
-                description: copy.detail ?? undefined,
+                description: restored ? copy.detail ?? undefined : `${copy.detail ?? ''}未能恢复草稿，请刷新后查看本机草稿。`,
                 ...(copy.settingsHref ? { href: copy.settingsHref, linkLabel: copy.actionLabel } : {}),
                 action: restored
-                  ? { label: '打开草稿', onClick: () => { if (sameSession()) setComposer((current) => current ?? editableDraft); } }
-                  : undefined,
+                  ? { label: '打开草稿', onClick: () => reopenSavedDraft(editableDraft, scope) }
+                  : { label: '查看发送记录', onClick: viewHistory },
               });
             } else {
-              notify.info({ id, source: 'mail', title: '已撤销发送', action: undefined });
+              reportCancellation(restored);
             }
-          }, () => { if (sameSession()) showDraftRecoveryError(); });
+          });
         }
       },
       onFailure: (_error, _recover, discard) => {
@@ -837,45 +912,43 @@ export function LocalInbox({
       },
     });
     if (!undo) return;
-    if (remainingMs > 0) {
+    if (remainingMs > 0 && jobId) {
       notify.info({
         id,
         event: 'mailSending',
         source: 'mail',
-        duration: Infinity,
+        placement: 'top',
+        undoUntil,
         title: '等待发送',
-        description: `约 ${Math.ceil(remainingMs / 1000)} 秒内可撤销`,
+        icon: <Send aria-hidden="true" />,
         action: {
-          label: '撤销',
+          label: '撤销发送',
+          dismissOnAction: false,
           onClick: () => {
-            if (!sameSession() || !jobId) return;
-            void cancelMailSend(jobId)
+            if (!sameSession() || !jobId || cancellation || controller.signal.aborted || Date.now() >= undoUntil) return;
+            notify.loading({ id, source: 'mail', placement: 'top', title: '正在撤销发送' });
+            cancellation = cancelMailSend(jobId)
               .then(async (result) => {
                 if (!sameSession()) return;
                 if (result.cancelled) {
                   invalidateOutboxHistory();
                   settleSentAttempts([payload.requestKey]);
-                  const restored = await restoreReleasedDraft().catch(() => {
-                    showDraftRecoveryError();
-                    return false;
-                  });
+                  const restored = await restoreReleasedDraft().catch(() => false);
                   if (!sameSession()) return;
-                  if (restored) {
-                    clearOptimisticReply(payload.requestKey);
-                    undo(true);
-                  }
+                  clearOptimisticReply(payload.requestKey);
+                  if (restored) undo(true);
+                  else sendQueue.retire(payload.requestKey);
                   controller.abort();
-                  notify.info({ id, source: 'mail', title: '已撤销发送', action: undefined });
+                  reportCancellation(restored);
                 } else {
-                  notify.info({ id, source: 'mail', title: '发送已开始，无法撤销', action: undefined });
+                  notify.warning({ id, source: 'mail', title: '未能撤销发送，请查看发送状态' });
                 }
               })
-              .catch(() => { if (sameSession()) notify.error({ source: 'mail', title: '撤销结果待确认，请查看发送状态。' }); });
+              .catch(() => { if (sameSession()) notify.error({ id, source: 'mail', title: '撤销结果待确认，请查看发送状态。' }); });
+            return cancellation;
           },
         },
       });
-    } else {
-      notify.loading({ id, event: 'mailSending', source: 'mail', title: '正在确认发送状态…', action: undefined });
     }
   }, [
     accountEmail,
@@ -1004,10 +1077,6 @@ export function LocalInbox({
 
     const notifyId = `mail-send:${payload.requestKey}`;
     addSentAttempt(payload, accountId);
-    const recipientSummary = payload.to
-      .map((entry) => entry.name || entry.email)
-      .filter(Boolean)
-      .join('、') || undefined;
     if (pendingComposer.thread) {
       const immediate = buildOptimisticReply(pendingComposer, payload, accountId);
       if (immediate) upsertOptimisticReply(immediate);
@@ -1018,8 +1087,9 @@ export function LocalInbox({
       id: notifyId,
       event: 'mailSending',
       source: 'mail',
-      title: '正在发送邮件…',
-      description: recipientSummary,
+      placement: 'top',
+      loadingDelayMs: NOTIFICATION_INTERACTION_POLICY.loadingDelayMs,
+      title: '正在提交邮件',
     });
 
     void sendMailMessage(accountId, { ...payload, delaySeconds: seconds })
@@ -1043,7 +1113,7 @@ export function LocalInbox({
             ...(copy.settingsHref ? { href: copy.settingsHref, linkLabel: copy.actionLabel } : {}),
             action: { label: reopenSpec ? '打开草稿' : '查看状态', onClick: () => {
               if (!sameSession()) return;
-              if (reopenSpec) setComposer(current => current ?? reopenSpec!);
+              if (reopenSpec) reopenSavedDraft(reopenSpec, sendRecoveryScope);
               else watchSend(spec, payload, accountId, { recovered: true });
             } },
           });
@@ -1076,7 +1146,13 @@ export function LocalInbox({
     />
   );
   return (
-        <WorkspaceSplit className="mx" sheetEdges={routeId ? 'start' : 'start end'}>
+        <WorkspaceSplit
+          className="mx"
+          sheetEdges="start end"
+          narrow={routeId ? 'switch' : 'stack'}
+          activePane="main"
+          onCompactChange={setCompact}
+        >
           {!sidebarCollapsed && (
             <WorkspaceSplitSidebar
               className="mx-nav workspace-split-scroll"
@@ -1166,7 +1242,13 @@ export function LocalInbox({
     />
   );
   return (
-    <WorkspaceSplit className="mx" sheetEdges={opened ? 'start' : 'start end'}>
+    <WorkspaceSplit
+      className="mx"
+      sheetEdges="start end"
+      narrow={opened || routeId ? 'switch' : 'stack'}
+      activePane="main"
+      onCompactChange={setCompact}
+    >
       {!sidebarCollapsed && (
         <MailSidebar
           readOnly
@@ -1220,7 +1302,6 @@ export function LocalInbox({
         history={outboxHistory}
         open={Boolean(selectedOutbox)}
         focusedJobId={selectedOutbox?.jobId ?? null}
-        onOpen={openOutboxHistory}
         onClose={() => setOutboxSelection(null)}
         onSentJobs={reconcileSentDrafts}
       />

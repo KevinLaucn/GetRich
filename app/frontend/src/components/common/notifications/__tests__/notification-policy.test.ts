@@ -7,6 +7,7 @@ import {
   PRIORITY_RANK,
   formatNotificationAge,
   resolveNotificationDuration,
+  resolveNotificationPlacement,
   resolveNotificationPriority,
 } from '../notification-policy.ts';
 
@@ -42,6 +43,25 @@ test('notification priority ranks critical > high > normal > low', () => {
   assert.equal(resolveNotificationPriority('error'), 'high');
   assert.equal(resolveNotificationPriority('success'), 'normal');
   assert.equal(resolveNotificationPriority('info', 'critical'), 'critical');
+});
+
+test('task activity and alerts stay in the corner while short local feedback stays at the top', () => {
+  assert.equal(resolveNotificationPlacement({ tone: 'success', title: '已归档' }), 'top');
+  assert.equal(resolveNotificationPlacement({ tone: 'info', title: '结果待确认' }), 'top');
+  assert.equal(resolveNotificationPlacement({ event: 'mailSent', tone: 'success' }), 'top');
+  assert.equal(resolveNotificationPlacement({ event: 'mailSending', undoUntil: 1000, duration: Infinity }), 'top');
+  assert.equal(resolveNotificationPlacement({ event: 'mailSending', placement: 'corner', duration: Infinity }), 'corner');
+  assert.equal(resolveNotificationPlacement({ tone: 'error', placement: 'top' }), 'corner');
+  assert.equal(resolveNotificationPlacement({ tone: 'warning', description: '部分未完成' }), 'corner');
+  assert.equal(resolveNotificationPlacement({ source: 'sync', tone: 'success' }), 'corner');
+  for (const event of [
+    'mailReceived', 'mailOpened', 'chatReceived', 'taskReceived', 'syncRunning',
+    'syncCompleted', 'syncFailed', 'connectionLost', 'mailSendFailed', 'authorizationExpired',
+  ] as const) {
+    assert.equal(resolveNotificationPlacement({ event }), 'corner', event);
+  }
+  assert.equal(resolveNotificationDuration('mailOpened', 'info'), 8000);
+  assert.equal(resolveNotificationDuration('taskReceived', 'info'), 6000);
 });
 
 test('notification relative age formatting stays concise', () => {

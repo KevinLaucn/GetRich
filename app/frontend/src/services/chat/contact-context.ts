@@ -43,21 +43,26 @@ type InboxParticipant = Pick<SocialInboxConversation, 'id' | 'accountId' | 'part
   connection?: Pick<ChannelConnection, 'connectionId' | 'provider' | 'channel'>;
 };
 
+export function chatContactScope(connection: InboxParticipant['connection']) {
+  return connection?.provider === 'native_website' && connection.channel === 'website'
+    ? 'website-conversation' : (connection?.provider ?? 'zernio-legacy');
+}
+
 export function chatContactIdentity(row: InboxParticipant) {
   const { connection } = row;
   // The legacy Zernio inbox has a provider account ID but no connection.
   const integrationAccountId = connection ? connection.connectionId : row.accountId;
   if (!integrationAccountId?.trim()) return {};
-  const website = connection?.provider === 'native_website' && connection.channel === 'website';
+  const identityScope = chatContactScope(connection);
   // Meta uses the account-scoped peer ID as its thread key. Zernio thread IDs
   // do not identify people, and usernames are mutable on both platforms.
-  const contact = website
+  const contact = identityScope === 'website-conversation'
     ? row.id
     : (row.participantId ?? (connection?.provider === 'meta' ? row.id : null));
   if (!contact?.trim()) return {};
   return {
     contact,
-    identityScope: website ? 'website-conversation' : (connection?.provider ?? 'zernio-legacy'),
+    identityScope,
     integrationAccountId,
   };
 }

@@ -3,12 +3,35 @@ import { parseDateTime } from '../../lib/datetime/index.ts';
 import { addressKey, mailRecipients } from '../mail-addresses.ts';
 import { scheduledFolder } from '../mail-routing.ts';
 import { readDemoMail, type MailSeedMessage } from './mail-fixtures.ts';
+import { demoMailAccounts } from './mail-accounts.ts';
 import {
   demoThreadRouteId,
   groupMailRows,
   indexMailThreads,
   readMailThread,
 } from './mail-threads.ts';
+
+export function demoMailParticipants(query: string) {
+  const own = new Set(demoMailAccounts.map((account) => addressKey(account.email)));
+  const items = new Map<string, { email: string; name: string }>();
+  for (const row of readDemoMail()) {
+    if (['草稿', scheduledFolder, '垃圾邮件', '废纸篓'].includes(row.folder)) continue;
+    for (const [field, name] of [
+      [row.fromEmail, row.from],
+      [row.to, row.toName],
+      [row.cc ?? '', ''],
+    ]) {
+      for (const recipient of mailRecipients(field)) {
+        const email = addressKey(recipient);
+        if (!email.includes('@') || own.has(email) || items.has(email)) continue;
+        if ((name + ' ' + email).toLowerCase().includes(query.toLowerCase())) {
+          items.set(email, { email, name });
+        }
+      }
+    }
+  }
+  return { items: [...items.values()], nextCursor: null };
+}
 
 function involves(message: MailSeedMessage, addresses: ReadonlySet<string>): boolean {
   return [message.fromEmail, message.to, message.cc]

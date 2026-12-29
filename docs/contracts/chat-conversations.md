@@ -14,6 +14,9 @@
 
 ## 工作台同步与消息状态
 
+- 真实模式用连接目录中的可用连接填充渠道栏。Instagram 优先使用账号名，WhatsApp 优先使用接口提供的号码，Facebook 优先使用主页名。拿不到号码时使用已有账号标签，不推算号码。筛选、翻页和回复以连接标识定位，重名或跨服务商的账号保持独立。旧绑定保留已存标签，下次更新绑定时使用新规则。
+- 迁移 `0175_chat_thread_stars.sql` 保存工作区的会话星标。管理员通过 `POST /api/account/chat/connections/star` 提交 `connectionId`、`authGeneration`、`configurationRevision`、`externalThreadKey` 和布尔值 `starred`。添加前经适配器核对会话归属，不提交已读回执。重复设置相同状态不会重复写入。星标按工作区、连接、授权代次和会话键摘要隔离，变更时在同一事务推进连接版本。列表在读取供应商页面缓存后批量合并 `starred`，不会修改平台收藏或 CRM 联系人。星标筛选和搜索作用于已加载页，可继续加载更多。
+
 - 迁移 `0168_chat_changes_and_delivery.sql` 为每条连接记录单调递增的 `changeRevision`。站内新消息、有效标读和社媒发送结果或验签事件在原事务内更新。完整正文仍由各自数据源负责。远端状态按工作区、连接、授权代次及会话隔离，保存消息摘要键、状态、删除标识、回执水位、回复时限及加密的互动字段。
 - 提交后通过现有事件总线发出工作区变更提示。浏览器前台 SSE 的 `chat.changed` 只带 `invalidate`。没有前台流时，工作台使用已认证的 `POST /api/account/chat/connections/changes`，首次传空对象取得 `cursor`，之后携带上次的值，最多等待 12 秒。它只比较目录快照，不是消息分页游标。客户端重新拉目录、按变更连接刷新会话及打开的历史，保留前台恢复和定时回源。关闭通知不影响同步。
 - 计数以独立站数据库、Facebook `unread_count` 或 Zernio `unreadCount` 为准，不叠加 Webhook 数量。缺字段及当前 Instagram 直连返回 `unreadCountKnown=false`，兼容数值不可当作零展示。行和联系人显示已知未读消息数，导航统计已加载的未读会话。对方已读回执不改变客服未读数。网站标读不改变会话顺序，已翻页的工作台可在首页请求中通过 `trackedUnread` 分批校对已加载的未读会话，每次最多 1000 个。响应 `unreadCounts` 仅返回当前连接和归档范围内的计数。
@@ -27,7 +30,7 @@
 | --- | --- | ---: | --- | --- |
 | 独立站 | 同会话可见消息 UUID | 13 | 本地游标 | 访客主动确认 |
 | Meta Facebook | 平台 mid | 13 | mark_seen | read 水位 |
-| Meta Instagram Login | 平台 mid | 13 | 未开启主动回执 | messaging_seen 的 read.mid |
+| Meta Instagram Unified Login | 当前授权的 mid | 13 | 未开启主动回执 | messaging_seen 的 read.mid |
 | Zernio Facebook | 平台消息 ID | 13 | reads | 历史或消息事件 |
 | Zernio Instagram | 不提供 | 13 | reads | 历史或消息事件 |
 | Zernio WhatsApp | 平台消息 ID | 3 | reads | 历史或消息事件 |
@@ -37,7 +40,7 @@
 - 社媒仅把已在本授权会话公开历史出现过的消息作为引用目标。已验证入站和已受理发送的互动字段与平台原 ID 关联。`echo` 按同一消息合并，不增加入站通知或未读数。未取得历史原文时显示占位，缺少 Webhook 或平台字段的旧消息无法保证回填。独立站回读同一条数据库消息。
 - 客服标读需可见、有焦点且处于底部。远端 `seenMessageId` 取最新入站平台 ID，服务端再读最新页校验，游标过期返回 409。远端按会话标读，校验和平台处理之间仍存在新消息到达的间隙。`receiptSent` 表示平台返回的回执结果，未读数仍以回源为准。
 - 历史页 `replyWindow.state` 为 `unrestricted`、`unknown`、`open` 或 `closed`，已知期限返回 `expiresAtMs`。普通社媒回复按最近可靠客户入站起 24 小时计算，服务端发出前复核。未知时由平台判定。明确超时返回 422，下一次较新的入站可重新开启。客服回显、旧页和重复事件不能延长时限。未启用 HUMAN_AGENT、模板或主动开聊。
-- Provider 字段依据 [Messenger 发送接口](https://developers.facebook.com/docs/graph-api/reference/page/messages/)、[Instagram Login 消息接口](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api)、[Instagram 快捷回复](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/quick-replies) 和 [Zernio v2](https://zernio.com/openapi-v2.json)。Meta 互动发送使用 Graph v27.0，普通收发、授权和订阅版本不变。
+- Provider 字段依据 [Messenger 发送接口](https://developers.facebook.com/docs/graph-api/reference/page/messages/)、[Instagram 迁移说明](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/migration-guide) 和 [Zernio v2](https://zernio.com/openapi-v2.json)。Facebook / Instagram 官方适配器使用 Graph v27.0。
 - 本地回归使用隔离 PostgreSQL、模拟上游和浏览器脚本 `--chat-interactions`。上线前用有权限的测试账号逐渠道核对双向引用、点选原始事件、平台外发件回显、跨端标读和超时后再入站。真实账号和外部 Widget 仍需单独验收。
 
 ## 联系人名片
@@ -48,8 +51,10 @@
 
 列表和右栏使用同一个 CRM 身份键。真实列表按每批最多 100 个身份调用 `POST /api/account/crm/identities/resolve`。响应 `matches` 只含唯一匹配的输入下标、联系人 ID 和姓名。冲突或未匹配项没有返回值，右栏继续调用单条 lookup 处理详情和人工关联。变更后失效 CRM 查询，不合并实际会话。
 
+邮件和聊天右栏共用联系人卡片。详情概览与右栏共用「联系方式」和「最近往来」。往来按时间合排邮件线程与已加载的聊天会话，按需各自翻页。聊天只访问关联身份对应的可用连接，选择候选时才读取其他已授权的 Instagram 和 Facebook 连接。更早的会话可通过「更多聊天」读取，候选搜索只筛选已加载的社媒页。点选聊天按原连接和原会话键打开，邮件按原线程打开。关联与解除不更改原文、已读状态、回复目标或平台档案。
+
 - 仅在打开声明 `participantProfile` 的会话时调用 `POST /api/account/chat/connections/participant`，传 `connectionId`、`authGeneration`、`configurationRevision` 和 `externalThreadKey`。返回 `externalId` 及可选的 `displayName`、`username`、`avatarUrl`。资料和历史并行读取，失败时保留会话自带资料和默认头像。
-- Meta 校验双人会话归属后，分别请求 [Messenger 用户资料](https://developers.facebook.com/documentation/business-messaging/messenger-platform/identity/user-profile) 的 `id,first_name,last_name,profile_pic` 或 [Instagram Login 用户资料](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/user-profile) 的 `name,username,profile_pic`。应用权限和用户授权须用真实账号验证。服务端限制图片来源、大小、解码尺寸和重定向，返回 96 像素 WebP 数据地址，按连接和授权版本短时缓存。前端不落盘。
+- Meta 校验双人会话归属后，分别请求 [Messenger 用户资料](https://developers.facebook.com/documentation/business-messaging/messenger-platform/identity/user-profile) 的 `id,first_name,last_name,profile_pic` 或 Instagram 参与者资料 的 `name,username,profile_pic`。应用权限和用户授权须用真实账号验证。服务端限制图片来源、大小、解码尺寸和重定向，返回 96 像素 WebP 数据地址，按连接和授权版本短时缓存。前端不落盘。
 - Zernio 沿用列表中的参与者及可展示的照片。独立站保留会话范围的默认头像。CRM 已关联时用联系人 ID 确定默认头像，未关联时用渠道和连接内身份。授权变化清除对应的旧查询。
 - 会话列表和消息历史使用 `services/chat/pagination.ts` 跟踪已消费游标。循环游标要求刷新，单次最多连续读取三页空结果，再由用户继续。刷新首屏与已有数据无交集时重新建立分页链。真实账号应验证翻页期间的新消息、切换连接、重新授权及头像权限不足时的行为。
 
@@ -106,13 +111,13 @@
 
 - **四层边界**：
   - `getrich-core::chat`：公共领域模型（`ChatChannel` / `ChatProviderKind` / `ChannelConnection` / `ChatConversation` / `ChatMessage`）、能力矩阵（`ProviderCapabilities`）与统一适配器契约（`ChatProviderAdapter`），零数据库/HTTP/厂商依赖。
-  - `getrich-integrations::zernio` & `getrich-integrations::meta`：第三方服务商独立适配目录。Facebook Messenger（`graph.facebook.com` + Page Token）与 Instagram API with Instagram Login（`graph.instagram.com` + `api.instagram.com`）严格隔离 OAuth 流程、Token 类型与权限集。
+  - `getrich-integrations::zernio` & `getrich-integrations::meta`：第三方服务商独立适配目录。Facebook Messenger 和 Instagram Unified Login 都访问 `graph.facebook.com`。Facebook 使用 Page Token，Instagram 按专业账号查找唯一的企业系统用户授权，禁止混用。详见 [Meta 接入和验收](../integrations/meta.md)。
   - `getrich-db::chat` + `0156_chat_core_connections_and_native.sql`：管理 `facai.chat_connections`（按 `connection_id` 路由并携带 `auth_generation` 隔离）及独立站原生消息权威存储。
   - `getrich-server::chat`：公共 `ChatCoreService` 编排、按 `connection_id` 路由、Redis `CacheStore` 授权代次隔离缓存、跨 Provider 统一 Webhook 规范化入口与独立站原生访客鉴权边界。
-- **接入与状态**：管理员主动启用网站连接；Meta OAuth 采用独立回调和验签入口 `/webhooks/meta/facebook`、`/webhooks/meta/instagram`，授权成功不等于已收到真实 Webhook。仅来自对应授权与连接的已验证事件才能确认投递就绪。真正的授权身份或安全配置变更后更新授权代次，旧请求、缓存及通知不得串线。Meta 复用安全 HTTP 客户端；后台续期及低频授权健康检查区分明确撤销、权限不足与暂时网络错误。真实 Meta 应用权限审核、账号授权、订阅、消息收发及生产推送需要另行验收。 同一已验证 Page/Instagram 业务身份可能同时拥有 Meta 与 Zernio 两条连接；必须保持明确选择的连接发件，不按姓名或相同外部 ID 猜测合并，不在不确定结果后切换 Provider。实际 Conversation Routing、默认接收方和订阅应用需在授权联调时独立检查，原 Zernio 连接应保持可用。
+- **接入与状态**：管理员主动启用网站连接；Meta OAuth 采用独立回调和验签入口 `/webhooks/meta/facebook`、`/webhooks/meta/instagram`，授权成功不等于已收到真实 Webhook。仅来自对应授权与连接的已验证事件才能确认投递就绪。真正的授权身份或安全配置变更后更新授权代次，旧请求、缓存及通知不得串线。Meta 复用安全 HTTP 客户端；后台按期限和低频探测区分到期、令牌失效、账号权限不足和暂时网络错误。真实 Meta 应用权限审核、账号授权、订阅、消息收发及生产推送需要另行验收。 同一已验证 Page/Instagram 业务身份可能同时拥有 Meta 与 Zernio 两条连接；必须保持明确选择的连接发件，不按姓名或相同外部 ID 猜测合并，不在不确定结果后切换 Provider。实际 Conversation Routing、默认接收方和订阅应用需在授权联调时独立检查，原 Zernio 连接应保持可用。
 - **网站访客接入**：当前提供同源轮询式文字与附件 API。`POST /api/public/website-chat/session` 获取有期限且绑定连接授权代次的访客凭据，首次成功发送才创建会话；用 `X-Visitor-Token` 调用 `/api/public/website-chat/messages` GET/POST 和 `/heartbeat`，POST 用稳定 UUIDv4 请求键，503/429 可用原键重试。GET 根据 `nextCursor` 翻看更早历史，断线后重新读首页并向后分页直到已有消息 ID，401 需要重新验证访客会话，不得伪造既有身份。心跳在线有效期 90 秒。访客历史读取和凭据续签在事务内再次锁定并核对当前连接授权代次，与停用操作串行。首次申请与有效凭据续签使用独立的进程内预算，既有访客不应被匿名新会话申请耗尽续签额度；应用不信任任意 X-Forwarded-For。当前没有可信终端 IP 的配置及跨实例限流能力，正式启用外站 Widget 前需要可信代理层逐访客防滥用、容量和保留策略验收。外部 Widget 及经验证的跨域部署方式尚未上线，不开放任意 CORS；访客 API 只开放当前访客的公开消息与已读状态，不开放归档和私人便签。
 - **发送与已读**：统一会话读取、历史和发送要求携带当前 `authGeneration`、`configurationRevision`；前端缓存按代次及版本隔离，但未确认发送请求的 UUID 按稳定连接与线程保留，配置变化不能生成新请求重发。Meta Graph 没有可靠的上游发信幂等接口，数据库 `chat_send_intents` 在实际发送前持久化唯一请求，重放已确认结果、阻止不确定或崩溃中的再次提交。Zernio 统一与旧版回复入口共用外部发送栅栏，仅允许已知支持上游幂等的适配器在同一授权代次下用原请求键安全重试；授权代次变化不能重新提交同一请求。服务端按工作区、稳定连接、会话及正文摘要查找尚无确认结果的历史提交，避免换标签页、换设备或客户端存储丢失后新请求绕过栅栏。客服必须核对原会话并明确确认已发／未发才能解除持久化未确认记录；解除记录并不伪造 Provider 送达或自动再发送。具备 `internalMarkRead` 能力的连接（当前仅网站）通过 `POST /api/account/chat/connections/mark-read` 精确标记管理员实际看到的消息，兼容旧的 `/native-website/mark-read` 路径，保留之后到达的未读消息；远端标读按上表的 `markSeen` 能力执行。
 
-- **历史分页与实际能力**：各连接独立翻页与错误显示；首页与已加载历史不重叠时重新建立分页边界，不以旧游标静默跳过中间消息。Meta 不支持 GetRich 归档查询，不重复调用远程活动会话列表；Instagram 按官方最近 20 条可用详情窗口读取，不能承诺完整旧私信回填。现有第三方历史没有被本地代码删除。
+- **历史分页与实际能力**：各连接独立翻页与错误显示；首页与已加载历史不重叠时重新建立分页边界，不以旧游标静默跳过中间消息。Meta 不支持 GetRich 归档查询，不重复调用远程活动会话列表；Instagram 当前只读最近最多 20 条详情，不能承诺完整旧私信回填。现有第三方历史没有被本地代码删除。
 
 - **能力与连接目录**：以静态注册策略统一能力、发送保障与渠道配对，未知 Provider 或渠道拒绝而不是映射成旧类型。各连接独立显示健康，配置读取异常只影响对应绑定；不同服务商的同名连接在界面明确区分。草稿按连接与授权代次、会话及模式隔离，普通配置版本修订不丢草稿。

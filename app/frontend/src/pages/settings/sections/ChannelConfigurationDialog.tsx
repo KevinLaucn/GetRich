@@ -12,7 +12,7 @@ import {
   IntegrationDialogIdentity,
   integrationDialogFooter,
 } from '@/features/integrations/integration-dialog-chrome';
-import { socialInboxError } from '@/features/chat/useSocialInbox';
+import { socialInboxError } from '@/hooks/useSocialInbox';
 import {
   requestAccountOperation,
   type SocialInboxChannel,

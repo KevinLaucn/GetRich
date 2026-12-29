@@ -1,16 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from 'cn';
-import { ContextPanelHeader } from './ContextPanelHeader';
+import { ContextPanelHeader, PanelActionTarget } from './ContextPanelHeader';
 import { useContextPanel } from './ContextPanelProvider';
 import { ContextPanelResizeHandle } from './ContextPanelResizeHandle';
-import { MAX_CONTEXT_PANEL_WIDTH, MIN_CONTEXT_PANEL_WIDTH, type ContextToolDefinition } from './types';
+import { MAX_CONTEXT_PANEL_WIDTH, type ContextToolDefinition } from './types';
+import { workspaceSplitMinWidth } from '../workspace-layout';
 
-const MIN_WORKSPACE_MAIN_BUDGET = 360;
 const PANEL_TRANSITION_FALLBACK_MS = 320;
 
 export function ContextPanelContent({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 text-(--shell-ink)">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-3 pb-4 text-(--shell-ink)">
       {children}
     </div>
   );
@@ -26,8 +26,8 @@ export function ContextPanel() {
   const { tools, open, width, activeTool, dragging, setWidth, setDragging, setOpen } =
     useContextPanel();
   const asideRef = useRef<HTMLElement | null>(null);
-  const [maxAllowedWidth, setMaxAllowedWidth] = useState(MAX_CONTEXT_PANEL_WIDTH);
-  const [overlay, setOverlay] = useState(false);
+  const [space, setSpace] = useState({ available: 0, dockedLimit: 0 });
+  const [actionTarget, setActionTarget] = useState<HTMLDivElement | null>(null);
   const [retainedTool, setRetainedTool] = useState<ContextToolDefinition | null>(null);
 
   useEffect(() => {
@@ -47,12 +47,9 @@ export function ContextPanel() {
     const measure = () => {
       const toolbarWidth = parent.querySelector('[data-slot="right-context-toolbar"]')?.getBoundingClientRect().width ?? 0;
       const available = Math.max(0, Math.floor(parent.clientWidth - toolbarWidth));
-      // On narrow layouts let the panel cover the content temporarily instead
-      // of squeezing the main column below its useful width.
-      const nextOverlay = available - MIN_WORKSPACE_MAIN_BUDGET < MIN_CONTEXT_PANEL_WIDTH;
-      const nextMax = Math.min(MAX_CONTEXT_PANEL_WIDTH, nextOverlay ? available : available - MIN_WORKSPACE_MAIN_BUDGET);
-      setOverlay(nextOverlay);
-      setMaxAllowedWidth((prev) => (prev === nextMax ? prev : nextMax));
+      const dockedLimit = available - workspaceSplitMinWidth();
+      setSpace((prev) => prev.available === available && prev.dockedLimit === dockedLimit
+        ? prev : { available, dockedLimit });
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -62,6 +59,8 @@ export function ContextPanel() {
 
   if (tools.length === 0) return null;
 
+  const overlay = width > space.dockedLimit;
+  const maxAllowedWidth = Math.min(MAX_CONTEXT_PANEL_WIDTH, overlay ? space.available : space.dockedLimit);
   const effectiveWidth = Math.min(width, maxAllowedWidth);
   const visibleTool = open ? activeTool : retainedTool;
 
@@ -104,10 +103,12 @@ export function ContextPanel() {
               onDraggingChange={setDragging}
             />
           )}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--shell-panel) p-1">
-            <ContextPanelHeader tool={visibleTool} />
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--shell-panel)">
+            <ContextPanelHeader tool={visibleTool} actionRef={setActionTarget} />
             <ContextPanelContent>
-              {visibleTool.render({ closeOverlay: overlay ? () => setOpen(false) : undefined })}
+              <PanelActionTarget.Provider value={actionTarget}>
+                {visibleTool.render({ closeOverlay: overlay ? () => setOpen(false) : undefined })}
+              </PanelActionTarget.Provider>
             </ContextPanelContent>
           </div>
         </div>

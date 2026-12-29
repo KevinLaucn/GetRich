@@ -25,7 +25,7 @@ import {
   MessageHeader,
 } from '@/components/ui/message';
 import { cleanRichHtml } from '@/components/editor/safe-rich-html';
-import { chatReadReceipt, type ChatDisplayMessage } from './chat-state';
+import { chatReadReceipt, type ChatDisplayMessage } from '@/services/chat/chat-state';
 import { chatDayHeadings, groupChatMessages } from './chat-grouping';
 import { ContactAvatar } from '@/components/common/ContactAvatar';
 import { ChatAttachment } from './ChatAttachment';

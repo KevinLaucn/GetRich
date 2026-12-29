@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, CircleCheck, Copy, ExternalLink, Link2Off, RefreshCw, ShieldCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
+import { notify } from '@/components/common/notifications';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
@@ -105,7 +106,6 @@ export function AmazonSpApiSettingsDialog({
   const [testResult, setTestResult] = useState<AmazonSpApiTestResponse | null>(null);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
 
   const secretReveal = useCredentialReveal('amazon_sp_client_secret', config?.revision, open && canManage && !loading);
   const dialogReady = loadedScope !== null && loadedScope === secretReveal.accountScope;
@@ -122,7 +122,6 @@ export function AmazonSpApiSettingsDialog({
     setLoadError('');
     setError('');
     setTestResult(null);
-    setSavedNotice(false);
     setClientSecret('');
     setRefreshToken('');
     secretReveal.clear();
@@ -179,14 +178,12 @@ export function AmazonSpApiSettingsDialog({
     setMakeDefault(!config?.configured || id === config?.defaultAuthorizationId);
     setRefreshToken('');
     setTestResult(null);
-    setSavedNotice(false);
     tokenReveal.clear();
   }
 
   async function handleTest() {
     setBusy('test');
     setError('');
-    setSavedNotice(false);
     setTestResult(null);
     try {
       const res = await commerceIntegrationsApi.testAmazonSpApi({
@@ -228,7 +225,6 @@ export function AmazonSpApiSettingsDialog({
     }
     setBusy('save');
     setError('');
-    setSavedNotice(false);
     try {
       const updated = await commerceIntegrationsApi.saveAmazonSpApi({
         region,
@@ -255,7 +251,7 @@ export function AmazonSpApiSettingsDialog({
       secretReveal.clear();
       tokenReveal.clear();
       setSelectedMarketplaceId(selected?.selectedMarketplaceId ?? '');
-      setSavedNotice(true);
+      notify.success({ title: 'Amazon SP-API 配置已保存。', scopeKey: secretReveal.accountScope });
       await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -439,12 +435,6 @@ export function AmazonSpApiSettingsDialog({
                     </Alert>
                   ) : null}
 
-                  {savedNotice ? (
-                    <Alert variant="success">
-                      <CircleCheck className="size-4" />
-                      <AlertDescription>Amazon SP-API 配置已保存。</AlertDescription>
-                    </Alert>
-                  ) : null}
 
                   {error ? (
                     <Alert variant="error">
@@ -600,7 +590,7 @@ export function AmazonAdsSettingsDialog({
         setConfig(updated);
         setClientSecret('');
         secretReveal.clear();
-        setNotice('Amazon Ads 应用配置已保存。');
+        notify.success({ title: 'Amazon Ads 应用配置已保存。' });
       }
       await action.refreshLifecycle();
     } catch (err) {
@@ -1296,7 +1286,6 @@ export function MedusaSettingsDialog({
   const [testResult, setTestResult] = useState<MedusaTestResponse | null>(null);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
 
   const keyReveal = useCredentialReveal('medusa_secret_api_key', config?.revision, open && canManage && !loading);
 
@@ -1310,7 +1299,6 @@ export function MedusaSettingsDialog({
     setLoadError('');
     setError('');
     setTestResult(null);
-    setSavedNotice(false);
     setSecretKey('');
     keyReveal.clear();
     void commerceIntegrationsApi
@@ -1339,7 +1327,6 @@ export function MedusaSettingsDialog({
     }
     setBusy('test');
     setError('');
-    setSavedNotice(false);
     setTestResult(null);
     try {
       const res = await commerceIntegrationsApi.testMedusa({
@@ -1369,7 +1356,6 @@ export function MedusaSettingsDialog({
     }
     setBusy('save');
     setError('');
-    setSavedNotice(false);
     try {
       const updated = await commerceIntegrationsApi.saveMedusa({
         baseUrl: baseUrl.trim(),
@@ -1382,7 +1368,7 @@ export function MedusaSettingsDialog({
       setSelectedStoreId(updated.selectedStoreId ?? '');
       setSecretKey('');
       keyReveal.clear();
-      setSavedNotice(true);
+      notify.success({ title: 'Medusa 配置已保存并验通。', scopeKey: keyReveal.accountScope });
       await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -1534,12 +1520,6 @@ export function MedusaSettingsDialog({
                     </Alert>
                   ) : null}
 
-                  {!loading && savedNotice ? (
-                    <Alert variant="success">
-                      <CircleCheck className="size-4" />
-                      <AlertDescription>Medusa 配置已保存并验通。</AlertDescription>
-                    </Alert>
-                  ) : null}
 
                   {!loading && (error || keyReveal.revealError) ? (
                     <Alert variant="error">

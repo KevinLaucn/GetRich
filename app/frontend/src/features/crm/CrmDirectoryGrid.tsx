@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getUiViewState, setUiViewState } from '@/lib/query-client';
 import {
   useTable,
@@ -13,33 +14,11 @@ import { DataGridTable } from '@/components/reui/data-grid/data-grid-table';
 import { DataGridPagination } from '@/components/reui/data-grid/data-grid-pagination';
 import { DataGridColumnVisibility } from '@/components/reui/data-grid/data-grid-column-visibility';
 import { Filters } from '@/components/reui/filters/filters';
-import {
-  createFilterQuery,
-  createFilterRule,
-  countFilterRules,
-} from '@/components/reui/filters/filters-query';
-import {
-  Frame,
-  FrameHeader,
-  FrameTitle,
-  FrameDescription,
-  FramePanel,
-  FrameFooter,
-} from '@/components/reui/frame';
+import { createFilterQuery, countFilterRules } from '@/components/reui/filters/filters-query';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
 import { Separator } from '@/components/ui/separator';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import {
-  FilterIcon,
-  UserPlusIcon,
-  Columns3Icon,
-  FilterXIcon,
-  Building2Icon,
-  ChevronDownIcon,
-} from 'lucide-react';
-import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
+import { FilterIcon, Columns3Icon, FilterXIcon } from 'lucide-react';
 import { CrmGridSurface } from './CrmGridSurface';
 import { crmGridI18n, crmFilterLabels, crmOperatorLabels } from './crm-grid-labels';
 import { CrmBulkActions, type CrmBulkField, type CrmBulkFieldId } from './CrmBulkActions';
@@ -54,21 +33,19 @@ export interface CrmFilterField {
   options?: Array<{ value: string; label: string }>;
 }
 
-const defaultQuery = (): CrmFilterNode =>
-  createFilterQuery([
-    createFilterRule({ id: 'name-1', path: ['name'], operator: 'contains', value: '' }),
-  ]) as unknown as CrmFilterNode;
+const defaultQuery = () => createFilterQuery() as unknown as CrmFilterNode;
 
 export interface CrmDirectoryGridProps<TData extends { id: string }> {
   rows: TData[];
   columns: readonly ColumnDef<TableFeatures, TData, unknown>[];
   fields: CrmFilterField[];
-  title: string;
-  description: string;
+  search: ReactNode;
+  toolbarHost: HTMLDivElement | null;
+  compactPagination: boolean;
+  filterKey: string;
   loading?: boolean;
   stateKey?: string;
   defaultColumnVisibility?: Record<string, boolean>;
-  onCreate?: (type: 'contact' | 'company') => void;
   onView?: (row: TData) => void;
   onBulk: (ids: string[], field: CrmBulkFieldId, value: string | null) => void;
   bulkFields: CrmBulkField[];
@@ -80,12 +57,13 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
   rows,
   columns,
   fields,
-  title,
-  description,
+  search,
+  toolbarHost,
+  compactPagination,
+  filterKey,
   loading = false,
   stateKey = 'crm:default',
   defaultColumnVisibility = {},
-  onCreate,
   onView,
   onBulk,
   bulkFields,
@@ -105,6 +83,13 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
     getUiViewState<CrmFilterNode>(`${stateKey}:filter`, defaultQuery()),
   );
   const [error, setError] = useState('');
+  const previousFilter = useRef(filterKey);
+  useEffect(() => {
+    if (previousFilter.current === filterKey) return;
+    previousFilter.current = filterKey;
+    setPagination((prev) => ({ ...prev, pageIndex: 0 }));
+    setRowSelection({});
+  }, [filterKey]);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -120,11 +105,31 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
     setUiViewState(`${stateKey}:filter`, query);
   }, [stateKey, query]);
 
-  useEffect(() => {
+  // Returning from a detail restores the old position. A new result page starts at its first row.
+  const lastView = useRef({ pagination, sorting, filterKey, query });
+  useLayoutEffect(() => {
+    const previous = lastView.current;
+    if (
+      previous.pagination !== pagination ||
+      previous.sorting !== sorting ||
+      previous.filterKey !== filterKey ||
+      previous.query !== query
+    ) {
+      const list = surfaceRef.current?.querySelector<HTMLElement>('.workspace-data-grid');
+      if (list) list.scrollTop = 0;
+      lastView.current = { pagination, sorting, filterKey, query };
+    }
+  }, [pagination, sorting, filterKey, query]);
+
+  useLayoutEffect(() => {
+    if (loading) return;
     const root = surfaceRef.current;
     if (!root) return;
-    const scroller = root.querySelector<HTMLElement>('.workspace-data-grid, [data-slot="scroll-area-viewport"], table')?.parentElement ?? root;
-    const saved = getUiViewState<{ top: number; left: number }>(`${stateKey}:scroll`, { top: 0, left: 0 });
+    const scroller = root.querySelector<HTMLElement>('.workspace-data-grid') ?? root;
+    const saved = getUiViewState<{ top: number; left: number }>(`${stateKey}:scroll`, {
+      top: 0,
+      left: 0,
+    });
     if (saved.top || saved.left) {
       scroller.scrollTop = saved.top;
       scroller.scrollLeft = saved.left;
@@ -134,11 +139,16 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
     };
     scroller.addEventListener('scroll', onScroll, { passive: true });
     return () => scroller.removeEventListener('scroll', onScroll);
-  }, [stateKey]);
+  }, [stateKey, loading]);
   const filtered = useMemo(
     () => (matchesFilter ? rows.filter((row) => matchesFilter(row, query) !== false) : rows),
     [rows, query, matchesFilter],
   );
+  useEffect(() => {
+    if (loading) return;
+    const last = Math.max(0, Math.ceil(filtered.length / pagination.pageSize) - 1);
+    if (pagination.pageIndex > last) setPagination((prev) => ({ ...prev, pageIndex: last }));
+  }, [filtered.length, loading, pagination]);
   const table = useTable({
     features: dataGridFeatures,
     data: filtered,
@@ -168,118 +178,114 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
     }
   }
   const selectedCount = table.getSelectedRowModel().rows.length;
+  // Filter chips need a full wrapping row. Keep one set of controls and the same table context.
+  const inlineHost = countFilterRules(query) === 0 ? toolbarHost : null;
+  const inline = Boolean(inlineHost);
+  const gridTools = useRef<HTMLDivElement>(null);
+  // Moving the portal container keeps ReUI's active filter and keyboard focus store mounted.
+  const [toolsRoot] = useState(() => document.createElement('div'));
+  useLayoutEffect(() => {
+    const target = inlineHost ?? gridTools.current;
+    target?.appendChild(toolsRoot);
+    return () => toolsRoot.remove();
+  }, [inlineHost, toolsRoot]);
+  const tools = (
+    <div
+      className={
+        inline
+          ? 'flex min-w-0 items-center gap-2 px-2 [&_input]:h-7'
+          : 'crm-grid-tools flex min-w-0 flex-wrap items-center gap-2'
+      }
+    >
+      {search}
+      <Filters
+        fields={fields}
+        query={query}
+        onQueryChange={changeQuery}
+        labels={crmFilterLabels}
+        operatorLabels={crmOperatorLabels}
+        trigger={
+          <Button variant="outline" size={inline ? 'icon-sm' : 'default'} aria-label="添加过滤">
+            <FilterIcon aria-hidden="true" />
+            {!inline && <span className="hidden @lg/workspace-pane:inline">筛选</span>}
+          </Button>
+        }
+      />
+      <div className={inline ? 'flex items-center gap-2' : 'ms-auto flex items-center gap-2'}>
+        {countFilterRules(query) > 0 && (
+          <Button
+            variant="outline"
+            aria-label="清除过滤"
+            onClick={() => changeQuery(createFilterQuery() as unknown as CrmFilterNode)}
+          >
+            <FilterXIcon aria-hidden="true" />
+            {!inline && <span className="hidden @lg/workspace-pane:inline">清除过滤</span>}
+          </Button>
+        )}
+        <DataGridColumnVisibility
+          table={table}
+          trigger={
+            <Button variant="outline" size={inline ? 'icon-sm' : 'default'} aria-label="显示字段">
+              <Columns3Icon aria-hidden="true" />
+              {!inline && <span className="hidden @lg/workspace-pane:inline">显示字段</span>}
+            </Button>
+          }
+        />
+      </div>
+    </div>
+  );
   return (
-    <div ref={surfaceRef} aria-busy={loading}>
-    <TooltipProvider>
-      <DataGrid
-        table={table}
-        isLoading={loading}
-        loadingMode="skeleton"
-        recordCount={filtered.length}
-        i18n={crmGridI18n}
-        onRowClick={onView}
-        tableLayout={{
-          width: 'fixed',
-          dense: true,
-          headerBackground: true,
-          headerBorder: false,
-          rowBorder: false,
-        }}
-        tableClassNames={{ header: 'workspace-data-grid-head', bodyRow: 'hover:bg-transparent' }}
-      >
-        <Frame spacing="sm" className="w-full">
-          <FrameHeader className="flex-row flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-col gap-1">
-              <FrameTitle>{title}</FrameTitle>
-              {loading ? (
-                <Skeleton className="h-4 w-20" />
-              ) : (
-                <FrameDescription>{description}</FrameDescription>
-              )}
-            </div>
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<Button type="button" disabled={!onCreate} />}>
-                <UserPlusIcon aria-hidden="true" />
-                新建
-                <ChevronDownIcon aria-hidden="true" />
-              </DropdownMenuTrigger>
-              <WorkspaceMenuContent align="end">
-                <WorkspaceMenuItem
-                  label="新建联系人"
-                  icon={UserPlusIcon}
-                  onClick={() => onCreate?.('contact')}
-                />
-                <WorkspaceMenuItem
-                  label="新建公司"
-                  icon={Building2Icon}
-                  onClick={() => onCreate?.('company')}
-                />
-              </WorkspaceMenuContent>
-            </DropdownMenu>
-          </FrameHeader>
-          <FramePanel className="p-0 shadow-none">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-(--frame-panel-header-px) py-(--frame-panel-header-py)">
-              <Filters
-                fields={fields}
-                query={query}
-                onQueryChange={changeQuery}
-                labels={crmFilterLabels}
-                operatorLabels={crmOperatorLabels}
-                trigger={
-                  <Button variant="outline" aria-label="添加过滤">
-                    <FilterIcon aria-hidden="true" />
-                    过滤
-                  </Button>
-                }
-              />
-              <div className="flex items-center gap-2">
-                {countFilterRules(query) > 0 && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => changeQuery(createFilterQuery() as unknown as CrmFilterNode)}
-                  >
-                    <FilterXIcon aria-hidden="true" />
-                    清除过滤
-                  </Button>
-                )}
-                <DataGridColumnVisibility
-                  table={table}
-                  trigger={
-                    <Button variant="outline" size="sm">
-                      <Columns3Icon aria-hidden="true" />
-                      显示字段
-                    </Button>
-                  }
-                />
-              </div>
-            </div>
-            {selectedCount ? (
-              <CrmBulkActions
-                selectedCount={selectedCount}
-                fields={bulkFields}
-                onApply={bulk}
-                onClear={() => setRowSelection({})}
-              />
-            ) : (
-              <Separator />
-            )}
-            {error && (
-              <p role="alert" className="p-3 text-sm text-destructive">
-                {error}
-              </p>
-            )}
-            <CrmGridSurface>
-              <DataGridTable />
-            </CrmGridSurface>
-            <Separator />
-            <FrameFooter>
-              <DataGridPagination sizes={[10, 20, 30]} />
-            </FrameFooter>
-          </FramePanel>
-        </Frame>
-      </DataGrid>
-    </TooltipProvider>
+    <div
+      ref={surfaceRef}
+      aria-busy={loading}
+      className="crm-directory-grid flex min-h-0 flex-1 flex-col"
+    >
+      <TooltipProvider>
+        <DataGrid
+          table={table}
+          isLoading={loading}
+          loadingMode="skeleton"
+          recordCount={filtered.length}
+          i18n={crmGridI18n}
+          onRowClick={onView}
+          tableLayout={{
+            width: 'fixed',
+            dense: true,
+            headerBackground: true,
+            headerSticky: true,
+            headerBorder: false,
+            rowBorder: false,
+          }}
+          tableClassNames={{ header: 'workspace-data-grid-head', bodyRow: 'hover:bg-transparent' }}
+        >
+          <div ref={gridTools} />
+          {createPortal(tools, toolsRoot)}
+          {selectedCount > 0 && (
+            <CrmBulkActions
+              selectedCount={selectedCount}
+              fields={bulkFields}
+              onApply={bulk}
+              onClear={() => setRowSelection({})}
+            />
+          )}
+          {error && (
+            <p role="alert" className="p-3 text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <CrmGridSurface>
+            <DataGridTable />
+          </CrmGridSurface>
+          <Separator />
+          <footer className="flex shrink-0 items-center pt-(--space-workspace-list-gap)">
+            <DataGridPagination
+              sizes={[10, 20, 30]}
+              moreLimit={3}
+              info={compactPagination ? '共 {count} 条' : undefined}
+            />
+          </footer>
+        </DataGrid>
+      </TooltipProvider>
     </div>
   );
 }

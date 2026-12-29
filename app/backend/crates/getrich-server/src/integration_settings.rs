@@ -145,6 +145,7 @@ pub struct SavedSocialChannelSettings {
 pub struct SavedMetaFacebookSettings {
     pub enabled: bool,
     pub app_id: Option<String>,
+    pub config_id: Option<String>,
     pub app_secret: Option<String>,
     pub verify_token: Option<String>,
     pub user_access_token: Option<String>,
@@ -158,12 +159,64 @@ pub struct SavedMetaFacebookSettings {
 pub struct SavedMetaInstagramSettings {
     pub enabled: bool,
     pub app_id: Option<String>,
+    pub config_id: Option<String>,
+    pub confirm_non_expiring: bool,
     pub app_secret: Option<String>,
     pub verify_token: Option<String>,
+    /// Keyed by client_business_id. A BISU grant covers all accounts shared by this business.
+    pub grants: BTreeMap<String, InstagramBusinessGrant>,
+    /// Legacy Instagram Login credentials are never sent to Facebook Graph.
     pub access_token: Option<String>,
     pub ig_user_id: Option<String>,
     pub access_token_expires_at_ms: Option<i64>,
     pub webhook_generation: Option<Uuid>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstagramBusinessGrant {
+    pub access_token: String,
+    pub account_ids: Vec<String>,
+    pub granted_scopes: Vec<String>,
+    pub expires_at_ms: Option<i64>,
+    pub non_expiring: bool,
+}
+
+impl InstagramBusinessGrant {
+    pub fn usable(&self, now: i64) -> bool {
+        !self.access_token.trim().is_empty()
+            && self
+                .expires_at_ms
+                .map_or(self.non_expiring, |expiry| expiry > now)
+            && getrich_integrations::meta::instagram::INSTAGRAM_REQUIRED_SCOPES
+                .iter()
+                .all(|scope| self.granted_scopes.iter().any(|value| value == scope))
+    }
+}
+
+impl SavedMetaInstagramSettings {
+    pub fn grant(&self, account: &str) -> Option<&InstagramBusinessGrant> {
+        self.config_id.as_ref()?;
+        let mut matches = self
+            .grants
+            .values()
+            .filter(|grant| grant.account_ids.iter().any(|id| id == account));
+        let grant = matches.next()?;
+        matches.next().is_none().then_some(grant)
+    }
+
+    pub fn bind_grant(&mut self, business: String, grant: InstagramBusinessGrant) {
+        // Assets can be moved to another portfolio. Never leave two authorities for one account.
+        self.grants.retain(|_, prior| {
+            prior
+                .account_ids
+                .retain(|id| !grant.account_ids.contains(id));
+            !prior.account_ids.is_empty()
+        });
+        self.grants.insert(business, grant);
+        self.ig_user_id = None;
+        self.access_token = None;
+        self.access_token_expires_at_ms = None;
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -890,5 +943,46 @@ mod amazon_sp_authorization_tests {
         assert_eq!(grant.refresh_token, "test-refresh");
         assert!(grant.selected_marketplace_id.is_none());
         assert_eq!(grant.last_health.as_deref(), Some("unverified"));
+    }
+}
+
+#[cfg(test)]
+mod instagram_binding_tests {
+    use super::*;
+    fn grant(ids: &[&str]) -> InstagramBusinessGrant {
+        InstagramBusinessGrant {
+            access_token: "fixture".into(),
+            account_ids: ids.iter().map(|id| id.to_string()).collect(),
+            granted_scopes: vec!["instagram_basic".into(), "instagram_manage_messages".into()],
+            expires_at_ms: None,
+            non_expiring: true,
+        }
+    }
+    #[test]
+    fn only_verified_expiry_and_granted_chat_permissions_enable_messaging() {
+        let mut g = grant(&["1"]);
+        assert!(g.usable(100));
+        g.non_expiring = false;
+        assert!(!g.usable(100));
+        g.expires_at_ms = Some(101);
+        assert!(g.usable(100));
+        assert!(!g.usable(101));
+        g.granted_scopes.pop();
+        assert!(!g.usable(100));
+    }
+    #[test]
+    fn moved_accounts_have_one_authority_and_refresh_preserves_other_businesses() {
+        let mut cfg = SavedMetaInstagramSettings {
+            config_id: Some("123".into()),
+            ..Default::default()
+        };
+        cfg.bind_grant("a".into(), grant(&["1", "2"]));
+        cfg.bind_grant("b".into(), grant(&["2", "3"]));
+        assert_eq!(cfg.grants["a"].account_ids, ["1"]);
+        assert!(cfg.grant("2").is_some());
+        cfg.bind_grant("b".into(), grant(&["3"]));
+        assert!(cfg.grant("2").is_none());
+        assert!(cfg.grant("1").is_some());
+        assert!(cfg.grant("3").is_some());
     }
 }

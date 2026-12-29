@@ -14,6 +14,7 @@ import { cn } from 'cn';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Button } from '@/components/ui/button';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
+import { workspaceSplitMinWidth } from './workspace-layout';
 import './workspace-split.css';
 
 const TypedResizablePanelGroup = ResizablePanelGroup as ComponentType<{
@@ -67,8 +68,8 @@ const paneStyle: CSSProperties = {
 
 export interface WorkspaceSplitProps {
   className?: string;
-  narrow?: 'stack' | 'switch' | string;
-  activePane?: 'sidebar' | 'main' | string;
+  narrow?: 'stack' | 'switch';
+  activePane?: 'sidebar' | 'main';
   sheetEdges?: string;
   ref?: Ref<HTMLDivElement>;
   leading?: ReactNode;
@@ -98,11 +99,11 @@ export function WorkspaceSplit({
   const onLayoutChanged = useCallback((_layout: Record<string, number>, meta: { isUserInteraction: boolean }) => {
     // Only explicit drag/keyboard changes count. A narrow viewport or a panel
     // temporarily constrained by its neighbor must not overwrite the preference.
-    if (!meta.isUserInteraction || !group.current || getComputedStyle(group.current).getPropertyValue('--split-compact').trim() === '1') return;
+    if (!meta.isUserInteraction || !group.current || compact) return;
     const width = group.current.querySelector('[data-split-pane="sidebar"]')?.getBoundingClientRect().width;
     if (width === undefined || !Number.isFinite(width) || width < sidebarMinWidth - 1 || width > sidebarMaxWidth + 1) return;
     try { globalThis.localStorage?.setItem(sidebarWidthPreferenceKey, JSON.stringify(clampSidebarWidth(width))); } catch { /* UI still works without storage */ }
-  }, []);
+  }, [compact]);
   const setGroupElement = useCallback(
     (element: HTMLDivElement | null) => {
       group.current = element;
@@ -112,20 +113,19 @@ export function WorkspaceSplit({
     [ref],
   );
   useLayoutEffect(() => {
+    const element = container.current;
+    if (!element) return;
     let lastCompact: boolean | undefined;
     const measure = () => {
-      if (group.current) {
-        const next = getComputedStyle(group.current).getPropertyValue('--split-compact').trim() === '1';
-        if (next === lastCompact) return;
-        lastCompact = next;
-        setCompact(next);
-        onCompactChange?.(next);
-      }
+      const next = element.clientWidth < workspaceSplitMinWidth();
+      if (next === lastCompact) return;
+      lastCompact = next;
+      setCompact(next);
+      onCompactChange?.(next);
     };
     measure();
-    if (!container.current) return;
     const observer = new ResizeObserver(measure);
-    observer.observe(container.current);
+    observer.observe(element);
     return () => observer.disconnect();
   }, [onCompactChange]);
 
@@ -144,7 +144,7 @@ export function WorkspaceSplit({
   );
 
   return (
-    <div className="workspace-split" data-sheet-edges={sheetEdges} ref={container}>
+    <div className="workspace-split" data-compact={compact || undefined} data-sheet-edges={sheetEdges} ref={container}>
       {leading ? (
         <div className="workspace-split-frame">
           <aside
@@ -232,7 +232,8 @@ export function WorkspaceListHeader({
   );
 }
 
-export function useWorkspaceSidebarCollapsed(storageKey: string): [boolean, (collapsed: boolean) => void] {
+export function useWorkspaceSidebarCollapsed(storageKey: string) {
+  const [compact, setCompact] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return globalThis.localStorage?.getItem(storageKey) === '1';
@@ -252,7 +253,9 @@ export function useWorkspaceSidebarCollapsed(storageKey: string): [boolean, (col
     },
     [storageKey],
   );
-  return [collapsed, toggleCollapsed];
+  // List/detail routes own their compact navigation. A collapsed desktop
+  // sidebar must not remove the folder or filter list on the return trip.
+  return [!compact && collapsed, toggleCollapsed, setCompact] as const;
 }
 
 export function WorkspaceSidebarToggleButton({

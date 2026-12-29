@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react';
-import { Globe2, Mail, Store } from 'lucide-react';
-import { chatChannelIcons } from '@/components/common/ChatChannelIcons';
+import { Globe2, Mail } from 'lucide-react';
+import { IntegrationBrand } from '@/components/common/IntegrationBrand';
 import { chatChannelNames } from '@/config/chat-channels';
 import {
   contactIdentitiesForRecord,
@@ -15,14 +15,19 @@ export interface CrmChannelMeta {
   icon: ComponentType<{ className?: string }>;
 }
 
+const brandIcon = (id: string): CrmChannelMeta['icon'] =>
+  function ChannelIcon({ className }) {
+    return <IntegrationBrand id={id} compact className={className} />;
+  };
+
 const KNOWN_CHANNELS: readonly CrmChannelMeta[] = [
   { id: 'email', name: '邮件', icon: Mail },
-  { id: 'instagram', name: chatChannelNames.instagram, icon: chatChannelIcons.instagram },
-  { id: 'whatsapp', name: chatChannelNames.whatsapp, icon: chatChannelIcons.whatsapp },
-  { id: 'etsy', name: 'Etsy', icon: Store },
-  { id: 'facebook', name: chatChannelNames.facebook, icon: chatChannelIcons.facebook },
-  { id: 'web', name: '独立站', icon: chatChannelIcons.web },
-  { id: 'wechat', name: chatChannelNames.wechat, icon: chatChannelIcons.wechat },
+  { id: 'instagram', name: chatChannelNames.instagram, icon: brandIcon('instagram') },
+  { id: 'whatsapp', name: chatChannelNames.whatsapp, icon: brandIcon('whatsapp') },
+  { id: 'etsy', name: 'Etsy', icon: brandIcon('etsy') },
+  { id: 'facebook', name: chatChannelNames.facebook, icon: brandIcon('facebook') },
+  { id: 'web', name: '独立站', icon: brandIcon('web') },
+  { id: 'wechat', name: chatChannelNames.wechat, icon: brandIcon('wechat') },
 ];
 
 const CHANNEL_META_MAP = new Map(KNOWN_CHANNELS.map((c) => [c.id, c]));

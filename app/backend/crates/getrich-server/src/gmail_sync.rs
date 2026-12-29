@@ -2740,7 +2740,9 @@ impl GmailSyncEngine {
                     source_account_id: self.store.mail_notification_account_id(&account.grant_id),
                     channel: None,
                     target_type: "mail_thread".into(),
-                    target_payload: serde_json::json!({}),
+                    target_payload: serde_json::json!({
+                        "senderEmail": parsed.from.first().map(|sender| sender.email.trim())
+                    }),
                     sender_label: parsed.from.first().map(|sender| {
                         (if sender.name.trim().is_empty() {
                             &sender.email

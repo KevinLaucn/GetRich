@@ -351,6 +351,48 @@ impl<'a> ChatCoreService<'a> {
             .ok_or(ChatCoreError::InvalidTarget)
     }
 
+    pub async fn set_star(
+        &self,
+        connection_id: Uuid,
+        expected: (Uuid, Uuid),
+        thread: &str,
+        starred: bool,
+    ) -> Result<(), ChatCoreError> {
+        let connection = self.get_connection(connection_id).await?;
+        let (adapter, auth, rev) = resolve_adapter_and_auth(self.state, &connection).await?;
+        Self::validate_expected(&connection, rev, expected)?;
+        // Use the same ownership check as reading a thread. Do not send a read receipt.
+        if starred {
+            let page = adapter
+                .list_messages(&auth, &connection, thread, None, 1)
+                .await?;
+            if !page
+                .items
+                .iter()
+                .any(|m| m.connection_id == connection_id && m.external_thread_key == thread)
+            {
+                return Err(ChatCoreError::InvalidTarget);
+            }
+        }
+        let guard = lock_connection_writer(self.state, &connection).await?;
+        self.read_fence(&connection, rev).await?;
+        let admin = self
+            .state
+            .integrations
+            .as_ref()
+            .ok_or(ChatCoreError::UpstreamUnavailable)?;
+        changes::set_star(admin.store.pool(), &connection, thread, starred)
+            .await
+            .map_err(|err| match err {
+                sqlx::Error::RowNotFound => ChatCoreError::Conflict("integration_changed"),
+                _ => ChatCoreError::UpstreamUnavailable,
+            })?;
+        drop(guard);
+        self.invalidate_connection_cache(connection.workspace_id, connection_id)
+            .await;
+        Ok(())
+    }
+
     pub async fn list_conversations(
         &self,
         connection_id: Uuid,
@@ -428,6 +470,14 @@ impl<'a> ChatCoreService<'a> {
         } else {
             Default::default()
         };
+        let admin = self
+            .state
+            .integrations
+            .as_ref()
+            .ok_or(ChatCoreError::UpstreamUnavailable)?;
+        changes::apply_stars(admin.store.pool(), &connection, &mut page.items)
+            .await
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
         self.read_fence(&connection, provider_revision).await?;
         page.next_cursor = Self::wrap_cursor(&cursor_scope, page.next_cursor);
         Ok((page, counts))

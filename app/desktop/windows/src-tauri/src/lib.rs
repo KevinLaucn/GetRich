@@ -22,6 +22,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
+#[cfg(not(windows))]
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -44,6 +45,7 @@ pub struct DesktopRuntime {
     sync_commit: Mutex<MailSyncProgress>,
     updates: Mutex<UpdateCoordinator>,
     deduper: Mutex<DesktopNotificationDeduper>,
+    notification_wait: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     settings: Mutex<DesktopSettings>,
     cache_eviction_lock: tokio::sync::RwLock<()>,
     storage_scan_lock: tokio::sync::Mutex<()>,
@@ -88,6 +90,10 @@ pub struct NativeNotificationPayload {
     pub title: String,
     pub body: String,
     pub path: Option<String>,
+    #[serde(default)]
+    pub sound: bool,
+    #[serde(default)]
+    pub test: bool,
 }
 
 impl DesktopRuntime {
@@ -126,6 +132,7 @@ impl DesktopRuntime {
             sync_commit: Mutex::default(),
             updates: Mutex::new(updates),
             deduper: Mutex::new(DesktopNotificationDeduper::new(512)),
+            notification_wait: Mutex::new(None),
             settings: Mutex::new(settings),
             cache_eviction_lock: tokio::sync::RwLock::new(()),
             storage_scan_lock: tokio::sync::Mutex::new(()),
@@ -385,6 +392,17 @@ mod mail_sync_scheduling {
             assert!(reserve_mail_sync_job(runtime, None, false, Some(&initial)).is_none());
             let current = runtime.mail_sync_context().unwrap();
             assert!(reserve_mail_sync_job(runtime, None, false, Some(&current)).is_some());
+        });
+    }
+
+    #[test]
+    fn replacing_the_window_receiver_cancels_only_the_old_wait() {
+        use tokio::sync::oneshot::error::TryRecvError;
+        with_runtime(|runtime| {
+            let mut first = replace_notification_wait(runtime);
+            let mut second = replace_notification_wait(runtime);
+            assert_eq!(first.try_recv(), Err(TryRecvError::Closed));
+            assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
         });
     }
 
@@ -1155,12 +1173,30 @@ fn desktop_sign_out(
     Ok(())
 }
 
+// Aborting a WebView fetch cannot cancel IPC that has already reached Rust.
+// The main window has one active surface. Drop the old HTTP wait when the
+// window changes focus, leaving any in-flight claim and business writes alone.
+fn replace_notification_wait(state: &DesktopRuntime) -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    *state.notification_wait.lock().unwrap() = Some(tx);
+    rx
+}
+
 #[tauri::command]
 async fn desktop_http_request(
     state: State<'_, Arc<DesktopRuntime>>,
     server_url: String,
     request: DesktopHttpRequest,
 ) -> Result<DesktopHttpResponse, String> {
+    if request.method.eq_ignore_ascii_case("POST")
+        && request.path == "/api/account/notifications/wait"
+    {
+        let replaced = replace_notification_wait(&state);
+        return tokio::select! {
+            _ = replaced => Err("通知接收窗口已切换".into()),
+            response = state.http.execute_api(&server_url, request) => response.map_err(|e| e.to_string()),
+        };
+    }
     if getrich_desktop_core::network::vault_account_secret_request(&request) {
         let owner = active_vault_owner(&state, &server_url)?;
         let result = state
@@ -2112,31 +2148,96 @@ fn desktop_about_info(state: State<'_, Arc<DesktopRuntime>>) -> DesktopAboutInfo
     }
 }
 
+fn restore_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    let window = app.get_webview_window("main")?;
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    Some(window)
+}
+
+fn activate_notification(app: &AppHandle, event_id: &str) {
+    if let Some(window) = restore_main_window(app) {
+        // The original session owns the route. Never navigate to a path taken
+        // from the operating system's action data.
+        let _ = window.emit("desktop://notification-click", event_id);
+    }
+}
+
+#[cfg(windows)]
+fn submit_native(app: &AppHandle, payload: &NativeNotificationPayload) -> Result<(), String> {
+    use tauri_winrt_notification::{HSTRING, Sound, Toast};
+    use windows::UI::Notifications::{NotificationSetting, ToastNotificationManager};
+
+    // The Tauri plugin's tracked Windows path returns as soon as it starts a
+    // thread, swallowing WinRT errors. Use the same underlying toast API so
+    // the webview can fall back only on a definite rejection.
+    let app_id = &app.config().identifier;
+    let setting =
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id.as_str()))
+            .and_then(|notifier| notifier.Setting())
+            .map_err(|e| e.to_string())?;
+    if setting != NotificationSetting::Enabled {
+        return Err("Windows notifications disabled".into());
+    }
+    let handle = app.clone();
+    let event_id = payload.event_id.clone();
+    let mut toast = Toast::new(app_id)
+        .title(&payload.title)
+        .sound(payload.sound.then_some(Sound::Default))
+        .on_activated(move |_| {
+            activate_notification(&handle, &event_id);
+            Ok(())
+        });
+    toast = match payload.body.split_once('\n') {
+        Some((subject, preview)) => toast.text1(subject).text2(preview),
+        None => toast.text1(&payload.body),
+    };
+    toast.show().map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+fn submit_native(app: &AppHandle, payload: &NativeNotificationPayload) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .extra("eventId", &payload.event_id)
+        .title(&payload.title)
+        .body(&payload.body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
-fn desktop_notify_native(
+async fn desktop_notify_native(
     app: AppHandle,
     state: State<'_, Arc<DesktopRuntime>>,
     payload: NativeNotificationPayload,
 ) -> Result<bool, String> {
-    let focused = app
-        .get_webview_window("main")
-        .and_then(|w| w.is_focused().ok())
-        .unwrap_or(false);
-    let decision = state
-        .deduper
-        .lock()
-        .unwrap()
-        .evaluate(&payload.event_id, focused);
-    if decision != DesktopNotificationDecision::ShowNative {
-        return Ok(false);
-    }
-    app.notification()
-        .builder()
-        .title(&payload.title)
-        .body(&payload.body)
-        .show()
-        .map_err(|e| e.to_string())?;
-    Ok(true)
+    let runtime = Arc::clone(state.inner());
+    let scope = runtime.active_scope();
+    tokio::task::spawn_blocking(move || {
+        let mut deduper = runtime.deduper.lock().unwrap();
+        if runtime.active_scope() != scope {
+            return Err("Desktop account changed".to_string());
+        }
+        let focused = app
+            .get_webview_window("main")
+            .and_then(|w| w.is_focused().ok())
+            .unwrap_or(false);
+        let key = format!(
+            "{}:{}",
+            scope.as_deref().unwrap_or_default(),
+            payload.event_id
+        );
+        let decision = deduper.deliver(&key, focused && !payload.test, || {
+            submit_native(&app, &payload)
+        })?;
+        // Only the focus race calls for an in-app card. A duplicate has
+        // already been handled by the first delivery.
+        Ok(decision != DesktopNotificationDecision::SkipForegroundFocused)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub fn run() {
@@ -2154,11 +2255,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(runtime)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            restore_main_window(app);
         }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -2171,6 +2268,22 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
+            #[cfg(not(windows))]
+            let handle = app.handle().clone();
+            #[cfg(not(windows))]
+            app.notification().on_action(move |action| {
+                if action.action_id() != "tap" {
+                    return;
+                }
+                let Some(id) = action
+                    .notification()
+                    .and_then(|item| item.extra().get("eventId"))
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    return;
+                };
+                activate_notification(&handle, id);
+            })?;
             let mail_runtime = Arc::clone(&runtime_for_setup);
             let cache_runtime_startup = Arc::clone(&runtime_for_setup);
             spawn_background_cache_eviction(cache_runtime_startup, false);
@@ -2223,24 +2336,15 @@ pub fn run() {
                 .tooltip("GetRich · 搞钱办")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
+                        restore_main_window(app);
                     }
                     "check_update" => {
                         let _ = app.emit("desktop://tray-action", "check_update");
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
+                        restore_main_window(app);
                     }
                     "settings" => {
                         let _ = app.emit("desktop://tray-action", "open_settings");
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
+                        restore_main_window(app);
                     }
                     "quit" => {
                         app.exit(0);
@@ -2253,10 +2357,8 @@ pub fn run() {
                         button_state: MouseButtonState::Up,
                         ..
                     } = event
-                        && let Some(win) = tray.app_handle().get_webview_window("main")
                     {
-                        let _ = win.show();
-                        let _ = win.set_focus();
+                        restore_main_window(tray.app_handle());
                     }
                 });
             if let Some(icon) = app.default_window_icon().cloned() {

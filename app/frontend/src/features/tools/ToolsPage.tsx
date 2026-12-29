@@ -1,16 +1,12 @@
-import { useId, useSyncExternalStore } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Database, Wrench } from 'lucide-react';
+import { useId } from 'react';
+import { ArrowRight, Database } from 'lucide-react';
 import { Frame, FramePanel } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
 import { IntegrationBrand } from '@/components/common/IntegrationBrand';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
-import { navigateTo, readLocation, subscribeToPath } from '@/lib/browser-navigation';
-import { getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
-import { webdavApi, webdavSettingsKey } from '@/services/webdav';
-import { useToolsSettings } from './useToolsSettings';
-import { ShippingRatePage } from './ShippingRatePage';
+import { toolPaths } from '@/config/page-paths';
+import type { ToolsSettingsResponse } from '@/generated/api/types.gen';
+import { navigateTo } from '@/lib/browser-navigation';
 
 function ShippingRouteArtwork() {
   const gradientId = useId();
@@ -165,193 +161,132 @@ function WebDavRouteArtwork() {
   );
 }
 
-export function ToolsPage() {
-  const location = useSyncExternalStore(subscribeToPath, readLocation, readLocation);
-  const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope, getMemoryCacheScope);
-  const settings = useToolsSettings();
-  const webdavQuery = useQuery({
-    queryKey: webdavSettingsKey(scope),
-    queryFn: ({ signal }) => webdavApi.getSettings(false, signal),
-    enabled: false,
-    staleTime: 60_000,
-    retry: false,
-  });
-  const openShipping =
-    new URL(location, window.location.origin).searchParams.get('tool') === 'shipping-rates';
-  const config = settings.data;
-  const webdavEnabled = webdavQuery.data?.enabled === true;
-  const shippingEnabled = config?.effectiveEnabled === true;
-
+export function ToolsPage({
+  shipping,
+  webdavEnabled,
+}: {
+  shipping: ToolsSettingsResponse | null;
+  webdavEnabled: boolean;
+}) {
   return (
     <main className="min-h-0 flex-1 overflow-auto">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-6">
-        {settings.isPending ? (
-          <>
-            <h1 className="text-xl font-semibold tracking-tight">工具</h1>
-            <div className="grid max-w-4xl grid-cols-1 gap-4 sm:grid-cols-2">
-              <Frame spacing="default">
-                <FramePanel fit={undefined}>
-                  <Skeleton className="h-6 w-28" />
-                  <Skeleton className="mt-3 h-4 w-44" />
-                  <Skeleton className="mt-8 h-6 w-36" />
-                </FramePanel>
-              </Frame>
-            </div>
-          </>
-        ) : settings.isError ? (
-          <Frame spacing="default">
-            <FramePanel fit={undefined} className="flex flex-col items-start gap-3">
-              <p role="alert">无法加载工具设置，请重试。</p>
-              <Button variant="outline" onClick={() => void settings.refetch()}>
-                重试
-              </Button>
-            </FramePanel>
-          </Frame>
-        ) : openShipping && shippingEnabled ? (
-          <ShippingRatePage
-            key={JSON.stringify([
-              scope,
-              config.revision,
-              config.originCountry,
-              config.originPostalCode,
-              config.originCity,
-              config.originStateProvince,
-              config.availableProviders,
-            ])}
-            settings={config}
-          />
-        ) : (
-          <>
-            <h1 className="text-xl font-semibold tracking-tight">工具</h1>
-            {shippingEnabled || webdavEnabled ? (
-              <div className="grid max-w-4xl grid-cols-1 gap-4 sm:grid-cols-2">
-                {shippingEnabled && (
-                  <Frame
-                    spacing="default"
-                    className="group cursor-pointer transition-colors hover:border-ring"
-                    onClick={() => navigateTo('/app/tools?tool=shipping-rates')}
-                  >
-                    <FramePanel fit={undefined} className="flex flex-col p-0!">
-                      <div className="relative flex min-h-29 flex-col justify-center overflow-hidden bg-[linear-gradient(115deg,var(--card)_13%,var(--color-tool-route-wash)_100%)] px-4.5 py-4">
-                        <div className="relative z-10 max-w-[56%]">
-                          <h2 className="text-base font-semibold tracking-tight">运费查询</h2>
-                          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                            比较多家物流运费与时效
-                          </p>
-                        </div>
-                        <ShippingRouteArtwork />
-                      </div>
-                      <div className="flex min-h-10 items-center justify-between gap-2 border-t border-border px-3.5 py-2">
-                        <div className="flex items-center gap-1.5" aria-label="可用运输服务">
-                          {config.availableProviders.map((provider) => {
-                            const isFedex = provider.providerId === 'fedex';
-                            const isYuntu = provider.providerId === 'yuntu';
-                            return (
-                              <ActionTooltip
-                                key={provider.providerId}
-                                label={provider.carrierName}
-                                trigger={
-                                  <span
-                                    aria-label={provider.carrierName}
-                                    className={
-                                      isFedex
-                                        ? 'inline-flex h-6 w-9 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-provider-bg) px-1'
-                                        : isYuntu
-                                          ? 'inline-flex size-6 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-yuntu-bg) px-1 text-(--color-tool-yuntu-ink)'
-                                          : 'inline-flex size-6 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-provider-bg) p-0.5'
-                                    }
-                                  >
-                                    <IntegrationBrand id={provider.providerId} compact />
-                                    <span className="sr-only">{provider.carrierName}</span>
-                                  </span>
-                                }
-                              />
-                            );
-                          })}
-                        </div>
-                        <Button
-                          type="button"
-                          variant="link"
-                          size="xs"
-                          className="ml-auto h-auto shrink-0 gap-1.5 p-0 text-xs font-medium text-(--color-tool-link) hover:no-underline"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            navigateTo('/app/tools?tool=shipping-rates');
-                          }}
-                        >
-                          打开工具{' '}
-                          <ArrowRight
-                            className="size-3.5 transition-transform group-hover:translate-x-0.5"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      </div>
-                    </FramePanel>
-                  </Frame>
-                )}
-
-                {webdavEnabled && (
-                  <Frame
-                    spacing="default"
-                    className="group cursor-pointer transition-colors hover:border-ring"
-                    onClick={() => navigateTo('/app/webdav')}
-                  >
-                    <FramePanel fit={undefined} className="flex flex-col p-0!">
-                      <div className="relative flex min-h-29 flex-col justify-center overflow-hidden bg-[linear-gradient(115deg,var(--card)_13%,var(--color-tool-route-wash)_100%)] px-4.5 py-4">
-                        <div className="relative z-10 max-w-[56%]">
-                          <h2 className="text-base font-semibold tracking-tight">WebDAV</h2>
-                          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                            远程文件同步与备份
-                          </p>
-                        </div>
-                        <WebDavRouteArtwork />
-                      </div>
-                      <div className="flex min-h-10 items-center justify-between gap-2 border-t border-border px-3.5 py-2">
-                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                          <span
-                            className="inline-flex size-6 items-center justify-center rounded-md border border-border bg-card text-(--color-tool-storage-ink)"
-                            aria-hidden="true"
-                          >
-                            <Database className="size-3.5" aria-hidden="true" />
-                          </span>
-                          <span>R2 私有存储</span>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="link"
-                          size="xs"
-                          className="ml-auto h-auto shrink-0 gap-1.5 p-0 text-xs font-medium text-(--color-tool-link) hover:no-underline"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            navigateTo('/app/webdav');
-                          }}
-                        >
-                          打开工具{' '}
-                          <ArrowRight
-                            className="size-3.5 transition-transform group-hover:translate-x-0.5"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      </div>
-                    </FramePanel>
-                  </Frame>
-                )}
-              </div>
-            ) : (
-              <Frame spacing="default">
-                <FramePanel fit={undefined} className="flex flex-col items-center gap-3 py-6">
-                  <Wrench className="size-6 text-muted-foreground" aria-hidden="true" />
-                  <p className="text-sm text-muted-foreground">暂无已启用的工具。</p>
-                  {config?.canManage && (
-                    <p className="text-sm text-muted-foreground">
-                      请在系统设置的功能区域中启用可用工具。
+      <div className="workspace-content-width flex flex-col gap-6" data-content-width="page">
+        <h1 className="text-xl font-semibold tracking-tight">工具</h1>
+        <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2">
+          {shipping && (
+            <Frame
+              spacing="default"
+              className="group cursor-pointer transition-colors hover:border-ring"
+              onClick={() => navigateTo(toolPaths.shippingRates)}
+            >
+              <FramePanel fit={undefined} className="flex flex-col p-0!">
+                <div className="relative flex min-h-29 flex-col justify-center overflow-hidden bg-[linear-gradient(115deg,var(--card)_13%,var(--color-tool-route-wash)_100%)] px-4.5 py-4">
+                  <div className="relative z-10 max-w-[56%]">
+                    <h2 className="text-base font-semibold tracking-tight">运费查询</h2>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      比较多家物流运费与时效
                     </p>
-                  )}
-                </FramePanel>
-              </Frame>
-            )}
-          </>
-        )}
+                  </div>
+                  <ShippingRouteArtwork />
+                </div>
+                <div className="flex min-h-10 items-center justify-between gap-2 border-t border-border px-3.5 py-2">
+                  <div className="flex items-center gap-1.5" aria-label="可用运输服务">
+                    {shipping.availableProviders.map((provider) => {
+                      const isFedex = provider.providerId === 'fedex';
+                      const isYuntu = provider.providerId === 'yuntu';
+                      return (
+                        <ActionTooltip
+                          key={provider.providerId}
+                          label={provider.carrierName}
+                          trigger={
+                            <span
+                              aria-label={provider.carrierName}
+                              className={
+                                isFedex
+                                  ? 'inline-flex h-6 w-9 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-provider-bg) px-1'
+                                  : isYuntu
+                                    ? 'inline-flex size-6 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-yuntu-bg) px-1 text-(--color-tool-yuntu-ink)'
+                                    : 'inline-flex size-6 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-provider-bg) p-0.5'
+                              }
+                            >
+                              <IntegrationBrand id={provider.providerId} compact />
+                              <span className="sr-only">{provider.carrierName}</span>
+                            </span>
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                  <Button
+                    type="button"
+                    aria-label="打开运费查询"
+                    variant="link"
+                    size="xs"
+                    className="ml-auto h-auto shrink-0 gap-1.5 p-0 text-xs font-medium text-(--color-tool-link) hover:no-underline"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      navigateTo(toolPaths.shippingRates);
+                    }}
+                  >
+                    打开工具{' '}
+                    <ArrowRight
+                      className="size-3.5 transition-transform group-hover:translate-x-0.5"
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </div>
+              </FramePanel>
+            </Frame>
+          )}
+
+          {webdavEnabled && (
+            <Frame
+              spacing="default"
+              className="group cursor-pointer transition-colors hover:border-ring"
+              onClick={() => navigateTo(toolPaths.webdav)}
+            >
+              <FramePanel fit={undefined} className="flex flex-col p-0!">
+                <div className="relative flex min-h-29 flex-col justify-center overflow-hidden bg-[linear-gradient(115deg,var(--card)_13%,var(--color-tool-route-wash)_100%)] px-4.5 py-4">
+                  <div className="relative z-10 max-w-[56%]">
+                    <h2 className="text-base font-semibold tracking-tight">WebDAV</h2>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      远程文件同步与备份
+                    </p>
+                  </div>
+                  <WebDavRouteArtwork />
+                </div>
+                <div className="flex min-h-10 items-center justify-between gap-2 border-t border-border px-3.5 py-2">
+                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <span
+                      className="inline-flex size-6 items-center justify-center rounded-md border border-border bg-card text-(--color-tool-storage-ink)"
+                      aria-hidden="true"
+                    >
+                      <Database className="size-3.5" aria-hidden="true" />
+                    </span>
+                    <span>R2 私有存储</span>
+                  </div>
+                  <Button
+                    type="button"
+                    aria-label="打开 WebDAV"
+                    variant="link"
+                    size="xs"
+                    className="ml-auto h-auto shrink-0 gap-1.5 p-0 text-xs font-medium text-(--color-tool-link) hover:no-underline"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      navigateTo(toolPaths.webdav);
+                    }}
+                  >
+                    打开工具{' '}
+                    <ArrowRight
+                      className="size-3.5 transition-transform group-hover:translate-x-0.5"
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </div>
+              </FramePanel>
+            </Frame>
+          )}
+        </div>
       </div>
     </main>
   );

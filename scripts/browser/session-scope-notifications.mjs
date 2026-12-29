@@ -25,12 +25,26 @@ import {NotificationHost} from '/src/components/common/notifications/Notificatio
 import {notify} from '/src/components/common/notifications/notification-service.ts';
 import {createTaskAndRefresh} from '/src/services/tasks.ts';
 import {useIntegrationHealthAlerts} from '/src/features/integrations/useIntegrationHealthAlerts.tsx';
+import {integrationStatuses} from '/src/services/integrations/connection-state.ts';
+window.refreshZernio=()=>integrationStatuses.refresh('zernio',{force:true});
 import {requestApi,watchNotificationStream} from '/src/services/http-client.ts';
 import {setActiveCacheScope,getMemoryCacheScope,getActiveCacheScopeKey,formatCacheScopeKey} from '/src/lib/query-client.ts';
 const a={serverOrigin:'https://server-a.example.test',accountEmail:'alice@example.test',dataSource:'live'};
 const b={serverOrigin:'https://server-b.example.test',accountEmail:'alice@example.test',dataSource:'live'};
 const task={id:'123e4567-e89b-42d3-a456-426614174000',workspaceId:'123e4567-e89b-42d3-a456-426614174001',title:'Synthetic task',actionType:'internal',priority:'normal',originType:'manual',status:'not_started',dueHasTime:false,createdAt:'2026-12-25T00:00:00Z',updatedAt:'2026-12-25T00:00:00Z',createdBy:'fixture',version:1,links:[]};
 let holdTask=false,holdRead=false,holdHealth=true;
+window.healthChecks=0;
+window.channelChecks=0;
+window.channelBroken=true;
+const connection={
+ authGeneration:crypto.randomUUID(),configurationRevision:crypto.randomUUID(),workspaceId:crypto.randomUUID(),
+ displayName:'Fixture',providerAccountId:'account',providerIntegrationRef:'provider',
+ createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),
+ capabilities:{archiveConversation:false,editMessage:false,fileAttachments:false,historyPagination:false,
+ imageAttachments:false,initiateConversation:false,internalNotes:false,presence:false,readReceipts:false,
+ replyWindowEnforced:false,textReply:false,unsendMessage:false}
+};
+window.authStatus='reauth_required';
 window.taskRequests=0;
 window.fetch=async(input,init)=>{
  const req=input instanceof Request?input:new Request(input,init);
@@ -41,12 +55,23 @@ window.fetch=async(input,init)=>{
   return Response.json(task,{status:201});
  }
  if(url.pathname.endsWith('/mail/accounts')){
+  window.healthChecks++;
   const scope=getActiveCacheScopeKey();
   if(holdHealth){holdHealth=false;await new Promise(r=>{window.releaseHealth=r});}
   const label=scope.includes('server-a')?'stale-a@example.test':'current-b@example.test';
-  return Response.json({accounts:[{id:'a'.repeat(64),provider:'google',email:label,authStatus:'reauth_required'}]});
+  return Response.json({accounts:[{id:'a'.repeat(64),provider:'google',email:label,authStatus:window.authStatus}]});
  }
  if(url.pathname.endsWith('/integrations/frankfurter'))return Response.json({error:'fixture_unavailable'},{status:503});
+ if(url.pathname.endsWith('/integrations/zernio/status'))return Response.json({state:window.channelBroken?'rate_limited':'disabled'});
+ if(url.pathname.endsWith('/chat/connections'))return Response.json({connections:window.channelBroken?[
+  {provider:'meta',channel:'facebook',authorizationState:'expired',enabled:true,connectionState:'disconnected'},
+  {provider:'meta',channel:'instagram',authorizationState:'authorized',enabled:true,connectionState:'pending_verification'},
+  {provider:'wechat_ilink',channel:'wechat',authorizationState:'expired',enabled:false,connectionState:'disabled'}
+ ].map(c=>({...connection,...c,connectionId:crypto.randomUUID()})):[]});
+ if(url.pathname.endsWith('/integrations/meta/threads/configuration')){
+  window.channelChecks++;
+  return Response.json({appId:'fixture',callbackUrl:'',hasAppSecret:true,enabled:true,needsReauthorization:window.channelBroken});
+ }
  if(url.pathname.endsWith('/unread-count')){
   if(holdRead)await new Promise(r=>{window.releaseRead=r});
   return Response.json({unreadCount:15});
@@ -64,10 +89,15 @@ const draft={title:'Fixture only'};
 function App(){
  const [open,setOpen]=useState(false);
  const [health,setHealth]=useState(false);
- useIntegrationHealthAlerts({active:health,isSuperAdmin:false,accountEmail:'alice@example.test'});
+ const [admin,setAdmin]=useState(false);
+ const [preview,setPreview]=useState(true);
+ useIntegrationHealthAlerts({active:health,isSuperAdmin:admin,accountEmail:'alice@example.test',preferences:{mailNotificationPreview:preview}});
  useEffect(()=>{
   window.beginTask=(hold)=>{holdTask=hold;setOpen(true)};
   window.enableHealth=setHealth;
+  window.enableAdmin=setAdmin;
+  window.hasAlert=id=>notify.has('integration-alert:'+id);
+  window.setPreview=setPreview;
   window.switchServer=()=>subscribe(b);
   window.switchBack=()=>subscribe(a);
   window.closeTask=()=>setOpen(false);
@@ -108,9 +138,11 @@ try {
   };
   const until=async(expression)=>{
     for(let i=0;i<180;i++){try{if(await evaluate(expression))return;}catch{}await wait(70);}
-    throw Error('not observed: '+expression+' / '+JSON.stringify(await evaluate('document.body?.innerText')));
+    throw Error('not observed: '+expression+' / '+JSON.stringify(await evaluate('({text:document.body?.innerText,healthChecks,channelChecks,focused:document.hasFocus(),keys:Object.keys(localStorage).filter(k=>k.startsWith("getrich-integration-alert:"))})')));
   };
   await call('Page.enable');await call('Network.enable');
+  // A foreground window owns integration alerts. Headless Chrome starts unfocused.
+  await call('Emulation.setFocusEmulationEnabled',{enabled:true});
   // Fixture APIs are mocked in-browser, not forwarded to any real backend.
   await call('Network.setBlockedURLs',{urls:[origin+'/api/*','https://*/*']});
   await call('Page.navigate',{url:origin+'/'+name});
@@ -129,6 +161,34 @@ try {
   const healthKeys=await evaluate('Object.keys(localStorage).filter(k=>k.startsWith("getrich-integration-alert:v2:"))');
   assert.equal(healthKeys.length,1);
   assert.match(healthKeys[0],/server-b\.example\.test/);
+  await evaluate('window.setPreview(false)');
+  await until('document.body.innerText.includes("邮箱账户 需要重新授权") && !document.body.innerHTML.includes("current-b@example.test")');
+  const checks=await evaluate('window.healthChecks');
+  await evaluate(`window.realNow=Date.now;window.clockOffset=0;Date.now=()=>window.realNow()+window.clockOffset;
+    window.nextPoll=()=>{window.clockOffset+=301000;window.dispatchEvent(new Event('focus'))};
+    window.authStatus="connected";Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false});window.nextPoll()`);
+  await wait(100);
+  assert.equal(await evaluate('window.healthChecks'),checks);
+  await evaluate('delete document.hasFocus;window.dispatchEvent(new Event("focus"))');
+  await until('!document.querySelector("[data-event=authorizationExpired]")');
+  assert.equal(await evaluate('window.healthChecks'),checks+1);
+  await evaluate(`window.authStatus="reauth_required";localStorage.setItem(${JSON.stringify(healthKeys[0])},String(Date.now()+301000));window.nextPoll()`);
+  await until('window.healthChecks==='+ (checks+2));
+  await wait(200);
+  assert.equal(await evaluate('!!document.querySelector("[data-event=authorizationExpired]")'),false);
+  await evaluate('window.nextPoll()');
+  await until('document.body.innerText.includes("邮箱账户 需要重新授权")');
+  assert.equal(await evaluate('window.channelChecks'),0);
+  await evaluate('window.authStatus="connected";window.enableAdmin(true)');
+  await until('window.channelChecks===1 && hasAlert("meta-facebook") && hasAlert("threads")');
+  assert.equal(await evaluate('hasAlert("meta-instagram")||hasAlert("wechat_ilink-wechat")||hasAlert("zernio")'),false);
+  await evaluate('window.nextPoll();window.refreshZernio()');
+  await until('window.channelChecks===2 && hasAlert("zernio")');
+  await evaluate('window.channelBroken=false;window.nextPoll();window.refreshZernio()');
+  await until('window.channelChecks===3 && !hasAlert("meta-facebook") && !hasAlert("threads") && !hasAlert("zernio")');
+  console.info('Administrator-only channel failures, repeated rate limit and recovery verified. Pending and disabled channels stay quiet.');
+  await evaluate('Date.now=window.realNow');
+  console.info('Background checks deferred; focus, redaction, recovery and inherited cooldown expiry verified.');
   await evaluate('window.enableHealth(false);window.switchBack()');
   assert.equal(await evaluate('Object.keys(localStorage).some(k=>k.startsWith("getrich-integration-alert:v2:"))'),false);
   console.info('Actual Gmail reauth alert uses authStatus; stale health response discarded, cooldown scoped and removed on retirement.');
@@ -156,6 +216,43 @@ try {
   await until('document.body.innerText.includes("Allowed prelogin system")');
   assert.equal(await evaluate('document.body.innerText.includes("Rejected stale")'),false);
   console.info('Notification dedupe retires scope, same-scope dedupe still works, old explicit scope rejected after logout and unscoped system notices accepted.');
+  await call('Emulation.setDeviceMetricsOverride',{width:320,height:320,deviceScaleFactor:1,mobile:false});
+  await evaluate(`testNotify.setScope("compact");
+    testNotify.success({title:"已归档",id:"archive"});
+    testNotify.info({id:"undo",event:"mailSending",title:"等待发送",undoUntil:Date.now()+5000,
+      action:{label:"撤销发送",onClick(){window.undoClicked=true}}});
+    testNotify.progress({id:"sync",event:"syncRunning",progress:64,title:"正在同步",onDismiss(){window.hidden=true}});
+    testNotify.info({id:"new",event:"mailReceived",title:"private@example.test",duration:400});
+    testNotify.error({id:"failed",event:"mailSendFailed",title:"邮件发送失败",description:"测试详情。".repeat(50),
+      action:{label:"查看原因",onClick(){window.failureClicked=true}}})`);
+  await until('!testNotify.has("new") && !!document.querySelector("[data-event=mailSendFailed]")');
+  assert.equal(await evaluate('window.hidden===true'),false);
+  await until(`document.querySelector('[data-event=mailSending]').getBoundingClientRect().bottom <
+    document.querySelector('[data-event=mailSendFailed]').getBoundingClientRect().top`);
+  for (const event of ['mailSending','mailSendFailed']) {
+    const button = `document.querySelector('[data-event=${event}] .workspace-notification__action')`;
+    const point = await evaluate(`(() => {
+      const button=${button},rect=button.getBoundingClientRect();
+      const x=rect.x+rect.width/2,y=rect.y+rect.height/2;
+      return {x,y,reachable:button.contains(document.elementFromPoint(x,y))};
+    })()`);
+    assert.ok(point.reachable, event+' action must be exposed in a short window');
+    for (const type of ['mousePressed','mouseReleased']) {
+      await call('Input.dispatchMouseEvent',{type,x:point.x,y:point.y,button:'left',clickCount:1});
+    }
+  }
+  await until('window.undoClicked && window.failureClicked && !!document.querySelector("[data-event=syncRunning]")');
+  await evaluate('document.querySelector("[data-event=syncRunning] .workspace-notification__close").click()');
+  await until('window.hidden===true');
+  assert.equal(await evaluate('document.body.innerText.includes("private@example.test")'),false);
+  await evaluate(`for(let i=0;i<4;i++)testNotify.info({id:"s"+i,event:"mailReceived",title:"private@example.test"})`);
+  await until('document.body.innerText.includes("private@example.test")');
+  await evaluate('testNotify.dismissWhere(item=>item.event==="mailReceived")');
+  await until('!document.body.innerHTML.includes("private@example.test")');
+  await call('Emulation.clearDeviceMetricsOverride');
+  await wait(400);
+  assert.equal(await evaluate('document.body.innerHTML.includes("private@example.test")'),false);
+  console.info('Compact viewport kept undo and failure actions accessible. Dismissed progress and private queue did not resurface.');
 }finally{
   await browser?.close();
   if(vite && vite.exitCode===null){vite.kill('SIGTERM');await Promise.race([new Promise(r=>vite.once('exit',r)),wait(2000)]);}

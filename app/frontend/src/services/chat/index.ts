@@ -23,6 +23,13 @@ export async function fetchChatConnections(signal?: AbortSignal) {
   return requestAccountOperation('getConnections', { signal });
 }
 
+export async function setChatStar(connection: ChannelConnection, externalThreadKey: string, starred: boolean) {
+  const saved = await requestAccountOperation('postConnectionStar', {
+    body: { ...connectionPrecondition(connection), externalThreadKey, starred },
+  });
+  if (saved.starred !== starred) throw invalidChatResponse();
+}
+
 export async function fetchConnectionCapabilities(connectionId: string, signal?: AbortSignal) {
   return requestAccountOperation('getConnectionCapabilities', {
     path: { connection_id: connectionId },

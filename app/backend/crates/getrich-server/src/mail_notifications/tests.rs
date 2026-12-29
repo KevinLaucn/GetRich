@@ -70,6 +70,13 @@ async fn foreground_without_ack_falls_back_with_same_notification_identity() {
         assert_eq!(sub.endpoint, LEGACY_ENDPOINT);
         assert_eq!(payload["title"], GENERIC_TITLE);
         assert_eq!(payload["body"], GENERIC_BODY);
+        let binding = payload["binding"].as_str().unwrap();
+        let scope = crate::notifications::push_mail_scope(&crypto, binding, "test-account");
+        assert_eq!(payload["mailScope"], scope);
+        assert_ne!(
+            scope,
+            crate::notifications::push_mail_scope(&crypto, "other", "test-account")
+        );
         *seen.lock().unwrap() = Some(topic);
         std::future::ready("sent")
     };
@@ -336,14 +343,20 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         2
     );
     for status in ["foreground_sent", "push_sent", "suppressed", "gone"] {
-        store
-            .record_delivery(event_id, FOREGROUND_DEVICE, status, 1, None)
-            .await
-            .unwrap();
-        store
-            .record_delivery(event_id, second_device, "failed", 1, None)
-            .await
-            .unwrap();
+        // Seed historical multi-device fanout, which the single-winner writer
+        // can no longer generate.
+        sqlx::query(
+            "INSERT INTO facai.notification_deliveries(event_id, device_id, status, attempts)
+            VALUES ($1,$2,$3,1),($1,$4,'failed',1)
+            ON CONFLICT (event_id,device_id) DO UPDATE SET status=excluded.status",
+        )
+        .bind(event_id)
+        .bind(FOREGROUND_DEVICE)
+        .bind(status)
+        .bind(second_device)
+        .execute(&owner)
+        .await
+        .unwrap();
         let targets = store.list_pending_targets(event_id, subject).await.unwrap();
         assert_eq!(targets.len(), 1, "{status} is not retried");
         assert_eq!(
@@ -351,4 +364,464 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
             "failed device is retried"
         );
     }
+    verify_pinned_retry(&owner, &store, &event).await;
+    verify_single_delivery(&store, &event).await;
+    verify_open_notices(&owner, &store, ws, acct, subject).await;
+}
+
+async fn verify_pinned_retry(
+    owner: &sqlx::PgPool,
+    store: &getrich_db::notifications::UnifiedNotificationStore,
+    seed: &getrich_db::notifications::NewNotificationEvent,
+) {
+    use getrich_db::notifications::DeliveryReservation::{AlreadyDelivered, Busy, Selected};
+    for timed_out in [false, true] {
+        let mut event = seed.clone();
+        event.event_key = format!("push-retry-{timed_out}");
+        let id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+        let original = FOREGROUND_DEVICE;
+        assert_eq!(
+            store
+                .reserve_delivery(id, original, 1, false)
+                .await
+                .unwrap(),
+            Selected
+        );
+        if timed_out {
+            store
+                .record_delivery(id, original, "failed", 1, Some("push_delivery_retry"))
+                .await
+                .unwrap();
+        } else {
+            sqlx::query("UPDATE facai.notification_deliveries SET updated_at=now()-interval '121 seconds' WHERE event_id=$1")
+                .bind(id).execute(owner).await.unwrap();
+        }
+        assert_eq!(store.retry_device(id).await.unwrap(), Some(original));
+        assert_eq!(
+            store
+                .reserve_delivery(id, Uuid::new_v4(), 2, true)
+                .await
+                .unwrap(),
+            Busy
+        );
+        let (other, retry) = tokio::join!(
+            store.reserve_delivery(id, Uuid::new_v4(), 2, false),
+            store.reserve_delivery(id, original, 2, false),
+        );
+        assert_eq!(other.unwrap(), Busy);
+        assert_eq!(retry.unwrap(), Selected);
+        store
+            .record_delivery(id, original, "gone", 1, None)
+            .await
+            .unwrap();
+        if timed_out {
+            store
+                .record_delivery(id, original, "push_sent", 2, None)
+                .await
+                .unwrap();
+            store
+                .record_delivery(id, original, "failed", 2, Some("push_delivery_retry"))
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .reserve_delivery(id, Uuid::new_v4(), 3, true)
+                    .await
+                    .unwrap(),
+                AlreadyDelivered
+            );
+        } else {
+            store
+                .record_delivery(id, original, "gone", 2, Some("endpoint_gone"))
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .reserve_delivery(id, Uuid::new_v4(), 3, true)
+                    .await
+                    .unwrap(),
+                Busy
+            );
+        }
+    }
+}
+
+async fn verify_open_notices(
+    owner: &sqlx::PgPool,
+    store: &getrich_db::notifications::UnifiedNotificationStore,
+    ws: Uuid,
+    acct: Uuid,
+    subject: &str,
+) {
+    use crate::gmail_send::GmailSendJobPayload;
+    use crate::notifications::{build_event_for_target, mail_send_owner_scope};
+    use getrich_core::contracts::MailNotice;
+    use getrich_db::jobs::SYSTEM_WORKSPACE_ID;
+
+    let crypto = test_crypto();
+    let scope = mail_send_owner_scope(&crypto, "rust-push-fg@example.test");
+    let generation: i32 = sqlx::query_scalar(
+        "SELECT auth_generation FROM facai.mail_accounts WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(ws)
+    .bind(acct)
+    .fetch_one(owner)
+    .await
+    .unwrap();
+    let mut jobs = Vec::new();
+    for (index, message) in ["fixture-outgoing", "fixture-group", "fixture-old"]
+        .into_iter()
+        .enumerate()
+    {
+        let digest = format!("{:064x}", index + 1);
+        let job = Uuid::new_v4();
+        let payload = GmailSendJobPayload {
+            owner_scope: scope.clone(),
+            app_id: APP_ID.into(),
+            recipient_emails: if index == 1 {
+                vec!["second@example.test".into(), "bcc@example.test".into()]
+            } else {
+                vec!["one@example.test".into()]
+            },
+            tracking_token_digest: Some(digest.clone()),
+            ..Default::default()
+        };
+        sqlx::query(
+            "WITH job AS (
+               INSERT INTO facai.background_jobs (workspace_id,id,queue,job_type,dedupe_key,status,payload)
+               VALUES ($1,$2,'mail_send','mail.send',$3,'succeeded',$4) RETURNING workspace_id,id
+             ), receipt AS (
+               INSERT INTO facai.gmail_send_receipts (workspace_id,job_id,mailbox_ws,mailbox_id,
+                   auth_generation,account_grant,content_digest,gmail_message_id)
+               SELECT workspace_id,id,$5,$6,$7,$8,'fixture-digest',$3 FROM job
+             )
+             INSERT INTO facai.mail_read_receipts (workspace_id,account_id,provider_message_id,
+               token_digest,sent_at,first_opened_at)
+             VALUES ($5,$6,$3,$9,now()-interval '5 min',CASE WHEN $10 THEN now()-interval '2 min' END)",
+        ).bind(SYSTEM_WORKSPACE_ID).bind(job).bind(message).bind(json!(payload))
+         .bind(ws).bind(acct).bind(generation).bind(GRANT_ID).bind(&digest).bind(index == 2)
+         .execute(owner).await.unwrap();
+        jobs.push((job, digest));
+    }
+    let enqueue = |key, app| {
+        crate::mail_open_notices::enqueue(store, &crypto, key, app, "local-preview", subject)
+    };
+    assert_eq!(enqueue(&scope, APP_ID).await.unwrap(), 0);
+    for expected in [2, 0] {
+        let mut pixel = owner.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE getrich_mail_pixel")
+            .execute(&mut *pixel)
+            .await
+            .unwrap();
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT has_function_privilege('facai.recent_mail_opens(text,text)', 'EXECUTE')"
+            )
+            .fetch_one(&mut *pixel)
+            .await
+            .unwrap()
+        );
+        for (_, digest) in &jobs {
+            sqlx::query("SELECT facai.record_mail_pixel($1)")
+                .bind(digest)
+                .execute(&mut *pixel)
+                .await
+                .unwrap();
+        }
+        pixel.commit().await.unwrap();
+        assert_eq!(enqueue("wrong-owner", APP_ID).await.unwrap(), 0);
+        assert_eq!(enqueue(&scope, "wrong-app").await.unwrap(), 0);
+        assert_eq!(enqueue(&scope, APP_ID).await.unwrap(), expected);
+    }
+    for (index, (job, _)) in jobs.iter().enumerate() {
+        let id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM facai.notification_events WHERE event_key=$1")
+                .bind(format!("mail_opened:{job}"))
+                .fetch_optional(owner)
+                .await
+                .unwrap();
+        if index == 2 {
+            assert!(
+                id.is_none(),
+                "a repeat pixel load cannot revive a stale first open"
+            );
+            continue;
+        }
+        let stored = store.read_event(id.unwrap()).await.unwrap().unwrap();
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT n.created_at = r.first_opened_at
+               FROM facai.notification_events n, facai.mail_read_receipts r
+              WHERE n.id=$1 AND r.token_digest=$2",
+            )
+            .bind(stored.id)
+            .bind(&jobs[index].1)
+            .fetch_one(owner)
+            .await
+            .unwrap()
+        );
+        assert_eq!(stored.recipient_subject, subject);
+        assert_eq!(
+            stored.source_account_id,
+            crypto.stable_id("mail-account", &["gmail", GRANT_ID])
+        );
+        let visible = build_event_for_target(&stored, true);
+        assert_eq!(visible.mail_notice, Some(MailNotice::Opened));
+        if index == 0 {
+            assert_eq!(visible.description, "发给 one@example.test");
+            assert_eq!(visible.subtitle.as_deref(), Some("Sample subject"));
+            assert!(visible.path.starts_with("/app/mail?thread="));
+        } else {
+            assert_eq!(visible.description, "发给多位收件人");
+            assert_eq!(visible.path, "/app/mail?tab=sent");
+            assert!(!json!(visible).to_string().contains("bcc@example.test"));
+        }
+        let hidden = build_event_for_target(&stored, false);
+        assert!(
+            hidden.preview_redacted && hidden.subtitle.is_none() && hidden.sender_email.is_none()
+        );
+        assert_eq!(hidden.description, "请到「已发送」查看。");
+    }
+}
+
+async fn verify_single_delivery(
+    store: &getrich_db::notifications::UnifiedNotificationStore,
+    seed: &getrich_db::notifications::NewNotificationEvent,
+) {
+    use crate::config::{AppConfig, MailProviderMode, RuntimeMode};
+    use crate::notifications::deliver_stored_event;
+    use crate::state::NotificationSurface;
+    use getrich_db::notifications::DeliveryReservation;
+
+    let config = AppConfig {
+        runtime: RuntimeMode::Host,
+        mail_provider: MailProviderMode::Gmail,
+        dev_mode: true,
+        port: 0,
+        public_port: 0,
+        public_origin: String::new(),
+        allowed_hosts: vec![],
+        admin_email: None,
+        admin_verifier: None,
+        production_admin: false,
+        local_mail_sync: false,
+        frankfurter_defaults: None,
+        web_push_enabled: false,
+        web_push_vapid_file: String::new(),
+        mail_pixel_origin: None,
+        app_data_dir: Default::default(),
+        dist_dir: Default::default(),
+    };
+    let mut event = seed.clone();
+    let hub = MailForegroundHub::new();
+    let subject = &seed.recipient_subject;
+    let watch = |session: &str, surface| {
+        hub.wait_notification(subject.clone(), session.into(), surface, "UTC".into())
+    };
+    let windows = watch("desktop", NotificationSurface::Windows);
+    let browser = watch("web", NotificationSurface::Browser);
+    let foreground = watch("focused", NotificationSurface::Foreground);
+    tokio::pin!(windows, browser, foreground);
+    assert!(futures::poll!(&mut windows).is_pending());
+    assert!(futures::poll!(&mut browser).is_pending());
+    assert!(futures::poll!(&mut foreground).is_pending());
+    event.event_key = "focused-notification".into();
+    let id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+    let first = store.read_event(id).await.unwrap().unwrap();
+    let (delivered, ()) = tokio::join!(
+        deliver_stored_event(store, &hub, &config, None, None, &first, 1),
+        async {
+            let receipt = foreground.await.unwrap().receipt;
+            assert!(
+                !hub.claim_notification(subject, "desktop", &receipt, true)
+                    .await
+            );
+            assert!(
+                hub.claim_notification(subject, "focused", &receipt, true)
+                    .await
+            );
+            assert!(
+                store
+                    .has_acknowledged_or_accepted_delivery(id)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !hub.claim_notification(subject, "focused", &receipt, true)
+                    .await
+            );
+        }
+    );
+    assert!(!delivered.unwrap());
+    assert!(
+        !deliver_stored_event(store, &hub, &config, None, None, &first, 2)
+            .await
+            .unwrap()
+    );
+    assert!(futures::poll!(&mut windows).is_pending());
+    assert!(futures::poll!(&mut browser).is_pending());
+
+    event.event_key = "background-notification".into();
+    let id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+    let second = store.read_event(id).await.unwrap().unwrap();
+    let (delivered, ()) = tokio::join!(
+        deliver_stored_event(store, &hub, &config, None, None, &second, 1),
+        async {
+            let receipt = windows.await.unwrap().receipt;
+            assert!(
+                hub.claim_notification(subject, "desktop", &receipt, true)
+                    .await
+            );
+        }
+    );
+    assert!(!delivered.unwrap());
+    assert!(futures::poll!(&mut browser).is_pending());
+
+    event.event_key = "ambiguous-push-with-background-wait".into();
+    let id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+    let timed_out = store.read_event(id).await.unwrap().unwrap();
+    let removed = Uuid::new_v4();
+    assert_eq!(
+        store.reserve_delivery(id, removed, 1, false).await.unwrap(),
+        DeliveryReservation::Selected
+    );
+    store
+        .record_delivery(id, removed, "failed", 1, Some("push_delivery_retry"))
+        .await
+        .unwrap();
+    assert!(
+        !deliver_stored_event(store, &hub, &config, None, None, &timed_out, 2)
+            .await
+            .unwrap()
+    );
+    assert!(
+        futures::poll!(&mut browser).is_pending(),
+        "an ambiguous push must not fall back to the active page"
+    );
+
+    event.event_key = "selection-race".into();
+    let id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+    let (a, b) = tokio::join!(
+        store.reserve_delivery(id, FOREGROUND_DEVICE, 1, true),
+        store.reserve_delivery(id, Uuid::new_v4(), 1, true)
+    );
+    let decisions = [a.unwrap(), b.unwrap()];
+    assert!(decisions.contains(&DeliveryReservation::Selected));
+    assert!(decisions.contains(&DeliveryReservation::AlreadyDelivered));
+
+    // The foreground window can take over while a background client is
+    // deciding whether it can still display. Its replacement has a new receipt.
+    event.event_key = "notification-focus-handoff".into();
+    let id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+    let handoff = store.read_event(id).await.unwrap().unwrap();
+    let desktop = watch("blurring", NotificationSurface::Windows);
+    tokio::pin!(desktop);
+    assert!(futures::poll!(&mut desktop).is_pending());
+    let (result, ()) = tokio::join!(
+        deliver_stored_event(store, &hub, &config, None, None, &handoff, 1),
+        async {
+            let old = desktop.await.unwrap().receipt;
+            let next = watch("refocused", NotificationSurface::Foreground);
+            tokio::pin!(next);
+            assert!(futures::poll!(&mut next).is_pending());
+            assert!(
+                !hub.claim_notification(subject, "blurring", &old, false)
+                    .await
+            );
+            let accepted = next.await.unwrap().receipt;
+            assert_ne!(old, accepted);
+            assert!(
+                hub.claim_notification(subject, "refocused", &accepted, true)
+                    .await
+            );
+        }
+    );
+    assert!(!result.unwrap());
+    assert!(futures::poll!(&mut browser).is_pending());
+    assert!(
+        store
+            .has_acknowledged_or_accepted_delivery(id)
+            .await
+            .unwrap()
+    );
+
+    // Last-resort page delivery can race a browser regaining focus. Leave
+    // the original receipt rejected, then grant exactly one foreground claim.
+    event.event_key = "browser-to-focus".into();
+    let id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+    let handoff = store.read_event(id).await.unwrap().unwrap();
+    let (result, ()) = tokio::join!(
+        deliver_stored_event(store, &hub, &config, None, None, &handoff, 1),
+        async {
+            let old = browser.await.unwrap().receipt;
+            assert!(!hub.claim_notification(subject, "web", &old, false).await);
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            let next = watch("focused-again", NotificationSurface::Foreground)
+                .await
+                .unwrap();
+            assert!(
+                hub.claim_notification(subject, "focused-again", &next.receipt, true)
+                    .await
+            );
+        }
+    );
+    assert!(!result.unwrap());
+    assert!(
+        store
+            .has_acknowledged_or_accepted_delivery(id)
+            .await
+            .unwrap()
+    );
+
+    event.event_key = "wrong-environment".into();
+    let id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+    let mut wrong = store.read_event(id).await.unwrap().unwrap();
+    wrong.workspace_scope = "production-admin".into();
+    let focused = watch("focused", NotificationSurface::Foreground);
+    tokio::pin!(focused);
+    assert!(futures::poll!(&mut focused).is_pending());
+    assert!(
+        !deliver_stored_event(store, &hub, &config, None, None, &wrong, 1)
+            .await
+            .unwrap()
+    );
+    assert!(futures::poll!(&mut focused).is_pending());
+
+    // The task owner is an email, not a push subscription subject.
+    event.event_key = "task-no-push-subscription".into();
+    event.kind = "task_reminder".into();
+    event.recipient_subject = "other-owner@example.test".into();
+    event.target_type = "task_detail".into();
+    event.target_payload = json!({"taskId":Uuid::new_v4()});
+    let id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+    let task = store.read_event(id).await.unwrap().unwrap();
+    let task_owner = "local-preview:other-owner@example.test";
+    let task_wait = hub.wait_notification(
+        task_owner.into(),
+        "task-session".into(),
+        NotificationSurface::Foreground,
+        "UTC".into(),
+    );
+    let (result, ()) = tokio::join!(
+        deliver_stored_event(store, &hub, &config, None, None, &task, 1),
+        async {
+            // No subscriber was present at the first lookup.
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let offer = task_wait.await.unwrap();
+            assert_eq!(offer.recipient, task_owner);
+            assert_eq!(offer.id, id.simple().to_string());
+            assert!(
+                hub.claim_notification(task_owner, "task-session", &offer.receipt, true)
+                    .await
+            );
+        }
+    );
+    assert!(!result.unwrap());
+
+    let quiet = "local-preview:rust-push-quiet@example.test";
+    let (_, awake) = store
+        .online_preferences(quiet, &["UTC".into(), "Unknown/Zone".into()])
+        .await
+        .unwrap();
+    assert!(awake.unwrap().is_empty());
 }

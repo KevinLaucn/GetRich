@@ -2111,7 +2111,7 @@ impl PostgresGmailStore {
                 .ok_or_else(|| DbError::InvalidInput("Missing archived message identity".into()))?;
             let inserted=sqlx::query_scalar::<_,bool>(
                 "INSERT INTO facai.gmail_notice_receipts(workspace_id,account_id,external_message_id,recipient_subject,
-                   event_key,workspace_scope,source_account_id,local_thread_id,sender_label,title_label,preview_snippet,queued_at)
+                   event_key,workspace_scope,source_account_id,local_thread_id,sender_label,title_label,preview_snippet,sender_email,queued_at)
                  SELECT $1,$2,$3,$4,$5,
                    CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $6 END,
                    CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $7 END,
@@ -2119,14 +2119,24 @@ impl PostgresGmailStore {
                    CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $9 END,
                    CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $10 END,
                    CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $11 END,
+                   CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $13::text END,
                    CASE WHEN NOT $12 OR EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN clock_timestamp() END
                  ON CONFLICT DO NOTHING RETURNING true"
             ).bind(ws).bind(acct).bind(external_id).bind(&event.recipient_subject)
                 .bind(&event.event_key).bind(&event.workspace_scope).bind(&event.source_account_id).bind(thread_id)
                 .bind(&event.sender_label).bind(&event.title_label).bind(&event.preview_snippet).bind(recovery)
+                .bind(event.target_payload.get("senderEmail").and_then(|v| v.as_str()))
                 .fetch_optional(&mut *tx).await?.unwrap_or(false);
             if inserted && !recovery {
-                event.target_payload = serde_json::json!({"threadId":thread_id});
+                let mut target = serde_json::json!({"threadId": thread_id});
+                if let Some(email) = event
+                    .target_payload
+                    .get("senderEmail")
+                    .and_then(|v| v.as_str())
+                {
+                    target["senderEmail"] = serde_json::json!(email);
+                }
+                event.target_payload = target;
                 created = UnifiedNotificationStore::enqueue_event_within_tx(&mut tx, &event)
                     .await?
                     .is_some();
@@ -2181,9 +2191,10 @@ impl PostgresGmailStore {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
         );
         let pending:Vec<Pending>=sqlx::query_as(
-            "SELECT external_message_id,event_key,source_account_id,local_thread_id,sender_label,title_label,preview_snippet
+            "SELECT external_message_id,event_key,source_account_id,local_thread_id,sender_label,title_label,preview_snippet,sender_email
              FROM facai.gmail_notice_receipts WHERE workspace_id=$1 AND account_id=$2
                AND workspace_scope=$3 AND recipient_subject=$4 AND queued_at IS NULL
              ORDER BY created_at,external_message_id LIMIT 1000 FOR UPDATE"
@@ -2206,7 +2217,7 @@ impl PostgresGmailStore {
             .filter(|row| eligible.contains(&row.0))
             .collect::<Vec<_>>();
         if pending.len() <= 3 {
-            for (_, key, source, thread, sender, title, preview) in &pending {
+            for (_, key, source, thread, sender, title, preview, email) in &pending {
                 let event = NewNotificationEvent {
                     event_key: key.clone(),
                     kind: "mail_new".into(),
@@ -2215,7 +2226,7 @@ impl PostgresGmailStore {
                     source_account_id: source.clone(),
                     channel: None,
                     target_type: "mail_thread".into(),
-                    target_payload: serde_json::json!({"threadId":thread}),
+                    target_payload: serde_json::json!({"threadId":thread,"senderEmail":email}),
                     sender_label: sender.clone(),
                     title_label: title.clone(),
                     preview_snippet: preview.clone(),
@@ -2243,7 +2254,7 @@ impl PostgresGmailStore {
             };
             UnifiedNotificationStore::enqueue_event_within_tx(&mut tx, &event).await?;
         }
-        sqlx::query("UPDATE facai.gmail_notice_receipts SET queued_at=clock_timestamp(),sender_label=NULL,title_label=NULL,preview_snippet=NULL,workspace_scope=NULL,source_account_id=NULL,local_thread_id=NULL
+        sqlx::query("UPDATE facai.gmail_notice_receipts SET queued_at=clock_timestamp(),sender_label=NULL,title_label=NULL,preview_snippet=NULL,sender_email=NULL,workspace_scope=NULL,source_account_id=NULL,local_thread_id=NULL
             WHERE workspace_id=$1 AND account_id=$2 AND workspace_scope=$3 AND recipient_subject=$4 AND external_message_id=ANY($5)")
             .bind(ws).bind(acct).bind(workspace_scope).bind(recipient).bind(&ids).execute(&mut *tx).await?;
         tx.commit().await?;

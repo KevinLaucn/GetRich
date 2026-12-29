@@ -1,3 +1,39 @@
+.crm-directory-grid {
+  container: crm-directory / inline-size;
+}
+.crm-grid-tools {
+  margin-block-end: var(--space-workspace-edge);
+}
+.crm-grid-tools > form > label {
+  min-inline-size: min(100%, 9rem);
+}
+@container crm-directory (max-width: 40rem) {
+  .crm-directory-grid [data-slot='data-grid-pagination'] {
+    flex-direction: row;
+    padding-block: 0;
+  }
+  .crm-directory-grid [data-slot='data-grid-pagination'] > :first-child {
+    order: 0;
+    padding-block-end: 0;
+  }
+  .crm-directory-grid [data-slot='data-grid-pagination'] > :last-child {
+    flex-direction: row;
+    padding-block-start: 0;
+  }
+  .crm-directory-grid [data-slot='data-grid-pagination'] > :last-child > :first-child {
+    order: 0;
+  }
+}
+@container crm-directory (max-width: 35rem) {
+  /* Keep page size, total, previous, current and next in a single row. */
+  .crm-directory-grid [data-slot='data-grid-pagination'] > :first-child > :first-child,
+  .crm-directory-grid
+    [data-slot='data-grid-pagination']
+    > :last-child
+    button:not(:first-child, :last-child, [aria-current='page']) {
+    display: none;
+  }
+}
 /* Keep official Data Grid semantics and paint row feedback without moving it. */
 .workspace-data-grid-head th:first-child {
   border-start-start-radius: var(--radius-lg);

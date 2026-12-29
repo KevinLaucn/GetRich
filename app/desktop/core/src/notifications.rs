@@ -26,10 +26,23 @@ impl DesktopNotificationDeduper {
         }
     }
 
-    pub fn evaluate(&mut self, event_id: &str, app_focused: bool) -> DesktopNotificationDecision {
+    pub fn deliver(
+        &mut self,
+        event_id: &str,
+        app_focused: bool,
+        show: impl FnOnce() -> Result<(), String>,
+    ) -> Result<DesktopNotificationDecision, String> {
         if self.seen.contains(event_id) {
-            return DesktopNotificationDecision::SkipDuplicate;
+            return Ok(DesktopNotificationDecision::SkipDuplicate);
         }
+        // A rejected OS request must neither suppress a retry nor evict an
+        // already accepted ID. The caller serializes submission and insertion.
+        let decision = if app_focused {
+            DesktopNotificationDecision::SkipForegroundFocused
+        } else {
+            show()?;
+            DesktopNotificationDecision::ShowNative
+        };
         if self.order.len() >= self.capacity
             && let Some(oldest) = self.order.pop_front()
         {
@@ -37,11 +50,7 @@ impl DesktopNotificationDeduper {
         }
         self.seen.insert(event_id.to_string());
         self.order.push_back(event_id.to_string());
-        if app_focused {
-            DesktopNotificationDecision::SkipForegroundFocused
-        } else {
-            DesktopNotificationDecision::ShowNative
-        }
+        Ok(decision)
     }
 }
 
@@ -53,16 +62,44 @@ mod tests {
     fn dedupes_event_ids_and_respects_focus() {
         let mut deduper = DesktopNotificationDeduper::new(64);
         assert_eq!(
-            deduper.evaluate("evt-1", true),
-            DesktopNotificationDecision::SkipForegroundFocused
+            deduper.deliver("evt-1", true, || panic!("foreground")),
+            Ok(DesktopNotificationDecision::SkipForegroundFocused)
         );
         assert_eq!(
-            deduper.evaluate("evt-1", false),
-            DesktopNotificationDecision::SkipDuplicate
+            deduper.deliver("evt-1", false, || panic!("duplicate")),
+            Ok(DesktopNotificationDecision::SkipDuplicate)
         );
         assert_eq!(
-            deduper.evaluate("evt-2", false),
-            DesktopNotificationDecision::ShowNative
+            deduper.deliver("evt-2", false, || Ok(())),
+            Ok(DesktopNotificationDecision::ShowNative)
+        );
+    }
+
+    #[test]
+    fn rejected_submission_is_retryable_and_does_not_evict_accepted_ids() {
+        let mut deduper = DesktopNotificationDeduper::new(64);
+        for i in 0..64 {
+            deduper.deliver(&i.to_string(), false, || Ok(())).unwrap();
+        }
+        assert_eq!(
+            deduper.deliver("retry", false, || Err("rejected".into())),
+            Err("rejected".into())
+        );
+        assert_eq!(
+            deduper.deliver("0", false, || panic!("evicted too early")),
+            Ok(DesktopNotificationDecision::SkipDuplicate)
+        );
+        assert_eq!(
+            deduper.deliver("retry", false, || Ok(())),
+            Ok(DesktopNotificationDecision::ShowNative)
+        );
+        assert_eq!(
+            deduper.deliver("retry", false, || panic!("duplicate")),
+            Ok(DesktopNotificationDecision::SkipDuplicate)
+        );
+        assert_eq!(
+            deduper.deliver("0", false, || Ok(())),
+            Ok(DesktopNotificationDecision::ShowNative)
         );
     }
 }

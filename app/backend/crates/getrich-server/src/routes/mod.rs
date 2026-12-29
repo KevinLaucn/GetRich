@@ -21,6 +21,7 @@ mod social_inbox;
 mod social_webhook;
 pub mod static_spa;
 pub mod tasks;
+pub(crate) mod threads;
 mod vaultwarden;
 pub mod webdav;
 pub mod website_chat;
@@ -249,6 +250,7 @@ pub fn build_openapi_router(
             .routes(routes!(chat::post_connection_changes))
             .routes(routes!(chat::get_connection_capabilities))
             .routes(routes!(chat::post_connection_conversations))
+            .routes(routes!(chat::post_connection_star))
             .routes(routes!(chat::post_connection_messages))
             .routes(routes!(chat::post_connection_participant))
             .routes(routes!(chat::post_connection_send))
@@ -262,10 +264,17 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(meta_auth::start_meta_facebook_oauth))
             .routes(routes!(
+                meta_auth::get_facebook_webhook,
+                meta_auth::configure_facebook_webhook
+            ))
+            .routes(routes!(
                 meta_auth::get_meta_instagram_config,
                 meta_auth::put_meta_instagram_config
             ))
             .routes(routes!(meta_auth::start_meta_instagram_oauth))
+            .routes(routes!(threads::configuration, threads::configure))
+            .routes(routes!(threads::start))
+            .routes(routes!(threads::refresh))
             .routes(routes!(
                 account::get_frankfurter,
                 account::patch_frankfurter
@@ -283,6 +292,7 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(crm::crm_list_contact_mail))
             .routes(routes!(crm::crm_list_address_mail))
+            .routes(routes!(crm::crm_mail_participants))
             .routes(routes!(crm::crm_list_files))
             .routes(routes!(crm::crm_create_classification))
             .routes(routes!(
@@ -290,6 +300,7 @@ pub fn build_openapi_router(
                 crm::crm_delete_classification
             ))
             .routes(routes!(crm::crm_reorder_classifications))
+            .routes(routes!(crm::crm_save_sources))
             .routes(routes!(labels::list_labels, labels::create_label))
             .routes(routes!(labels::update_label, labels::delete_label))
             .routes(routes!(labels::reorder_labels))
@@ -299,6 +310,7 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(crm::crm_lookup_identity))
             .routes(routes!(crm::crm_resolve_identities))
+            .routes(routes!(crm::crm_link_identities))
             .routes(routes!(crm::crm_add_identity))
             .routes(routes!(crm::crm_remove_identity))
             .routes(routes!(crm::crm_set_primary_identity))
@@ -317,6 +329,8 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(account::post_push_test))
             .routes(routes!(account::post_push_ack))
+            .routes(routes!(account::post_notification_wait))
+            .routes(routes!(account::post_notification_claim))
             .routes(routes!(account::get_push_foreground))
             .routes(routes!(tasks::list_tasks, tasks::create_task))
             .routes(routes!(tasks::get_tasks_summary))
@@ -470,6 +484,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             meta_auth::META_IG_CALLBACK_PATH,
             axum::routing::get(meta_auth::meta_instagram_oauth_callback),
         )
+        .route(threads::CALLBACK, axum::routing::get(threads::callback))
         .merge(
             Router::new()
                 .route(

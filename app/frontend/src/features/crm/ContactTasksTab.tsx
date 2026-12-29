@@ -26,6 +26,7 @@ export interface ContactTasksTabProps {
   recordId: string;
   profile: CrmDataProfile;
   defaultAssignee?: string;
+  initiallyCreating?: boolean;
 }
 
 export function ContactTasksTab({
@@ -33,9 +34,10 @@ export function ContactTasksTab({
   recordId,
   profile,
   defaultAssignee,
+  initiallyCreating = false,
 }: ContactTasksTabProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
-  const [showCreate, setShowCreate] = useState(false);
+  const [showCreate, setShowCreate] = useState(initiallyCreating);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [dueDate, setDueDate] = useState('');
@@ -98,7 +100,7 @@ export function ContactTasksTab({
   return (
     <Frame spacing="sm">
       <FrameHeader className="flex-row flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <FrameTitle>客户任务</FrameTitle>
           <SegmentedControl
             active={statusFilter}
@@ -121,7 +123,7 @@ export function ContactTasksTab({
             onSubmit={handleCreate}
             className="flex flex-col gap-3 rounded-lg border border-border/70 bg-muted/20 p-3"
           >
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_11rem]">
+            <div className="grid grid-cols-1 gap-3 @lg:grid-cols-[minmax(0,1fr)_11rem]">
               <WorkspaceInput
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
@@ -176,7 +178,7 @@ export function ContactTasksTab({
                   />
                   <div className="min-w-0">
                     <p
-                      className={`text-sm font-medium ${
+                      className={`text-sm font-medium wrap-anywhere ${
                         task.completedAt ? 'line-through text-muted-foreground' : ''
                       }`}
                     >

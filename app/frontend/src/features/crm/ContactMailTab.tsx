@@ -86,9 +86,9 @@ export function ContactMailTab({
       <FrameHeader className="flex-row flex-wrap items-center justify-between gap-3">
         <FrameTitle>往来邮件</FrameTitle>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-56">
+          <div className="w-56 max-w-full">
             <WorkspaceSearch
-              expanded
+              appearance="surface"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索主题或摘要…"
@@ -100,7 +100,7 @@ export function ContactMailTab({
               value={accountFilter}
               onValueChange={(next: string) => setAccountFilter(next)}
             >
-              <SelectTrigger className="w-48" aria-label="筛选邮箱账号">
+              <SelectTrigger className="w-48 max-w-full" aria-label="筛选邮箱账号">
                 <SelectValue>
                   {accountFilter === 'all'
                     ? '全部邮箱账号'

@@ -14,6 +14,8 @@ export type BrowserNotificationDeliveryResult =
 export interface NotificationInstanceLike {
   close(): void;
   onclick: ((this: Notification, ev: Event) => unknown) | null;
+  onerror?: ((this: Notification, ev: Event) => unknown) | null;
+  onshow?: ((this: Notification, ev: Event) => unknown) | null;
 }
 
 export interface NotificationConstructorLike {
@@ -46,6 +48,7 @@ export interface NotifyNewMailInput {
   id?: string;
   accountId?: string;
   sender?: string;
+  senderEmail?: string;
   subject?: string;
   snippet?: string;
   path?: string;
@@ -114,10 +117,18 @@ export function playNotificationSound(
   }
 }
 
+export function systemMailTitle(title: string, email?: unknown): string {
+  if (typeof email !== 'string' || !email.includes('@') || email.length > 254 ||
+    /\s/.test(email) || title.toLowerCase() === email.toLowerCase()) return title;
+  return title + '  ' + email;
+}
+
 export function notifyNewMail(
   profile: NotificationProfileLike,
-  { id, accountId, sender, subject, snippet, path }: NotifyNewMailInput = {},
+  { id, accountId, sender, senderEmail, subject, snippet, path }: NotifyNewMailInput = {},
   browser: BrowserNotificationEnvironment = globalThis,
+  onFailure?: () => void,
+  canOpen?: () => boolean,
 ): BrowserNotificationDeliveryResult {
   if (profile.mailNotificationsEnabled === false) return 'off';
   const scope = profile.mailNotificationScope;
@@ -127,10 +138,12 @@ export function notifyNewMail(
   const { title, body } = mailNotificationContent(profile, { sender, subject, snippet });
   return showBrowserNotification(
     profile,
-    title,
+    systemMailTitle(title, profile.mailNotificationPreview === false ? undefined : senderEmail),
     { body, tag: id ? 'getrich-mail:' + id : 'getrich-mail' },
     browser,
     path,
+    onFailure,
+    canOpen,
   );
 }
 
@@ -141,6 +154,8 @@ export function showBrowserNotification(
   options?: NotificationOptions,
   browser: BrowserNotificationEnvironment = globalThis,
   path?: string,
+  onFailure?: () => void,
+  canOpen?: () => boolean,
 ): BrowserNotificationDeliveryResult {
   if (profile.browserNotificationsEnabled !== true) return 'off';
   const state = browserNotificationState(browser);
@@ -150,9 +165,18 @@ export function showBrowserNotification(
     const NotificationCtor = browser.Notification;
     if (!NotificationCtor) return 'unsupported';
     const notification = new NotificationCtor(title, options);
+    if (onFailure) {
+      notification.onerror = () => {
+        notification.onerror = null;
+        onFailure();
+      };
+      notification.onshow = () => { notification.onerror = null; };
+    }
     if (path) {
       notification.onclick = () => {
+        notification.onerror = null;
         notification.close();
+        if (canOpen && !canOpen()) return;
         browser.focus?.();
         browser.location?.assign(path);
       };

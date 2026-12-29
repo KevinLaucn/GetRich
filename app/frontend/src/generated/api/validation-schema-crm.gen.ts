@@ -34,10 +34,14 @@ export const zCrmClassificationCreateRequest = z.object({
 });
 
 export const zCrmClassificationDto = z.object({
+    accounts: z.array(z.string()).nullish(),
     code: z.string(),
     id: z.string(),
+    inactive: z.boolean().nullish(),
+    integration: z.string().nullish(),
     isPreset: z.boolean(),
     name: z.string(),
+    readOnly: z.boolean().nullish(),
     sortOrder: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
 });
 
@@ -154,6 +158,33 @@ export const zCrmImportSnapshotResponse = z.object({
     importedSources: z.int()
 });
 
+export const zCrmLinkIdentitiesRequest = z.strictObject({
+    add: z.array(zCrmIdentityInput).max(32),
+    anchor: zCrmIdentityInput,
+    contactId: z.string().nullish(),
+    name: z.string(),
+    removeIds: z.array(z.string()).max(32)
+});
+
+export const zCrmLinkIdentitiesResponse = z.object({
+    contactId: z.string()
+});
+
+export const zCrmMailParticipant = z.object({
+    email: z.string(),
+    name: z.string().nullish()
+});
+
+export const zCrmMailParticipantsResponse = z.object({
+    items: z.array(zCrmMailParticipant),
+    nextCursor: z.string().nullish()
+});
+
+export const zCrmManualSource = z.strictObject({
+    id: z.string().nullish(),
+    name: z.string()
+});
+
 export const zCrmRecordCreateRequest = z.object({
     companyId: z.string().nullish(),
     contact: z.string().nullish(),
@@ -176,8 +207,10 @@ export const zCrmRecordDto = z.object({
     contactCount: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     createdAt: z.string(),
     externalRef: z.string().nullish(),
+    hasPendingTask: z.boolean().nullish(),
     id: z.string(),
     identities: z.array(zCrmChannelIdentityDto).optional(),
+    isChannelProfile: z.boolean().nullish(),
     lastContactAt: z.string().nullish(),
     level: z.string().nullish(),
     levelId: z.string().nullish(),
@@ -229,6 +262,11 @@ export const zCrmResolvedIdentity = z.object({
 
 export const zCrmResolvedIdentities = z.object({
     matches: z.array(zCrmResolvedIdentity)
+});
+
+export const zCrmSaveSourcesRequest = z.strictObject({
+    items: z.array(zCrmManualSource),
+    previous: z.array(zCrmManualSource)
 });
 
 export const zCrmSearchHit = z.object({
@@ -352,6 +390,8 @@ export const zCrmDownloadFilePath = z.object({
     id: z.string()
 });
 
+export const zCrmLinkIdentitiesBody = zCrmLinkIdentitiesRequest;
+
 export const zCrmLookupIdentityQuery = z.object({
     channel: z.string(),
     value: z.string(),
@@ -362,6 +402,12 @@ export const zCrmLookupIdentityQuery = z.object({
 export const zCrmResolveIdentitiesBody = zCrmResolveIdentitiesRequest;
 
 export const zCrmImportSnapshotBody = zCrmImportSnapshotRequest;
+
+export const zCrmMailParticipantsQuery = z.object({
+    q: z.string().optional(),
+    cursor: z.string().optional(),
+    limit: z.int().optional()
+});
 
 export const zCrmListAddressMailQuery = z.object({
     email: z.string(),
@@ -417,6 +463,8 @@ export const zCrmListContactMailQuery = z.object({
 export const zCrmSearchRecordsQuery = z.object({
     q: z.string()
 });
+
+export const zCrmSaveSourcesBody = zCrmSaveSourcesRequest;
 
 export const zCrmListTasksQuery = z.object({
     contactId: z.string().nullish(),

@@ -81,9 +81,12 @@ pub(crate) fn authorization_url(
     pairs
         .append_pair("client_id", client_id)
         .append_pair("redirect_uri", redirect_uri)
-        .append_pair("response_type", "code")
-        .append_pair("scope", scope)
-        .append_pair("state", state);
+        .append_pair("response_type", "code");
+    // Facebook Login for Business config_id defines the requested scopes.
+    if !scope.is_empty() {
+        pairs.append_pair("scope", scope);
+    }
+    pairs.append_pair("state", state);
     if let Some(challenge) = code_challenge {
         pairs
             .append_pair("code_challenge", challenge)

@@ -1,5 +1,5 @@
 import { startIsolatedChromium } from './isolated-chromium.mjs';
-import { assertCenteredContent } from './workspace-content-layout.mjs';
+import { assertCenteredContent, assertContextPanelHeader } from './workspace-content-layout.mjs';
 import { createServer, request } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
@@ -195,26 +195,66 @@ regression: try {
 
    const readPayload=async () => init?.body ? JSON.parse(init.body) : uri.clone().json();
    const u=new URL(uri instanceof Request ? uri.url : uri,location.origin);
-   if (${process.argv.includes('--crm-link-on-demand')} && u.pathname.startsWith('/api/account/crm/')) {
+   if (${process.argv.includes('--crm-link-on-demand')} && u.pathname.startsWith('/api/account/')) {
      const targetId = '00000000-0000-4000-8000-000000000099';
+     const when='2026-01-01T12:00:00Z';
+     const connections=['instagram','facebook'].map((channel,index)=>({
+       connectionId:'00000000-0000-4000-8000-00000000000'+(index+3),provider:'meta',channel,displayName:'Studio '+channel,
+       workspaceId:'00000000-0000-4000-8000-000000000010',providerAccountId:channel,providerIntegrationRef:'meta_'+channel,
+       authGeneration:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',configurationRevision:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+       enabled:true,authorizationState:'authorized',connectionState:'connected',createdAt:when,updatedAt:when,
+       capabilities:{textReply:true,historyPagination:true,archiveConversation:false,editMessage:false,fileAttachments:false,
+         imageAttachments:false,initiateConversation:false,internalNotes:false,presence:false,readReceipts:false,
+         replyWindowEnforced:true,unsendMessage:false}
+     }));
+     if(u.pathname.endsWith('/chat/connections')) {
+       window.connectionReads=(window.connectionReads||0)+1;
+       return Response.json({connections});
+     }
+     if(u.pathname.endsWith('/chat/connections/conversations')) {
+       const {connectionId}=await readPayload();
+       const {channel}=connections.find(c=>c.connectionId===connectionId);
+       return Response.json({items:[{connectionId,provider:'meta',channel,externalAccountId:channel,externalThreadKey:'peer',
+         participantId:'peer',participantName:'Studio',participantUsername:channel+'.studio',archived:false,
+         lastMessagePreview:'打样 '+channel,unreadCount:0,updatedAt:when}],hasMore:false});
+     }
+     if(u.pathname.endsWith('/chat/connections/messages')) return Response.json({items:[],hasMore:false});
+     if(u.pathname.endsWith('/identities/resolve')) return Response.json({matches:[]});
+     const record=window.crmLinked && {id:targetId,type:'contact',name:'ChnPrint Studio',isChannelProfile:true,status:'联系人',
+       starred:false,createdAt:when,updatedAt:when,identities:[window.crmLinked.anchor,...window.crmLinked.add].map((i,n)=>({
+         ...i,id:'identity-'+n,contactId:targetId,isPrimary:!n,linkSource:n?'chat':'mail',identityScope:i.identityScope||'',
+         integrationAccountId:i.integrationAccountId||'',createdAt:when,updatedAt:when}))};
      if (u.pathname.endsWith('/identities/lookup')) {
-       if (u.searchParams.get('channel') !== 'email' || u.searchParams.get('value') !== 'sender@example.test') throw Error('wrong identity scope');
+       const channel=u.searchParams.get('channel');
+       if(channel==='email' ? u.searchParams.get('value')!=='sender@example.test' :
+         !record?.identities.some(i=>i.channel===channel && i.identityScope===u.searchParams.get('identityScope') &&
+           i.integrationAccountId===u.searchParams.get('integrationAccountId') && i.externalValue===u.searchParams.get('value')))
+         throw Error('wrong identity scope');
        window.crmIdentityReads = (window.crmIdentityReads || 0) + 1;
-       return Response.json({hasConflict:false,matches:[]});
+       return Response.json({hasConflict:false,matches:[],...(record ? {record,exactContactId:targetId} : {})});
      }
-     if (u.pathname.endsWith('/snapshot')) {
-       window.crmSnapshotReads = (window.crmSnapshotReads || 0) + 1;
-       if (window.crmSnapshotReads === 1) await new Promise(resolve=>{window.releaseCrmDirectory=resolve;});
-       return Response.json({sources:[],levels:[],companies:[],contacts:[
-         {id:targetId,type:'contact',name:'测试关联客户',status:'客户',starred:false,createdAt:'2026-01-01',updatedAt:'2026-01-01'},
-       ]});
+     if (u.pathname.endsWith('/snapshot')) window.crmSnapshotReads = (window.crmSnapshotReads || 0) + 1;
+     if (u.pathname.endsWith('/crm/mail/participants')) {
+       if (!window.releaseCrmDirectory) await new Promise(resolve=>{window.releaseCrmDirectory=resolve;});
+       return Response.json({items:[{name:'其他联系人',email:'other@example.test'}]});
      }
-     if (u.pathname === '/api/account/crm/contacts/'+targetId+'/identities' && method === 'POST') {
+     if (u.pathname.endsWith('/crm/identities/link') && method === 'POST') {
+       if (!window.crmConflict) {
+         window.crmConflict = true;
+         return Response.json({error:'identity_conflict'},{status:409});
+       }
        window.crmLinked = await readPayload();
-       return Response.json({conflicts:[],identity:{}},{status:201});
+       return Response.json({contactId:targetId});
+     }
+     if (u.pathname.endsWith('/records/contact/'+targetId)) return Response.json({
+       record,companyContacts:[],fileCount:0,mailCount:1,pendingTaskCount:0,recentCommunications:[],recentTasks:[],
+     });
+     if (u.pathname.endsWith('/crm/mail/threads') || u.pathname.endsWith('/records/contact/'+targetId+'/mail')) {
+       return Response.json({threads:[{accountId:account,thread:{id:thread,subject:'确认纸张',snippet:'',participants:[],
+         timestamp:1700000000,unread:false,starred:false,count:1,hasAttachments:false}}],totalCount:1});
      }
    }
-   if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:${process.argv.includes('--translation-only')}}));
+   if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:${process.argv.includes('--translation-only') || process.argv.includes('--crm-link-on-demand')}}));
    if(u.pathname==='/api/account/mail-translation/preferences') {
      if(method==='PUT') {
        if(window.translationPreferenceFailure) return Response.json({error:'storage_error'},{status:503});
@@ -373,6 +413,7 @@ regression: try {
    if(u.pathname.endsWith('/mail/total-count')) return Promise.resolve(Response.json({totalCount:1}));
    if(u.pathname.endsWith('/mail/unread-count')) return Promise.resolve(Response.json({unreadCount:1}));
    if(u.pathname.endsWith('/mail/contact-picture')) {
+     if (${process.argv.includes('--crm-link-on-demand')}) return Response.json({url:null});
      const target=u.searchParams.get('email');
      const url=sessionStorage.getItem('avatar-fallback')!=='on' && ['sender@example.test','first@example.test'].includes(target)
        ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
@@ -903,17 +944,59 @@ regression: try {
     await click('.mx-row');
     await click('button[aria-label="联系人信息"]');
     await check('window.crmIdentityReads > 0');
+    for (const title of ['联系人备注', '历史沟通记录', '招财 AI', '联系人信息']) {
+      await click(`[data-slot=right-context-toolbar] button[aria-label="${title}"]`);
+      await check(`document.querySelector('[data-slot=context-panel] header h2')?.textContent.trim() === ${JSON.stringify(title)}`);
+      await assertContextPanelHeader(evaluate, '.mx-main > .mx-toolbar', title);
+    }
     assert.equal(await evaluate('window.crmSnapshotReads || 0'), 0, 'reading the contact must use exact lookup, not the CRM snapshot');
     const button = (title) => `[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(title)})`;
-    await check(`Boolean(${button('关联已有客户')})`);
-    await evaluate(button('关联已有客户') + '.click()');
+    await check(`Boolean(${button('关联')})`);
+    assert.equal(await evaluate('Boolean(window.releaseCrmDirectory || window.connectionReads)'), false);
+    assert.equal(await evaluate('document.querySelector("[aria-label=联系人资料]").innerText.match(/新建客户|未关联|关联已有客户/)'), null);
+    const group = 'document.querySelector("[aria-label=联系人资料] [data-slot=collapsible-trigger]")';
+    await evaluate(group+'.click()');
+    await check(group+'.getAttribute("aria-expanded")==="false"');
+    await evaluate(group+'.click()');
+    const methods = 'document.querySelectorAll("[aria-label=联系人资料] [data-slot=collapsible-trigger]")[1]';
+    await evaluate(methods+'.click()');
+    await check(methods+'.getAttribute("aria-expanded")==="false"');
+    await evaluate(button('关联') + '.click()');
+    await check(methods+'.getAttribute("aria-expanded")==="true"');
     await check('typeof window.releaseCrmDirectory === "function"');
-    await check("document.body.innerText.includes('正在读取客户列表…')");
+    await check('!!document.querySelector("[aria-label=正在读取联系人]")');
     await evaluate('window.releaseCrmDirectory()');
-    await check(`Boolean(${button('测试关联客户')})`);
-    await evaluate(button('测试关联客户') + '.click()');
-    await check('window.crmLinked?.externalValue === "sender@example.test" && window.crmLinked?.channel === "email"');
-    console.log('Mail contact: exact lookup only; explicit linking loads the directory and links the chosen record.');
+    await check('document.body.innerText.includes("其他联系人")');
+    for (const channel of ['instagram','facebook']) {
+      await click('[role=checkbox][aria-label*="'+channel+'.studio"]');
+    }
+    await evaluate(button('确认关联') + '.click()');
+    await check('document.querySelector("[role=dialog] [role=alert]")?.innerText.includes("归属冲突")');
+    assert.equal(await evaluate('document.querySelectorAll("[role=dialog] [role=checkbox][aria-checked=true]").length'), 2);
+    await evaluate(button('确认关联') + '.click()');
+    await check('window.crmLinked?.anchor.externalValue === "sender@example.test" && window.crmLinked.anchor.channel === "email"');
+    assert.deepEqual(await evaluate('window.crmLinked.add.map(i=>[i.channel,i.externalValue,i.identityScope===("meta:"+i.integrationAccountId)]).sort()'),
+      [['facebook','peer',true],['instagram','peer',true]]);
+    const recent = 'document.querySelector("nav[aria-label=最近往来]")';
+    await check(recent+'?.innerText.includes("打样 facebook") && '+recent+'?.innerText.includes("打样 instagram") && '+recent+'?.innerText.includes("确认纸张")');
+    await click('button[aria-label=按渠道筛选往来]');
+    await click('[role=menuitemradio][data-glide-row=Instagram]');
+    await check(recent+'.innerText.includes("打样 instagram") && !'+recent+'.innerText.includes("打样 facebook")');
+    await evaluate(button('查看详情') + '.click()');
+    await check('location.pathname.includes("/contacts/") && '+recent+'?.innerText.includes("打样 facebook")');
+    await check(`Boolean(${button('返回邮件')})`);
+    assert.equal(await evaluate('window.crmSnapshotReads || 0'), 0, 'no CRM directory load when linking or reading an individual');
+    await evaluate('[...'+recent+'.querySelectorAll("button")].find(b=>b.textContent.includes("打样 facebook")).click()');
+    await check('location.pathname === "/app/chat" && new URLSearchParams(location.search).get("conversation")==="00000000-0000-4000-8000-000000000004:peer"');
+    await check('Boolean(document.querySelector(".cx-visitor"))');
+    if (!await evaluate('!!document.querySelector("[aria-label=联系人资料]")')) {
+      await click('button[aria-label=联系人信息]');
+    }
+    await check('document.querySelector("[aria-label=对话信息]") && '+recent+'?.innerText.includes("确认纸张") && '+recent+'?.innerText.includes("打样 instagram")');
+    await check(recent+'.querySelector("[aria-current=page]")?.innerText.includes("打样 facebook")');
+    await evaluate('[...'+recent+'.querySelectorAll("button")].find(b=>b.textContent.includes("确认纸张")).click()');
+    await check('location.pathname === "/app/mail" && new URLSearchParams(location.search).get("thread")==='+JSON.stringify(threadId)+' && !!document.querySelector(".mx-thread-trigger")');
+    console.log('Contact lookup, multi-channel linking, collapse, filter, independent detail and scoped conversation navigation passed.');
     break regression;
   }
 
@@ -2369,15 +2452,13 @@ regression: try {
 
   if (process.argv.includes('--list-date-only')) {
     const rowTime = '.mx-row time';
-    for (const width of [1440, 390]) {
+    for (const width of [1440, 390, 320]) {
       await call('Emulation.setDeviceMetricsOverride', {
         width, height: 900, deviceScaleFactor: 1, mobile: false,
       });
       await openPath('/app/mail');
       await check(`document.querySelectorAll(${JSON.stringify(rowTime)}).length === 2`);
       const labels = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(rowTime)}), time => {
-        const [year, month, day] = time.dateTime.match(/\\d+/g).map(Number);
-        const prefix = year === new Date().getFullYear() ? '' : year + '年';
         const title = time.closest('.mx-row').querySelector('.mx-msg');
         const subject = title.querySelector('strong').textContent;
         const sender = title.previousElementSibling.getBoundingClientRect();
@@ -2386,7 +2467,7 @@ regression: try {
         const spacing = parseFloat(getComputedStyle(title).getPropertyValue('--spacing'));
         return {
           text: time.textContent,
-          expected: subject === 'Today fixture' ? '09:07' : prefix + month + '月' + day + '日',
+          expected: subject === 'Today fixture' ? '09:07' : '昨天',
           subject,
           fits: time.getBoundingClientRect().right <= Math.min(window.innerWidth, time.closest('.mx-row').getBoundingClientRect().right),
           titleVisible: title.getBoundingClientRect().width > 0,
@@ -2401,13 +2482,15 @@ regression: try {
         assert.equal(titleVisible, true);
         assert.equal(columnSpacing, true);
       }
-      await click('.mx-group:last-child .mx-row');
-      await check('!!document.querySelector(".mx-thread-date-collapsed time")');
-      assert.match(await evaluate('document.querySelector(".mx-thread-date-collapsed time").textContent'), /^\d{4}年.* GMT.* \d{2}:\d{2}$/);
+      await click(`[data-mail-row-key="${threadId}"]`);
+      const stamp = '.mx-thread-card .mx-thread-date time';
+      await check('!!document.querySelector(".mx-thread-card[data-open] .mx-thread-date time")');
+      const expanded = await evaluate('document.querySelector("' + stamp + '").textContent');
+      assert.match(expanded, /^.+ \d{2}:\d{2}$/);
       await click('.mx-thread-trigger');
-      await check('document.querySelector(".mx-thread-date-expanded time")?.getBoundingClientRect().width > 0');
-      assert.match(await evaluate('document.querySelector(".mx-thread-date-expanded time").textContent'), /^\d{4}年.* GMT.* \d{2}:\d{2}$/);
-      console.log(`Mail dates at ${width}px: ${labels.map(({text}) => text).join(' / ')}; thread includes full date and time`);
+      await check('document.querySelector(".mx-thread-card:not([data-open]) .mx-thread-date time")?.getBoundingClientRect().width > 0');
+      assert.equal(await evaluate('document.querySelector("' + stamp + '").textContent'), expanded.split(' ')[0]);
+      console.log('Mail list, expanded and collapsed timestamps fit at', width);
     }
     break regression;
   }

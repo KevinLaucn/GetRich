@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod labels;
 pub mod mail_archive;
 pub mod mail_conversations;
+pub mod mail_open_notices;
 pub mod mail_translation;
 pub mod notifications;
 pub mod pool;

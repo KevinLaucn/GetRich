@@ -10,7 +10,7 @@ import {
 } from '../../app/frontend/src/lib/query-client.ts';
 import { invalidateTaskQueries } from '../../app/frontend/src/lib/task-cache.ts';
 
-test('task mutations refresh both task projections and leave unrelated CRM reads alone', () => {
+test('task mutations refresh task projections and CRM follow-up flags without refetching mail or files', () => {
   setActiveCacheScope({ accountEmail: 'task-coherence@example.test' });
   const touched = [
     queryKeys.tasks.list('scope'),
@@ -18,9 +18,9 @@ test('task mutations refresh both task projections and leave unrelated CRM reads
     queryKeys.tasks.detail('scope', 'task'),
     queryKeys.crm.tasks('scope', 'contact', 'contact'),
     queryKeys.crm.detail('scope', 'contact', 'contact'),
+    queryKeys.crm.snapshot('scope'),
   ];
   const untouched = [
-    queryKeys.crm.snapshot('scope'),
     queryKeys.crm.mail('scope', 'contact', 'contact'),
     queryKeys.crm.files('scope', 'contact', 'contact'),
   ];

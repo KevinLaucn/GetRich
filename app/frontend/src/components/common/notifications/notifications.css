@@ -1,12 +1,43 @@
 /* Unified Workspace Notification Card & Host Styles */
 
-.workspace-toaster {
+.workspace-toaster[data-sonner-toaster] {
+  --notification-width: calc(var(--spacing) * 89);
+  --gap: calc(var(--spacing) * 3);
+  --notification-upper-edge: calc(env(safe-area-inset-top) + var(--size-workspace-toolbar-compact) + var(--workspace-corner-edge) * 2);
+  --notification-top-height: calc(var(--spacing) * 15);
+  --notification-row-height: calc((100dvh - var(--notification-upper-edge) - var(--workspace-toast-bottom)) / var(--notification-capacity));
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
   pointer-events: none;
+  width: min(var(--notification-width), calc(100vw - var(--workspace-toast-right) - var(--workspace-corner-edge)));
 }
 
-.workspace-toaster [data-sonner-toast] {
-  pointer-events: auto;
-  width: min(calc(var(--spacing) * 89), calc(100vw - var(--spacing) * 8));
+.workspace-toaster[data-x-position='right'][data-sonner-toaster] {
+  flex-direction: column-reverse;
+  left: auto;
+  right: var(--workspace-toast-right);
+}
+
+/* Expanded stacks must respond to line wrapping and collapsing a persistent
+   alert. Sonner's cached offsets are measured only when a toast is published. */
+.workspace-toaster[data-sonner-toaster] [data-sonner-toast]:not([data-removed='true']) {
+  position: relative;
+}
+
+.workspace-toaster[data-sonner-toaster] [data-sonner-toast][data-mounted='true']:not([data-removed='true']) {
+  --y: translateY(0);
+}
+
+.workspace-toaster[data-x-position='center'][data-sonner-toaster] {
+  width: min(var(--notification-width), calc(100vw - var(--workspace-corner-edge) * 2));
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+}
+
+.workspace-toaster[data-sonner-toaster] [data-sonner-toast] {
+  width: 100%;
   padding: 0;
   margin: 0;
   background: transparent;
@@ -18,8 +49,45 @@
     height var(--motion-glide-duration) var(--motion-glide-ease);
 }
 
+.workspace-toaster[data-y-position='bottom'] [data-sonner-toast][data-visible='true']:not([data-removed='true']) {
+  pointer-events: auto;
+}
+
+/* Reserve both stacks' gaps and a compact feedback row above each card.
+   Keep long error details scrollable without covering a timed undo action. */
+.workspace-toaster .workspace-notification[data-placement='corner'] {
+  --card-limit: calc(var(--notification-row-height) - var(--notification-top-height) - var(--gap) * 2);
+  max-height: var(--card-limit);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.workspace-toaster [data-placement='corner'] .workspace-notification__content {
+  max-height: calc(var(--card-limit) - var(--spacing) * 6 - 2px);
+}
+
+.workspace-toaster [data-placement='corner'] .workspace-notification__content > :not(.workspace-notification__description) {
+  flex-shrink: 0;
+}
+
+.workspace-toaster [data-placement='corner'] .workspace-notification__description {
+  min-height: var(--line-height-ui);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.workspace-toaster[data-y-position='top'] [data-sonner-toast] {
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.workspace-toaster[data-y-position='top'] [data-visible='true']:not([data-removed='true']) .workspace-notification__action {
+  pointer-events: auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .workspace-toaster [data-sonner-toast] {
+  .workspace-toaster[data-sonner-toaster] [data-sonner-toast] {
     transition: none;
   }
 }
@@ -89,6 +157,26 @@
   height: var(--notification-symbol-size);
 }
 
+.workspace-notification__avatar {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.workspace-notification__avatar .workspace-notification__badge {
+  width: var(--notification-symbol-size);
+  height: var(--notification-symbol-size);
+  right: calc(var(--spacing) * -0.5);
+  bottom: calc(var(--spacing) * -0.5);
+  background: var(--popover);
+  color: var(--color-action);
+  border: 1px solid var(--border);
+}
+
+.workspace-notification__badge svg {
+  width: calc(var(--spacing) * 2.5);
+  height: calc(var(--spacing) * 2.5);
+}
+
 .workspace-notification__content {
   display: flex;
   flex: 1;
@@ -100,6 +188,7 @@
 .workspace-notification__header {
   display: flex;
   align-items: center;
+  min-height: var(--size-dialog-close);
   gap: calc(var(--spacing) * 2);
   min-width: 0;
 }
@@ -110,11 +199,34 @@
   margin: 0;
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
-  font-weight: var(--font-weight-label);
+  font-weight: var(--font-weight-emphasis);
   color: var(--color-text);
   overflow: hidden;
   text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+
+.workspace-notification__sender {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 2);
+}
+
+.workspace-notification__sender bdi {
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workspace-notification__sender bdi:not(:last-child) {
+  max-width: 42%;
+}
+
+.workspace-notification__sender bdi + bdi {
+  flex: 1;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-aux);
+  font-weight: var(--font-weight-normal);
 }
 
 .workspace-notification__meta {
@@ -150,10 +262,26 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+  margin: 0;
   overflow-wrap: anywhere;
   font-size: var(--font-size-ui);
   line-height: var(--line-height-ui);
   color: var(--color-text-muted);
+}
+
+.workspace-notification:is([data-event='mailReceived'], [data-event='mailOpened']) .workspace-notification__preview {
+  font-size: var(--font-size-aux);
+}
+
+.workspace-notification[data-event='mailOpened'] .workspace-notification__subtitle {
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-normal);
+  line-height: var(--line-height-body);
+}
+
+.workspace-notification:is([data-event='mailOpened'], [data-event='syncRunning']) {
+  --notification-tone-bg: var(--surface-rail-hover);
+  --notification-tone-fg: var(--color-action);
 }
 
 .workspace-notification__link-overlay {
@@ -235,10 +363,96 @@
 }
 
 .workspace-notification__progress-fill {
+  display: block;
   height: 100%;
   background: var(--notification-tone-fg);
   border-radius: inherit;
   transition: width var(--motion-menu-duration) var(--motion-menu-ease);
+}
+
+.workspace-notification__issues {
+  display: grid;
+  gap: calc(var(--spacing) * 3);
+}
+
+/* Keep the modal's actions reachable on narrow screens. */
+body:has(.workspace-notification__issues) .workspace-toaster[data-sonner-toaster] {
+  z-index: auto;
+}
+
+.workspace-notification__issues .workspace-notification {
+  max-width: none;
+  box-shadow: none;
+}
+
+.workspace-notification__collapsed {
+  display: flex;
+  margin-left: auto;
+  color: var(--color-warning-text);
+  background: var(--popover);
+  box-shadow: var(--shadow-panel);
+}
+
+.workspace-notification[data-placement='top'] {
+  align-items: center;
+  max-height: var(--notification-top-height);
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  gap: calc(var(--spacing) * 2);
+  padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3.5);
+  border-radius: var(--radius-control);
+  --notification-tone-fg: var(--color-action);
+}
+
+.workspace-notification[data-placement='top'] .workspace-notification__icon {
+  width: var(--notification-symbol-size);
+  height: var(--notification-symbol-size);
+  background: transparent;
+}
+
+.workspace-notification[data-placement='top'][data-tone='success'] .workspace-notification__icon {
+  color: var(--color-success-text);
+}
+
+.workspace-notification[data-placement='top'][data-tone='warning'] .workspace-notification__icon {
+  color: var(--color-warning-text);
+}
+
+.workspace-notification[data-placement='top'] .workspace-notification__header {
+  min-height: var(--line-height-body);
+}
+
+.workspace-notification[data-placement='top'] .workspace-notification__title {
+  font-weight: var(--font-weight-label);
+}
+
+.workspace-notification[data-placement='top'] :is(.workspace-notification__title, .workspace-notification__description) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-notification__counter {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-ui);
+}
+
+.workspace-notification[data-placement='top'] .workspace-notification__action {
+  align-self: center;
+  margin: 0;
+  padding-left: calc(var(--spacing) * 3);
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  font-size: var(--font-size-ui);
+}
+
+.workspace-notification[data-placement='top'] .workspace-notification__progress {
+  position: absolute;
+  inset: auto 0 0;
+  height: calc(var(--spacing) * 0.75);
 }
 
 .workspace-notification__progress[data-indeterminate='true'] .workspace-notification__progress-fill {

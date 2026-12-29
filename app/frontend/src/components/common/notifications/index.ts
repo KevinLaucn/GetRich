@@ -14,6 +14,7 @@ export {
 export type {
   NotificationAction,
   NotificationInput,
+  NotificationPlacement,
   NotificationPriority,
   NotificationSource,
   NotificationTone,

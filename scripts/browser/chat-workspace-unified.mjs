@@ -1,5 +1,6 @@
 import { startIsolatedChromium } from './isolated-chromium.mjs';
-import { assertCenteredContent } from './workspace-content-layout.mjs';
+import { navigateDocument } from './document-ready.mjs';
+import { assertCenteredContent, assertContextPanelHeader } from './workspace-content-layout.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -11,7 +12,8 @@ const PORT = Number(process.env.CHAT_TEST_PORT ?? 4191);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const screenshotDir = process.env.CHAT_SCREENSHOT_DIR || '';
 
-const vite = spawn(
+const nativeHttp = process.argv[2] === '--native-http';
+const vite = nativeHttp ? null : spawn(
   process.execPath,
   [fileURLToPath(new URL('../../node_modules/vite/bin/vite.js', import.meta.url)), '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
   {
@@ -21,8 +23,8 @@ const vite = spawn(
   },
 );
 
-let viteReady = false;
-for (let i = 0; i < 60; i++) {
+let viteReady = nativeHttp;
+for (let i = 0; !viteReady && i < 60; i++) {
   try {
     const res = await fetch(`${BASE_URL}/`);
     if (res.ok) {
@@ -73,6 +75,53 @@ audit: try {
     return r.result.value;
   };
 
+  if (nativeHttp) {
+    // The website_chat_http_fixture starts this branch with a fresh loopback server.
+    // Run the built client before installing any of the API fixtures below.
+    const [, , , origin, target] = process.argv;
+    assert.match(origin, /^http:\/\/127\.0\.0\.1:\d{4,5}$/);
+    assert.match(target, /^[a-f0-9-]{36}:[a-f0-9-]{36}$/);
+    const row = `[data-chat-row-key="${target}"]`;
+    const until = async expression => {
+      for (let i = 0; i < 160; i++) {
+        if (await evaluate(`Boolean(${expression})`)) return;
+        await wait(60);
+      }
+      throw Error('Missing from the live fixture: ' + expression + ' ' + await evaluate('document.body.innerText.slice(0, 350)'));
+    };
+    await call('Page.enable');
+    await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 740, deviceScaleFactor: 1, mobile: false });
+    await navigateDocument(call, evaluate, origin + '/sign-in');
+    assert.equal(await evaluate('location.origin'), origin);
+    const email = 'admin@getrich.example';
+    assert.equal(await evaluate(`fetch('/api/account/login', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify({ email:'${email}', password:'correct-horse-battery' })
+    }).then(r=>r.status)`), 200);
+    await evaluate(`localStorage.setItem('fcj-account-profile:${email}', JSON.stringify({dataSource:'live'}))`);
+    const open = () => navigateDocument(call, evaluate, origin + '/app/chat');
+    await open();
+    await until(`document.querySelector('${row}')?.innerText.includes('from B')`);
+    await evaluate("document.querySelector('[aria-label=双列]').click()");
+    await until("document.querySelector('[data-chat-layout=double]')");
+    await evaluate(`document.querySelector('${row}').click()`);
+    await until("document.querySelector('.cx-thread')?.innerText.includes('from B')");
+    await evaluate("document.querySelector('[aria-label=标记星标]').click()");
+    await until("document.querySelector('[aria-label=取消星标]')");
+    await evaluate("document.querySelector('textarea[aria-label=输入回复]').focus()");
+    await call('Input.insertText', { text: 'Browser reply to B' });
+    await until("document.querySelector('button[aria-label=发送回复]')?.disabled === false");
+    await evaluate("document.querySelector('button[aria-label=发送回复]').click()");
+    await until("document.querySelector('.cx-thread')?.innerText.includes('Browser reply to B')");
+    await open();
+    await until(`document.querySelector('${row} [aria-label=已星标]')`);
+    await evaluate(`document.querySelector('${row}').click()`);
+    await until("document.querySelector('.cx-thread')?.innerText.includes('Browser reply to B')");
+    assert.ok(await evaluate("!document.querySelector('.cx-thread').innerText.includes('hello from A')"));
+    console.log('Built chat → Axum → PostgreSQL: live list, star, reply and reload passed.');
+    break audit;
+  }
+
   const inboxPageRequests = [];
   const partialProviderAudit = process.argv.includes('--partial-provider');
   const gapAudit = process.argv.includes('--non-overlap');
@@ -106,7 +155,10 @@ audit: try {
   let changeRevision = 0;
   const olderWebsiteId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   const contactScopes = [];
-  const providerLabelsAudit = process.argv.includes('--provider-labels') || profileAudit || syncAudit || mediaAudit || interactionAudit || wechatAudit;
+  const layoutAudit = process.argv.includes('--chat-layout');
+  const stars = new Set();
+  let failNextStar = false;
+  const providerLabelsAudit = process.argv.includes('--provider-labels') || profileAudit || syncAudit || mediaAudit || interactionAudit || wechatAudit || layoutAudit;
   const legacyCapabilitiesAudit = process.argv.includes('--legacy-capabilities');
   const providerUnavailableAudit = process.argv.includes('--provider-unavailable');
   const providerAudit = process.argv.includes('--provider-connections') || partialProviderAudit || gapAudit ||
@@ -122,6 +174,33 @@ audit: try {
     ['55555555-5555-4555-8555-555555555555', 'meta', 'facebook', 'Disabled Meta'],
     ...(wechatAudit ? [['77777777-7777-4777-8777-777777777777', 'wechat_ilink', 'wechat', '微信测试账号']] : []),
   ];
+  if (layoutAudit) {
+    responses[0][3] = '@mori.print';
+    // Native Meta stores username without the @ that Zernio already supplies.
+    responses[1][3] = 'mori.pack';
+    responses[2][3] = 'shop.mori.example';
+    responses[3][3] = 'Mori Print Studio';
+    responses.push(['88888888-8888-4888-8888-888888888888', 'zernio', 'whatsapp', '+1 202 555 0146']);
+  }
+  const layoutRows = [
+    ['林悦', '封面想改用哑光纸，能否先寄两份样品？'],
+    ['Sophie Martin', 'Could we add gold foil to the logo?'],
+    ['王辰', '收到，下午把手提袋的尺寸发给你。'],
+    ['陈舟', '这个颜色可以，按上次的数量下单。'],
+    [],
+    ['Kevin Lee', 'Can you share the tracking number?'],
+    ['许知夏', '想确认一下卡片的圆角半径。'],
+    [],
+    ['Amelia Cooper', 'What’s the lead time for 500 boxes?'],
+    [],
+    [],
+    ['何雨桐', '两款都用压纹纸，麻烦重新报价。'],
+  ];
+  const layoutRow = (connection, archived) => {
+    const index = responses.findIndex(([id]) => id === connection.connectionId) + (archived ? responses.length : 0);
+    const [participantName, lastMessagePreview] = layoutRows[index];
+    return { participantName, lastMessagePreview, updatedAt: new Date(Date.now() - index * 1800000).toISOString() };
+  };
   let nativeRevision = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   let nativeDisabled = false;
   let nativeRead = false;
@@ -180,7 +259,8 @@ audit: try {
 
   await call('Page.enable');
   await call('Network.enable');
-  await call('Network.setBlockedURLs', { urls: ['https://*/*'] });
+  // The inline WhatsApp SVG has an HTTPS license URL inside its comment.
+  await call('Network.setBlockedURLs', { urlPatterns: [{ urlPattern: 'data:*', block: false }], urls: ['https://*/*'] });
   await call('Fetch.enable', { patterns: [{ urlPattern: `${BASE_URL}/api/*` }] });
 
   listeners.add(async (msg) => {
@@ -229,7 +309,7 @@ audit: try {
           ? [{ index, contactId: 'crm-fixture', name: 'Linked visitor' }] : []) : [];
       return reply(200, { matches });
     }
-    if ((syncAudit || profileAudit) && path.endsWith('/crm/identities/lookup')) {
+    if ((syncAudit || profileAudit || layoutAudit) && path.endsWith('/crm/identities/lookup')) {
       contactScopes.push([url.searchParams.get('identityScope'), url.searchParams.get('integrationAccountId')]);
       if (profileAudit && url.searchParams.get('integrationAccountId') === responses[0][0]) {
         return reply(200, { exactContactId: 'crm-fixture', matches: [], hasConflict: false });
@@ -274,6 +354,16 @@ audit: try {
       if (body.authGeneration !== connection.authGeneration || body.configurationRevision !== connection.configurationRevision) {
         return reply(409, { error: 'stale_connection_revision' });
       }
+      if (layoutAudit && path.endsWith('/star')) {
+        if (failNextStar) {
+          failNextStar = false;
+          return reply(503, { error: 'storage_unavailable' });
+        }
+        const key = body.connectionId + ':' + body.externalThreadKey;
+        if (body.starred) stars.add(key);
+        else stars.delete(key);
+        return reply(200, { starred: body.starred });
+      }
       if (path.endsWith('/participant') && profileAudit) {
         if (connection.channel === 'facebook') return reply(403, { error: 'permission_missing' });
         return reply(200, { externalId: 'shared-person', displayName: 'Meta visitor', username: 'scoped_handle', avatarUrl: fixturePhoto });
@@ -303,6 +393,7 @@ audit: try {
         return reply(200, { items: [{
           connectionId: connection.connectionId, provider: connection.provider, channel: connection.channel,
           externalAccountId: connection.providerAccountId, externalThreadKey,
+          ...(layoutAudit ? { starred: stars.has(connection.connectionId + ':' + externalThreadKey) } : {}),
           ...(syncAudit && body.cursor && connection.provider === 'native_website' ? { conversationId: olderWebsiteId } : {}),
           archived: Boolean(body.archived), participantName: connection.displayName + ' ' + externalThreadKey,
           lastMessagePreview: 'preview ' + connection.displayName,
@@ -314,9 +405,23 @@ audit: try {
             participantId: 'shared-person', unreadCountKnown: connection.provider !== 'meta' } : {}),
           presence: connection.provider === 'native_website' ? 'online' : null,
           updatedAt: body.cursor ? '2025-01-01T00:00:00Z' : '2026-01-01T00:00:00Z',
+          ...(layoutAudit ? layoutRow(connection, body.archived) : {}),
         }], hasMore: !body.archived && !body.cursor,
         ...(body.trackedUnread?.includes(olderWebsiteId) ? { unreadCounts: { [olderWebsiteId]: 0 } } : {}),
         nextCursor: !body.archived && !body.cursor ? connection.connectionId + '-tail' : null });
+      }
+      if (path.endsWith('/messages') && layoutAudit) {
+        const latest = layoutRow(connection, body.externalThreadKey === 'archived-thread');
+        const dialogue = connection.connectionId === responses[0][0]
+          ? ['你好，春季画册的文件已经发到邮箱了，麻烦帮我看一下。', '收到了，装订线没问题。内页还用 150 克铜版纸吗？',
+             '对，内页不变。封面想要柔和一点的效果。', '可以试试哑粉纸，反光会少一些。', latest.lastMessagePreview]
+          : [latest.lastMessagePreview];
+        return reply(200, { items: dialogue.map((text, i) => ({
+          connectionId: connection.connectionId, channel: connection.channel, provider: connection.provider,
+          externalThreadKey: body.externalThreadKey, externalMessageId: 'msg-' + i,
+          text, attachments: [], deliveryStatus: 'delivered', direction: i % 2 ? 'outbound' : 'inbound',
+          visibility: 'public', sentAt: new Date(Date.parse(latest.updatedAt) - (dialogue.length - i - 1) * 60000).toISOString(),
+        })), hasMore: false, nextCursor: null });
       }
       if (path.endsWith('/messages') && gapAudit) {
         const page = gapStage === 'initial' ? body.cursor ? ['msg1', null] : ['msg2', 'old-msg']
@@ -472,7 +577,7 @@ audit: try {
   if (draftIdentityAudit || providerLabelsAudit || providerUnavailableAudit) {
     const until = async (condition) => {
       for (let i = 0; i < 150; i++) {
-        if (await evaluate(`Boolean(document.body) && (${condition})`)) return;
+        if (await evaluate(`Boolean(document.body) && Boolean(${condition})`)) return;
         await wait(60);
       }
       throw Error('Not observed: ' + condition + ' ' + await evaluate('document.body?.innerText.slice(-900)'));
@@ -480,6 +585,166 @@ audit: try {
     const meta = responses[1][0];
     await call('Page.navigate', { url: BASE_URL + (draftIdentityAudit
       ? '/app/chat?conversation=' + encodeURIComponent(meta + ':same-thread') : '/app/chat') });
+    if (layoutAudit) {
+      const resize = async (width, height) => {
+        await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+        await wait(260);
+      };
+      const shot = async name => {
+        if (!screenshotDir) return;
+        const result = await call('Page.captureScreenshot', { format: 'png' });
+        await writeFile(join(screenshotDir, 'chat-' + name + '.png'), Buffer.from(result.data, 'base64'));
+      };
+      const click = async selector => {
+        const node = 'document.querySelector(' + JSON.stringify(selector) + ')';
+        await until(node + '?.offsetWidth');
+        await evaluate(node + '.click()');
+      };
+      const row = index => '[data-chat-row-key="' + responses[index][0] + ':same-thread"]';
+      const checkGrid = async (inset, toolbarInset) => {
+        const grid = await evaluate(`(() => {
+          const shell = document.querySelector('.cx').getBoundingClientRect();
+          const panes = [...document.querySelectorAll('.cx-nav, .cx-detail')].filter(p => p.offsetWidth);
+          return panes.map(p => {
+            const bounds = p.getBoundingClientRect();
+            const style = getComputedStyle(p);
+            const header = p.querySelector('header');
+            const bar = header.getBoundingClientRect();
+            const edges = node => {
+              const r = node.getBoundingClientRect();
+              return [r.left - bounds.left, bounds.right - r.right].map(Math.round);
+            };
+            const content = [...p.querySelectorAll('input[type=search], .workspace-nav, .cx-row, .cx-thread-viewport, .cx-bottom')];
+            return {
+              name: p.getAttribute('aria-label'),
+              paneInset: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft].map(parseFloat),
+              bar: [Math.round(bar.top - shell.top), bar.height, ...edges(header)],
+              padding: [header.firstElementChild.getBoundingClientRect().left - bar.left,
+                bar.right - header.lastElementChild.getBoundingClientRect().right].map(Math.round),
+              overflow: header.scrollWidth > header.clientWidth + 1,
+              insets: [...new Set(content.filter(c => c.offsetWidth).flatMap(edges))],
+              bottom: Math.round(shell.bottom - bounds.bottom),
+            };
+          });
+        })()`);
+        assert.ok(grid.length);
+        for (const pane of grid) {
+          assert.deepEqual(pane.bar, [0, 40, 0, 0], pane.name);
+          assert.deepEqual(pane.paneInset, Array(4).fill(inset), pane.name);
+          assert.deepEqual(pane.padding, [toolbarInset, toolbarInset], pane.name);
+          assert.equal(pane.overflow, false, pane.name);
+          assert.deepEqual(pane.insets, [inset], pane.name);
+          assert.equal(pane.bottom, 0, pane.name);
+        }
+      };
+      const atLatest = "((v) => v && v.scrollHeight - v.clientHeight - v.scrollTop <= 1)(document.querySelector('.cx-thread-viewport'))";
+      await resize(1440, 810);
+      await until("document.querySelectorAll('[data-chat-row-key]').length >= 6");
+      await until("document.querySelectorAll('[data-slot=right-context-toolbar] button').length === 5");
+      await until("document.querySelector('[aria-label=聊天账号筛选]')?.innerText.includes('+1 202 555 0146')");
+      await until("document.querySelector('[aria-label=聊天账号筛选]')?.innerText.includes('@mori.print')");
+      assert.ok(await evaluate("document.querySelector('[aria-label=聊天账号筛选]').innerText.includes('@mori.pack · Meta 官方')"));
+      await until("Array.from(document.querySelectorAll('.cx-nav img')).every(image => image.naturalWidth > 0)");
+      await checkGrid(14, 16);
+      await shot('single');
+      await click('button[aria-label=双列]');
+      await until("document.querySelector('[data-chat-layout=double]')");
+      assert.equal(unifiedRequests.filter(r => r.path.endsWith('/messages')).length, 0);
+      await click(row(0));
+      await until("document.querySelector('.cx-thread')?.innerText.includes('哑光纸')");
+      await wait(230);
+      await checkGrid(14, 16);
+      await shot('double');
+      const split = () => evaluate(`(() => {
+        const r = s => document.querySelector(s).getBoundingClientRect();
+        const left = r('#chat-list'), right = r('#chat-reader'), handle = r('[aria-label=调整联系人列表宽度]');
+        return { left: left.width, right: right.width, x: handle.x, y: handle.y + handle.height / 2 };
+      })()`);
+      const before = await split();
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: before.x, y: before.y });
+      await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: before.x, y: before.y, button: 'left', clickCount: 1 });
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: before.x + 60, y: before.y, buttons: 1 });
+      await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: before.x + 60, y: before.y, button: 'left', clickCount: 1 });
+      await wait(170);
+      const after = await split();
+      assert.ok(after.left > before.left + 30 && after.right >= (after.left + after.right) * 0.64 - 1, JSON.stringify({before,after}));
+      await resize(1024, 680);
+      await checkGrid(14, 16);
+      await until(atLatest);
+      await click(row(1));
+      await until("document.querySelector('.cx-thread')?.innerText.includes('gold foil')");
+      await click(row(0));
+      await until("document.querySelector('.cx-thread')?.innerText.includes('哑光纸')");
+      await until(atLatest);
+      await shot('minimum');
+      const pointer = await evaluate(`(() => {
+        const r = document.querySelector('.cx-thread-viewport').getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await call('Input.dispatchMouseEvent', { type: 'mouseWheel', ...pointer, deltaX: 0, deltaY: -80 });
+      await until('!' + atLatest);
+      await resize(1024, 650);
+      assert.equal(await evaluate(atLatest), false, 'Resizing must respect a reader browsing older messages');
+      await click('[aria-label=回到最新消息]');
+      await until(atLatest);
+      await resize(390, 680);
+      await checkGrid(8, 8);
+      await shot('compact');
+      await resize(320, 568);
+      await checkGrid(8, 8);
+      await resize(1440, 810);
+      await until("document.querySelector('[data-chat-layout=double]')");
+      failNextStar = true;
+      await click('[aria-label=标记星标]');
+      await until("document.body.innerText.includes('星标更新失败')");
+      assert.equal(stars.size, 0);
+      assert.ok(await evaluate("!!document.querySelector('[aria-label=标记星标]:not(:disabled)')"));
+      await click('[aria-label=标记星标]');
+      await until("document.querySelector('[aria-label=取消星标]')");
+      assert.deepEqual([...stars], [responses[0][0] + ':same-thread']);
+      await click('nav[aria-label=会话分类] [data-workspace-row=starred]');
+      await until("document.querySelectorAll('[data-chat-row-key]').length === 1");
+      await click(row(0));
+      await click('[aria-label=取消星标]');
+      await until("document.querySelectorAll('[data-chat-row-key]').length === 0");
+      await click('nav[aria-label=会话分类] [data-workspace-row=all]');
+      await resize(1200, 330);
+      await checkGrid(14, 16);
+      assert.ok(await evaluate(`(() => {
+        const scroller = document.querySelector('[data-channel-scroll]');
+        const management = document.querySelector('[data-conversation-management]');
+        const before = management.getBoundingClientRect();
+        scroller.scrollTop = scroller.scrollHeight;
+        return scroller.scrollTop > 0 && before.y === management.getBoundingClientRect().y
+          && before.bottom <= innerHeight && scroller.getBoundingClientRect().bottom < before.top;
+      })()`), 'Channel rows scroll independently above filters');
+      await click('[aria-label=聊天账号筛选] [data-workspace-row="' + meta + '"]');
+      await until(`[...document.querySelectorAll('[data-chat-row-key]')].every(n=>n.dataset.accountId === '${meta}')`);
+      await click(row(1));
+      await until("document.querySelector('.cx-thread')?.innerText.includes('gold foil')");
+      await resize(1024, 600);
+      await shot('window');
+      await click('[aria-label=联系人信息]');
+      await until("document.querySelector('[data-slot=context-panel][aria-hidden=false]')");
+      await wait(400);
+      await checkGrid(14, 16);
+      await shot('tools');
+      assert.ok(await evaluate("document.querySelector('.cx-detail-head').getBoundingClientRect().right <= document.querySelector('[data-slot=context-panel]').getBoundingClientRect().left + 1"));
+      await click('[aria-label=收起上下文面板]');
+      await until("document.querySelector('[data-chat-layout=double]')");
+      await click('[aria-label=单列]');
+      await until("!document.querySelector('.cx-detail-head') && document.querySelector('#chat-list').offsetWidth > 0");
+      await click(row(1));
+      await until("document.querySelector('.cx-detail-head') && !document.querySelector('.cx-list-scroll')");
+      await click('[data-chat-back]');
+      await resize(570, 490);
+      await click('[aria-label=展开侧栏]');
+      await click('[aria-label=聊天账号筛选] [data-workspace-row=all]');
+      await until("document.querySelectorAll('[data-chat-row-key]').length >= 6");
+      assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"));
+      console.log('Chat modes, scoped stars, channel filters, drag, compact navigation and contact rail passed.');
+      break audit;
+    }
     if (wechatAudit) {
       const id = responses.at(-1)[0];
       const row = JSON.stringify('[data-chat-row-key="' + id + ':same-thread"]');
@@ -513,6 +778,7 @@ audit: try {
       await until("document.querySelector('.cx-visitor')?.innerText.includes('Meta visitor')");
       await evaluate("document.querySelector('button[aria-label=联系人信息]').click()");
       await until("document.querySelector('[aria-label=对话信息]')?.innerText.includes('scoped_handle')");
+      await assertContextPanelHeader(evaluate, '.cx-detail-head', '联系人信息');
       const photo = 'img[src="' + fixturePhoto + '"]';
       await until('document.querySelectorAll(' + JSON.stringify(photo) + ').length >= 2');
       await until('document.querySelector(' + JSON.stringify('[aria-label=联系人资料] ' + photo) + ')?.naturalWidth === 1');
@@ -1222,6 +1488,7 @@ audit: try {
   const hasBackOnDefault = await evaluate(`Boolean(document.querySelector('[data-chat-back]'))`);
   assert.equal(hasBackOnDefault, false, 'Default Chat entry must show list, not open a conversation');
   assert.equal(messageHistoryRequests.length, 0, 'Default Chat entry must not fetch conversation history');
+  assert.equal(await evaluate(`document.querySelectorAll('.cx-main-header button[aria-label="单列"], .cx-main-header button[aria-label="双列"]').length`), 2, 'Chat list needs both layout controls');
   assert.ok(await evaluate(`(async () => {
     const list = document.querySelector('.cx-list-scroll');
     const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));

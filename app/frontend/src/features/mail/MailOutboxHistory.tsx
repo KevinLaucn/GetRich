@@ -1,6 +1,8 @@
 import { Spinner } from '@/components/ui/spinner';
 import { useEffect, useRef, useState } from 'react';
 import { mailSendPresentation } from './mail-send-failures';
+import { hasMailFeedback, markMailFeedback } from './mail-feedback-receipts';
+import { openMailTarget } from './mail-feedback-navigation';
 import { useQuery } from '@tanstack/react-query';
 import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
@@ -46,12 +48,11 @@ export function useMailOutboxHistory(owner: string, mailbox: string, open: boole
   });
 }
 
-export function MailOutboxHistory({ owner, mailbox, address, history, open, focusedJobId, onOpen, onClose, onSentJobs }: {
+export function MailOutboxHistory({ owner, mailbox, address, history, open, focusedJobId, onClose, onSentJobs }: {
   owner: string; mailbox: string; address: string;
   history: ReturnType<typeof useMailOutboxHistory>;
   open: boolean;
   focusedJobId: string | null;
-  onOpen: () => void;
   onClose: () => void;
   onSentJobs?: (mailbox: string, jobIds: ReadonlySet<string>, signal: AbortSignal) => void;
 }) {
@@ -78,38 +79,44 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
       reviewedBySession.clear();
       reviewedGeneration = session;
     }
-    const scope = JSON.stringify([getMemoryCacheScope(), owner, mailbox]);
+    const memoryScope = getMemoryCacheScope();
+    const scope = JSON.stringify([memoryScope, owner, mailbox]);
     const previous = reviewedBySession.get(scope);
-    const findings = history.data.items.flatMap((entry) => {
-      if (entry.deliveryFailure) return [{ id: `bounce:${entry.jobId}`, job: entry.jobId, bounce: true }];
-      return entry.state === 'failed' || entry.state === 'unconfirmed'
-        ? [{ id: `${entry.state}:${entry.jobId}`, job: entry.jobId, bounce: false }] : [];
+    const reviewed = previous ?? new Set<string>();
+    if (!previous) reviewedBySession.set(scope, reviewed);
+    const newFindings = history.data.items.filter((entry) => {
+      const manual = entry.state === 'unconfirmed' &&
+        (entry.errorCode === 'send_unconfirmed' || entry.errorCode === 'send_accepted_unconfirmed');
+      if (!entry.deliveryFailure && entry.state !== 'failed' && !manual) return false;
+      const key = `${entry.deliveryFailure ? 'bounce' : entry.state}:${entry.jobId}`;
+      if (reviewed.has(key)) return false;
+      reviewed.add(key);
+      // Keep the live task's more specific recovery action. A subsequent
+      // provider bounce is new evidence even after a successful submission.
+      const id = `mail-outbox:${entry.jobId}`;
+      return Boolean(entry.deliveryFailure) || (!notify.has(id) && !hasMailFeedback(id, memoryScope));
     });
-    const newFindings = previous
-      ? findings.filter(({ id }) => !previous.has(id))
-      : findings;
-    if (!previous) {
-      reviewedBySession.set(scope, new Set(findings.map(({ id }) => id)));
-    } else {
-      for (const { id } of newFindings) previous.add(id);
+    // History remains available everywhere. A passive tab must not replay
+    // findings already seen during a background refresh on its next focus.
+    if (!newFindings.length || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    for (const entry of newFindings) {
+      if (entry.state === 'failed') markMailFeedback(`mail-outbox:${entry.jobId}`, memoryScope);
     }
-    if (newFindings.length === 0) return;
     const one = newFindings.length === 1 ? newFindings[0] : null;
+    const copy = one && !one.deliveryFailure ? mailSendPresentation(one.state, one.errorCode) : null;
     notify.warning({
-      id: one ? `mail-outbox:${one.job}` : `mail-outbox-history:${mailbox}`,
+      id: one ? `mail-outbox:${one.jobId}` : `mail-outbox-history:${mailbox}`,
       event: 'mailSendFailed',
       source: 'mail',
-      title: one
-        ? (one.bounce ? '邮箱服务报告退信' : '有一封邮件的发送需要查看')
-        : `有 ${newFindings.length} 封邮件的发送需要查看`,
+      duration: Infinity,
+      title: one ? copy?.title ?? '邮箱服务报告退信' : `有 ${newFindings.length} 封邮件的发送需要查看`,
+      description: copy?.detail ?? undefined,
       action: {
         label: '查看发送记录',
-        onClick: () => {
-          if (active.current && session === getCacheSessionGeneration()) onOpen();
-        },
+        onClick: () => openMailTarget({ folder: '已发送', mailbox, jobId: one?.jobId ?? null }, memoryScope),
       },
     });
-  }, [history.data, history.isError, owner, mailbox, onOpen]);
+  }, [history.data, history.isError, owner, mailbox]);
 
   async function cancel(row: Entry) {
     if (cancelling || !row.undoUntil || Date.parse(row.undoUntil) <= Date.now()) {
@@ -118,17 +125,18 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
     }
     setCancelling(row.jobId);
     const session = getCacheSessionGeneration();
+    const id = `mail-outbox:${row.jobId}`;
     try {
       const result = await cancelMailSend(row.jobId);
       if (!active.current || session !== getCacheSessionGeneration()) return;
       if (result.cancelled) {
-        notify.success({ source: 'mail', title: '已撤销发送。' });
+        notify.success({ id, source: 'mail', title: '已撤销发送' });
       } else {
-        notify.warning({ source: 'mail', title: '这封邮件已无法撤销，请查看最新状态。' });
+        notify.warning({ id, source: 'mail', title: '这封邮件已无法撤销，请查看最新状态。' });
       }
     } catch {
       if (active.current && session === getCacheSessionGeneration()) {
-        notify.error({ source: 'mail', title: '撤销结果待确认，请查看最新状态。' });
+        notify.error({ id, source: 'mail', title: '撤销结果待确认，请查看最新状态。' });
       }
     } finally {
       if (active.current && session === getCacheSessionGeneration()) {

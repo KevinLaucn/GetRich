@@ -1,6 +1,6 @@
 use super::client::{
-    META_GRAPH_VERSION, MetaGraphErrorEnvelope, build_meta_http_client, map_meta_error,
-    read_bounded_json,
+    META_GRAPH_BASE as IG_GRAPH_BASE, META_GRAPH_VERSION, MetaGraphErrorEnvelope, app_access_token,
+    build_meta_http_client, graph_json, map_meta_error, read_bounded_json, validated_next_cursor,
 };
 use async_trait::async_trait;
 use getrich_core::chat::{
@@ -9,31 +9,32 @@ use getrich_core::chat::{
     MessagePage, MessageVisibility, ProviderAuthContext, SendMessageCommand, SendMessageReceipt,
 };
 use serde::Deserialize;
+use std::collections::HashSet;
 
-const IG_OAUTH_AUTHORIZE_URL: &str = "https://www.instagram.com/oauth/authorize";
-const IG_OAUTH_TOKEN_URL: &str = "https://api.instagram.com/oauth/access_token";
-const IG_GRAPH_BASE: &str = "https://graph.instagram.com";
+/// Only the two scopes needed by the inbox. The configuration can contain
+/// additional permissions, which do not enable any extra Chat capability.
+pub const INSTAGRAM_REQUIRED_SCOPES: &[&str] = &["instagram_basic", "instagram_manage_messages"];
 
-/// Instagram API with Instagram Login 最小必要权限集。
-/// 严禁与 Facebook Login 权限混用。
-pub const INSTAGRAM_REQUIRED_SCOPES: &[&str] = &[
-    "instagram_business_basic",
-    "instagram_business_manage_messages",
-];
-
-/// 构造 Instagram Business Login 官方 OAuth 授权 URL。
-pub fn build_instagram_oauth_url(app_id: &str, redirect_uri: &str, state: &str) -> String {
-    let scopes = INSTAGRAM_REQUIRED_SCOPES.join(",");
+pub fn build_instagram_oauth_url(
+    app_id: &str,
+    config_id: &str,
+    redirect_uri: &str,
+    state: &str,
+) -> String {
     crate::oauth::authorization_url(
-        IG_OAUTH_AUTHORIZE_URL,
+        "https://www.facebook.com/dialog/oauth",
         app_id,
         redirect_uri,
         state,
-        &scopes,
+        "",
         None,
-        &[("enable_fb_login", "false"), ("force_reauth", "true")],
+        &[
+            ("config_id", config_id),
+            ("prompt", "login"),
+            ("display", "popup"),
+        ],
     )
-    .expect("valid static ig oauth url")
+    .expect("valid static Unified Login URL")
 }
 
 #[derive(Deserialize)]
@@ -56,97 +57,102 @@ impl InstagramId {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum GrantedScopes {
-    Csv(String),
-    List(Vec<String>),
-}
-
-impl GrantedScopes {
-    fn contains_required(&self) -> bool {
-        match self {
-            Self::Csv(scopes) => INSTAGRAM_REQUIRED_SCOPES.iter().all(|required| {
-                scopes
-                    .split([',', ' '])
-                    .any(|scope| scope.trim() == *required)
-            }),
-            Self::List(scopes) => INSTAGRAM_REQUIRED_SCOPES
-                .iter()
-                .all(|required| scopes.iter().any(|scope| scope == required)),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct InstagramShortTokenResponse {
-    access_token: String,
-    user_id: InstagramId,
-    permissions: Option<GrantedScopes>,
-}
-
-// Official Business Login and /me examples use data:[{...}]. Some older
-// responses are bare objects; accept either but never accept ambiguous or
-// empty envelopes, and never derive a professional ID from an app-scoped ID.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum SingleResponse<T> {
-    Wrapped { data: Vec<T> },
-    Bare(T),
-}
-
-impl<T> SingleResponse<T> {
-    fn into_one(self) -> Result<(T, bool), ChatCoreError> {
-        match self {
-            Self::Wrapped { mut data } if data.len() == 1 => {
-                Ok((data.pop().expect("one response"), true))
-            }
-            Self::Wrapped { .. } => Err(ChatCoreError::UpstreamUnavailable),
-            Self::Bare(value) => Ok((value, false)),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-pub struct InstagramLongTokenResponse {
+pub struct InstagramToken {
     pub access_token: String,
-    pub token_type: Option<String>,
     pub expires_in: Option<u64>,
 }
 
-pub struct InstagramOAuthToken {
-    pub token: InstagramLongTokenResponse,
-    /// The authorization exchange's app-scoped ID. It is never the key by
-    /// which webhook events/conversations are routed.
-    pub authorization_subject: String,
-    legacy_bare: bool,
+pub struct InstagramGrant {
+    pub client_business_id: String,
+    pub accounts: Vec<InstagramProfile>,
+    pub granted_scopes: Vec<String>,
+    pub expires_at_ms: Option<i64>,
+    pub non_expiring: bool,
 }
 
-impl InstagramOAuthToken {
-    pub fn matches_profile(&self, profile: &InstagramProfile) -> bool {
-        // Current Business Login uses app-scoped ID in the token response.
-        // Older bare responses have also used the native ID; accept that only
-        // when it equals the independently verified professional user_id.
-        profile.app_scoped_id.as_deref() == Some(self.authorization_subject.as_str())
-            || (self.legacy_bare && profile.user_id == self.authorization_subject)
-    }
-}
-
-#[derive(Debug)]
 pub struct InstagramProfile {
     pub user_id: String,
-    pub app_scoped_id: Option<String>,
     pub username: Option<String>,
     pub name: Option<String>,
     pub profile_picture_url: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct InstagramProfileResponse {
-    user_id: InstagramId,
-    id: Option<InstagramId>,
+struct AssignedAccount {
+    id: InstagramId,
     username: Option<String>,
     name: Option<String>,
     profile_picture_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GranularScope {
+    scope: String,
+    target_ids: Option<Vec<InstagramId>>,
+}
+
+#[derive(Deserialize)]
+struct TokenMetadata {
+    is_valid: bool,
+    app_id: Option<InstagramId>,
+    expires_at: Option<u64>,
+    data_access_expires_at: Option<u64>,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default)]
+    granular_scopes: Vec<GranularScope>,
+}
+
+impl TokenMetadata {
+    fn validate(&self, app_id: &str) -> Result<(Option<i64>, bool), ChatCoreError> {
+        if !self.is_valid || !self.app_id.as_ref().is_some_and(|id| id.matches(app_id)) {
+            return Err(ChatCoreError::Unauthorized);
+        }
+        if !INSTAGRAM_REQUIRED_SCOPES
+            .iter()
+            .all(|required| self.scopes.iter().any(|s| s == required))
+        {
+            return Err(ChatCoreError::PermissionDenied);
+        }
+        // Token lifetime and access to data can end independently. An absent
+        // deadline is unknown. Only an explicit zero on a verified app token
+        // can support the configured never-expiring policy.
+        let deadline = [self.expires_at, self.data_access_expires_at]
+            .into_iter()
+            .flatten()
+            .filter(|v| *v > 0)
+            .min()
+            .map(|seconds| {
+                i64::try_from(seconds)
+                    .ok()
+                    .and_then(|s| s.checked_mul(1000))
+                    .ok_or(ChatCoreError::UpstreamUnavailable)
+            })
+            .transpose()?;
+        if deadline.is_some_and(|ms| ms <= chrono::Utc::now().timestamp_millis()) {
+            return Err(ChatCoreError::Unauthorized);
+        }
+        Ok((deadline, self.expires_at == Some(0) && deadline.is_none()))
+    }
+
+    fn permits(&self, id: &str) -> bool {
+        self.granular_scopes.iter().all(|entry| {
+            !INSTAGRAM_REQUIRED_SCOPES.contains(&entry.scope.as_str())
+                || entry
+                    .target_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.iter().any(|target| target.matches(id)))
+        })
+    }
+}
+
+impl InstagramId {
+    fn matches(&self, expected: &str) -> bool {
+        match self {
+            Self::Text(id) => id == expected,
+            Self::Number(id) => id.to_string() == expected,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -207,133 +213,144 @@ struct IgSendResponse {
     recipient_id: Option<String>,
 }
 
-fn validate_short_response(
-    response: SingleResponse<InstagramShortTokenResponse>,
-) -> Result<(String, String, bool), ChatCoreError> {
-    let (short, wrapped) = response.into_one()?;
-    if short.access_token.trim().is_empty() {
-        return Err(ChatCoreError::Unauthorized);
-    }
-    // Explicitly denied scopes must fail immediately. Historical bare responses
-    // may omit the scope field: the callback still must verify profile access
-    // AND successfully probe/subscribe the messaging edge before persisting.
-    if short
-        .permissions
-        .as_ref()
-        .is_some_and(|permissions| !permissions.contains_required())
-        || (wrapped && short.permissions.is_none())
-    {
-        return Err(ChatCoreError::PermissionDenied);
-    }
-    let authorization_subject = short.user_id.into_valid_string()?;
-    Ok((short.access_token, authorization_subject, !wrapped))
-}
-
-/// 第一步：用授权码换取 Instagram 短期 Token；第二步：换取 60 天长期 Token。
-pub async fn exchange_instagram_code_for_long_token(
+/// Unified Login exchanges the code directly for a BISU credential. This
+/// endpoint uses Meta app credentials, with no Instagram token exchange step.
+pub async fn exchange_instagram_code(
     http: &reqwest::Client,
     app_id: &str,
     app_secret: &str,
-    redirect_uri: &str,
     code: &str,
-) -> Result<InstagramOAuthToken, ChatCoreError> {
-    let resp = http
-        .post(IG_OAUTH_TOKEN_URL)
-        .form(&crate::oauth::code_token_form(
-            app_id,
-            Some(app_secret),
-            redirect_uri,
-            code,
-            None,
-        ))
-        .send()
-        .await
-        .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        let err = read_bounded_json::<MetaGraphErrorEnvelope>(resp)
-            .await
-            .ok()
-            .map(|e| e.error);
-        return Err(map_meta_error(status, err));
-    }
-    let response = read_bounded_json::<SingleResponse<InstagramShortTokenResponse>>(resp).await?;
-    let (short_access_token, authorization_subject, legacy_bare) =
-        validate_short_response(response)?;
+) -> Result<InstagramToken, ChatCoreError> {
+    fetch_bisu(http, IG_GRAPH_BASE, app_id, app_secret, code).await
+}
 
-    let long_resp = http
-        .get(format!("{IG_GRAPH_BASE}/access_token"))
-        .query(&[
-            ("grant_type", "ig_exchange_token"),
-            ("client_secret", app_secret),
-            ("access_token", short_access_token.as_str()),
-        ])
-        .send()
-        .await
-        .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-    if !long_resp.status().is_success() {
-        let status = long_resp.status().as_u16();
-        let err = read_bounded_json::<MetaGraphErrorEnvelope>(long_resp)
-            .await
-            .ok()
-            .map(|e| e.error);
-        return Err(map_meta_error(status, err));
-    }
-    let token: InstagramLongTokenResponse = read_bounded_json(long_resp).await?;
-    if token.access_token.trim().is_empty()
-        || token
-            .expires_in
-            .is_none_or(|seconds| seconds <= 24 * 60 * 60)
-    {
+async fn fetch_bisu(
+    http: &reqwest::Client,
+    base: &str,
+    app_id: &str,
+    app_secret: &str,
+    code: &str,
+) -> Result<InstagramToken, ChatCoreError> {
+    let token: InstagramToken = graph_json(
+        http.get(format!("{base}/{META_GRAPH_VERSION}/oauth/access_token"))
+            .query(&[
+                ("client_id", app_id),
+                ("client_secret", app_secret),
+                ("code", code),
+            ]),
+    )
+    .await?;
+    if token.access_token.trim().is_empty() {
         return Err(ChatCoreError::UpstreamUnavailable);
     }
-    Ok(InstagramOAuthToken {
-        token,
-        authorization_subject,
-        legacy_bare,
+    Ok(token)
+}
+
+pub async fn inspect_instagram_grant(
+    http: &reqwest::Client,
+    app_id: &str,
+    app_secret: &str,
+    token: &str,
+) -> Result<InstagramGrant, ChatCoreError> {
+    inspect_bisu(http, IG_GRAPH_BASE, app_id, app_secret, token).await
+}
+
+async fn inspect_bisu(
+    http: &reqwest::Client,
+    base: &str,
+    app_id: &str,
+    app_secret: &str,
+    token: &str,
+) -> Result<InstagramGrant, ChatCoreError> {
+    #[derive(Deserialize)]
+    struct Inspection {
+        data: TokenMetadata,
+    }
+    #[derive(Deserialize)]
+    struct Business {
+        client_business_id: InstagramId,
+    }
+
+    let app_token = app_access_token(http, base, app_id, app_secret).await?;
+    let Inspection { data } = graph_json(
+        http.get(format!("{base}/{META_GRAPH_VERSION}/debug_token"))
+            .bearer_auth(app_token)
+            .query(&[("input_token", token)]),
+    )
+    .await?;
+    let (expires_at_ms, non_expiring) = data.validate(app_id)?;
+    // /me.id is the system user, never the Instagram professional account.
+    let business: Business = graph_json(
+        http.get(format!("{base}/{META_GRAPH_VERSION}/me"))
+            .bearer_auth(token)
+            .query(&[("fields", "client_business_id")]),
+    )
+    .await?;
+    let client_business_id = business.client_business_id.into_valid_string()?;
+    let mut accounts = Vec::new();
+    let mut seen_accounts = HashSet::new();
+    let mut seen_cursors = HashSet::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut request = http
+            .get(format!(
+                "{base}/{META_GRAPH_VERSION}/me/assigned_instagram_accounts"
+            ))
+            .bearer_auth(token)
+            .query(&[("fields", "id,username"), ("limit", "100")]);
+        if let Some(after) = cursor.as_deref() {
+            request = request.query(&[("after", after)]);
+        }
+        let list: IgList<AssignedAccount> = graph_json(request).await?;
+        for account in list.data {
+            let user_id = account.id.into_valid_string()?;
+            if !data.permits(&user_id) {
+                return Err(ChatCoreError::PermissionDenied);
+            }
+            if !seen_accounts.insert(user_id.clone()) {
+                return Err(ChatCoreError::UpstreamUnavailable);
+            }
+            accounts.push(InstagramProfile {
+                user_id,
+                username: account.username,
+                name: account.name,
+                profile_picture_url: account.profile_picture_url,
+            });
+        }
+        // Never follow paging.next. Graph may put credentials in its query.
+        let Some(after) = validated_next_cursor(
+            list.paging.as_ref().is_some_and(|p| p.next.is_some()),
+            list.paging.and_then(|p| p.cursors).and_then(|c| c.after),
+            cursor.as_deref(),
+        )?
+        else {
+            break;
+        };
+        if !seen_cursors.insert(after.clone()) || seen_cursors.len() >= 100 {
+            return Err(ChatCoreError::UpstreamUnavailable);
+        }
+        cursor = Some(after);
+    }
+    if accounts.is_empty() {
+        return Err(ChatCoreError::PermissionDenied);
+    }
+    Ok(InstagramGrant {
+        client_business_id,
+        accounts,
+        granted_scopes: data.scopes,
+        expires_at_ms,
+        non_expiring,
     })
 }
 
-/// Instagram Login refresh requires an unexpired long-lived token at least
-/// 24h old. Call only towards the end of its lifetime; never blindly retry.
-pub async fn refresh_instagram_access_token(
-    http: &reqwest::Client,
-    token: &str,
-) -> Result<InstagramLongTokenResponse, ChatCoreError> {
-    let resp = http
-        .get(format!("{IG_GRAPH_BASE}/refresh_access_token"))
-        .query(&[("grant_type", "ig_refresh_token"), ("access_token", token)])
-        .send()
-        .await
-        .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        return Err(map_meta_error(
-            status,
-            read_bounded_json::<MetaGraphErrorEnvelope>(resp)
-                .await
-                .ok()
-                .map(|e| e.error),
-        ));
-    }
-    read_bounded_json(resp).await
-}
-
-/// Verify the actual bound messaging account, not merely a generic profile.
 pub async fn check_instagram_account_authorization(
     http: &reqwest::Client,
     ig_id: &str,
     token: &str,
 ) -> Result<AuthorizationState, ChatCoreError> {
-    let result = async {
-        let profile = fetch_instagram_profile(http, token).await?;
-        if profile.user_id != ig_id {
-            return Err(ChatCoreError::PermissionDenied);
-        }
-        super::client::probe_conversations(http, IG_GRAPH_BASE, ig_id, token, "instagram").await
-    }
-    .await;
-    super::client::classify_scoped_health(result)
+    super::client::classify_scoped_health(
+        super::client::probe_conversations(http, IG_GRAPH_BASE, ig_id, token, "instagram").await,
+    )
 }
 
 pub async fn subscribe_instagram_account(
@@ -346,44 +363,6 @@ pub async fn subscribe_instagram_account(
         .await
 }
 
-/// 读取当前授权的 Instagram 专业账号资料。
-pub async fn fetch_instagram_profile(
-    http: &reqwest::Client,
-    access_token: &str,
-) -> Result<InstagramProfile, ChatCoreError> {
-    let resp = http
-        .get(format!("{IG_GRAPH_BASE}/{META_GRAPH_VERSION}/me"))
-        .bearer_auth(access_token)
-        .query(&[("fields", "id,user_id,username,name,profile_picture_url")])
-        .send()
-        .await
-        .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        let err = read_bounded_json::<MetaGraphErrorEnvelope>(resp)
-            .await
-            .ok()
-            .map(|e| e.error);
-        return Err(map_meta_error(status, err));
-    }
-    let response = read_bounded_json::<SingleResponse<InstagramProfileResponse>>(resp).await?;
-    normalize_profile_response(response)
-}
-
-fn normalize_profile_response(
-    response: SingleResponse<InstagramProfileResponse>,
-) -> Result<InstagramProfile, ChatCoreError> {
-    let (raw, _) = response.into_one()?;
-    Ok(InstagramProfile {
-        user_id: raw.user_id.into_valid_string()?,
-        app_scoped_id: raw.id.map(InstagramId::into_valid_string).transpose()?,
-        username: raw.username,
-        name: raw.name,
-        profile_picture_url: raw.profile_picture_url,
-    })
-}
-
-/// Instagram 官方 `ChatProviderAdapter`（基于 Instagram API with Instagram Login）。
 pub struct MetaInstagramChatAdapter {
     http: reqwest::Client,
     graph_base: String,
@@ -556,6 +535,7 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
                             .and(m.message)
                     });
                 Ok(ChatConversation {
+                    starred: false,
                     connection_id: connection.connection_id,
                     conversation_id: None,
                     display_number: None,
@@ -734,9 +714,8 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
         let resp = self
             .http
             .post(format!(
-                "{}/{}/{ig_id}/messages",
-                self.graph_base,
-                super::client::send_version(command)
+                "{}/{META_GRAPH_VERSION}/{ig_id}/messages",
+                self.graph_base
             ))
             .bearer_auth(&auth.access_token)
             .json(&super::client::send_body(command, true)?)
@@ -780,74 +759,123 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
 #[cfg(test)]
 mod oauth_contract_tests {
     use super::*;
+    use crate::meta::tests::graph_fixture;
 
-    // Official Business Login data-array example; token contents are synthetic.
-    #[test]
-    fn official_token_and_profile_envelopes_preserve_distinct_identity() {
-        let token: SingleResponse<InstagramShortTokenResponse> = serde_json::from_str(
-            r#"{"data":[{"access_token":"fixture","user_id":"1020","permissions":"instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments"}]}"#).unwrap();
-        let (access, subject, bare) = validate_short_response(token).unwrap();
-        assert_eq!(access, "fixture");
-        assert_eq!(subject, "1020");
-        assert!(!bare);
-        // The official /me user_id is the professional account identity and may
-        // differ from the id field (the app-scoped ID).
-        let profile = normalize_profile_response(
-            serde_json::from_str(
-                r#"{"data":[{"id":"1020","user_id":"17840001","username":"fixture"}]}"#,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let grant = InstagramOAuthToken {
-            token: InstagramLongTokenResponse {
-                access_token: "long".to_owned(),
-                token_type: Some("bearer".to_owned()),
-                expires_in: Some(5183944),
-            },
-            authorization_subject: subject,
-            legacy_bare: bare,
-        };
-        assert_eq!(profile.user_id, "17840001");
-        assert!(grant.matches_profile(&profile));
-        let wrong = normalize_profile_response(
-            serde_json::from_str(r#"{"id":"888","user_id":"17840001"}"#).unwrap(),
-        )
-        .unwrap();
-        assert!(!grant.matches_profile(&wrong));
+    const APP_TOKEN: &str = r#"{"access_token":"app-fixture"}"#;
+    const INSPECTION: &str = r#"{"data":{"is_valid":true,"app_id":"123","expires_at":0,"scopes":["instagram_basic","instagram_manage_messages","instagram_manage_comments"]}}"#;
+    const BUSINESS: &str = r#"{"client_business_id":"321","id":"700"}"#;
+    const FIRST: &str = r#"{"data":[{"id":"101","username":"first"}],"paging":{"next":"https://example.invalid/ignore","cursors":{"after":"cursor-first"}}}"#;
 
-        // Historical bare responses use numeric or string IDs. They never
-        // permit falling back to an id-only profile or ignoring denied scopes.
-        assert!(
-            validate_short_response(
-                serde_json::from_str(r#"{"access_token":"fixture","user_id":1020}"#).unwrap()
-            )
-            .unwrap()
-            .2
-        );
-        assert!(
-            serde_json::from_str::<SingleResponse<InstagramProfileResponse>>(r#"{"id":"1020"}"#)
-                .is_err()
-        );
-        assert!(matches!(validate_short_response(serde_json::from_str(r#"{"data":[{"access_token":"fixture","user_id":"1020","permissions":"instagram_business_basic"}]}"#).unwrap()), Err(ChatCoreError::PermissionDenied)));
+    #[tokio::test]
+    async fn bisu_exchange_checks_app_and_paginates_the_assigned_accounts() {
+        let (base, fixture) = graph_fixture([
+            r#"{"access_token":"bisu-fixture"}"#,
+            APP_TOKEN,
+            INSPECTION,
+            BUSINESS,
+            FIRST,
+            r#"{"data":[{"id":102,"username":"second"}]}"#,
+        ])
+        .await;
+        let http = build_meta_http_client().unwrap();
+        let token = fetch_bisu(&http, &base, "123", "fixture", "test-code")
+            .await
+            .unwrap();
+        assert_eq!(token.expires_in, None);
+        let grant = inspect_bisu(&http, &base, "123", "fixture", &token.access_token)
+            .await
+            .unwrap();
+        assert_eq!(grant.client_business_id, "321");
+        assert_eq!(grant.accounts.len(), 2);
+        assert_eq!(grant.accounts[0].user_id, "101");
+        assert_eq!(grant.accounts[1].user_id, "102");
+        assert_eq!(grant.granted_scopes.len(), 3);
+        assert!(grant.non_expiring);
+        assert_eq!(grant.expires_at_ms, None);
+        let requests = fixture.await.unwrap();
+        assert!(requests[0].starts_with(
+            "GET /v27.0/oauth/access_token?client_id=123&client_secret=fixture&code=test-code "
+        ));
+        assert!(requests[1].contains("grant_type=client_credentials"));
+        assert!(requests[2].starts_with("GET /v27.0/debug_token?input_token=bisu-fixture "));
+        assert!(requests[2].contains("Bearer app-fixture"));
+        assert!(requests[3].starts_with("GET /v27.0/me?fields=client_business_id "));
+        for req in &requests[3..] {
+            assert!(req.contains("Bearer bisu-fixture"));
+            assert!(!req.contains("app-fixture"));
+        }
+        assert!(requests[4].starts_with("GET /v27.0/me/assigned_instagram_accounts?"));
+        assert!(!requests[4].contains("after="));
+        assert!(requests[5].contains("after=cursor-first"));
+    }
+
+    #[tokio::test]
+    async fn bisu_rejects_incomplete_ambiguous_or_empty_asset_lists() {
+        let http = build_meta_http_client().unwrap();
+        for last in [
+            r#"{"data":[{"id":101}]}"#,
+            r#"{"data":[{"id":102}],"paging":{"next":"next","cursors":{"after":"cursor-first"}}}"#,
+            r#"{"data":[{"id":102}],"paging":{"next":"next"}}"#,
+        ] {
+            let (base, fixture) =
+                graph_fixture([APP_TOKEN, INSPECTION, BUSINESS, FIRST, last]).await;
+            assert!(
+                inspect_bisu(&http, &base, "123", "fixture", "fixture")
+                    .await
+                    .is_err()
+            );
+            fixture.await.unwrap();
+        }
+        let (base, fixture) =
+            graph_fixture([APP_TOKEN, INSPECTION, BUSINESS, r#"{"data":[]}"#]).await;
         assert!(matches!(
-            validate_short_response(
-                serde_json::from_str(r#"{"data":[{"access_token":"fixture","user_id":"1020"}]}"#)
-                    .unwrap()
-            ),
+            inspect_bisu(&http, &base, "123", "fixture", "fixture").await,
             Err(ChatCoreError::PermissionDenied)
         ));
-        assert!(
-            normalize_profile_response(
-                serde_json::from_str(r#"{"data":[{"user_id":"100"},{"user_id":"200"}]}"#).unwrap()
-            )
-            .is_err()
+        fixture.await.unwrap();
+    }
+
+    #[test]
+    fn inspect_scope_identity_and_deadline_independently() {
+        let mut metadata: TokenMetadata = serde_json::from_str(r#"{
+            "is_valid":true,"app_id":"123",
+            "scopes":["instagram_basic","instagram_manage_messages"],
+            "granular_scopes":[{"scope":"instagram_basic"},{"scope":"instagram_manage_messages","target_ids":["201",202]}]
+        }"#).unwrap();
+        assert_eq!(metadata.validate("123").unwrap(), (None, false));
+        assert!(metadata.permits("201"));
+        assert!(metadata.permits("202"));
+        assert!(!metadata.permits("203"));
+        assert!(matches!(
+            metadata.validate("124"),
+            Err(ChatCoreError::Unauthorized)
+        ));
+        metadata.expires_at = Some(0);
+        assert_eq!(metadata.validate("123").unwrap(), (None, true));
+        let future = u64::try_from(chrono::Utc::now().timestamp()).unwrap() + 3600;
+        metadata.data_access_expires_at = Some(future);
+        assert_eq!(
+            metadata.validate("123").unwrap(),
+            (Some(future as i64 * 1000), false)
         );
-        let documented_profile = normalize_profile_response(
-            serde_json::from_str(r#"{"data":[{"user_id":"17840001","username":"fixture"}]}"#)
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(documented_profile.user_id, "17840001");
+        metadata.expires_at = Some(1);
+        assert!(matches!(
+            metadata.validate("123"),
+            Err(ChatCoreError::Unauthorized)
+        ));
+        metadata.expires_at = Some(u64::MAX);
+        metadata.data_access_expires_at = None;
+        assert!(metadata.validate("123").is_err());
+        metadata.expires_at = None;
+        metadata.scopes.pop();
+        assert!(matches!(
+            metadata.validate("123"),
+            Err(ChatCoreError::PermissionDenied)
+        ));
+        metadata.is_valid = false;
+        assert!(matches!(
+            metadata.validate("123"),
+            Err(ChatCoreError::Unauthorized)
+        ));
     }
 }

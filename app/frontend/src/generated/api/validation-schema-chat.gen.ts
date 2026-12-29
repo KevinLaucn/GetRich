@@ -39,6 +39,18 @@ export const zChatConnectionMessagesRequest = z.object({
     limit: z.int().gte(0).nullish()
 });
 
+export const zChatConnectionStarRequest = z.strictObject({
+    authGeneration: z.uuid(),
+    configurationRevision: z.uuid(),
+    connectionId: z.uuid(),
+    externalThreadKey: z.string(),
+    starred: z.boolean()
+});
+
+export const zChatConnectionStarResponse = z.object({
+    starred: z.boolean()
+});
+
 export const zChatParticipantRequest = z.strictObject({
     authGeneration: z.uuid(),
     configurationRevision: z.uuid(),
@@ -190,6 +202,7 @@ export const zChatConversation = z.object({
     participantUsername: z.string().nullish(),
     presence: zPresenceStatus.nullish(),
     provider: zChatProviderKind,
+    starred: z.boolean().optional(),
     unreadCount: z.int().gte(0),
     unreadCountKnown: z.boolean().nullish(),
     updatedAt: z.string()
@@ -390,6 +403,8 @@ export const zPostConnectionSendBody = zChatConnectionSendRequest;
 export const zPostConnectionSendIntentBody = zChatSendIntentQuery;
 
 export const zPostConnectionResolveSendIntentBody = zChatResolveSendIntentRequest;
+
+export const zPostConnectionStarBody = zChatConnectionStarRequest;
 
 export const zGetConnectionCapabilitiesPath = z.object({
     connection_id: z.uuid()

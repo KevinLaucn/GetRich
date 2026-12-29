@@ -49,6 +49,7 @@ import {
   type CustomsDeclarationFields,
 } from '@/components/common/shipping-customs-model';
 import { IntegrationBrand } from '@/components/common/IntegrationBrand';
+import { workspacePaths } from '@/config/page-paths';
 import { navigateTo } from '@/lib/browser-navigation';
 import { toolsApi } from '@/services/tools';
 import type { ShippingRateQuoteResponse } from '@/generated/api/types.gen';
@@ -489,7 +490,7 @@ export function ShippingRatePage({ settings }: { settings: Settings }) {
           variant="ghost"
           size="icon"
           aria-label="返回工具"
-          onClick={() => navigateTo('/app/tools')}
+          onClick={() => navigateTo(workspacePaths.tools)}
         >
           <ArrowLeft aria-hidden="true" />
         </Button>

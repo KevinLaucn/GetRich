@@ -174,6 +174,7 @@ impl ChatProviderAdapter for WebsiteNativeChatAdapter {
         let items = rows
             .into_iter()
             .map(|r| ChatConversation {
+                starred: false,
                 connection_id: connection.connection_id,
                 conversation_id: Some(r.id),
                 display_number: r.display_number.map(|n| n as u64),

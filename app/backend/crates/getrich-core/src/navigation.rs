@@ -12,7 +12,8 @@ pub const WORKSPACE_PATHS: &[&str] = &[
     "/app/tasks",
     "/app/vault",
     "/app/tools",
-    "/app/webdav",
+    "/app/tools/shipping-rates",
+    "/app/tools/webdav",
     "/app/settings",
 ];
 
@@ -137,16 +138,33 @@ mod tests {
         assert!(is_app_page_path("/app/settings/account"));
         assert!(is_app_page_path("/app/contacts/r1"));
         assert!(is_app_page_path("/app/contacts/company/c1"));
-        assert!(is_app_page_path("/app/webdav"));
+        for path in [
+            "/app/tools",
+            "/app/tools/shipping-rates",
+            "/app/tools/webdav",
+        ] {
+            assert!(is_app_page_path(path));
+            assert_eq!(workspace_redirect_path(path), None);
+            assert_eq!(
+                workspace_redirect_path(&format!("{path}/")).as_deref(),
+                Some(path)
+            );
+        }
+        for path in [
+            "/webdav",
+            "/app/webdav",
+            "/app/webdav/",
+            "/app/tools/other",
+            "/app/tools/webdav/files",
+        ] {
+            assert!(!is_app_page_path(path));
+            assert_eq!(workspace_redirect_path(path), None);
+        }
         assert!(!is_app_page_path("/dav"));
         assert!(!is_app_page_path("/dav/"));
         assert!(!is_app_page_path("/dav/Tampermonkey/scripts.json"));
         assert_eq!(workspace_redirect_path("/dav"), None);
         assert_eq!(workspace_redirect_path("/dav/"), None);
-        assert_eq!(
-            workspace_redirect_path("/webdav"),
-            Some("/app/webdav".to_string())
-        );
         assert!(!is_app_page_path("/app/contacts/company"));
         assert!(!is_app_page_path("/app/quotes"));
         assert_eq!(workspace_redirect_path("/quotes"), None);

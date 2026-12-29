@@ -20,6 +20,7 @@ export type NotificationSource =
   | 'update';
 
 export type NotificationPriority = 'low' | 'normal' | 'high' | 'critical';
+export type NotificationPlacement = 'top' | 'corner';
 
 export interface NotificationAction {
   label: ReactNode;
@@ -34,6 +35,9 @@ export interface NotificationInput {
   tone?: NotificationTone;
   priority?: NotificationPriority;
   duration?: number;
+  placement?: NotificationPlacement;
+  /** Absolute server-provided deadline in Unix milliseconds. Never extended by hovering. */
+  undoUntil?: number;
 
   title?: string;
   subtitle?: ReactNode;
@@ -43,6 +47,8 @@ export interface NotificationInput {
   href?: string;
   linkLabel?: string;
   action?: NotificationAction;
+  /** User-initiated close or swipe only, excluding timeout, navigation and programmatic cleanup. */
+  onDismiss?: () => void;
 
   icon?: ReactNode;
   email?: string;
@@ -65,6 +71,8 @@ export interface ResolvedNotification extends NotificationInput {
   tone: NotificationTone;
   priority: NotificationPriority;
   duration: number;
+  placement: NotificationPlacement;
   createdAt: number;
   shownAt?: number;
+  expiresAt?: number;
 }

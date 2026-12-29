@@ -32,13 +32,17 @@ npm run build
 
 ## GitHub 自动构建镜像
 
+联调客户目录与详情时，用 `GETRICH_PRODUCTION_BUILD=1 FACAI_ACCOUNT_API_BUILD=1 npm run build` 构建账号版，再运行 `GETRICH_CRM_DIST="$PWD/dist" bash app/backend/tests/run-rust-postgres.sh --test contracts_and_protocol crm_file_download_returns_exact_bytes_and_rejects_cross_account_files_over_http`。隔离的 Chromium 登录本地 Axum 服务，核对窄屏、筛选、页签和编辑结果，再从临时 PostgreSQL 回读星标、备注及任务状态。此路径无需接入外部邮箱或社媒账号。
+
 CRM 设置与搜索详情运行 `node scripts/browser/crm-settings.mjs`，聊天数据与图片预览运行 `node scripts/browser/focus-audit.mjs --chat-data-only`，邮件撤销与切换发件人运行 `node scripts/browser/focus-audit.mjs --mail-send-queue`。脚本使用隔离的 Chrome 配置及测试数据，不访问真实客户、邮箱或外部集成。
 
 Zernio 的集成配置、Chat 收发与部署边界见 [Zernio 接入](zernio.md)。集成设置用 `node scripts/browser/integration-settings.mjs` 验收；脚本隔离浏览器、拦截业务请求，不触发真实外部连接。
 
-工作流在 `.github/workflows/docker-image.yml`。PR、推送 `main` 和手动运行都会执行 `npm run check`、`npm test`，并校验生产三服务编排（App、PostgreSQL、Redis）及一次性迁移、空 PostgreSQL 初始化与迁移兼容、生产镜像页面与资源、邮件模块是否打包，以及开发 API 是否保持关闭。Node 构建工具统一为 24（本机可用 `nvm use`），CI 使用 npm 11.12.1；Docker 基础镜像固定 digest；核心邮件浏览器门禁每次运行，完整浏览器套件在 push / 手动运行时执行；Rust 集成回归要求真实隔离 Redis 与 PostgreSQL。
+Docker 和 Windows 只在 `main` 构建。PR、其他分支和标签推送均不触发构建。Docker 保留手动运行入口，选择其他分支或标签时跳过全部任务。
 
-校验通过后，推送 `main` 按根目录 `VERSION` 发布版本标签（如 `:1.2.3`）；正式版同时更新 `ghcr.io/kevinlaucn/getrich:main`，预发布版本不更新 `:main`。每次发布另带 `sha-<完整提交号>` 标签，运行摘要记录镜像 digest。PR 不发布；手动运行默认只校验，在 `main` 显式勾选 `publish_image` 才发布。生产镜像只发布 `linux/amd64`，与生产服务器架构一致。ARM64 开发机可以从源码构建本机镜像。
+`.github/workflows/docker-image.yml` 在推送到 `main` 或手动选择 `main` 时执行 `npm run check`、`npm test` 和完整浏览器回归，并校验生产三服务编排（App、PostgreSQL、Redis）及一次性迁移、空 PostgreSQL 初始化与迁移兼容、生产镜像页面与资源、邮件模块是否打包，以及开发 API 是否保持关闭。Node 构建工具统一为 24（本机可用 `nvm use`），CI 使用 npm 11.12.1。Docker 基础镜像固定 digest。Rust 集成回归要求真实隔离 Redis 与 PostgreSQL。
+
+校验通过后，推送 `main` 按根目录 `VERSION` 发布版本标签（如 `:1.2.3`）；正式版同时更新 `ghcr.io/kevinlaucn/getrich:main`，预发布版本不更新 `:main`。每次发布另带 `sha-<完整提交号>` 标签，运行摘要记录镜像 digest。手动运行默认只校验，在 `main` 显式勾选 `publish_image` 才发布。生产镜像只发布 `linux/amd64`，与生产服务器架构一致。ARM64 开发机可以从源码构建本机镜像。
 
 发布通过内置 `GITHUB_TOKEN` 的 `packages: write` 权限，无需配置发布 PAT；仓库必须启用 GitHub Actions，已有同名 GHCR 包须允许本仓库 Actions 写入。包的可见性单独在 GitHub Packages 设置；私有包的服务器拉取需要具有 `read:packages` 权限的凭据。
 
@@ -114,9 +118,12 @@ npx shadcn@latest add @reui/accordion
 
 ## 邮件与聊天
 
+- 在线通知回归使用 `bash app/backend/tests/run-rust-postgres.sh --test contracts_and_protocol notification_delivery`。设置 `GETRICH_NOTIFICATION_DIST` 为已启用账号 API 的 Web 构建绝对路径时，同一测试额外启动两个隔离 Chrome 会话，经本地 Axum 与临时 PostgreSQL 验证前后台交接、重复申领和浏览器展示回执。客户端 IPC 和窗口焦点为模拟，Windows 横幅需实机验收。用 `node scripts/browser/mail-web-push.mjs` 验证闭页 Worker，默认使用合成推送。
+
 - 真实邮箱使用已授权的 Gmail，本地邮箱 UUID 与 Gmail 原始 Thread ID 标识线程，列表与正文按归档覆盖情况优先读取本地；外链图片、跟踪、附件和原文按[邮箱接入说明](gmail-mail.md)与[邮件归档契约](contracts/mail-archive.md)处理。演示模式不请求外部邮箱，不把示例资料当作真实数据。
 - 写信、回复和转发复用共用编辑器和现有弹窗。真实邮件的草稿异步保存在本机；支持的真实发信走服务端授权和任务状态，受理不等于已发出。不把演示模式的定时发送界面当成生产能力。
 - 列表分页与滚动恢复参见[共享列表规范](architecture.md)。行菜单、键盘快捷键和详情操作共用已有配置，具体能力由真实账号权限和当前视图决定。
+- 在开启账号 API 的隔离构建上设置 `GETRICH_PREVIEW_URL`，运行 `node scripts/browser/mail-reader.mjs --crm-link-on-demand`。模拟从邮件关联 Instagram、Facebook，验证折叠、筛选、独立详情和原会话双向跳转。测试不访问真实邮箱或社媒。
 - Chat 通过 Chat Core 按连接接入独立站、Facebook、Instagram 和 Zernio，按渠道能力展示会话、历史、回复和附件。联系人匹配与头像展示复用全局组件。运行 `node scripts/browser/chat-workspace-unified.mjs --chat-profiles` 检查跨连接身份隔离、按需读取头像和权限降级。脚本使用隔离浏览器与模拟接口，真实平台另行验收。详见[会话契约](contracts/chat-conversations.md)与[通知边界](architecture.md#通知边界)。
 - 用开启账号 API 的隔离构建（`FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1`）及非 4178 的回环预览，设置 `GETRICH_PREVIEW_URL` 后运行 `node scripts/browser/mail-thread-preload.mjs`（深分页用 `--deep-list-only`）、`node scripts/browser/tasks-search.mjs`。这些脚本用模拟数据校验邮件只在打开后读取详情，以及待办快速输入、中文组词、取消旧请求和筛选隔离；不访问生产或真实邮箱。 同一预览运行 `node scripts/browser/settings-sections.mjs`，验证设置按子页拆包、慢加载时可继续导航、桌面只读取当前子项，以及首次打开招财 AI 前不请求其服务目录或历史。 同一用例验证设置不读取 CRM 快照，输入后才发起轻量客户搜索，并覆盖旧搜索取消、错误提示和公司详情跳转。
 
@@ -127,6 +134,10 @@ npx shadcn@latest add @reui/accordion
 首页保留 App Shell，复用 ReUI Frame、Badge、Chart、Sheet 及现有分段切换。布局和数据口径见 [首页说明](dashboard.md)。仅模拟模式填充样本，不额外创建订单、库存、任务或访客独立路由。邮件、网站消息、询价和客户仍使用各自的业务页面。
 
 ## 应用内双栏
+
+运行 `node scripts/browser/chat-workspace-unified.mjs --chat-layout` 检查会话单列与双列、列表拖拽、渠道滚动、星标隔离和窄窗口下的联系人面板。浏览器用隔离的接口数据。运行 `bash app/backend/tests/run-rust-postgres.sh --test zernio_settings_postgres` 验证真实 HTTP 处理、数据库事务和模拟供应商响应。
+
+要连通浏览器、Axum 和 PostgreSQL，先执行 `GETRICH_PRODUCTION_BUILD=1 FACAI_ACCOUNT_API_BUILD=1 npm run build`，再执行 `GETRICH_CHAT_DIST="$PWD/dist" bash app/backend/tests/run-rust-postgres.sh --test contracts_and_protocol website_chat_guest_http_lifecycle_is_scoped_idempotent_and_revocable`。该用例只在独立站临时数据库和随机回环端口运行。隔离浏览器从工作台查看访客 B 的消息、标星、回复并重新加载，访客侧分别校验 A 和 B 收到的消息。
 
 联系人/公司目录由 `features/crm/CrmDirectoryGrid.tsx` 维护，保留 ReUI Frame、Filters、Data Grid、多选操作条和详情 Sheet 的组合。设计来源：`@reui/solution-crm-3`；产品代码不保留 registry 演示页或模拟数据。`features/crm/ContactsDataGrid.tsx` 只提供中文字段、来源/等级选项、创建/编辑回调及本地批量保存；原有左侧客户类型、来源、搜索保留。表格顶部支持新建、字段显隐、排序与中文分页；高级条件通过 `features/crm/crm-filters.ts` 编译官方查询树，保留 AND/OR 和取反语义，未完成条件不隐藏数据，不模拟网络延迟。
 
@@ -145,13 +156,13 @@ npx shadcn@latest add @reui/accordion
 
 客户目录的来源/渠道行使用邮箱资料库的普通行距，类型分类保留紧凑行，分组标题共用 `workspace-nav-section`。客户表格不显示操作列：点击整行查看详情，客户名称菜单保留查看和编辑入口。表头通过官方 Data Grid 的样式插槽复用主题背景和圆角，表头排序仍使用官方控件；未修改官方表格渲染器。
 
-工作区 CRM 的“客户等级”与来源复用同一设置组件及官方 Sortable，支持添加、改名、拖拽排序和删除未使用项。等级通过稳定 `levelId` 关联联系人与公司；表格和详情读取当前名称，改名不丢关联，表单按设置顺序显示，可选择“未设置”。已有 `fcj-crm-v1` 数据没有等级配置时补空列表，不覆盖客户或来源数据，也不自动分配等级。
+「设置 → 联系人」只保留标签和来源。标签复用工作区标签服务，来源按平台合并已连接账号。集成来源只读，停用后保留历史关联。手动来源支持添加、改名、拖拽排序和删除未使用项，按打开弹窗时的列表校验并整批保存。联系人和公司仍按 `levelId` 读取既有等级。
 
 客户 `/app/contacts` 使用 WorkspaceDirectory，内部组合邮箱的 WorkspaceSplit、WorkspaceNavigation 和 WorkspaceSearch，统一分类、渠道、搜索、计数、清除筛选及栏内间距。顶部各保留一个模块页签，原分类移入左侧。宽屏支持拖动与键盘调整分隔线，窄屏上下堆叠。
 
 “客户”右侧使用官方 ReUI Data Grid（TanStack v9）和 DataGridColumnHeader，保留排序、中文分页与查看详情。联系人表包含联系人（附联系方式）、公司、来源、订单、销售额、客户等级、上次沟通、状态和备注；公司表将公司关系列改为联系人数。未接入的交易、等级和沟通数据显示“—”，不生成假统计。表格按官方固定列宽在栏内横向滚动，避免多字段挤压姓名。
 
-客户侧栏分“客户类型”和“来源”，新建菜单分别创建联系人和公司，联系人可关联已有公司。表格行的编辑复用新建表单，可调整名称、联系方式、公司、来源和备注，保留记录 ID 与原状态。搜索覆盖名称、公司、联系方式、编号、来源、状态与备注。工作区新增 `/app/settings/crm`，使用官方 Sortable 管理来源的新增、改名、删除与顺序；客户侧栏读取同一来源列表，“所有来源”是固定聚合入口。来源通过稳定 ID 关联，改名/重排不丢关联；有客户引用的来源不可删除。初始“邮件”来源保留历史样例。CRM 数据由 `services/crm-browser-store.ts` 提供（features 中同名文件仅转导），在独立演示／浏览器模式保留浏览器存储；真实 Web 与桌面由 `services/crm.ts` 调用服务端 CRM API，PostgreSQL 为权威，旧浏览器数据按明确的导入流程处理，不作为服务端失败时的替代写入。写入失败不更新界面快照。全局搜索在真实模式使用服务端权限范围内的 CRM 搜索 API；招财 AI 从右侧全局工具栏打开。
+客户侧栏分客户类型、快捷筛选和沟通渠道。星标和待跟进可分别与渠道、搜索和表格条件组合，待跟进取自当前账号下未完成且未取消的关联任务。新建菜单分别创建联系人和公司，联系人可关联已有公司。表格行的编辑复用新建表单，可调整名称、联系方式、公司、来源和备注，保留记录 ID 与原状态。搜索覆盖名称、公司、联系方式、编号、来源、状态与备注。工作区新增 `/app/settings/crm`，使用官方 Sortable 管理来源的新增、改名、删除与顺序；目录的“全部渠道”汇总关联的沟通身份，客户来源在资料和筛选字段中单独管理。来源通过稳定 ID 关联，改名/重排不丢关联；有客户引用的来源不可删除。初始“邮件”来源保留历史样例。CRM 数据由 `services/crm-browser-store.ts` 提供（features 中同名文件仅转导），在独立演示／浏览器模式保留浏览器存储；真实 Web 与桌面由 `services/crm.ts` 调用服务端 CRM API，PostgreSQL 为权威，旧浏览器数据按明确的导入流程处理，不作为服务端失败时的替代写入。写入失败不更新界面快照。全局搜索在真实模式使用服务端权限范围内的 CRM 搜索 API；招财 AI 从右侧全局工具栏打开。
 
 
 DataGrid 使用公开样式插槽和统一 CSS 悬浮规则，不修改官方渲染器，不为表格复制或重新启用滑动动画。

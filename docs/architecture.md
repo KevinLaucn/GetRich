@@ -94,6 +94,7 @@ flowchart LR
 
 - “安全”显示登录信息与当前会话退出，保留密码修改、两步验证和其他设备管理的界面，未接入时不执行这些操作。邮件未读数和会话未读圆点默认显示，可在「通知」关闭；邮箱偏好按稳定账号 ID 单独保存，只影响未读数字，不改变邮件的未读状态或列表；免打扰仍按设备时间临时隐藏提示，不改变未读状态；桌面通知在 HTTPS 或浏览器信任的本机地址上，由用户打开开关时请求浏览器授权；保存设备内偏好，测试通知走原生 API 并遵守免打扰。已配置 Web Push 的本机服务支持站内与系统通知的互斥投递，详见 [邮件 Web Push](mail-web-push.md)。账号邮件偏好读取服务器；设备实际授权和演示偏好仍留在浏览器。
 
+- 工具目录 `/app/tools` 与独立页面 `/app/tools/shipping-rates`、`/app/tools/webdav` 共用主导航「工具」。任一工具启用即显示入口，各页面独立检查对应配置并按需加载。新增工具时同步登记 `app/contracts/navigation/page-paths.mjs` 的 `toolPaths` 和 Rust `getrich-core/src/navigation.rs` 的页面路径。WebDAV 同步客户端仍使用 `/dav/`。
 - `app/frontend/src/pages/settings/SettingsPage.tsx` 负责双栏骨架和设置导航。分组、条目、搜索关键字及子路由统一由 `settings-sections.ts` 定义。每项使用 `/app/settings/<id>`，地址决定选中项，支持直达、刷新和浏览器前进/后退。`/app/settings` 保留桌面默认内容，窄屏显示设置目录；子路由在窄屏直接打开详情。
 - 账号页在 `sections/AccountSettings.tsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区偏好用于工作台邮件和聊天日期格式，不改变服务端原始时间戳。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
 - 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.tsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
@@ -105,9 +106,19 @@ flowchart LR
 
 ## 通知边界
 
-**当前**：邮件和集成异常已复用统一通知模块的 `notify` 与 `NotificationHost`。Chat Core 在原事务中提交入站回执、状态变化及必要的通知任务。提交后通过现有事件总线提示工作台校对连接版本。前台 SSE 和已登录的长轮询共用[聊天同步契约](contracts/chat-conversations.md#工作台同步与消息状态)，不依赖设备推送权限；列表刷新回执、事件入队与实际送达是三件事。统一投递目前只枚举已登记的 Web Push 设备，普通生产环境和未登记设备不应承诺站内 Chat 通知；后台 Web Push 仍受[本机开发投递边界](mail-web-push.md)限制。Windows 邮件已通过 `useMailNotifications` 的前台轮询和原生通知桥接处理运行中或托盘后台的邮件提醒；未承诺进程退出后的投递，也不等同于所有业务事件都接入统一原生投递。
+工作台在 `app/useWorkspaceNotifications.ts` 按登录会话组装接收、偏好和页面刷新。业务页面通过统一通知组件报告本地操作。跨端事件由 `services/notification-delivery.ts` 等待和申领，`services/notification-output.ts` 统一选择浏览器或客户端、处理失败补显与点击。新业务复用这条通道，避免每个页面各自监听和弹窗。偏好读取遇到临时故障时按退避间隔自动恢复，未确认偏好前不展示。服务端首次建立或恢复 PostgreSQL 监听后立即补扫队列。
 
-**后续接入规范**：业务提交有稳定 ID、接收人作用域和类型化站内目标的事件；Rust/OpenAPI 定义契约，后端按权限与偏好选择投递和裁剪内容。关闭预览时不发送敏感摘要。可靠执行复用现有 PostgreSQL 队列，只通过引用关联业务数据。前台卡片与同设备系统通知共享事件 ID；前台真正展示后确认，不把推送服务受理当作已经弹窗。保留设备与会话撤销边界。Windows 通过独立展示适配接入，不承诺退出后的投递。界面复用见 [UI 通知规范](ui.md#通知与操作反馈)。
+支持 Web Locks 的浏览器在同源、同账号和同数据模式下共用一个后台长轮询。前台独立接收，浏览器页面冻结或离开时释放等待和变更流。Windows 的主窗口换焦点时由原生桥取消旧等待。服务端为端点重新注册保留 350 毫秒，已确认领取的事件继续由该端处理。普通事件和重要告警各有两个消费任务，慢设备不会占用全部消费任务。
+
+领取成功后按最新焦点和偏好选择展示位置。原生桥明确拒绝展示或浏览器报告展示错误时，当前会话最多暂存 128 条脱敏提醒，回到前台时补显一次，最长保留 2 分钟。首次打开提醒仅限前台，服务端以原始打开时间为准，超过 45 秒不再派发。网络结果不明时不猜测是否已展示。发送和批量操作的明确失败按任务 ID 在内存内去重 2 分钟，最多保留 512 条，处理中和结果待核对均不登记为失败。
+
+管理员的渠道健康检查只读现有连接目录与 Threads 配置。已停用和待验签的渠道不作为断连。持续限流或暂不可用需连续两次独立检查确认，恢复即撤下。未授权用户不发起管理员探测。邮箱健康检查和服务端投递使用相同的邮箱范围，系统级发件核对不归属单一邮箱。
+
+邮件、私信和任务提醒共用[通知投递契约](contracts/README.md#在线通知)。队列消费者在当前服务进程内优先寻找聚焦的窗口，兼容旧版订阅的前台流。没有前台接收时依次尝试后台 Windows 客户端、可用的 Web Push、已授权的后台浏览器。各端的账号、来源、时区和预览设置都需要匹配。领取成功才展示或播放提示音。历史回填、已打开的目标和免打扰时段不补发提醒。
+
+聊天列表继续通过[聊天同步契约](contracts/chat-conversations.md#工作台同步与消息状态)接收变更提示，浏览器用 `signalsOnly=true` 区分变更流与旧版通知流。同步提示不触发第二次弹窗。Windows 通过平台层使用同一 HTTP 契约和原生系统通知，进程退出后无法继续在线接收。关闭所有标签页后的 Web Push 仍受[本机开发配置](mail-web-push.md)限制。
+
+邮件打开记录只在启用跟踪的邮箱前台提示。迁移 `0174` 按授权代次、发送账号、任务和已发送记录匹配最近 45 秒内的首次打开时间，按任务去重。图片加载不等于本人已读，多个收件人共用像素时隐藏地址。发送失败、操作失败、同步异常和断连有独立类型，收件箱恢复批次的临时发件地址随摘要一起清空。
 
 ## Rust Workspace 与契约生成链路
 
@@ -142,7 +153,7 @@ flowchart LR
 | 全局技术服务 | 认证、工作区与会话隔离、OpenAPI 与 HTTP、任务、事件、缓存、私有 R2、列表与分页控件 | `getrich-infra`、`lib/query-client.ts`、`services/http-client`、`lib/list` |
 | 全局联系人与 CRM | 身份映射、唯一匹配、冲突、人工关联和解除、备注、客户资料 | `getrich-db/src/crm.rs`、`services/contact-identity.ts`、`hooks/useContactProfiles.ts` |
 | 全局头像和资料面板 | 统一头像来源优先级、失败回退和身份色，邮件与聊天共用联系人面板。各来源独立授权 | `getrich-integrations/src/contact_avatar.rs`、`components/common/ContactAvatar.tsx`、`features/records/ContactProfile.tsx` |
-| Chat Core | 按连接路由会话、参与者、历史、收发、附件、已读与未读、实时变更。每个连接和会话独立维护游标 | `getrich-server/src/chat`、`services/chat`、`features/chat/useSocialInbox.ts` |
+| Chat Core | 按连接路由会话、参与者、历史、收发、附件、已读与未读、实时变更。每个连接和会话独立维护游标 | `getrich-server/src/chat`、`services/chat`、`hooks/useSocialInbox.ts`、`hooks/useContactConversations.ts` |
 | 各渠道适配器 | 平台授权、会话归属核验、参与者字段、媒体地址和平台限制。独立站以本地会话为准 | `getrich-integrations/src/meta`、`getrich-integrations/src/zernio`、独立站适配器 |
 | Chat 页面 | 会话选择、筛选、消息展示、编辑器、把选中参与者和会话上下文交给右栏 | `ChatWorkspace.tsx`、`useChatParticipants.ts` |
 
@@ -194,7 +205,7 @@ flowchart LR
 
 - **公共前端通知模块（`components/common/notifications/`）**：站内所有 Toast 反馈、邮件/私信前台卡片、同步进度、授权/健康告警与桌面更新提醒均统一收敛至 `app/frontend/src/components/common/notifications/`（对外暴露 `notify` 与 `NotificationHost`），复用 `Sonner` 作为唯一调度宿主、`theme.css` 语义令牌与公共 `Button` / `ContactAvatar`；架构门禁禁止业务层直接引入 `sonner`。
 - **事件与反馈分离**：保存成功、同步完成、操作失败等界面反馈仅通过 `notify` 在本地展示，不入库、不发系统通知；新邮件、新私信、系统健康告警与任务提醒等业务事件统一写入 `facai.notification_events` 并在同一 PostgreSQL 事务内入队至 `facai.background_jobs`（`queue = 'notifications'`），业务模块禁止自建通知卡片、直接调用系统通知或另建队列。
-- **契约、安全裁剪与去重**：统一通知契约由 `getrich-core` 定义（`WorkspaceNotificationEvent`、`NotificationTarget`、`NotificationDeliveryAdapter`），经 OpenAPI 生成前端 TypeScript/Zod/SDK；客户端按类型化目标映射站内路由，绝不信任外部跳转 URL。后台按接收主体、来源开关、免打扰（跨午夜按设备时区）与预览偏好裁剪载荷后投递；关闭预览时，发往前台 SSE 或 Web Push 的载荷均不得包含发件人、标题或正文摘要。同一浏览器设备通过前台 SSE + 2s ACK + Service Worker IndexedDB 账本实现前后台去重，应用聚焦时仅展示站内卡片不再发系统通知；Windows 邮件提醒通过平台适配的原生通知调用实现，尚未将所有统一业务事件接入原生 `NotificationDeliveryAdapter`。
+- **契约、安全裁剪与去重**沿用 `getrich-core`、OpenAPI、生成的 SDK 和类型化站内目标。关闭预览后，前台、浏览器和原生桥均不得带入发件人、主题或正文。服务端以 PostgreSQL 事件行锁选定唯一接收端，客户端提交回执后须等肯定答复。Web Push 沿用 Service Worker 账本，结果不明时只重试同一端点。旧版 SSE 仍支持原 2 秒回执。展示权已提交后设备崩溃可能漏显，系统实际显示与用户阅读均无法通过申领结果确认。
 
 ## 页面状态与持久化缓存规范
 

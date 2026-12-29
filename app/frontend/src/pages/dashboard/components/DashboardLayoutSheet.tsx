@@ -1,5 +1,6 @@
-import { useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
+import { notify } from '@/components/common/notifications';
+import { getMemoryCacheScope } from '@/lib/query-client';
 import { Badge } from '@/components/reui/badge';
 import { Button } from '@/components/ui/button';
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from '@/components/ui/item';
@@ -25,25 +26,22 @@ export interface DashboardLayoutSheetProps {
 }
 
 export function DashboardLayoutSheet({ enabled, onChange }: DashboardLayoutSheetProps) {
-  const [feedback, setFeedback] = useState<string>('');
-  const update = (modules: readonly string[]): void =>
-    setFeedback(onChange(normalizeDashboardModules(modules)) ? '' : '未能保存布局');
+  const update = (modules: readonly string[]): void => {
+    if (!onChange(normalizeDashboardModules(modules))) notify.error({ title: '未能保存布局' });
+  };
   async function copy(): Promise<void> {
+    const scopeKey = getMemoryCacheScope();
     try {
       await navigator.clipboard.writeText(
         JSON.stringify({ version: 1, modules: enabled }, null, 2),
       );
-      setFeedback('已复制布局配置');
+      notify.success({ title: '已复制布局配置', scopeKey });
     } catch {
-      setFeedback('无法访问剪贴板');
+      notify.error({ title: '无法访问剪贴板', scopeKey });
     }
   }
   return (
-    <Sheet
-      onOpenChange={(open: boolean) => {
-        if (open) setFeedback('');
-      }}
-    >
+    <Sheet>
       <SheetTrigger render={<Button size="sm" variant="outline" />}>
         <SlidersHorizontal data-icon="inline-start" aria-hidden="true" /> 自定义首页
       </SheetTrigger>
@@ -77,11 +75,6 @@ export function DashboardLayoutSheet({ enabled, onChange }: DashboardLayoutSheet
           })}
         </ItemGroup>
         <SheetFooter>
-          {feedback && (
-            <div role="status" className="text-sm">
-              {feedback}
-            </div>
-          )}
           <div className="flex flex-wrap justify-between gap-2">
             <Button size="sm" variant="outline" onClick={() => update(defaultDashboardModules)}>
               恢复默认

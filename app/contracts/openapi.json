@@ -835,6 +835,36 @@
         }
       }
     },
+    "/api/account/chat/connections/star": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "postConnectionStar",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatConnectionStarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatConnectionStarResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/chat/connections/{connection_id}/capabilities": {
       "get": {
         "tags": [
@@ -1321,6 +1351,36 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1355,6 +1415,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EmptyObject"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -1410,6 +1480,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CrmClassificationDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -1706,6 +1786,123 @@
         }
       }
     },
+    "/api/account/crm/identities/link": {
+      "post": {
+        "operationId": "crmLinkIdentities",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrmLinkIdentitiesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrmLinkIdentitiesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/crm/identities/lookup": {
       "get": {
         "operationId": "crmLookupIdentity",
@@ -1961,6 +2158,120 @@
         }
       }
     },
+    "/api/account/crm/mail/participants": {
+      "get": {
+        "operationId": "crmMailParticipants",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrmMailParticipantsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/crm/mail/threads": {
       "get": {
         "operationId": "crmListAddressMail",
@@ -2127,6 +2438,26 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2156,6 +2487,26 @@
             }
           },
           "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
             "description": "",
             "content": {
               "application/json": {
@@ -2302,6 +2653,16 @@
               }
             }
           },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "",
             "content": {
@@ -2313,6 +2674,16 @@
             }
           },
           "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
             "description": "",
             "content": {
               "application/json": {
@@ -2569,6 +2940,113 @@
             }
           },
           "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/crm/sources": {
+      "put": {
+        "operationId": "crmSaveSources",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrmSaveSourcesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptyObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
             "description": "",
             "content": {
               "application/json": {
@@ -4671,6 +5149,54 @@
         }
       }
     },
+    "/api/account/integrations/meta/facebook/webhook": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "getMetaFacebookWebhook",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageWebhookStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "configureMetaFacebookWebhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PageWebhookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageWebhookStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/integrations/meta/instagram/configuration": {
       "get": {
         "tags": [
@@ -4732,6 +5258,104 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MetaOAuthStartResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/threads/configuration": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "getMetaThreadsConfig",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadsConfiguration"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "putMetaThreadsConfig",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadsConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/threads/oauth/start": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "startMetaThreadsOauth",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaOAuthStartResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/threads/refresh": {
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "refreshMetaThreads",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadsCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadsConfiguration"
                 }
               }
             }
@@ -6785,6 +7409,17 @@
     "/api/account/mail-push/foreground": {
       "get": {
         "operationId": "pushForeground",
+        "parameters": [
+          {
+            "name": "signalsOnly",
+            "in": "query",
+            "description": "Receive invalidations without registering a second delivery channel",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Named SSE events: mail carries ForegroundMailEvent; notification carries WorkspaceNotificationEvent; chat.changed carries the literal invalidate; ready/ping are comments",
@@ -7172,6 +7807,141 @@
           },
           "503": {
             "description": "Storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/notifications/claim": {
+      "post": {
+        "operationId": "notificationClaim",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Only an accepted receipt may display",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushAckResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/notifications/wait": {
+      "post": {
+        "summary": "A live client may wait without a Web Push subscription. The account is\nalways derived from the authenticated session, never from the client.",
+        "operationId": "notificationWait",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationWaitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One offer or an empty timeout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationWaitResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
             "content": {
               "application/json": {
                 "schema": {
@@ -14254,6 +15024,48 @@
           }
         }
       },
+      "ChatConnectionStarRequest": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "authGeneration",
+          "configurationRevision",
+          "externalThreadKey",
+          "starred"
+        ],
+        "properties": {
+          "authGeneration": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "configurationRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "externalThreadKey": {
+            "type": "string"
+          },
+          "starred": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatConnectionStarResponse": {
+        "type": "object",
+        "required": [
+          "starred"
+        ],
+        "properties": {
+          "starred": {
+            "type": "boolean"
+          }
+        }
+      },
       "ChatConnectionsResponse": {
         "type": "object",
         "required": [
@@ -14367,6 +15179,9 @@
           },
           "provider": {
             "$ref": "#/components/schemas/ChatProviderKind"
+          },
+          "starred": {
+            "type": "boolean"
           },
           "unreadCount": {
             "type": "integer",
@@ -15291,17 +16106,44 @@
           "sortOrder"
         ],
         "properties": {
+          "accounts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "code": {
             "type": "string"
           },
           "id": {
             "type": "string"
           },
+          "inactive": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "integration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "isPreset": {
             "type": "boolean"
           },
           "name": {
             "type": "string"
+          },
+          "readOnly": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "sortOrder": {
             "type": "integer",
@@ -15851,6 +16693,55 @@
           }
         }
       },
+      "CrmLinkIdentitiesRequest": {
+        "type": "object",
+        "required": [
+          "anchor",
+          "name",
+          "add",
+          "removeIds"
+        ],
+        "properties": {
+          "add": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CrmIdentityInput"
+            },
+            "maxItems": 32
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/CrmIdentityInput"
+          },
+          "contactId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "removeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "CrmLinkIdentitiesResponse": {
+        "type": "object",
+        "required": [
+          "contactId"
+        ],
+        "properties": {
+          "contactId": {
+            "type": "string"
+          }
+        }
+      },
       "CrmMailListResponse": {
         "type": "object",
         "required": [
@@ -15876,6 +16767,43 @@
           }
         }
       },
+      "CrmMailParticipant": {
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CrmMailParticipantsResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CrmMailParticipant"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "CrmMailThreadItem": {
         "type": "object",
         "required": [
@@ -15890,6 +16818,24 @@
             "$ref": "#/components/schemas/MailThread"
           }
         }
+      },
+      "CrmManualSource": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "CrmRecordCreateRequest": {
         "type": "object",
@@ -16015,6 +16961,13 @@
               "null"
             ]
           },
+          "hasPendingTask": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Directory projection only. Detail views return their own pending task count."
+          },
           "id": {
             "type": "string"
           },
@@ -16023,6 +16976,12 @@
             "items": {
               "$ref": "#/components/schemas/CrmChannelIdentityDto"
             }
+          },
+          "isChannelProfile": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "lastContactAt": {
             "type": [
@@ -16230,6 +17189,28 @@
             "type": "string"
           }
         }
+      },
+      "CrmSaveSourcesRequest": {
+        "type": "object",
+        "required": [
+          "previous",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CrmManualSource"
+            }
+          },
+          "previous": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CrmManualSource"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "CrmSearchHit": {
         "type": "object",
@@ -19631,6 +20612,19 @@
         },
         "additionalProperties": false
       },
+      "MailNotice": {
+        "type": "string",
+        "enum": [
+          "send_failed",
+          "mutation_failed",
+          "health",
+          "disconnected",
+          "sync_failed",
+          "send_unconfirmed",
+          "recovered",
+          "opened"
+        ]
+      },
       "MailNotificationHealthSummary": {
         "type": "object",
         "required": [
@@ -21704,6 +22698,36 @@
           "internal"
         ]
       },
+      "MetaGrantSummary": {
+        "type": "object",
+        "required": [
+          "accounts",
+          "grantedScopes",
+          "nonExpiring"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expiresAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "grantedScopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "nonExpiring": {
+            "type": "boolean"
+          }
+        }
+      },
       "MetaIntegrationConfigurationResponse": {
         "type": "object",
         "required": [
@@ -21711,6 +22735,10 @@
           "enabled",
           "hasAppSecret",
           "hasAccessToken",
+          "hasVerifyToken",
+          "confirmNonExpiring",
+          "grants",
+          "oauthCallbackUrl",
           "webhookUrl",
           "connectedAccounts"
         ],
@@ -21721,7 +22749,16 @@
               "null"
             ]
           },
+          "configId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "configured": {
+            "type": "boolean"
+          },
+          "confirmNonExpiring": {
             "type": "boolean"
           },
           "connectedAccounts": {
@@ -21731,11 +22768,23 @@
           "enabled": {
             "type": "boolean"
           },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetaGrantSummary"
+            }
+          },
           "hasAccessToken": {
             "type": "boolean"
           },
           "hasAppSecret": {
             "type": "boolean"
+          },
+          "hasVerifyToken": {
+            "type": "boolean"
+          },
+          "oauthCallbackUrl": {
+            "type": "string"
           },
           "revision": {
             "type": [
@@ -21767,6 +22816,24 @@
               "null"
             ]
           },
+          "configId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confirmNonExpiring": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "disconnect": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -21776,6 +22843,12 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "reuseFacebookSecret": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "verifyToken": {
             "type": [
@@ -21902,6 +22975,31 @@
           }
         }
       },
+      "NotificationClaimRequest": {
+        "type": "object",
+        "required": [
+          "receipt",
+          "accept"
+        ],
+        "properties": {
+          "accept": {
+            "type": "boolean"
+          },
+          "receipt": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NotificationClient": {
+        "type": "string",
+        "enum": [
+          "foreground",
+          "windows",
+          "browser"
+        ]
+      },
       "NotificationKind": {
         "type": "string",
         "enum": [
@@ -22026,6 +23124,65 @@
             }
           }
         ]
+      },
+      "NotificationWaitRequest": {
+        "type": "object",
+        "required": [
+          "surface",
+          "timeZone"
+        ],
+        "properties": {
+          "surface": {
+            "$ref": "#/components/schemas/NotificationClient"
+          },
+          "timeZone": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_+/-]+$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NotificationWaitResponse": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceNotificationEvent"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PageWebhookRequest": {
+        "type": "object",
+        "required": [
+          "expectedRevision"
+        ],
+        "properties": {
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PageWebhookStatus": {
+        "type": "object",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          }
+        }
       },
       "PresenceStatus": {
         "type": "string",
@@ -23931,6 +25088,98 @@
           }
         }
       },
+      "ThreadsCheck": {
+        "type": "object",
+        "required": [
+          "expectedRevision"
+        ],
+        "properties": {
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ThreadsConfiguration": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "appId",
+          "hasAppSecret",
+          "callbackUrl",
+          "needsReauthorization"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "callbackUrl": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expiresAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "hasAppSecret": {
+            "type": "boolean"
+          },
+          "needsReauthorization": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ThreadsUpdate": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "appId"
+        ],
+        "properties": {
+          "appId": {
+            "type": "string"
+          },
+          "appSecret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disconnect": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "ToolsSettingsResponse": {
         "type": "object",
         "required": [
@@ -25711,6 +26960,16 @@
           "kind": {
             "$ref": "#/components/schemas/NotificationKind"
           },
+          "mailNotice": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailNotice"
+              }
+            ]
+          },
           "path": {
             "type": "string"
           },
@@ -25722,6 +26981,12 @@
           },
           "recipient": {
             "type": "string"
+          },
+          "senderEmail": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sourceAccountId": {
             "type": "string"

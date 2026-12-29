@@ -1,12 +1,22 @@
+use getrich_core::contracts::MailPreferences;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 use uuid::Uuid;
 
+use crate::account::AccountMailPreferencesStore;
 use crate::jobs::{BackgroundJobQueue, INSERT_BACKGROUND_JOB_SQL, SYSTEM_WORKSPACE_ID};
 use crate::pool::DbError;
 
 pub const NOTIFICATION_QUEUE: &str = "notifications";
 pub const NOTIFICATION_JOB_TYPE: &str = "deliver_notification";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryReservation {
+    Selected,
+    AlreadyDelivered,
+    Busy,
+}
 
 pub struct MailNotificationQueueHealth {
     pub queued: i64,
@@ -66,7 +76,7 @@ pub struct NotificationTargetDevice {
 
 #[derive(Clone)]
 pub struct UnifiedNotificationStore {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
 }
 
 impl UnifiedNotificationStore {
@@ -130,11 +140,19 @@ impl UnifiedNotificationStore {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         event: &NewNotificationEvent,
     ) -> Result<Option<Uuid>, DbError> {
+        Self::enqueue_at(tx, event, None).await
+    }
+
+    pub(crate) async fn enqueue_at(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        event: &NewNotificationEvent,
+        occurred_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Option<Uuid>, DbError> {
         let row = sqlx::query(
             "INSERT INTO facai.notification_events (
                 event_key, kind, workspace_scope, recipient_subject, source_account_id,
-                channel, target_type, target_payload, sender_label, title_label, preview_snippet
-             ) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
+                channel, target_type, target_payload, sender_label, title_label, preview_snippet, created_at
+             ) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($15,now())
              WHERE NOT EXISTS (
                SELECT 1 FROM facai.background_jobs
                WHERE workspace_id=$12 AND queue=$13 AND job_type=$14 AND dedupe_key=$1
@@ -158,6 +176,7 @@ impl UnifiedNotificationStore {
         .bind(SYSTEM_WORKSPACE_ID)
         .bind(NOTIFICATION_QUEUE)
         .bind(NOTIFICATION_JOB_TYPE)
+        .bind(occurred_at)
         .fetch_optional(&mut **tx)
         .await?;
 
@@ -382,6 +401,162 @@ impl UnifiedNotificationStore {
             .collect()
     }
 
+    /// Read the user's current settings even for clients without a Web Push
+    /// subscription. Only the device time zone comes from the polling client.
+    pub async fn online_preferences(
+        &self,
+        subject: &str,
+        zones: &[String],
+    ) -> Result<(MailPreferences, Option<HashSet<String>>), DbError> {
+        let prefs = AccountMailPreferencesStore::new(self.pool.clone())
+            .read(subject)
+            .await?;
+        let start = &prefs.quiet_hours_start;
+        let end = &prefs.quiet_hours_end;
+        if !prefs.quiet_hours_enabled || start == end {
+            return Ok((prefs, None));
+        }
+        // A name unknown to PostgreSQL is excluded rather than bypassing DND.
+        let awake = sqlx::query_scalar::<_, String>(
+            "SELECT name FROM (
+               SELECT name, to_char(now() AT TIME ZONE name,'HH24:MI') AS local_time
+               FROM pg_catalog.pg_timezone_names WHERE name = ANY($1)
+             ) AS clocks WHERE CASE WHEN $2::text < $3::text
+               THEN local_time < $2 OR local_time >= $3
+               ELSE local_time >= $3 AND local_time < $2 END",
+        )
+        .bind(zones)
+        .bind(start)
+        .bind(end)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((prefs, Some(awake.into_iter().collect())))
+    }
+
+    /// Serialise selection on the immutable event, including when a queue lease
+    /// expires. The transaction always ends before waiting on a network peer.
+    pub async fn reserve_delivery(
+        &self,
+        event_id: Uuid,
+        device_id: Uuid,
+        attempt: i16,
+        confirmed: bool,
+    ) -> Result<DeliveryReservation, DbError> {
+        self.reserve_attempt(event_id, device_id, attempt, confirmed, !confirmed)
+            .await
+    }
+
+    pub async fn reserve_legacy_stream(
+        &self,
+        event_id: Uuid,
+        device_id: Uuid,
+        attempt: i16,
+    ) -> Result<DeliveryReservation, DbError> {
+        self.reserve_attempt(event_id, device_id, attempt, false, false)
+            .await
+    }
+
+    async fn reserve_attempt(
+        &self,
+        event_id: Uuid,
+        device_id: Uuid,
+        attempt: i16,
+        confirmed: bool,
+        push: bool,
+    ) -> Result<DeliveryReservation, DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT id FROM facai.notification_events WHERE id=$1 FOR UPDATE")
+            .bind(event_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        // The target list is only a snapshot. Recheck the pin under the same
+        // event lock that decides a winner, including an expired worker lease.
+        let delivered = sqlx::query_scalar::<_, bool>(
+            "SELECT status IN ('foreground_sent','push_sent') AS delivered
+             FROM facai.notification_deliveries WHERE event_id=$1
+              AND (status IN ('foreground_sent','push_sent')
+                OR (status='pending' AND updated_at > clock_timestamp() - interval '120 seconds')
+                OR ((status='pending' OR last_error='push_delivery_retry')
+                    AND (NOT $4 OR device_id <> $2 OR attempts >= $3)))
+              ORDER BY delivered DESC LIMIT 1",
+        )
+        .bind(event_id)
+        .bind(device_id)
+        .bind(attempt)
+        .bind(push)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(delivered) = delivered {
+            tx.commit().await?;
+            return Ok(if delivered {
+                DeliveryReservation::AlreadyDelivered
+            } else {
+                DeliveryReservation::Busy
+            });
+        }
+        let result = sqlx::query(
+            "INSERT INTO facai.notification_deliveries (event_id,device_id,status,attempts)
+             VALUES ($1,$2,$3,$4)
+             ON CONFLICT (event_id,device_id) DO UPDATE SET
+                 status=excluded.status, attempts=excluded.attempts,
+                 last_error=CASE WHEN facai.notification_deliveries.status='pending'
+                      OR facai.notification_deliveries.last_error='push_delivery_retry'
+                      THEN 'push_delivery_retry' END,
+                 updated_at=clock_timestamp()
+             WHERE facai.notification_deliveries.attempts <= excluded.attempts
+               AND facai.notification_deliveries.status IN ('pending','failed')",
+        )
+        .bind(event_id)
+        .bind(device_id)
+        .bind(if confirmed {
+            "foreground_sent"
+        } else {
+            "pending"
+        })
+        .bind(attempt)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(if result.rows_affected() == 1 {
+            DeliveryReservation::Selected
+        } else {
+            DeliveryReservation::Busy
+        })
+    }
+
+    /// A timeout after submitting Web Push is ambiguous. Retry the same device
+    /// and notification ID so its worker's durable receipt can suppress repeats.
+    pub async fn retry_device(&self, event_id: Uuid) -> Result<Option<Uuid>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT device_id FROM facai.notification_deliveries WHERE event_id=$1
+               AND (status='pending' OR last_error='push_delivery_retry')
+             ORDER BY updated_at DESC LIMIT 1",
+        )
+        .bind(event_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Only for a local one-shot claim whose decision channel was dropped
+    /// before the positive answer could be sent. Never release on HTTP timeout.
+    pub async fn release_unclaimed_offer(
+        &self,
+        event_id: Uuid,
+        waiter_id: Uuid,
+        attempt: i16,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "DELETE FROM facai.notification_deliveries
+             WHERE event_id=$1 AND device_id=$2 AND attempts=$3 AND status='foreground_sent'",
+        )
+        .bind(event_id)
+        .bind(waiter_id)
+        .bind(attempt)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn record_delivery(
         &self,
         event_id: Uuid,
@@ -390,14 +565,14 @@ impl UnifiedNotificationStore {
         attempts: i16,
         last_error: Option<&str>,
     ) -> Result<(), DbError> {
+        // A stale result must not overwrite another attempt or a confirmed
+        // winner. A later 410 does not disprove acceptance of the first POST.
         sqlx::query(
-            "INSERT INTO facai.notification_deliveries (event_id, device_id, status, attempts, last_error, updated_at)
-             VALUES ($1, $2, $3, $4, $5, now())
-             ON CONFLICT (event_id, device_id) DO UPDATE
-               SET status = excluded.status,
-                   attempts = GREATEST(facai.notification_deliveries.attempts, excluded.attempts),
-                   last_error = excluded.last_error,
-                   updated_at = now()",
+            "UPDATE facai.notification_deliveries
+             SET status=$3, updated_at=clock_timestamp(),
+                 last_error=CASE WHEN last_error='push_delivery_retry' AND $3 <> 'push_sent'
+                     THEN last_error ELSE $5 END
+             WHERE event_id=$1 AND device_id=$2 AND attempts=$4 AND status='pending'",
         )
         .bind(event_id)
         .bind(device_id)
@@ -440,6 +615,7 @@ impl UnifiedNotificationStore {
                      ON (j.workspace_id,j.queue,j.job_type,j.dedupe_key) =
                        ($1,'notifications','deliver_notification',e.event_key)
                    WHERE e.kind='mail_new' AND e.workspace_scope=$2 AND e.recipient_subject=$3
+                     AND (e.target_payload->>'opened') IS DISTINCT FROM 'true'
                  ), device_outcomes AS (
                    SELECT
                      count(*) FILTER (WHERE d.status='foreground_sent') AS as_ack,

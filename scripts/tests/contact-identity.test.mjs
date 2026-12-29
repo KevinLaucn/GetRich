@@ -5,6 +5,7 @@ import {
   contactIdentityKey,
   contactIdentityToken,
   linkExampleContact,
+  linkExampleIdentities,
   matchingContacts,
   saveExampleNote,
   updateExampleIdentity,
@@ -123,8 +124,40 @@ test('sample notes, linking and removal affect only the demo contact directory',
   const email = linked.identities.find((item) => item.channel === 'email');
   updateExampleIdentity(record.id, email.id, 'primary');
   assert.equal(readCRM().contacts[0].identities.find((i) => i.isPrimary).id, email.id);
+  assert.equal(readCRM().contacts[0].contact, mail.externalValue);
   updateExampleIdentity(record.id, email.id, 'remove');
   assert.equal(matchingContacts(readCRM().contacts, mail).length, 0);
+  assert.equal(readCRM().contacts[0].contact, identity.externalValue);
   assert.equal(readCRM().contacts[0].identities[0].isPrimary, true);
+  linkExampleContact({ ...mail, isPrimary: true }, '', record.id);
+  assert.equal(readCRM().contacts[0].contact, mail.externalValue);
   assert.deepEqual([...written], ['fcj-crm-v1']);
+});
+
+test('explicitly link several sample peers in one write, preserve the anchor and reject conflicting records', (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let writes = 0;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true, value: { setItem: () => { writes++; } },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  const anchor = { channel: 'email', externalValue: 'preview@example.test' };
+  const instagram = { channel: 'instagram', externalValue: 'preview.ins' };
+  const facebook = { channel: 'facebook', externalValue: 'preview.fb' };
+  const request = { anchor, name: 'Preview', add: [instagram, facebook], removeIds: [] };
+  const contactId = linkExampleIdentities(request);
+  const [record] = matchingContacts(readCRM().contacts, instagram);
+  assert.equal(record.isChannelProfile, true);
+  assert.equal(record.id, contactId);
+  assert.equal(matchingContacts(readCRM().contacts, facebook)[0].id, contactId);
+  assert.throws(() => linkExampleIdentities({ ...request, contactId, add: [studio.identities[0]] }), /identity_conflict/);
+  assert.throws(() => linkExampleIdentities({ ...request, contactId, add: [], removeIds: [record.identities[0].id] }), /identity_conflict/);
+  assert.equal(writes, 1);
+  linkExampleIdentities({ ...request, contactId, add: [], removeIds: [record.identities[1].id] });
+  assert.equal(matchingContacts(readCRM().contacts, instagram).length, 0);
+  assert.equal(matchingContacts(readCRM().contacts, anchor)[0].id, contactId);
+  assert.equal(writes, 2);
 });

@@ -28,6 +28,9 @@
 !app/frontend/vite.config.js
 !app/frontend/tsconfig.json
 !app/frontend/index.html
+!app/frontend/privacy.html
+!app/frontend/terms.html
+!app/frontend/data-deletion.html
 !app/frontend/public
 !app/frontend/public/**
 !app/frontend/src

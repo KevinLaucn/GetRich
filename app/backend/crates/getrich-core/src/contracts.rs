@@ -1912,6 +1912,49 @@ pub enum NotificationKind {
     TaskReminder,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MailNotice {
+    SendFailed,
+    MutationFailed,
+    Health,
+    Disconnected,
+    SyncFailed,
+    SendUnconfirmed,
+    Recovered,
+    Opened,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationClient {
+    Foreground,
+    Windows,
+    Browser,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NotificationWaitRequest {
+    pub surface: NotificationClient,
+    #[schema(min_length = 1, max_length = 80, pattern = r"^[A-Za-z0-9_+/-]+$")]
+    pub time_zone: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NotificationWaitResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<WorkspaceNotificationEvent>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationClaimRequest {
+    pub receipt: uuid::Uuid,
+    pub accept: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NotificationTarget {
@@ -1956,6 +1999,10 @@ pub struct WorkspaceNotificationEvent {
     pub channel: Option<crate::chat::ChatChannel>,
     pub created_at: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mail_notice: Option<MailNotice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
     pub description: String,

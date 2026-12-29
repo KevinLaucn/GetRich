@@ -1,6 +1,9 @@
 import { useScrollTopFade } from '@/hooks/useScrollTopFade';
 import { useMailNavigationKeys } from './useMailNavigationKeys';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
+import { notify } from '@/components/common/notifications';
+import { getCacheSessionGeneration } from '@/lib/query-client';
+import { mailSuccessLabel } from './mail-mutation-feedback';
 import {
   DEFAULT_MAIL_VIEW_FILTER,
   MailSidebar,
@@ -19,7 +22,7 @@ import { DateGroupHeader } from '@/components/common/datetime';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, FileText, Clock } from 'lucide-react';
+import { ArrowLeft, ArrowRight, FileText, Clock } from 'lucide-react';
 import { demoMailSignature, demoMailStorageKey, readDemoMail, type MailSeedMessage } from '@/services/mock/mail-fixtures';
 import type { MailContactSelection } from './live-mail-workspace-shared';
 import { invalidateContactMail } from './invalidate-contact-mail';
@@ -152,6 +155,13 @@ async function copyText(text: string): Promise<boolean> {
     previous?.focus({ preventScroll: true });
   }
 }
+async function copyWithFeedback(text: string, title: string) {
+  const session = getCacheSessionGeneration();
+  const copied = await copyText(text);
+  if (session !== getCacheSessionGeneration()) return;
+  if (copied) notify.success({ source: 'mail', title });
+  else notify.error({ source: 'mail', title: '浏览器未允许复制' });
+}
 const matches = (q: string, ...v: Array<string | null | undefined>): boolean =>
   v.join(' ').toLowerCase().includes(q.trim().toLowerCase());
 const loadEmpty = (): DemoMailItem[] => [];
@@ -171,11 +181,10 @@ export function MailWorkspace({
     [folder, setFolder] = useState<string>(() => readMailFolderFromUrl()),
     [q, setQ] = useState<string>('');
   const [active, setActive] = useState<string | null>(null),
-    [draft, setDraft] = useState<DemoMailDraft | null>(null),
-    [status, setStatus] = useState<string>('');
+    [draft, setDraft] = useState<DemoMailDraft | null>(null);
   const [threadRouteId, setThreadRouteId] = useState<string | null>(readMailThreadRoute);
   const [mailFilter, setMailFilter] = useState<MailViewFilter>(DEFAULT_MAIL_VIEW_FILTER);
-  const [sidebarCollapsed, toggleSidebarCollapsed] = useWorkspaceSidebarCollapsed(
+  const [sidebarCollapsed, toggleSidebarCollapsed, setCompact] = useWorkspaceSidebarCollapsed(
     'getrich.mail.sidebar.collapsed',
   );
   const [blockedSenders, setBlockedSenders] = useState<BlockedSenderEntry[]>([]);
@@ -310,7 +319,6 @@ export function MailWorkspace({
     closeDetail();
     writeMailFolderToUrl(name);
     setQ('');
-    setStatus('');
     clearSelection();
     selectView(defaultMailView);
   }
@@ -318,7 +326,6 @@ export function MailWorkspace({
     clearSelection();
     enterMailThread(demoThreadRouteId(x));
     setActive(x.id);
-    setStatus('');
     if (x.unread) patch(x.id, { unread: false });
   }
   function runAction(action: string, x: DemoMailItem | undefined = read, value?: unknown) {
@@ -331,21 +338,22 @@ export function MailWorkspace({
         if (!fields) return;
         patch(id, fields as Partial<DemoMailItem>);
         closeDetail();
-        setStatus(restore ? '已恢复到收件箱。' : '已在本地归档。');
+        notify.success({ source: 'mail', title: mailSuccessLabel(restore ? 'restoreArchive' : 'archive') });
         break;
       }
       case 'trash': {
         const restore = x.folder === '废纸篓';
         const fields = mailActionFields(x, restore ? 'restoreTrash' : 'trash');
-        if (fields) patch(id, fields as Partial<DemoMailItem>);
+        if (!fields) return;
+        patch(id, fields as Partial<DemoMailItem>);
         closeDetail();
-        setStatus(restore ? '已从废纸篓恢复。' : '已移到废纸篓，可恢复。');
+        notify.success({ source: 'mail', title: mailSuccessLabel(restore ? 'restore' : 'trash') });
         break;
       }
       case 'mute':
         patch(id, { muted: !x.muted, ...(inInbox(x) && !x.muted ? { folder: '已归档' } : {}) });
         if (!x.muted && inInbox(x)) closeDetail();
-        setStatus(x.muted ? '已取消本地静音。' : '已标记本地静音。演示邮箱没有实时同步。');
+        notify.success({ source: 'mail', title: x.muted ? '已取消本地静音' : '已设为本地静音' });
         break;
       case 'reply': {
         const sender = mailAccount(x.accountId) ?? defaultMailAccount;
@@ -383,18 +391,15 @@ export function MailWorkspace({
         const fields = mailActionFields(x, x.unread ? 'read' : 'unread');
         if (fields) patch(id, fields as Partial<DemoMailItem>);
         if (!x.unread) closeDetail();
-        setStatus(x.unread ? '已标记为已读。' : '已标记为未读。');
         break;
       }
       case 'task':
         patch(id, { taskAdded: x.taskAdded ? null : new Date().toISOString() });
-        setStatus(
-          x.taskAdded ? '已移除邮件的本地待办。' : '已标记为本地待办，未连接 Google Tasks。',
-        );
+        notify.success({ source: 'mail', title: x.taskAdded ? '已移除本地待办' : '已添加本地待办' });
         break;
       case 'popout': {
         if (!openMailWindow(demoThreadRouteId(x))) {
-          setStatus('浏览器拦截了新窗口，请允许此站点弹出窗口。');
+          notify.error({ source: 'mail', title: '浏览器拦截了新窗口', description: '请允许此站点弹出窗口。' });
         }
         break;
       }
@@ -412,25 +417,20 @@ export function MailWorkspace({
       case 'move':
         if (typeof value === 'string') {
           patch(id, { folder: value, snoozeUntil: null });
-          setStatus(`已移到「${value}」。`);
+          notify.success({ source: 'mail', title: `已移至「${value}」` });
         }
         break;
       case 'copyId':
       case 'copyLink': {
         const link = action === 'copyLink';
         const threadId = demoThreadRouteId(x);
-        void copyText(link ? new URL(mailLocation(threadId), location.origin).href : threadId).then((ok) =>
-          setStatus(
-            ok ? (link ? '已复制线程链接。' : '已复制线程 ID。') : '浏览器未允许复制。',
-          ),
-        );
+        void copyWithFeedback(link ? new URL(mailLocation(threadId), location.origin).href : threadId,
+          link ? '已复制线程链接' : '已复制线程 ID');
         break;
       }
       case 'contactCopy':
         if (typeof value === 'string' && value)
-          void copyText(value).then((ok) =>
-            setStatus(ok ? '已复制到剪贴板。' : '浏览器未允许复制。'),
-          );
+          void copyWithFeedback(value, '已复制到剪贴板');
         break;
       case 'contactDraft':
         if (typeof value === 'string' && value)
@@ -459,7 +459,7 @@ export function MailWorkspace({
       snoozeUntil: hours ? Date.now() + hours * 60 * 60 * 1000 : null,
     });
     closeDetail();
-    setStatus(hours ? `已稍后处理，${hours} 小时后重新显示在收件箱。` : '已取消稍后处理。');
+    notify.success({ source: 'mail', title: hours ? `将在 ${hours} 小时后移回收件箱` : '已取消稍后处理' });
   }
   function editDraft(x: DemoMailItem) {
     setDraft({
@@ -583,13 +583,13 @@ export function MailWorkspace({
     }
     setDraft(null);
     changeFolder(targetFolder);
-    setStatus(
-      mode === 'send'
+    notify.success({
+      source: 'mail', title: mode === 'send'
         ? archiveReply ? '演示邮件已发送并归档，没有实际发信。' : '演示邮件已移到「已发送」，没有实际发信。'
         : mode === 'schedule' && typeof scheduleAt === 'number'
           ? `已安排 ${scheduleDate.format(scheduleAt)} 本地演示发送，不会实际发信。`
           : '草稿已保存在这台浏览器，未发送。',
-    );
+    });
   }
   function cancelSchedule(message: DemoMailItem) {
     const next = load().map((item) =>
@@ -598,7 +598,7 @@ export function MailWorkspace({
         : item,
     );
     if (!commit(next, { requirePersistence: true })) {
-      setStatus('本地存储不可用，未取消定时。');
+      notify.error({ source: 'mail', title: '本地存储不可用，未取消定时' });
       return;
     }
     changeFolder('草稿');
@@ -665,11 +665,12 @@ export function MailWorkspace({
       return next;
     });
   }
-  function applyBatch(action: MailBatchAction, label: string) {
+  function applyBatch(action: MailBatchAction) {
     const { rows: next, count } = applyMailBatch(load(), selectedMessageIds, action);
     if (count) commit(next as DemoMailItem[]);
     clearSelection();
-    setStatus(count ? `已对 ${count} 封邮件执行「${label}」。` : '所选邮件没有需要变更的项目。');
+    if (count) notify.success({ source: 'mail', title: `${mailSuccessLabel(action === 'restoreTrash' ? 'restore' : action)} ${count} 封邮件` });
+    else notify.info({ source: 'mail', placement: 'top', title: '所选邮件无需变更' });
   }
   useEffect(() => {
     if (attachments || connect || draft || read) return;
@@ -728,7 +729,10 @@ export function MailWorkspace({
     <WorkspaceSplit
       className="mx"
       ref={workspace}
-      sheetEdges={read || attachments ? 'start' : 'start end'}
+      sheetEdges="start end"
+      narrow={read ? 'switch' : 'stack'}
+      activePane="main"
+      onCompactChange={setCompact}
     >
       {!sidebarCollapsed && (
         <MailSidebar
@@ -789,19 +793,12 @@ export function MailWorkspace({
                   onChangeValue={(value) => {
                     if (read) closeDetail();
                     setQ(value);
-                    setStatus('');
                     clearSelection();
                   }}
                 />
               </div>
             </div>
           </header>
-        {status && (
-          <div className="mx-notice" role="status">
-            <Check className="size-3.75" />
-            {status}
-          </div>
-        )}
         <div
           className={`mx-scroll workspace-split-scroll workspace-row-list${read ? ' workspace-scroll-no-gutter' : ''}${!read && !attachments ? ' mx-message-list workspace-pane-inset workspace-scroll-no-gutter' : ''}${selecting ? ' mx-selecting' : ''}`}
           key={read?.id ?? listTitle}
@@ -839,13 +836,13 @@ export function MailWorkspace({
                     ...prev.filter((item) => item.email !== normalizedEmail),
                   ]);
                   if (moveToSpam) patch(read.id, { folder: '垃圾邮件' });
-                  setStatus(moveToSpam ? '已屏蔽该发件人并将当前邮件移入垃圾邮件。' : '已屏蔽该发件人。');
+                  notify.success({ source: 'mail', title: moveToSpam ? '已屏蔽发件人并移至垃圾邮件' : '已屏蔽该发件人' });
                 }}
                 onUnblockSender={(sender) => {
                   const email = typeof sender === 'string' ? sender : sender.email;
                   const normalizedEmail = email.trim().toLowerCase();
                   setBlockedSenders((prev) => prev.filter((item) => item.email !== normalizedEmail));
-                  setStatus('已取消屏蔽。');
+                  notify.success({ source: 'mail', title: '已取消屏蔽' });
                 }}
               />
               <MailThreadReader
@@ -937,21 +934,20 @@ export function MailWorkspace({
                           ...prev.filter((item) => item.email !== normalizedEmail),
                         ]);
                         if (moveToSpam) patch(x.id, { folder: '垃圾邮件' });
-                        setStatus(moveToSpam ? '已屏蔽该发件人并将当前邮件移入垃圾邮件。' : '已屏蔽该发件人。');
+                        notify.success({ source: 'mail', title: moveToSpam ? '已屏蔽发件人并移至垃圾邮件' : '已屏蔽该发件人' });
                       }}
                       onUnblockSender={(sender) => {
                         const email = typeof sender === 'string' ? sender : sender.email;
                         const normalizedEmail = email.trim().toLowerCase();
                         setBlockedSenders((prev) => prev.filter((item) => item.email !== normalizedEmail));
-                        setStatus('已取消屏蔽。');
+                        notify.success({ source: 'mail', title: '已取消屏蔽' });
                       }}
                       onToggle={() => toggleSelection(x.id)}
                       onOpen={() => open(x)}
                       onAction={(action, target, value) => {
                         const targetMail = target as DemoMailItem | undefined;
                         if (action === 'copySubject') {
-                          void copyText(targetMail?.name ?? '');
-                          setStatus('已复制邮件标题。');
+                          void copyWithFeedback(targetMail?.name ?? '', '已复制邮件标题');
                           return;
                         }
                         runAction(action, targetMail, value);
@@ -1004,9 +1000,7 @@ export function MailWorkspace({
             className="compose"
             onSubmit={(event) => {
               event.preventDefault();
-              setStatus(
-                `已演示连接 ${accountEmail} 的操作；尚未接入邮箱授权服务，未建立真实连接。`,
-              );
+              notify.info({ source: 'mail', placement: 'top', title: '连接演示结束，未建立真实连接' });
               setConnect(false);
               setAccountEmail('');
             }}

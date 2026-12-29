@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only. GetRich native client. The worker alone owns
  * the SDK, access token, cryptographic state, encrypted snapshots and full
  * decrypted item models. No persistent storage, telemetry or backend relay. */
-import {VaultSession} from './sdk.js';
+import {initSdk,VaultSession} from './sdk.js';
 import {installVaultFetch} from './auth-diagnostics.js';
 import {accountTransport,receiveDesktopTransport} from './desktop-transport.js';
 import {parseVaultAccountBody,readVaultAccountResponse} from '../../../services/integrations/vaultwarden-account-contract.ts';
@@ -9,6 +9,8 @@ import {parseVaultAccountBody,readVaultAccountResponse} from '../../../services/
 // session cookie. Vaultwarden/network fetch continues to omit credentials.
 const accountFetch=globalThis.fetch.bind(globalThis);
 installVaultFetch();
+// Load only the bundled WASM while the unlock form is open. No session or vault requests.
+if(globalThis.isSecureContext)void initSdk();
 async function accountRequest(path,method,body){
  const r=await accountTransport(path,method,parseVaultAccountBody(path,method,body),accountFetch);
  if(!r.ok)throw Object.assign(new Error(r.status===404?'保险库未保存主密码。':r.status===401||r.status===403?'保险库验证失败。':r.status===429?'验证次数过多，请稍后重试。':r.status===409?'保险库配置已变化，请重新验证。':'保险库保存或解锁失败，请重新验证。'),{status:r.status});
@@ -52,8 +54,8 @@ const selected=i=>{
   return {...safe,notes:i.notes,fields:fields(i.fields),login:i.login?{username:i.login.username,password:i.login.password,uris:(i.login.uris??[]).map(u=>({uri:u.uri,match:u.match,uriChecksum:u.uriChecksum})),hasTotp:!!i.login.totp,passwordRevisionDate:i.login.passwordRevisionDate,autofillOnPageLoad:i.login.autofillOnPageLoad,httpAuthenticationEnabled:i.login.httpAuthenticationEnabled}:undefined,
     card:i.card,identity:i.identity,sshKey:i.sshKey,bankAccount:i.bankAccount,passport:i.passport,driversLicense:i.driversLicense};
 };
-async function refresh(){
-  const data=await session.items();items=data.items.filter(i=>i.id);folders=data.folders.filter(f=>f.id);
+function applyDataset(data){
+  items=data.items.filter(i=>i.id);folders=data.folders.filter(f=>f.id);
   return {items:items.map(safeSummary),folders:folders.map(f=>({id:f.id,name:f.name})),failures:data.failures};
 }
 function clear(){items=[];folders=[];baseline=null;}
@@ -115,7 +117,7 @@ self.onmessage=e=>{
   try{
    if(kind==='login'||kind==='loginVerified'){
        verifiedOrigin=null;forgetCredential();clear();session?.destroy();session=new VaultSession(args[0]);
-       await session.signIn(args[1],args[2]);const data=await refresh();
+       const data=applyDataset(await session.signIn(args[1],args[2]));
        if(kind==='loginVerified'){
          verifiedOrigin=args[0];verifiedCredential={origin:args[0],email:args[1].trim().toLowerCase(),masterPassword:args[2]};
          verifyTimer=setTimeout(forgetCredential,60_000);result=true;
@@ -125,7 +127,7 @@ self.onmessage=e=>{
      verifiedOrigin=null;forgetCredential();clear();session?.destroy();session=new VaultSession(args[0]);
      let saved;try{saved=await readSaved(args[0],args[2],args[3]===true);}finally{args[2]='';}
      try{if(args[1]&&saved.email.toLowerCase()!==args[1].toLowerCase())throw new Error('保险库账号已变化，请重新验证。');
-       await session.signIn(saved.email,saved.masterPassword);const data=await refresh();verifiedOrigin=args[0];result=args[1]?true:data;
+       const data=applyDataset(await session.signIn(saved.email,saved.masterPassword));verifiedOrigin=args[0];result=args[1]?true:data;
      }finally{saved.masterPassword='';}
    }
    else if(kind==='resetPin'){
@@ -151,8 +153,8 @@ self.onmessage=e=>{
    else {
     assertSession();
     if(kind==='lock'){verifiedOrigin=null;forgetCredential();clear();await session.lock();result=true;}
-    else if(kind==='unlock'){await session.unlock(args[0]);result=await refresh();}
-    else if(kind==='list'){result=await refresh();}
+    else if(kind==='unlock'){await session.unlock(args[0]);result=applyDataset(await session.items());}
+    else if(kind==='list'){result=applyDataset(await session.items());}
     else if(kind==='detail'){result=selected(find(args[0]));}
     else if(kind==='copyValue'){result=copyValue(find(args[0]),args[1]);}
     else if(kind==='beginEdit'){result=focusEdit(args[0]);}

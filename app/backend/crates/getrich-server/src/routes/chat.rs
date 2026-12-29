@@ -55,6 +55,68 @@ pub struct ChatConnectionConversationsResponse {
 
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatConnectionStarRequest {
+    pub connection_id: Uuid,
+    pub auth_generation: Uuid,
+    pub configuration_revision: Uuid,
+    pub external_thread_key: String,
+    pub starred: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ChatConnectionStarResponse {
+    pub starred: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/chat/connections/star",
+    operation_id = "postConnectionStar",
+    request_body = ChatConnectionStarRequest,
+    responses((status = 200, body = ChatConnectionStarResponse)),
+    tag = "chat"
+)]
+pub async fn post_connection_star(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    if let Err(err) = require_admin(&state, &headers, "POST", &uri).await {
+        return err;
+    }
+    let req: ChatConnectionStarRequest = match parse_json_body(&headers, &body, 4096) {
+        Ok(r) => r,
+        Err(()) => return json_error(StatusCode::BAD_REQUEST, "invalid_request"),
+    };
+    if !valid_thread_key(&req.external_thread_key) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let service = ChatCoreService::new(&state);
+    match tokio::time::timeout(
+        Duration::from_secs(15),
+        service.set_star(
+            req.connection_id,
+            (req.auth_generation, req.configuration_revision),
+            &req.external_thread_key,
+            req.starred,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(())) => json_ok(
+            StatusCode::OK,
+            &ChatConnectionStarResponse {
+                starred: req.starred,
+            },
+        ),
+        Ok(Err(err)) => map_chat_error(err),
+        Err(_) => map_chat_error(ChatCoreError::UpstreamUnavailable),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatParticipantRequest {
     pub connection_id: Uuid,
     pub auth_generation: Uuid,

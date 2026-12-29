@@ -4,39 +4,36 @@ import {
   Building2,
   ChevronRight,
   ContactRound,
-  Link2,
+  ArrowUpRight,
+  MapPin,
   Mail,
   MessageSquareText,
   Tags,
-  UserPlus,
   UserRound,
 } from 'lucide-react';
 import { ContactIdentityHeader } from '@/components/common/ContactIdentityHeader';
-import {
-  WorkspaceInput,
-  WorkspaceSearch,
-  WorkspaceTextarea,
-} from '@/components/common/WorkspaceField';
-import { Modal } from '@/components/common/Modal';
+import { WorkspaceTextarea } from '@/components/common/WorkspaceField';
+import { ContextPanelAction } from '@/components/common/context-panel';
 import { notify } from '@/components/common/notifications';
 import { Button } from '@/components/ui/button';
-import { DialogFooter } from '@/components/ui/dialog';
 import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { contactDetailPath } from '@/config/page-paths';
 import type { DataSourceMode } from '@/config/data-source';
 import type { CrmIdentityInput } from '@/generated/api/types.gen';
-import { navigateTo } from '@/lib/browser-navigation';
+import { navigateTo, readLocation } from '@/lib/browser-navigation';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
 import type { ChatContactContext } from '@/services/chat/contact-context';
-import { type ContactSource as SharedContactSource, contactIdentityKey, linkExampleContact, matchingContacts, saveExampleNote } from '@/services/contact-identity';
+import {
+  type ContactSource as SharedContactSource,
+  contactIdentityKey,
+  matchingContacts,
+  saveExampleNote,
+} from '@/services/contact-identity';
 import { crmRows, readCRM, subscribeCRM } from '@/services/crm-browser-store';
 import {
-  addCrmIdentityApi,
-  createCrmRecordApi,
   crmScopeKey,
-  fetchCrmSnapshot,
   invalidateCrmQueries,
   lookupCrmIdentityApi,
   patchCrmRecordApi,
@@ -45,11 +42,14 @@ import {
   type CrmRecord,
 } from '@/services/crm';
 import { ContactChannelContext } from './ContactChannelContext';
+import { ContactSection } from './ContactSection';
+import { ContactMethods } from './ContactMethods';
 import { ContactThreads } from './ContactThreads';
 
 export type ContactSource = SharedContactSource & { chatContext?: ChatContactContext };
 
 interface ContactProfileProps {
+  canChat: boolean;
   source?: ContactSource | null;
   route: string;
   dataSource: DataSourceMode;
@@ -60,6 +60,7 @@ interface ContactProfileProps {
 }
 
 export function ContactProfile({
+  canChat,
   source,
   route,
   dataSource,
@@ -87,14 +88,17 @@ export function ContactProfile({
     );
   }
   const identity: CrmIdentityInput = {
-    ...contactIdentityKey(mail
-      ? { channel: 'email', contact: email }
-      : { ...source, channel: source.channel ?? 'web' }),
-    displayName: source.chatContext?.handle || name,
+    ...contactIdentityKey(
+      mail ? { channel: 'email', contact: email } : { ...source, channel: source.channel ?? 'web' },
+    ),
+    displayName:
+      source.channel === 'instagram' && source.chatContext?.handle
+        ? '@' + source.chatContext.handle.replace(/^@/, '')
+        : source.chatContext?.handle || name,
     linkSource: mail ? 'mail' : 'chat',
   };
   return (
-    <section aria-label="联系人资料" className="flex min-w-0 flex-col gap-4">
+    <section aria-label="联系人资料" className="flex min-w-0 flex-col gap-1">
       {people.length > 1 && (
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="切换外部联系人">
           {people.map((person) => (
@@ -114,6 +118,7 @@ export function ContactProfile({
         </div>
       )}
       <ContactCard
+        canChat={canChat}
         key={JSON.stringify([
           mode,
           source.id,
@@ -137,6 +142,7 @@ export function ContactProfile({
 }
 
 function ContactCard({
+  canChat,
   source,
   identity,
   onNavigate,
@@ -147,6 +153,7 @@ function ContactCard({
   avatarUrl,
 }: {
   source: ContactSource;
+  canChat: boolean;
   identity: CrmIdentityInput;
   onNavigate?: () => void;
   mode: ReturnType<typeof resolveCrmMode>;
@@ -158,7 +165,9 @@ function ContactCard({
   const sample = mode === 'example';
   function openContact(id: string) {
     onNavigate?.();
-    navigateTo(contactDetailPath(id, 'overview', 'contact'));
+    navigateTo(contactDetailPath(id, 'overview', 'contact'), {
+      state: { contactOrigin: readLocation() },
+    });
   }
   const live = mode === 'live';
   const mail = identity.channel === 'email';
@@ -212,7 +221,9 @@ function ContactCard({
   const resolved = canMatch && !loading && !failed && !ambiguous;
   const currentEmail =
     email || record?.identities?.find((i) => i.channel === 'email')?.externalValue;
-  const threads = (sample || live) && !loading && (mail || Boolean(matchedId));
+  const threads = (sample || live) && !loading && (view === 'history' || view === 'contact');
+  const showMethods = view === 'contact' && !loading;
+  const identities = record?.identities?.length ? record.identities : [identity];
   return (
     <>
       <ContactIdentityHeader
@@ -220,8 +231,9 @@ function ContactCard({
         identity={matchedId ?? source.avatarIdentity}
         email={currentEmail}
         avatarUrl={avatarUrl}
-        identities={record?.identities}
-        linked={resolved ? !!matchedId : null}
+        subtitle={
+          record?.company || (record?.name !== name && name !== currentEmail ? name : undefined)
+        }
       />
       {loading ? (
         <div className="grid gap-3" aria-busy="true" aria-label="正在读取联系人资料">
@@ -253,45 +265,47 @@ function ContactCard({
           ))}
         </div>
       ) : matchedId ? (
-        <Button variant="outline" onClick={() => openContact(matchedId)}>
-          <ContactRound />
-          查看客户详情
-          <ChevronRight />
-        </Button>
-      ) : (
-        resolved && (
-          <ContactActions
-            identity={identity}
+        <ContextPanelAction>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="text-muted-foreground"
+            onClick={() => openContact(matchedId)}
+          >
+            查看详情 <ArrowUpRight />
+          </Button>
+        </ContextPanelAction>
+      ) : null}
+      {showMethods && (
+        <>
+          <ContactSection title="资料">
+            {mail ? (
+              <ContactOverview subject={source.name} record={record} />
+            ) : (
+              <ContactChannelContext source={source} />
+            )}
+          </ContactSection>
+          <ContactMethods
+            record={record}
+            current={identity}
             name={name}
-            sample={sample}
-            contacts={sampleSnapshot.contacts}
-          />
-        )
-      )}
-      {!loading && view === 'contact' && (
-        <>
-          <Separator />
-          {mail ? (
-            <ContactOverview subject={source.name} record={record} />
-          ) : (
-            <ContactChannelContext source={source} />
-          )}
-        </>
-      )}
-      {threads && (view === 'history' || (view === 'contact' && mail)) && (
-        <>
-          <Separator />
-          <ContactThreads
-            onNavigate={onNavigate}
-            email={currentEmail ?? ''}
             live={live}
-            contactId={matchedId}
-            currentThreadId={mail ? source.id : undefined}
+            canChat={canChat}
+            readOnly={!resolved || (!mail && live && !canChat)}
           />
         </>
       )}
-      {view === 'history' && !mail && !loading && !threads && (
-        <ContactChannelContext source={source} />
+      {threads && (
+        <ContactThreads
+          onNavigate={onNavigate}
+          email={currentEmail ?? ''}
+          live={live}
+          canChat={canChat}
+          contactId={matchedId}
+          identities={identities}
+          currentThreadId={mail ? source.id : undefined}
+          currentChatId={mail ? undefined : source.id}
+        />
       )}
       {!loading &&
         view === 'notes' &&
@@ -301,7 +315,7 @@ function ContactCard({
           <ContactNote key={record.id} record={record} sample={sample} />
         ) : (
           <p className="text-xs text-(--color-text-muted)">
-            {canMatch ? '关联客户后即可添加备注。' : '暂无可关联的渠道账号。'}
+            {canMatch ? '关联其他联系方式后即可添加备注。' : '暂无可关联的渠道账号。'}
           </p>
         ))}
       {view === 'contact' && record?.note && (
@@ -318,196 +332,28 @@ function ContactOverview({ subject, record }: { subject?: string; record?: CrmRe
   const fields = [
     [Mail, '联系渠道', '邮件'],
     [MessageSquareText, '当前主题', subject],
+    [MapPin, '所在地区', record?.regionLabel],
     [Building2, '所属公司', record?.company],
     [Tags, '客户等级', record?.level],
     [UserRound, '负责人', record?.owner],
   ] as const;
   return (
-    <section className="grid min-w-0 gap-3">
-      <h3 className="text-sm font-medium text-foreground">联系概览</h3>
-      <dl className="grid min-w-0 gap-3 text-(length:--font-size-ui)">
-        {fields.map(
-          ([Icon, label, value]) =>
-            value && (
-              <div key={label} className="flex min-w-0 justify-between gap-3">
-                <dt className="flex shrink-0 items-center gap-2 text-(--color-text-muted)">
-                  <Icon className="size-3.5" aria-hidden="true" />
-                  {label}
-                </dt>
-                <dd className="min-w-0 text-right wrap-anywhere">{value}</dd>
-              </div>
-            ),
-        )}
-      </dl>
-    </section>
-  );
-}
-
-function ContactActions({
-  identity,
-  name,
-  sample,
-  contacts,
-}: {
-  identity: CrmIdentityInput;
-  name: string;
-  sample: boolean;
-  contacts: CrmRecord[];
-}) {
-  const [action, setAction] = useState<'create' | 'link' | null>(null);
-  const [newName, setNewName] = useState(name);
-  const [search, setSearch] = useState('');
-  const [busy, setBusy] = useState(false);
-  const directory = useQuery({
-    queryKey: queryKeys.crm.snapshot(crmScopeKey()),
-    queryFn: ({ signal }) => fetchCrmSnapshot({ dataSource: 'live' }, null, signal),
-    enabled: !sample && action === 'link',
-    ...cachePolicies.crmList,
-  });
-  const list = sample ? contacts : (directory.data?.snapshot.contacts ?? []);
-  const q = search.trim().toLowerCase();
-  const matches =
-    action !== 'link'
-      ? []
-      : list.filter(
-          (c) =>
-            !q ||
-            [c.name, c.contact, c.company, ...(c.identities?.map((i) => i.externalValue) ?? [])]
-              .join(' ')
-              .toLowerCase()
-              .includes(q),
-        );
-  async function save(id?: string) {
-    if (busy) return;
-    setBusy(true);
-    try {
-      if (sample) {
-        linkExampleContact(identity, newName.trim(), id);
-        await invalidateCrmQueries();
-      } else if (id) {
-        await addCrmIdentityApi(id, identity);
-      } else {
-        await createCrmRecordApi({
-          type: 'contact',
-          name: newName.trim(),
-          contact: identity.externalValue,
-          identities: [{ ...identity, isPrimary: true }],
-        });
-      }
-      notify.success({ title: id ? '已关联到客户档案' : '已创建并关联客户' });
-      setAction(null);
-    } catch {
-      notify.error({ title: id ? '关联客户失败' : '创建客户失败' });
-    } finally {
-      setBusy(false);
-    }
-  }
-  const creating = action === 'create';
-  return (
-    <div className="flex flex-wrap gap-2">
-      <Button
-        type="button"
-        className="flex-1"
-        onClick={() => {
-          setNewName(name);
-          setAction('create');
-        }}
-      >
-        <UserPlus />
-        新建客户
-      </Button>
-      <Button
-        type="button"
-        className="flex-1"
-        variant="outline"
-        onClick={() => {
-          setSearch('');
-          setAction('link');
-        }}
-      >
-        <Link2 />
-        关联已有客户
-      </Button>
-      {action && (
-        <Modal
-          title={creating ? '新建并关联客户' : '关联已有客户'}
-          close={() => setAction(null)}
-          dismissDisabled={busy}
-          footer={
-            <DialogFooter>
-              <Button variant="outline" disabled={busy} onClick={() => setAction(null)}>
-                取消
-              </Button>
-              {creating && (
-                <Button disabled={busy || !newName.trim()} onClick={() => void save()}>
-                  {busy && <Spinner aria-hidden="true" />}创建客户
-                </Button>
-              )}
-            </DialogFooter>
-          }
-        >
-          <div className="flex flex-col gap-3">
-            <p className="text-sm wrap-anywhere">
-              {identity.identityScope ? name : identity.externalValue}
-            </p>
-            {creating ? (
-              <label className="grid gap-2 text-sm">
-                客户名称
-                <WorkspaceInput
-                  appearance="surface"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                />
-              </label>
-            ) : (
-              <>
-                <WorkspaceSearch
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索客户姓名、公司或联系方式…"
-                  aria-label="搜索客户"
-                />
-                {!sample && directory.isPending ? (
-                  <div className="grid gap-2" aria-busy="true">
-                    <span role="status" className="flex items-center gap-2 text-xs">
-                      <Spinner />
-                      正在读取客户列表…
-                    </span>
-                    {[1, 2, 3].map((i) => (
-                      <Skeleton key={i} className="h-8 w-full" />
-                    ))}
-                  </div>
-                ) : !sample && directory.isError && !directory.data ? (
-                  <p role="alert">
-                    未能读取客户列表。
-                    <Button variant="link" onClick={() => void directory.refetch()}>
-                      重试
-                    </Button>
-                  </p>
-                ) : !matches.length ? (
-                  <p className="text-sm">没有匹配的客户</p>
-                ) : (
-                  matches.slice(0, 20).map((c) => (
-                    <Button
-                      key={c.id}
-                      variant="outline"
-                      disabled={busy}
-                      className="min-w-0 justify-between"
-                      onClick={() => void save(c.id)}
-                    >
-                      <span className="truncate">{c.name}</span>
-                      <span className="truncate text-xs text-(--color-text-muted)">
-                        {c.company || c.contact}
-                      </span>
-                    </Button>
-                  ))
-                )}
-              </>
-            )}
-          </div>
-        </Modal>
+    <dl className="grid min-w-0 gap-3 px-1 py-1 text-(length:--font-size-ui)">
+      {fields.map(
+        ([Icon, label, value]) =>
+          value && (
+            <div key={label} className="flex min-w-0 justify-between gap-3">
+              <dt className="flex shrink-0 items-center gap-2 text-(--color-text-muted)">
+                <Icon className="size-3.5" aria-hidden="true" />
+                {label}
+              </dt>
+              <dd className="min-w-0 truncate text-right" title={value}>
+                {value}
+              </dd>
+            </div>
+          ),
       )}
-    </div>
+    </dl>
   );
 }
 
@@ -539,7 +385,7 @@ function ContactNote({ record, sample }: { record: CrmRecord; sample: boolean })
   return (
     <section className="flex min-w-0 flex-col gap-2">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-medium">客户备注</h3>
+        <h3 className="text-sm font-medium">联系人备注</h3>
         {!draft && (
           <Button
             variant="ghost"
@@ -553,7 +399,7 @@ function ContactNote({ record, sample }: { record: CrmRecord; sample: boolean })
       {draft ? (
         <>
           <WorkspaceTextarea
-            aria-label="客户备注"
+            aria-label="联系人备注"
             rows={4}
             maxLength={2000}
             value={draft.value}

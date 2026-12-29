@@ -444,6 +444,18 @@ export type ChatConnectionSendResponse = {
     externalThreadKey: string;
 };
 
+export type ChatConnectionStarRequest = {
+    authGeneration: string;
+    configurationRevision: string;
+    connectionId: string;
+    externalThreadKey: string;
+    starred: boolean;
+};
+
+export type ChatConnectionStarResponse = {
+    starred: boolean;
+};
+
 export type ChatConnectionsResponse = {
     connections: Array<ChannelConnection>;
     unavailableProviders?: Array<ChatProviderKind>;
@@ -472,6 +484,7 @@ export type ChatConversation = {
     participantUsername?: string | null;
     presence?: null | PresenceStatus;
     provider: ChatProviderKind;
+    starred?: boolean;
     unreadCount: number;
     /**
      * None on pre-upgrade cached rows. An unavailable count is never a confirmed zero.
@@ -703,10 +716,14 @@ export type CrmClassificationCreateRequest = {
 };
 
 export type CrmClassificationDto = {
+    accounts?: Array<string> | null;
     code: string;
     id: string;
+    inactive?: boolean | null;
+    integration?: string | null;
     isPreset: boolean;
     name: string;
+    readOnly?: boolean | null;
     sortOrder: number;
 };
 
@@ -840,15 +857,42 @@ export type CrmImportSnapshotResponse = {
     importedSources: number;
 };
 
+export type CrmLinkIdentitiesRequest = {
+    add: Array<CrmIdentityInput>;
+    anchor: CrmIdentityInput;
+    contactId?: string | null;
+    name: string;
+    removeIds: Array<string>;
+};
+
+export type CrmLinkIdentitiesResponse = {
+    contactId: string;
+};
+
 export type CrmMailListResponse = {
     nextCursor?: string | null;
     threads: Array<CrmMailThreadItem>;
     totalCount: number;
 };
 
+export type CrmMailParticipant = {
+    email: string;
+    name?: string | null;
+};
+
+export type CrmMailParticipantsResponse = {
+    items: Array<CrmMailParticipant>;
+    nextCursor?: string | null;
+};
+
 export type CrmMailThreadItem = {
     accountId: string;
     thread: MailThread;
+};
+
+export type CrmManualSource = {
+    id?: string | null;
+    name: string;
 };
 
 export type CrmRecordCreateRequest = {
@@ -873,8 +917,13 @@ export type CrmRecordDto = {
     contactCount?: number | null;
     createdAt: string;
     externalRef?: string | null;
+    /**
+     * Directory projection only. Detail views return their own pending task count.
+     */
+    hasPendingTask?: boolean | null;
     id: string;
     identities?: Array<CrmChannelIdentityDto>;
+    isChannelProfile?: boolean | null;
     lastContactAt?: string | null;
     level?: string | null;
     levelId?: string | null;
@@ -925,6 +974,11 @@ export type CrmResolvedIdentity = {
      */
     index: number;
     name: string;
+};
+
+export type CrmSaveSourcesRequest = {
+    items: Array<CrmManualSource>;
+    previous: Array<CrmManualSource>;
 };
 
 export type CrmSearchHit = {
@@ -1722,6 +1776,8 @@ export type MailMutationStatusResponse = {
     state: MailMutationState;
 };
 
+export type MailNotice = 'send_failed' | 'mutation_failed' | 'health' | 'disconnected' | 'sync_failed' | 'send_unconfirmed' | 'recovered' | 'opened';
+
 export type MailNotificationHealthSummary = {
     activeSubscriptions?: number;
     failedJobs7d: number;
@@ -2237,13 +2293,25 @@ export type MessageDirection = 'inbound' | 'outbound' | 'system' | 'internal_not
  */
 export type MessageVisibility = 'public' | 'internal';
 
+export type MetaGrantSummary = {
+    accounts: number;
+    expiresAtMs?: number | null;
+    grantedScopes: Array<string>;
+    nonExpiring: boolean;
+};
+
 export type MetaIntegrationConfigurationResponse = {
     appId?: string | null;
+    configId?: string | null;
     configured: boolean;
+    confirmNonExpiring: boolean;
     connectedAccounts: number;
     enabled: boolean;
+    grants: Array<MetaGrantSummary>;
     hasAccessToken: boolean;
     hasAppSecret: boolean;
+    hasVerifyToken: boolean;
+    oauthCallbackUrl: string;
     revision?: string | null;
     webhookUrl: string;
 };
@@ -2251,8 +2319,12 @@ export type MetaIntegrationConfigurationResponse = {
 export type MetaIntegrationConfigurationUpdate = {
     appId?: string | null;
     appSecret?: string | null;
+    configId?: string | null;
+    confirmNonExpiring?: boolean | null;
+    disconnect?: boolean | null;
     enabled: boolean;
     expectedRevision?: string | null;
+    reuseFacebookSecret?: boolean | null;
     verifyToken?: string | null;
 };
 
@@ -2289,6 +2361,13 @@ export type NativeWebsiteMarkReadResponse = {
     unreadCount?: number | null;
 };
 
+export type NotificationClaimRequest = {
+    accept: boolean;
+    receipt: string;
+};
+
+export type NotificationClient = 'foreground' | 'windows' | 'browser';
+
 export type NotificationKind = 'mail_new' | 'chat_message' | 'task_reminder';
 
 export type NotificationTarget = {
@@ -2310,6 +2389,23 @@ export type NotificationTarget = {
 } | {
     taskId: string;
     type: 'task_detail';
+};
+
+export type NotificationWaitRequest = {
+    surface: NotificationClient;
+    timeZone: string;
+};
+
+export type NotificationWaitResponse = {
+    event?: null | WorkspaceNotificationEvent;
+};
+
+export type PageWebhookRequest = {
+    expectedRevision: string;
+};
+
+export type PageWebhookStatus = {
+    active: boolean;
 };
 
 /**
@@ -2786,6 +2882,29 @@ export type TextTranslationResponse = {
     translatedText: string;
 };
 
+export type ThreadsCheck = {
+    expectedRevision: string;
+};
+
+export type ThreadsConfiguration = {
+    appId: string;
+    callbackUrl: string;
+    enabled: boolean;
+    expiresAtMs?: number | null;
+    hasAppSecret: boolean;
+    needsReauthorization: boolean;
+    revision?: string | null;
+    username?: string | null;
+};
+
+export type ThreadsUpdate = {
+    appId: string;
+    appSecret?: string | null;
+    disconnect?: boolean;
+    enabled: boolean;
+    expectedRevision?: string | null;
+};
+
 export type ToolsSettingsResponse = {
     available: boolean;
     availableProviders: Array<ShippingToolProvider>;
@@ -3212,10 +3331,12 @@ export type WorkspaceNotificationEvent = {
     description: string;
     id: string;
     kind: NotificationKind;
+    mailNotice?: null | MailNotice;
     path: string;
     previewRedacted: boolean;
     receipt: string;
     recipient: string;
+    senderEmail?: string | null;
     sourceAccountId: string;
     subtitle?: string | null;
     target: NotificationTarget;
@@ -3875,6 +3996,19 @@ export type PostConnectionResolveSendIntentResponses = {
 
 export type PostConnectionResolveSendIntentResponse = PostConnectionResolveSendIntentResponses[keyof PostConnectionResolveSendIntentResponses];
 
+export type PostConnectionStarData = {
+    body: ChatConnectionStarRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/connections/star';
+};
+
+export type PostConnectionStarResponses = {
+    200: ChatConnectionStarResponse;
+};
+
+export type PostConnectionStarResponse = PostConnectionStarResponses[keyof PostConnectionStarResponses];
+
 export type GetConnectionCapabilitiesData = {
     body?: never;
     path: {
@@ -4171,6 +4305,14 @@ export type CrmReorderClassificationsData = {
     url: '/api/account/crm/classifications/reorder';
 };
 
+export type CrmReorderClassificationsErrors = {
+    400: ApiErrorResponse;
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+};
+
+export type CrmReorderClassificationsError = CrmReorderClassificationsErrors[keyof CrmReorderClassificationsErrors];
+
 export type CrmReorderClassificationsResponses = {
     200: EmptyObject;
 };
@@ -4194,6 +4336,7 @@ export type CrmDeleteClassificationData = {
 };
 
 export type CrmDeleteClassificationErrors = {
+    404: ApiErrorResponse;
     409: ApiErrorResponse;
 };
 
@@ -4222,6 +4365,7 @@ export type CrmUpdateClassificationData = {
 };
 
 export type CrmUpdateClassificationErrors = {
+    400: ApiErrorResponse;
     404: ApiErrorResponse;
     409: ApiErrorResponse;
 };
@@ -4360,6 +4504,33 @@ export type CrmDownloadFileResponses = {
 
 export type CrmDownloadFileResponse = CrmDownloadFileResponses[keyof CrmDownloadFileResponses];
 
+export type CrmLinkIdentitiesData = {
+    body: CrmLinkIdentitiesRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/identities/link';
+};
+
+export type CrmLinkIdentitiesErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+    413: ApiErrorResponse;
+    415: ApiErrorResponse;
+    500: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type CrmLinkIdentitiesError = CrmLinkIdentitiesErrors[keyof CrmLinkIdentitiesErrors];
+
+export type CrmLinkIdentitiesResponses = {
+    200: CrmLinkIdentitiesResponse;
+};
+
+export type CrmLinkIdentitiesResponse2 = CrmLinkIdentitiesResponses[keyof CrmLinkIdentitiesResponses];
+
 export type CrmLookupIdentityData = {
     body?: never;
     path?: never;
@@ -4434,6 +4605,35 @@ export type CrmImportSnapshotResponses = {
 
 export type CrmImportSnapshotResponse2 = CrmImportSnapshotResponses[keyof CrmImportSnapshotResponses];
 
+export type CrmMailParticipantsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        q?: string;
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/account/crm/mail/participants';
+};
+
+export type CrmMailParticipantsErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+    500: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type CrmMailParticipantsError = CrmMailParticipantsErrors[keyof CrmMailParticipantsErrors];
+
+export type CrmMailParticipantsResponses = {
+    200: CrmMailParticipantsResponse;
+};
+
+export type CrmMailParticipantsResponse2 = CrmMailParticipantsResponses[keyof CrmMailParticipantsResponses];
+
 export type CrmListAddressMailData = {
     body?: never;
     path?: never;
@@ -4474,6 +4674,8 @@ export type CrmCreateRecordData = {
 export type CrmCreateRecordErrors = {
     400: ApiErrorResponse;
     401: ApiErrorResponse;
+    409: ApiErrorResponse;
+    503: ApiErrorResponse;
 };
 
 export type CrmCreateRecordError = CrmCreateRecordErrors[keyof CrmCreateRecordErrors];
@@ -4493,6 +4695,8 @@ export type CrmBulkPatchData = {
 
 export type CrmBulkPatchErrors = {
     400: ApiErrorResponse;
+    409: ApiErrorResponse;
+    503: ApiErrorResponse;
 };
 
 export type CrmBulkPatchError = CrmBulkPatchErrors[keyof CrmBulkPatchErrors];
@@ -4576,8 +4780,10 @@ export type CrmPatchRecordData = {
 };
 
 export type CrmPatchRecordErrors = {
+    400: ApiErrorResponse;
     404: ApiErrorResponse;
     409: ApiErrorResponse;
+    503: ApiErrorResponse;
 };
 
 export type CrmPatchRecordError = CrmPatchRecordErrors[keyof CrmPatchRecordErrors];
@@ -4695,6 +4901,32 @@ export type CrmGetSnapshotResponses = {
 };
 
 export type CrmGetSnapshotResponse = CrmGetSnapshotResponses[keyof CrmGetSnapshotResponses];
+
+export type CrmSaveSourcesData = {
+    body: CrmSaveSourcesRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/sources';
+};
+
+export type CrmSaveSourcesErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    413: ApiErrorResponse;
+    415: ApiErrorResponse;
+    500: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type CrmSaveSourcesError = CrmSaveSourcesErrors[keyof CrmSaveSourcesErrors];
+
+export type CrmSaveSourcesResponses = {
+    200: EmptyObject;
+};
+
+export type CrmSaveSourcesResponse = CrmSaveSourcesResponses[keyof CrmSaveSourcesResponses];
 
 export type CrmListTasksData = {
     body?: never;
@@ -5955,6 +6187,32 @@ export type StartMetaFacebookOauthResponses = {
 
 export type StartMetaFacebookOauthResponse = StartMetaFacebookOauthResponses[keyof StartMetaFacebookOauthResponses];
 
+export type GetMetaFacebookWebhookData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/facebook/webhook';
+};
+
+export type GetMetaFacebookWebhookResponses = {
+    200: PageWebhookStatus;
+};
+
+export type GetMetaFacebookWebhookResponse = GetMetaFacebookWebhookResponses[keyof GetMetaFacebookWebhookResponses];
+
+export type ConfigureMetaFacebookWebhookData = {
+    body: PageWebhookRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/facebook/webhook';
+};
+
+export type ConfigureMetaFacebookWebhookResponses = {
+    200: PageWebhookStatus;
+};
+
+export type ConfigureMetaFacebookWebhookResponse = ConfigureMetaFacebookWebhookResponses[keyof ConfigureMetaFacebookWebhookResponses];
+
 export type GetMetaInstagramConfigData = {
     body?: never;
     path?: never;
@@ -5993,6 +6251,58 @@ export type StartMetaInstagramOauthResponses = {
 };
 
 export type StartMetaInstagramOauthResponse = StartMetaInstagramOauthResponses[keyof StartMetaInstagramOauthResponses];
+
+export type GetMetaThreadsConfigData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/threads/configuration';
+};
+
+export type GetMetaThreadsConfigResponses = {
+    200: ThreadsConfiguration;
+};
+
+export type GetMetaThreadsConfigResponse = GetMetaThreadsConfigResponses[keyof GetMetaThreadsConfigResponses];
+
+export type PutMetaThreadsConfigData = {
+    body: ThreadsUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/threads/configuration';
+};
+
+export type PutMetaThreadsConfigResponses = {
+    200: ThreadsConfiguration;
+};
+
+export type PutMetaThreadsConfigResponse = PutMetaThreadsConfigResponses[keyof PutMetaThreadsConfigResponses];
+
+export type StartMetaThreadsOauthData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/threads/oauth/start';
+};
+
+export type StartMetaThreadsOauthResponses = {
+    200: MetaOAuthStartResponse;
+};
+
+export type StartMetaThreadsOauthResponse = StartMetaThreadsOauthResponses[keyof StartMetaThreadsOauthResponses];
+
+export type RefreshMetaThreadsData = {
+    body: ThreadsCheck;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/threads/refresh';
+};
+
+export type RefreshMetaThreadsResponses = {
+    200: ThreadsConfiguration;
+};
+
+export type RefreshMetaThreadsResponse = RefreshMetaThreadsResponses[keyof RefreshMetaThreadsResponses];
 
 export type ShippingQuoteRatesData = {
     body: ShippingRateQuoteRequest;
@@ -6911,7 +7221,12 @@ export type PushSubscribeResponse = PushSubscribeResponses[keyof PushSubscribeRe
 export type PushForegroundData = {
     body?: never;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Receive invalidations without registering a second delivery channel
+         */
+        signalsOnly?: boolean;
+    };
     url: '/api/account/mail-push/foreground';
 };
 
@@ -7141,6 +7456,56 @@ export type MailTranslationPreferencesUpdateResponses = {
 };
 
 export type MailTranslationPreferencesUpdateResponse = MailTranslationPreferencesUpdateResponses[keyof MailTranslationPreferencesUpdateResponses];
+
+export type NotificationClaimData = {
+    body: NotificationClaimRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/notifications/claim';
+};
+
+export type NotificationClaimErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type NotificationClaimError = NotificationClaimErrors[keyof NotificationClaimErrors];
+
+export type NotificationClaimResponses = {
+    /**
+     * Only an accepted receipt may display
+     */
+    200: PushAckResponse;
+};
+
+export type NotificationClaimResponse = NotificationClaimResponses[keyof NotificationClaimResponses];
+
+export type NotificationWaitData = {
+    body: NotificationWaitRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/notifications/wait';
+};
+
+export type NotificationWaitErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type NotificationWaitError = NotificationWaitErrors[keyof NotificationWaitErrors];
+
+export type NotificationWaitResponses = {
+    /**
+     * One offer or an empty timeout
+     */
+    200: NotificationWaitResponse;
+};
+
+export type NotificationWaitResponse2 = NotificationWaitResponses[keyof NotificationWaitResponses];
 
 export type AccountSessionData = {
     body?: never;

@@ -34,6 +34,7 @@ export declare const apiOperationMetadata: {
   readonly "codexStatus": ApiOperationMetadata;
   readonly "codexTest": ApiOperationMetadata;
   readonly "codexUsage": ApiOperationMetadata;
+  readonly "configureMetaFacebookWebhook": ApiOperationMetadata;
   readonly "crmAddIdentity": ApiOperationMetadata;
   readonly "crmBulkPatch": ApiOperationMetadata;
   readonly "crmCreateClassification": ApiOperationMetadata;
@@ -47,16 +48,19 @@ export declare const apiOperationMetadata: {
   readonly "crmGetDetail": ApiOperationMetadata;
   readonly "crmGetSnapshot": ApiOperationMetadata;
   readonly "crmImportSnapshot": ApiOperationMetadata;
+  readonly "crmLinkIdentities": ApiOperationMetadata;
   readonly "crmListAddressMail": ApiOperationMetadata;
   readonly "crmListContactMail": ApiOperationMetadata;
   readonly "crmListFiles": ApiOperationMetadata;
   readonly "crmListTasks": ApiOperationMetadata;
   readonly "crmLookupIdentity": ApiOperationMetadata;
+  readonly "crmMailParticipants": ApiOperationMetadata;
   readonly "crmPatchRecord": ApiOperationMetadata;
   readonly "crmPatchTask": ApiOperationMetadata;
   readonly "crmRemoveIdentity": ApiOperationMetadata;
   readonly "crmReorderClassifications": ApiOperationMetadata;
   readonly "crmResolveIdentities": ApiOperationMetadata;
+  readonly "crmSaveSources": ApiOperationMetadata;
   readonly "crmSearchRecords": ApiOperationMetadata;
   readonly "crmSetPrimaryIdentity": ApiOperationMetadata;
   readonly "crmUpdateClassification": ApiOperationMetadata;
@@ -79,7 +83,9 @@ export declare const apiOperationMetadata: {
   readonly "getGmailIntegration": ApiOperationMetadata;
   readonly "getMailDraft": ApiOperationMetadata;
   readonly "getMetaFacebookConfig": ApiOperationMetadata;
+  readonly "getMetaFacebookWebhook": ApiOperationMetadata;
   readonly "getMetaInstagramConfig": ApiOperationMetadata;
+  readonly "getMetaThreadsConfig": ApiOperationMetadata;
   readonly "getWebsiteMessages": ApiOperationMetadata;
   readonly "googleTranslateConfigGet": ApiOperationMetadata;
   readonly "googleTranslateConfigTest": ApiOperationMetadata;
@@ -145,6 +151,8 @@ export declare const apiOperationMetadata: {
   readonly "medusaConfigGet": ApiOperationMetadata;
   readonly "medusaConfigTest": ApiOperationMetadata;
   readonly "medusaConfigUpdate": ApiOperationMetadata;
+  readonly "notificationClaim": ApiOperationMetadata;
+  readonly "notificationWait": ApiOperationMetadata;
   readonly "postConnectionChanges": ApiOperationMetadata;
   readonly "postConnectionConversations": ApiOperationMetadata;
   readonly "postConnectionMarkRead": ApiOperationMetadata;
@@ -153,6 +161,7 @@ export declare const apiOperationMetadata: {
   readonly "postConnectionResolveSendIntent": ApiOperationMetadata;
   readonly "postConnectionSend": ApiOperationMetadata;
   readonly "postConnectionSendIntent": ApiOperationMetadata;
+  readonly "postConnectionStar": ApiOperationMetadata;
   readonly "postNativeWebsiteMarkRead": ApiOperationMetadata;
   readonly "postWebsiteHeartbeat": ApiOperationMetadata;
   readonly "postWebsiteMarkRead": ApiOperationMetadata;
@@ -169,8 +178,10 @@ export declare const apiOperationMetadata: {
   readonly "putGmailIntegration": ApiOperationMetadata;
   readonly "putMetaFacebookConfig": ApiOperationMetadata;
   readonly "putMetaInstagramConfig": ApiOperationMetadata;
+  readonly "putMetaThreadsConfig": ApiOperationMetadata;
   readonly "putNativeWebsiteConnection": ApiOperationMetadata;
   readonly "readMailDraftVersion": ApiOperationMetadata;
+  readonly "refreshMetaThreads": ApiOperationMetadata;
   readonly "saveMailDraft": ApiOperationMetadata;
   readonly "shippingQuoteRates": ApiOperationMetadata;
   readonly "shippingToolQuoteRates": ApiOperationMetadata;
@@ -184,6 +195,7 @@ export declare const apiOperationMetadata: {
   readonly "socialInboxWebhookStatusRead": ApiOperationMetadata;
   readonly "startMetaFacebookOauth": ApiOperationMetadata;
   readonly "startMetaInstagramOauth": ApiOperationMetadata;
+  readonly "startMetaThreadsOauth": ApiOperationMetadata;
   readonly "systemCapabilities": ApiOperationMetadata;
   readonly "tasksAddLink": ApiOperationMetadata;
   readonly "tasksAddNote": ApiOperationMetadata;

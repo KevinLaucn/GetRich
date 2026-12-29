@@ -3696,11 +3696,7 @@ pub async fn get_health_summary(
         Ok(val) => val,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     };
-    let mut accounts: Vec<getrich_core::contracts::MailAccountHealthSummary> = raw
-        .get("accounts")
-        .cloned()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
+    let mut accounts = crate::notifications::mail_health_accounts(&raw);
     for acc in &mut accounts {
         acc.account_id =
             account_opaque_id(state.crypto.as_ref(), &mail, &cfg.app_id, &acc.account_id);
@@ -3747,13 +3743,9 @@ pub async fn get_health_summary(
         false
     };
     let has_error = send_failed_7d > 0
-        || accounts.iter().any(|a| {
-            !a.connected
-                || matches!(
-                    a.sync_state.as_str(),
-                    "failed" | "error" | "revoked" | "reauth_required" | "auth_blocked"
-                )
-        });
+        || accounts
+            .iter()
+            .any(|a| !a.connected || crate::notifications::sync_failed(a));
     let has_degraded = !cfg.sync_enabled
         || notification_delayed
         || webhook_overdue

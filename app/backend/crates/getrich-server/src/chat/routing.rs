@@ -167,24 +167,16 @@ pub async fn resolve_connection_authority(
             if !saved.enabled {
                 return Err(ChatCoreError::ConnectionDisabled);
             }
-            if saved.ig_user_id.as_deref() != Some(connection.provider_account_id.as_str())
-                || connection.native_account_ref.as_deref() != saved.ig_user_id.as_deref()
-            {
+            if connection.native_account_ref.as_deref() != Some(&connection.provider_account_id) {
                 return Err(ChatCoreError::InvalidTarget);
             }
-            if saved
-                .access_token_expires_at_ms
-                .is_none_or(|expires| expires <= chrono::Utc::now().timestamp_millis())
-            {
-                return Err(ChatCoreError::Unauthorized);
-            }
-            let token = saved
-                .access_token
-                .filter(|t| !t.trim().is_empty())
+            let grant = saved
+                .grant(&connection.provider_account_id)
+                .filter(|g| g.usable(chrono::Utc::now().timestamp_millis()))
                 .ok_or(ChatCoreError::Unauthorized)?;
             Ok((
                 ProviderAuthContext {
-                    access_token: token,
+                    access_token: grant.access_token.clone(),
                     secondary_secret: saved.app_secret,
                 },
                 Some(revision),

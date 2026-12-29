@@ -1031,14 +1031,22 @@ async fn gmail_recovery_notices_dedupe_and_aggregate_only_proven_new_mail() {
         2,
         "one immediate fresh notice and one recovery summary"
     );
-    assert!(events.iter().any(|v| v["recoveredCount"] == 20));
-    assert!(events.iter().any(|v| v["threadId"].is_string()));
+    assert!(
+        events
+            .iter()
+            .any(|v| v["recoveredCount"] == 20 && v.get("senderEmail").is_none())
+    );
+    assert!(
+        events
+            .iter()
+            .any(|v| v["threadId"].is_string() && v["senderEmail"] == "sender@example.test")
+    );
     assert_eq!(
         repair_fetches.load(Ordering::SeqCst),
         2,
         "late mail must successfully repair before summary"
     );
-    let private_copies:i64=sqlx::query_scalar("SELECT count(*) FROM facai.gmail_notice_receipts WHERE recipient_subject=$1 AND (sender_label IS NOT NULL OR title_label IS NOT NULL OR preview_snippet IS NOT NULL OR source_account_id IS NOT NULL)").bind(OWNER).fetch_one(&pool).await.unwrap();
+    let private_copies:i64=sqlx::query_scalar("SELECT count(*) FROM facai.gmail_notice_receipts WHERE recipient_subject=$1 AND (sender_label IS NOT NULL OR sender_email IS NOT NULL OR title_label IS NOT NULL OR preview_snippet IS NOT NULL OR source_account_id IS NOT NULL)").bind(OWNER).fetch_one(&pool).await.unwrap();
     assert_eq!(private_copies, 0);
 
     // Simulate retained old cursor after event retention. A new process sees

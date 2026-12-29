@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ChangeEvent, type CompositionEvent, t
 import type { LocalProfile } from '@/app/App';
 import { useTheme } from 'next-themes';
 import { Mail, Upload, UserRound } from 'lucide-react';
+import { notify } from '@/components/common/notifications';
+import { getMemoryCacheScope } from '@/lib/query-client';
 import { Badge } from '@/components/reui/badge';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -69,7 +71,6 @@ export function AccountSettings({
   const assistant = contextOpen && activeToolId === 'assistant';
   const { theme, setTheme } = useTheme();
   const [fullName, setFullName] = useState<string>(profile.fullName);
-  const [feedback, setFeedback] = useState<string>('');
   const [uploading, setUploading] = useState<boolean>(false);
   const picker = useRef<HTMLInputElement | null>(null);
   const initials = Array.from(profile.fullName).slice(0, 2).join('').toLocaleUpperCase();
@@ -87,13 +88,12 @@ export function AccountSettings({
 
   function scheduleName(value: string): void {
     nameSave.current?.cancel();
-    setFeedback('');
     const name = value.trim();
     if (!name || name === profile.fullName) return;
     const flush = ((showError = true): void => {
       flush.cancel();
       if (!updateProfile({ fullName: name }) && showError) {
-        setFeedback('未能保存全名，请重试');
+        notify.error({ title: '未能保存全名，请重试' });
       }
     }) as FlushNameSave;
     const timer = window.setTimeout(flush, nameSaveDelay);
@@ -106,16 +106,19 @@ export function AccountSettings({
 
   function persist(patch: Partial<LocalProfile>, success = ''): void {
     const saved = updateProfile(patch);
-    setFeedback(saved ? success : '未能保存，请重试');
+    if (!saved) notify.error({ title: '未能保存个人资料，请重试' });
+    else if (success) notify.success({ title: success });
   }
 
   async function upload([file]: readonly File[]): Promise<void> {
     if (!file) return;
+    const scopeKey = getMemoryCacheScope();
     setUploading(true);
     try {
-      persist({ avatar: await prepareAvatar(file) }, '头像已更新');
+      const avatar = await prepareAvatar(file);
+      if (scopeKey === getMemoryCacheScope()) persist({ avatar }, '头像已更新');
     } catch (error: unknown) {
-      setFeedback(error instanceof Error ? error.message : '头像上传失败');
+      notify.error({ title: error instanceof Error ? error.message : '头像上传失败', scopeKey });
     } finally {
       setUploading(false);
     }
@@ -221,11 +224,6 @@ export function AccountSettings({
           />
         </SettingsRow>
       </SettingsGroup>
-      {feedback && (
-        <small className="block text-end" role="status">
-          {feedback}
-        </small>
-      )}
       <SettingsGroup id="account-preferences-heading" title="个人资料偏好">
         <SettingsRow title="语言">
           <AccountChoice

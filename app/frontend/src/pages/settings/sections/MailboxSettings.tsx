@@ -1,6 +1,7 @@
 import { Spinner } from '@/components/ui/spinner';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { notify } from '@/components/common/notifications';
+import { getMemoryCacheScope } from '@/lib/query-client';
 import {
   CircleAlert,
   CircleCheck,
@@ -709,8 +710,10 @@ export function MailboxSettings({
                           const next = blockedSenders.filter(
                             (item) => item.email?.toLowerCase() !== entry.email?.toLowerCase(),
                           );
+                          const scopeKey = getMemoryCacheScope();
                           const ok = await savePreference({ mailBlockedSenders: next });
-                          if (ok) notify.success({ title: '已取消屏蔽' });
+                          if (ok) notify.success({ title: '已取消屏蔽', scopeKey });
+                          else notify.error({ title: '取消屏蔽失败，请重试', scopeKey });
                         }}
                       >
                         取消屏蔽

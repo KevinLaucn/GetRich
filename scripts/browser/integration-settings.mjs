@@ -152,9 +152,23 @@ integrationAudit: try {
       window.aiTranslation={configured:false,enabled:false,revision:null,verified:false,model:'gpt-5-mini'};
       window.etsy={configured:false,enabled:true,authorized:false,hasSharedSecret:false,health:'not_connected',revision:null,scopes:['address_r','address_w','email_r','listings_d','listings_r','listings_w','profile_r','profile_w','shops_r','shops_w','transactions_r','transactions_w'],shops:[],callbackUrl:'https://test.example.test/api/integrations/etsy/callback'};
       window.etsyWrites=[];
-      const metaInitial=(provider)=>({configured:true,enabled:true,appId:'fixture-'+provider,hasAppSecret:true,hasAccessToken:true,connectedAccounts:1,revision:crypto.randomUUID(),webhookUrl:'https://test.example.test/webhooks/meta/'+provider});
+      const metaInitial=(provider)=>({
+        configured:true,enabled:true,appId:'1234567890',configId:provider==='instagram'?'12345678':null,
+        hasAppSecret:true,hasAccessToken:true,hasVerifyToken:true,connectedAccounts:1,revision:crypto.randomUUID(),
+        confirmNonExpiring:false,
+        grants:provider==='instagram'?[{accounts:1,grantedScopes:['instagram_basic','instagram_manage_messages'],expiresAtMs:null,nonExpiring:true}]:[],
+        oauthCallbackUrl:'https://test.example.test/api/account/integrations/meta/'+provider+'/oauth/callback',
+        webhookUrl:'https://test.example.test/webhooks/meta/'+provider
+      });
       window.meta={facebook:metaInitial('facebook'),instagram:metaInitial('instagram')};
       window.metaWrites=[];
+      window.pageSubscriptionRequests=[];
+      window.threads={
+        appId:'9876543210',hasAppSecret:true,enabled:true,revision:crypto.randomUUID(),
+        callbackUrl:'https://test.example.test/api/account/integrations/meta/threads/oauth/callback',
+        username:'fixture_threads',expiresAtMs:Date.now()+86400000,needsReauthorization:false
+      };
+      window.threadsRequests=[];
       window.copiedText='';
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value)=>{window.copiedText=value;}}});
       const naMarketplaces=[{marketplaceId:'US-fixture',name:'United States',countryCode:'US',isParticipating:true},{marketplaceId:'CA-fixture',name:'Canada',countryCode:'CA',isParticipating:true}];
@@ -366,6 +380,33 @@ integrationAudit: try {
           }
           return Response.json(window.googleTranslate);
         }
+        if(pathname==='/api/account/integrations/meta/facebook/webhook'){
+          window.pageSubscriptionRequests.push(method);
+          if(method==='POST'){
+            const input=await readBody();
+            if(Object.keys(input).join(',')!=='expectedRevision') throw Error('Page credentials must remain server-side');
+            if(input.expectedRevision!==window.meta.facebook.revision) return Response.json({error:'integration_changed'},{status:409});
+            window.facebookWebhook=true;
+          }
+          return Response.json({active:!!window.facebookWebhook});
+        }
+        if(pathname.startsWith('/api/account/integrations/meta/threads/')){
+          const action=method+' '+pathname.split('/').at(-1);
+          window.threadsRequests.push(action);
+          if(action==='GET configuration') return Response.json(window.threads);
+          if(action==='GET start') return Response.json({authorizeUrl:'https://example.test/oauth/authorize'});
+          const input=await readBody();
+          if(input.expectedRevision!==window.threads.revision) return Response.json({error:'integration_changed'},{status:409});
+          if(action==='POST refresh'){
+            window.threads={...window.threads,username:'verified_threads',revision:crypto.randomUUID()};
+          } else if(action==='PUT configuration'){
+            if(input.appSecret!==null && input.appSecret!=='fixture-replacement') throw Error('Unexpected secret');
+            const reset=input.disconnect || input.appSecret || input.appId!==window.threads.appId;
+            window.threads={...window.threads,appId:input.appId,enabled:input.enabled&&!input.disconnect,
+              username:reset?null:window.threads.username,expiresAtMs:reset?null:window.threads.expiresAtMs,revision:crypto.randomUUID()};
+          } else throw Error('Unsupported Threads request');
+          return Response.json(window.threads);
+        }
         const isMetaConfig=pathname.startsWith('/api/account/integrations/meta/') && pathname.endsWith('/configuration');
         if(isMetaConfig){
           const provider=pathname.split('/')[5];
@@ -380,7 +421,13 @@ integrationAudit: try {
               return Response.json(stale);
             }
             if(input.expectedRevision!==window.meta[provider].revision) return Response.json({error:'integration_changed'},{status:409});
-            window.meta[provider]={...window.meta[provider],enabled:input.enabled,appId:input.appId,revision:crypto.randomUUID()};
+            if(input.reuseFacebookSecret && input.appId!==window.meta.facebook.appId) return Response.json({error:'meta_app_mismatch'},{status:409});
+            const current=window.meta[provider];
+            const reset=input.disconnect || input.appId!==current.appId || (input.configId||null)!==current.configId ||
+              input.appSecret || !!input.confirmNonExpiring!==current.confirmNonExpiring;
+            window.meta[provider]={...current,enabled:input.enabled,appId:input.appId,configId:input.configId||null,
+              confirmNonExpiring:!!input.confirmNonExpiring,revision:crypto.randomUUID(),
+              ...(reset?{grants:[],connectedAccounts:0,hasAccessToken:false}:{})};
           }
           return Response.json(window.meta[provider]);
         }
@@ -993,6 +1040,50 @@ integrationAudit: try {
     console.log('Google/Etsy save guards, no duplicate writes, 12 requested scopes, accurate actual/unknown grants and callback copy PASS');
     break integrationAudit;
   }
+  if (process.argv.includes('--threads-only')) {
+    await call('Page.navigate', {url:base+'/app/settings/chat?threads=1&meta=denied'});
+    const group = "document.querySelector('section[aria-labelledby=threads-settings]')";
+    const action = (label) => "[..."+group+".querySelectorAll('button')].find(b=>b.textContent.trim()==="+JSON.stringify(label)+")";
+    const click = async (label) => {
+      await check(action(label)+"?.disabled===false");
+      await evaluate(action(label)+".click()");
+    };
+    await check("document.querySelector('#threadsAppId')?.value==='9876543210' && !location.search");
+    await check(group+".textContent.includes('已取消 Threads 授权') && "+group+".textContent.includes('@fixture_threads')");
+    assert.equal(await evaluate("document.querySelector('#threadsSecret').value"),'');
+    assert.equal(await evaluate("document.querySelector('#threadsCallback').value===window.threads.callbackUrl"),true);
+    for (const width of [1440,390,320]) {
+      await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:false});
+      await wait(120);
+      assert.equal(await evaluate(group+".scrollWidth<="+group+".clientWidth+2"),true);
+    }
+    await click('检查授权');
+    await check(group+".textContent.includes('@verified_threads')");
+    await evaluate("window.threads.revision=crypto.randomUUID()");
+    await click('检查授权');
+    await check(group+".textContent.includes('配置已变更') && !document.querySelector('#threadsSecret')");
+    await click('收起');
+    await click('配置 Threads');
+    await check("document.querySelector('#threadsAppId')?.value==='9876543210'");
+    await click('断开 Threads');
+    assert.equal(await evaluate("window.threadsRequests.includes('PUT configuration')"),false);
+    await click('确认断开');
+    await check("!window.threads.username && !window.threads.enabled && window.threads.hasAppSecret");
+    await enter('#threadsAppId','9876543211');
+    await check(action('保存配置')+".disabled");
+    await enter('#threadsSecret','fixture-replacement');
+    await evaluate("document.querySelector('[aria-label=\"启用 Threads\"]').click()");
+    await click('保存配置');
+    await check("window.threads.enabled && window.threads.appId==='9876543211' && document.querySelector('#threadsSecret').value===''");
+    assert.equal(await evaluate("JSON.stringify([localStorage,sessionStorage]).includes('fixture-replacement')"),false);
+    // A foreign authorize URL must never navigate away, even after a valid save.
+    await click('连接 Threads');
+    await check(group+".querySelector('[role=alert]') && window.threadsRequests.at(-1)==='GET start'");
+    assert.equal(await evaluate("window.metaWrites.length"),0);
+    assert.equal(await evaluate("window.threadsRequests.filter(x=>x==='PUT configuration').length"),2);
+    console.log('Threads callback, masked credentials, renewal check, guarded disconnect, grant isolation and responsive layout PASS');
+    break integrationAudit;
+  }
   if (process.argv.includes('--channels-only') || process.argv.includes('--meta-scope-only')) {
     await call('Page.navigate', {url:base+'/app/settings/chat'});
     const card = (provider) => '[role=article][aria-label="'+provider+'"]';
@@ -1006,8 +1097,25 @@ integrationAudit: try {
     }
     await open('Facebook');
     await check(tab('官方 API')+"?.getAttribute('aria-selected')==='true'");
-    await check("document.querySelector('#metaAppId')?.value==='fixture-facebook'");
+    await check("document.querySelector('#metaAppId')?.value==='1234567890'");
     await check("document.querySelector('[role=dialog]').textContent.includes('pages_manage_metadata')");
+    assert.equal(await evaluate("document.querySelector('#metaConfigId').value"),'');
+    assert.equal(await evaluate("document.querySelector('#metaOAuthUrl').value===window.meta.facebook.oauthCallbackUrl"),true);
+    assert.equal(await evaluate("document.querySelector('#metaVerifyToken').placeholder.includes('已保存')"),true);
+    assert.deepEqual(await evaluate("window.pageSubscriptionRequests"),[]);
+    await evaluate(buttonByText('检查 Page 订阅')+'.click()');
+    await check("document.querySelector('[role=dialog]').textContent.includes('订阅字段不完整')");
+    await evaluate(buttonByText('配置 Page 订阅')+'.click()');
+    await check("!!"+buttonByText('确认配置'));
+    assert.deepEqual(await evaluate("window.pageSubscriptionRequests"),['GET']);
+    await evaluate(buttonByText('取消')+'.click()');
+    await check("!"+buttonByText('确认配置'));
+    assert.deepEqual(await evaluate("window.pageSubscriptionRequests"),['GET']);
+    await evaluate(buttonByText('配置 Page 订阅')+'.click()');
+    await check("!!"+buttonByText('确认配置'));
+    await evaluate(buttonByText('确认配置')+'.click()');
+    await check("document.querySelector('[role=dialog]').textContent.includes('账号收信仍需单独验证')");
+    assert.deepEqual(await evaluate("window.pageSubscriptionRequests"),['GET','POST']);
     await evaluate(selector('[aria-label="复制 Webhook 回调地址"]')+'.click()');
     await check("window.copiedText===window.meta.facebook.webhookUrl");
     for (const width of [1440,390,320]) {
@@ -1016,7 +1124,8 @@ integrationAudit: try {
       const geometry=await evaluate("(()=>{const d=document.querySelector('[role=dialog]');const b=d.querySelector('.business-dialog');return {dialog:d.clientWidth,dialogScroll:d.scrollWidth,body:b.clientWidth,scroll:b.scrollWidth,viewport:innerWidth}})()");
       assert.ok(geometry.dialog<=width && geometry.dialogScroll<=geometry.dialog+2 && geometry.scroll<=geometry.body+2,JSON.stringify(geometry));
     }
-    await enter('#metaAppId','draft-facebook');
+    await enter('#metaAppId','1234567891');
+    await enter('#metaAppSecret','synthetic-fb-secret');
     await check("!"+saveButton+".disabled");
     await check(buttonByText('重新授权')+'.disabled');
     await evaluate(tab('Zernio')+'.click()');
@@ -1024,46 +1133,76 @@ integrationAudit: try {
     await check("!!"+account);
     await evaluate(account+'.click()');
     await evaluate(tab('官方 API')+'.click()');
-    await check("document.querySelector('#metaAppId')?.value==='draft-facebook'");
+    await check("document.querySelector('#metaAppId')?.value==='1234567891'");
     await evaluate(tab('Zernio')+'.click()');
     await check(account+".getAttribute('aria-checked')==='true'");
     await evaluate(saveButton+'.click()');
     await check("window.inboxAccounts.includes('fixture-fb')");
     await check(tab('Zernio')+"?.getAttribute('aria-selected')==='true'");
     await evaluate(tab('官方 API')+'.click()');
-    await check("document.querySelector('#metaAppId')?.value==='draft-facebook'");
+    await check("document.querySelector('#metaAppId')?.value==='1234567891'");
     if(process.argv.includes('--meta-scope-only')) {
       // This branch deliberately needs the Vite source preview for the real cache-scope module.
       await evaluate("window.deferNextMetaSave=true;"+saveButton+".click()");
       await check("typeof window.resolveMetaSave==='function'");
-      await evaluate("window.meta.facebook={...window.meta.facebook,appId:'current-scope-fixture',revision:crypto.randomUUID()}; import('/src/lib/query-client.ts').then(m=>m.setActiveCacheScope({accountEmail:'other-fixture@example.test'}))");
-      await check("document.querySelector('#metaAppId')?.value==='current-scope-fixture'");
+      await evaluate("window.meta.facebook={...window.meta.facebook,appId:'1234567892',revision:crypto.randomUUID()}; import('/src/lib/query-client.ts').then(m=>m.setActiveCacheScope({accountEmail:'other-fixture@example.test'}))");
+      await check("document.querySelector('#metaAppId')?.value==='1234567892'");
       await evaluate("window.resolveMetaSave()");
       await wait(120);
-      assert.equal(await evaluate("document.querySelector('#metaAppId').value"),'current-scope-fixture');
+      assert.equal(await evaluate("document.querySelector('#metaAppId').value"),'1234567892');
       await evaluate(tab('Zernio')+'.click()');
       await check(tab('Zernio')+"?.getAttribute('aria-selected')==='true'");
       console.log('Meta in-flight stale response after account-scope change cannot replace current config or lock tabs PASS');
       break integrationAudit;
     }
-    await evaluate("window.failNextMetaSave=true;window.meta.facebook={...window.meta.facebook,appId:'latest-facebook',revision:crypto.randomUUID()};"+saveButton+".click()");
-    await check("document.querySelector('#metaAppId')?.value==='latest-facebook' && document.querySelector('[role=dialog]').textContent.includes('配置已在其他窗口更新')");
-    await enter('#metaAppId','saved-facebook');
+    await evaluate("window.failNextMetaSave=true;window.meta.facebook={...window.meta.facebook,appId:'1234567893',revision:crypto.randomUUID()};"+saveButton+".click()");
+    await check("document.querySelector('#metaAppId')?.value==='1234567893' && document.querySelector('[role=dialog]').textContent.includes('配置已在其他窗口更新')");
+    await enter('#metaAppId','1234567894');
+    await enter('#metaAppSecret','synthetic-fb-secret');
     await evaluate(saveButton+'.click()');
-    await check("window.meta.facebook.appId==='saved-facebook' && document.querySelector('[role=dialog]').textContent.includes('配置已保存')");
+    await check("window.meta.facebook.appId==='1234567894' && document.querySelector('[role=dialog]').textContent.includes('配置已保存')");
     await evaluate(close+'.click()');
     await check("!document.querySelector('[role=dialog][data-open]')");
     await open('Instagram');
     await check(tab('官方 API')+"?.getAttribute('aria-selected')==='true'");
-    await check("document.querySelector('#metaAppId')?.value==='fixture-instagram'");
-    await check("document.querySelector('[role=dialog]').textContent.includes('instagram_business_manage_messages')");
+    await check("document.querySelector('#metaAppId')?.value==='1234567890'");
+    await check("document.querySelector('[role=dialog]').textContent.includes('instagram_manage_messages')");
+    await check("document.querySelector('#metaConfigId')?.value==='12345678'");
+    await check("document.querySelector('[role=dialog]').textContent.includes('无固定期限，可被撤销')");
+    await check("document.querySelector('[role=dialog]').textContent.includes('授权时已授予 instagram_basic')");
+    await check("document.querySelector('[role=dialog]').textContent.includes('开发者后台配置 Instagram Webhook')");
+    assert.equal(await evaluate("document.querySelector('#metaOAuthUrl').value===window.meta.instagram.oauthCallbackUrl"),true);
+    assert.equal(await evaluate("document.querySelector('#metaVerifyToken').placeholder.includes('已保存') && document.querySelector('#metaVerifyToken').value===''"),true);
+    assert.equal(await evaluate("!!"+buttonByText('配置 Page 订阅')),false);
+    const igSwitch = (text) => "[...document.querySelectorAll('[role=dialog] label')].find(l=>l.textContent.includes("+JSON.stringify(text)+")).querySelector('[role=switch]')";
+    const reuse = igSwitch('同一应用密钥');
+    const noExpiry = igSwitch('令牌设为');
+    await enter('#metaConfigId','');
+    await check(saveButton+'.disabled && '+buttonByText('重新授权')+'.disabled');
+    await enter('#metaConfigId','12345679');
+    await evaluate(noExpiry+'.click()');
+    await check(noExpiry+".getAttribute('aria-checked')==='true'");
+    await enter('#metaConfigId','12345680');
+    await check(noExpiry+".getAttribute('aria-checked')==='false'");
+    await evaluate(reuse+'.click()');
+    await check("document.querySelector('#metaAppSecret').disabled");
+    await evaluate(saveButton+'.click()');
+    await check("document.querySelector('[role=dialog]').textContent.includes('请核对 Facebook 已保存的 App ID 和密钥')");
+    await enter('#metaAppId','1234567894');
+    await check(reuse+".getAttribute('aria-checked')==='false'");
+    await evaluate(reuse+'.click()');
+    await check("!"+saveButton+'.disabled');
+    await evaluate(saveButton+'.click()');
+    await check("window.meta.instagram.configId==='12345680' && "+reuse+".getAttribute('aria-checked')==='false'");
+    assert.equal(await evaluate("window.metaWrites.at(-1).input.reuseFacebookSecret && !window.metaWrites.at(-1).input.appSecret && !window.metaWrites.at(-1).input.verifyToken"),true);
+    assert.deepEqual(await evaluate("window.pageSubscriptionRequests"),['GET','POST']);
     await evaluate(close+'.click()');
     await check("!document.querySelector('[role=dialog][data-open]')");
     await open('WhatsApp');
     await check("document.querySelector('[role=dialog]').textContent.includes('Studio Business')");
     assert.equal(await evaluate("!!document.querySelector('[role=dialog] [role=tablist]')"),false);
     assert.equal(await evaluate("document.querySelector('[role=dialog]').textContent.includes('Studio FB page')"),false);
-    console.log('Facebook/Instagram single-modal provider tabs, both drafts, Zernio save, Meta conflict recovery, WhatsApp single provider, callback copy and 1440/390/320 layout PASS');
+    console.log('Facebook Page check/confirm, Instagram Unified Login, same-app secret reuse, saved verify token, Zernio drafts, conflict recovery, WhatsApp, 1440/390/320 layout PASS');
     break integrationAudit;
   }
   if (process.argv.includes('--amazon-only')) {
@@ -1288,7 +1427,7 @@ integrationAudit: try {
   await evaluate(
     "[...document.querySelectorAll('[role=dialog] button')].find(x=>x.textContent==='保存配置').click()",
   );
-  await check("document.querySelector('[role=dialog]').textContent.includes('配置已保存')");
+  await check("document.querySelector('[data-sonner-toast] [data-placement=top]')?.textContent.includes('Frankfurter 配置已保存。')");
   await wait(200);
   const closePoint = await evaluate(`(() => {
     const box = document.querySelector('[role=dialog] [aria-label=关闭配置]').getBoundingClientRect();

@@ -27,6 +27,7 @@ pub(super) enum OAuthFlow {
     Etsy,
     MetaFacebook,
     MetaInstagram,
+    MetaThreads,
 }
 impl OAuthFlow {
     fn provider(self) -> Provider {
@@ -35,6 +36,7 @@ impl OAuthFlow {
             Self::Etsy => Provider::Etsy,
             Self::MetaFacebook => Provider::MetaFacebook,
             Self::MetaInstagram => Provider::MetaInstagram,
+            Self::MetaThreads => Provider::MetaThreads,
         }
     }
     fn callback_path(self) -> &'static str {
@@ -43,6 +45,7 @@ impl OAuthFlow {
             Self::Etsy => super::commerce_integrations::ETSY_CALLBACK_PATH,
             Self::MetaFacebook => super::meta_auth::META_FB_CALLBACK_PATH,
             Self::MetaInstagram => super::meta_auth::META_IG_CALLBACK_PATH,
+            Self::MetaThreads => super::threads::CALLBACK,
         }
     }
 }
@@ -321,6 +324,32 @@ pub(super) async fn consume_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn threads_state_cookie_does_not_authorize_instagram_or_facebook() {
+        let origin = "https://example.test";
+        let callback = format!("{origin}{}", OAuthFlow::MetaThreads.callback_path());
+        assert!(same_origin_redirect(
+            OAuthFlow::MetaThreads,
+            origin,
+            &callback
+        ));
+        for other in [OAuthFlow::MetaFacebook, OAuthFlow::MetaInstagram] {
+            assert!(!same_origin_redirect(other, origin, &callback));
+        }
+        let cookie = state_cookie(
+            OAuthFlow::MetaThreads,
+            origin,
+            &state_digest(&new_oauth_state()),
+            OAUTH_TTL_SECONDS,
+        );
+        assert!(
+            cookie
+                .to_str()
+                .unwrap()
+                .contains("Path=/api/account/integrations/meta/threads/oauth/callback;")
+        );
+    }
+
     #[test]
     fn transaction_cookie_isolated_per_tab_and_provider_callback_path() {
         let a = new_oauth_state();

@@ -6,7 +6,7 @@ import { getActiveCacheScopeKey, getMemoryCacheScope, queryKeys, subscribeCacheS
 import { fetchChatParticipant } from '@/services/chat';
 import { chatContactIdentity } from '@/services/chat/contact-context';
 import { contactIdentityKey, contactIdentityToken } from '@/services/contact-identity';
-import { connectionIdentity, type WorkspaceChatConversation } from './useSocialInbox';
+import { connectionIdentity, type WorkspaceChatConversation } from '@/hooks/useSocialInbox';
 
 const profileLifetime = 5 * 60_000;
 

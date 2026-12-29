@@ -164,17 +164,19 @@ try {
     };
     const hasCarrier = new URL(location.href).searchParams.has('carrier');
     const allCarriers = new URL(location.href).searchParams.get('carrier') === 'all';
+    const shippingEnabled = allCarriers && new URL(location.href).searchParams.has('shipping-enabled');
+    const webdavEnabled = new URL(location.href).searchParams.has('webdav-enabled');
     const hasR2 = !new URL(location.href).searchParams.has('r2-missing');
     const r2Healthy = hasR2 && !new URL(location.href).searchParams.has('r2-unhealthy');
     window.fixtureShippingSettings = {
-      enabled:false, available:hasCarrier, effectiveEnabled:false, canManage:!isMember,
+      enabled:shippingEnabled, available:hasCarrier, effectiveEnabled:shippingEnabled, canManage:!isMember,
       originCountry:allCarriers?'CN':null, originPostalCode:allCarriers?'528000':null, originCity:allCarriers?'Foshan':null, originStateProvince:allCarriers?'GD':null, revision:null,
       availableProviders:allCarriers ? [{providerId:'fedex',carrierName:'FedEx',environment:'production'},{providerId:'ups',carrierName:'UPS',environment:'production'},{providerId:'yuntu',carrierName:'云途',environment:'production'}] : hasCarrier ? [{providerId:'fedex',carrierName:'FedEx',environment:'production'}] : [],
     };
     window.fixtureWebDavSettings = {
-      enabled: false,
+      enabled: webdavEnabled,
       available: r2Healthy,
-      effectiveEnabled: false,
+      effectiveEnabled: webdavEnabled && r2Healthy,
       r2Configured: hasR2,
       storageState: !hasR2 ? 'not_configured' : r2Healthy ? 'healthy' : 'unreachable',
       storageMessage: !hasR2 ? '尚未配置 Cloudflare R2 私有存储环境变量。' : r2Healthy ? null : 'Cloudflare R2 存储不可达',
@@ -413,7 +415,41 @@ try {
     };
     if (isDesktop) {
       let maximized = false;
-      window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+      if (${desktopAccountOnly}) {
+        window.fixtureWindowsAlerts = [];
+        window.fixtureWindowsClaims = [];
+        window.fixtureWindowsOffers = 0;
+        window.fixtureSessionRenewal = false;
+        window.fixtureWindowFocused = true;
+        document.hasFocus = () => window.fixtureWindowFocused;
+      }
+      const handlers = new Map();
+      const clickHandlers = new Set();
+      const subscriptions = new Map();
+      let handlerId = 0;
+      let subscriptionId = 0;
+      window.fixtureNotificationListeners = () => [
+        clickHandlers.size,
+        [...subscriptions.values()].filter(event => event === 'desktop://notification-click').length,
+      ];
+      window.__TAURI_INTERNALS__ = { transformCallback(fn) {
+        handlers.set(++handlerId,fn);
+        return handlerId;
+      }, unregisterCallback(id) {
+        handlers.delete(id);
+        clickHandlers.delete(id);
+      }, invoke: async (command, args) => {
+        if(command === 'plugin:event|listen'){
+          // Tauri allocates separate JS callbacks and Rust subscriptions.
+          const subscription = ++subscriptionId;
+          subscriptions.set(subscription,args.event);
+          if(args.event === 'desktop://notification-click'){
+            clickHandlers.add(args.handler);
+            window.fixtureClickNotification = id => subscriptions.has(subscription) && handlers.get(args.handler)?.({payload:id});
+          }
+          return subscription;
+        }
+        if(command === 'plugin:event|unlisten') return subscriptions.delete(args.eventId);
         if (command === 'plugin:window|is_maximized') return maximized;
         if (command === 'plugin:window|toggle_maximize') {
           maximized = !maximized;
@@ -422,10 +458,35 @@ try {
         }
         if (command === 'desktop_bootstrap_state') return { activeServer: server, activeAccount: [server, email] };
         if (command === 'desktop_restore_session') return true;
+        if (${desktopAccountOnly} && command === 'desktop_notify_native') {
+          window.fixtureWindowsAlerts.push(args.payload);
+          if (args.payload.eventId === 'e'.repeat(32)) throw Error('Synthetic native failure');
+          return true;
+        }
         if (command === 'desktop_http_request') {
           if (args.serverUrl !== server) throw Error('Unexpected desktop target');
           const pathname = new URL(args.request.path, server).pathname;
           requests.push(pathname);
+          if (${desktopAccountOnly} && pathname.startsWith('/api/account/notifications/')) {
+            const payload = JSON.parse(args.request.body);
+            const reply = body => ({ status:200,body:JSON.stringify(body),headers:{'content-type':'application/json'} });
+            if (pathname.endsWith('/claim')) {
+              window.fixtureWindowsClaims.push(payload);
+              return reply({accepted:payload.accept && window.fixtureWindowsClaims.length !== 2});
+            }
+            if (payload.surface === 'windows' && !window.fixtureSessionRenewal) {
+              window.fixtureSessionRenewal=true;
+              return {...reply({error:'login_required'}),status:401};
+            }
+            if (payload.surface !== 'windows' || window.fixtureWindowsOffers >= 3) return new Promise(()=>{});
+            const id = ++window.fixtureWindowsOffers === 3 ? 'e'.repeat(32) : 'f'.repeat(32);
+            return reply({event:{
+              id,receipt:crypto.randomUUID(),kind:'mail_new',workspaceScope:'local-preview',
+              recipient:'local-preview:'+email,sourceAccountId:'a'.repeat(64),createdAt:new Date().toISOString(),
+              title:'林悦',senderEmail:'sender@example.test',subtitle:'打样确认',description:'请确认样品。',
+              previewRedacted:false,target:{type:'mail_thread',threadId:''},path:'/app/mail',
+            }});
+          }
           if (${desktopAccountOnly} && pathname === '/api/account/mail-preferences') {
             if (settingsUnavailable) return { status: 503, body: JSON.stringify({error:'database_unavailable'}), headers: {'content-type':'application/json'} };
             if (args.request.method === 'PATCH') {
@@ -496,6 +557,11 @@ try {
   const click = (title) => evaluate(`[...document.querySelectorAll('${nav} button,${nav} a')].find(e => e.textContent.trim() === ${JSON.stringify(title)}).click()`);
   const navigate = (path) => navigateDocument(call, evaluate, origin + path);
   const reload = () => navigateDocument(call, evaluate);
+  const openTool = async (label) => {
+    const button = `document.querySelector('main button[aria-label="${label}"]')`;
+    await until(`location.pathname === '/app/tools' && !!${button}`);
+    await evaluate(`${button}.click()`);
+  };
   const applicationRequests = () => evaluate('settingsRequests');
   const nativeReads = () => evaluate('settingsNativeReads');
   async function verifySettingsCentering(modeQuery) {
@@ -884,6 +950,25 @@ try {
   } else if (shippingToolsOnly) {
     assert.ok(webAccountOnly, 'Shipping tools require authenticated web fixtures');
     const rail = "document.querySelector('button[aria-label=工具]')";
+    const ratesLoaded = "performance.getEntriesByType('resource').some(r=>r.name.includes('/ShippingRatePage-') || new URL(r.name).pathname.endsWith('/ShippingRatePage.tsx'))";
+    await navigate('/app/tools/shipping-rates?fixture=1&webdav-enabled');
+    await until(txt('运费查询尚未启用。'));
+    assert.equal(await evaluate(ratesLoaded), false);
+    assert.equal(await evaluate(`${rail}?.getAttribute('aria-current')`), 'page');
+    await navigate('/app/tools/shipping-rates?fixture=1&carrier=all&shipping-enabled');
+    await until(txt('查询条件'));
+    assert.equal(await evaluate('location.pathname'), '/app/tools/shipping-rates');
+    await assertCenteredContent(evaluate, 'main [data-content-width="page"]');
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/ToolsPage-') || r.name.includes('/WebDavPage-'))"), false);
+    await navigate('/app/tools?fixture=1&carrier=all&shipping-enabled&tool=shipping-rates');
+    await until(txt('比较多家物流运费与时效'));
+    await assertCenteredContent(evaluate, 'main [data-content-width="page"]');
+    assert.ok(await evaluate(`(() => {
+      const title = document.querySelector('main h1').getBoundingClientRect();
+      const cards = document.querySelector('main .grid').getBoundingClientRect();
+      return title.left === cards.left && title.right === cards.right;
+    })()`), 'Tool cards and heading share both edges');
+    assert.equal(await evaluate(ratesLoaded), false, 'the directory ignores the retired tool query parameter');
     await navigate('/app/tools?fixture=1');
     await until(txt('当前没有启用的工具'));
     await assertCenteredContent(evaluate, '[data-content-width="settings"]');
@@ -934,8 +1019,19 @@ try {
     assert.equal(await evaluate("window.fixtureShippingSettings.originCountry"),'CN');
     assert.equal(await evaluate("window.fixtureShippingSettings.originPostalCode"),'518000');
     await evaluate(`${rail}.click()`);
-    await until("location.pathname==='/app/tools' && document.body.innerText.includes('运费查询')");
+    await until(txt('比较多家物流运费与时效'));
     await until("performance.getEntriesByType('resource').some(r=>r.name.includes('/ToolsPage-') || new URL(r.name).pathname.endsWith('/ToolsPage.tsx'))");
+    assert.equal(await evaluate(ratesLoaded), false, 'directory must not load the quote form');
+    await openTool('打开运费查询');
+    await until(txt('查询条件'));
+    assert.equal(await evaluate('location.pathname + location.search'), '/app/tools/shipping-rates');
+    assert.equal(await evaluate(`${rail}.getAttribute('aria-current')`), 'page');
+    await evaluate('history.back()');
+    await until("location.pathname==='/app/tools' && !!document.querySelector('main h2')");
+    await evaluate('history.forward()');
+    await until(txt('查询条件'));
+    await evaluate("document.querySelector('button[aria-label=返回工具]').click()");
+    await until("location.pathname==='/app/tools' && !!document.querySelector('main h2')");
     await evaluate("document.querySelector('button[aria-label=设置]').click()");
     await until(`!!document.querySelector('${nav}')`);
     await click('功能管理');
@@ -964,23 +1060,51 @@ try {
     console.info('SHIPPING_TOOLS_GATE_PASS');
   } else if (webdavOnly) {
     assert.ok(webAccountOnly, 'WebDAV UI verification requires the web account fixture');
-    const rail = `document.querySelector('button[aria-label="WebDAV"]')`;
+    const rail = `document.querySelector('button[aria-label="工具"]')`;
+    const standalone = `document.querySelector('.workspace-rail-route[aria-label="WebDAV"]')`;
     const webdavLoaded = "performance.getEntriesByType('resource').some(r=>r.name.includes('/WebDavPage-') || new URL(r.name).pathname.endsWith('/WebDavPage.tsx'))";
 
-    // 1. Default disabled state hides nav entry and blocks direct /app/webdav access without loading WebDavPage.
-    await navigate('/app/webdav?fixture=1');
+    // 1. The WebDAV page has its own gate, independent of shipping.
+    await navigate('/app/tools/webdav?fixture=1');
     await until(txt('WebDAV 服务尚未启用。'));
     await assertCenteredContent(evaluate, '[data-content-width="settings"]');
     assert.equal(await evaluate(`!!${rail}`), false);
+    assert.equal(await evaluate(`!!${standalone}`), false);
     assert.equal(await evaluate(webdavLoaded), false, 'disabled WebDAV direct route must not load WebDavPage module');
     assert.equal(await evaluate("settingsRequests.some(p => p.startsWith('/api/account/webdav/') && p !== '/api/account/webdav/settings')"), false, 'disabled WebDAV must not request files/credentials/activity');
+    await navigate('/app/tools/webdav?fixture=1&webdav-enabled');
+    await until(txt('服务运行中'));
+    await assertCenteredContent(evaluate, 'main [data-content-width="page"]');
+    const desktopSize = await evaluate('({ width: innerWidth, height: innerHeight })');
+    for (const width of [375, 320]) {
+      await call('Emulation.setDeviceMetricsOverride', { width, height: 568, deviceScaleFactor: 1, mobile: false });
+      await until(`(() => {
+        const main = document.querySelector('main');
+        const bounds = main.getBoundingClientRect();
+        const tabs = [...main.querySelectorAll('[role=tab]')];
+        return innerWidth === ${width} && tabs.length === 3 && main.scrollWidth <= main.clientWidth &&
+          tabs.every(tab => {
+            const rect = tab.getBoundingClientRect();
+            return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right && tab.scrollWidth <= tab.clientWidth;
+          });
+      })()`);
+    }
+    await call('Emulation.setDeviceMetricsOverride', { ...desktopSize, deviceScaleFactor: 1, mobile: false });
+    await until(`innerWidth === ${desktopSize.width} && !!${rail}`);
+    assert.equal(await evaluate('location.pathname'), '/app/tools/webdav');
+    assert.equal(await evaluate(`${rail}.getAttribute('aria-current')`), 'page');
+    assert.equal(await evaluate(`!!${standalone}`), false);
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/ToolsPage-') || r.name.includes('/ShippingRatePage-'))"), false);
+    await evaluate(`${rail}.click()`);
+    await until("location.pathname==='/app/tools' && !!document.querySelector('main h2')");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('main h2')].map(h=>h.textContent)"), ['WebDAV']);
 
     // 2. When R2 is unconfigured, WebDAV feature switch is disabled with explicit state.
     await navigate('/app/settings/features?fixture=1&r2-missing=1');
     await until(txt('尚未配置 Cloudflare R2 私有存储，无法启用。'));
     assert.equal(await evaluate('document.querySelector(\'[aria-label="启用 WebDAV"]\').matches(":disabled,[data-disabled],[aria-disabled=true]")'), true);
 
-    // 3. Admin enables WebDAV -> sidebar entry appears live between 工具 and 设置 without reload.
+    // 3. WebDAV by itself enables the shared Tools entry without a reload.
     await navigate('/app/settings/features?fixture=1');
     await until('!!document.querySelector(\'[aria-label="启用 WebDAV"]\') && !document.querySelector(\'[aria-label="启用 WebDAV"]\').matches(":disabled,[data-disabled],[aria-disabled=true]")');
     assert.equal(await evaluate(`!!${rail}`), false);
@@ -993,23 +1117,32 @@ try {
       const toolsIdx = labels.indexOf('工具');
       const davIdx = labels.indexOf('WebDAV');
       const settingsIdx = labels.indexOf('设置');
-      return tasksIdx >= 0 && davIdx > tasksIdx && settingsIdx > davIdx && (toolsIdx < 0 || davIdx > toolsIdx);
+      return tasksIdx >= 0 && toolsIdx > tasksIdx && settingsIdx > toolsIdx && davIdx === -1;
     })()`);
-    assert.equal(orderOk, true, 'WebDAV rail item must sit after Tools and before Settings');
+    assert.equal(orderOk, true, 'only Tools belongs between Tasks and Settings');
+    await evaluate(`${rail}.click()`);
+    await until(txt('远程文件同步与备份'));
+    assert.equal(await evaluate(txt('比较多家物流运费与时效')), false);
+    assert.equal(await evaluate(webdavLoaded), false);
+    await openTool('打开 WebDAV');
+    await until("location.pathname==='/app/tools/webdav' && document.body.innerText.includes('服务运行中')");
+    await evaluate("document.querySelector('button[aria-label=返回工具]').click()");
+    await until("location.pathname==='/app/tools' && !!document.querySelector('main h2')");
 
     // 4. Open Tools overview with Shipping + WebDAV enabled, verify both cards render, then open WebDAV.
     await navigate('/app/settings/features?fixture=1&carrier=all');
     await until('!!document.querySelector(\'[aria-label="启用运费查询"]\') && !document.querySelector(\'[aria-label="启用运费查询"]\').matches(":disabled,[data-disabled],[aria-disabled=true]") && !!document.querySelector(\'[aria-label="启用 WebDAV"]\') && !document.querySelector(\'[aria-label="启用 WebDAV"]\').matches(":disabled,[data-disabled],[aria-disabled=true]")');
     await evaluate('document.querySelector(\'[aria-label="启用运费查询"]\').click()');
     await evaluate('document.querySelector(\'[aria-label="启用 WebDAV"]\').click()');
-    await until(`window.fixtureShippingSettings.effectiveEnabled === true && window.fixtureWebDavSettings.enabled === true && !!document.querySelector('button[aria-label="工具"]') && !!${rail}`);
+    await until(`window.fixtureShippingSettings.effectiveEnabled === true && window.fixtureWebDavSettings.enabled === true && !!${rail}`);
+    assert.equal(await evaluate(`!!${standalone}`), false);
     await evaluate('document.querySelector(\'button[aria-label="工具"]\').click()');
     await until("location.pathname==='/app/tools'");
     await until(txt('比较多家物流运费与时效'));
     await until(txt('远程文件同步与备份'));
     await until(txt('R2 私有存储'));
-    await evaluate("[...document.querySelectorAll('button')].filter(b=>b.textContent.trim()==='打开工具')[1].click()");
-    await until("location.pathname==='/app/webdav' && document.body.innerText.includes('服务运行中')");
+    await openTool('打开 WebDAV');
+    await until("location.pathname==='/app/tools/webdav' && document.body.innerText.includes('服务运行中')");
     assert.equal(await evaluate(txt('128.0 KB')), true);
     await until(txt('Tampermonkey'));
     await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Tampermonkey').click()");
@@ -1049,14 +1182,19 @@ try {
     assert.equal(await evaluate(txt('活跃凭据 1 个')), true);
     assert.equal(await evaluate(txt('R2 存储连接')), true);
 
-    // 8. Disabling WebDAV hides nav entry and blocks direct /app/webdav access cleanly.
+    // 8. Disabling one service leaves Tools available for the other.
     await click('功能管理');
     await until('document.querySelector(\'[aria-label="启用 WebDAV"]\')?.getAttribute("aria-checked")==="true"');
     await evaluate('document.querySelector(\'[aria-label="启用 WebDAV"]\').click()');
-    await until(`window.fixtureWebDavSettings.enabled === false && !${rail}`);
-    await navigate('/app/webdav?fixture=1');
+    await until(`window.fixtureWebDavSettings.enabled === false && !!${rail}`);
+    await evaluate(`${rail}.click()`);
+    await until(txt('比较多家物流运费与时效'));
+    assert.equal(await evaluate(txt('远程文件同步与备份')), false);
+    await navigate('/app/tools/webdav?fixture=1&carrier=all&shipping-enabled');
     await until(txt('WebDAV 服务尚未启用。'));
-    assert.equal(await evaluate(`!!${rail}`), false);
+    assert.equal(await evaluate(`!!${rail}`), true);
+    assert.equal(await evaluate(`!!${standalone}`), false);
+    assert.equal(await evaluate(webdavLoaded), false);
 
     // 9. Ordinary non-admin user cannot modify WebDAV toggle.
     await navigate('/app/settings/features?fixture=1&member=1');
@@ -1166,16 +1304,29 @@ try {
     ], 'web and desktop must expose the same app background in both themes');
     const railTrigger = 'document.querySelector("[data-slot=sidebar-container] [data-sidebar=trigger]")';
     assert.equal(await evaluate(`Boolean(${railTrigger})`), !desktopAccountOnly);
-    const railSizes = () => evaluate(`['[data-slot=sidebar-gap]', '.workspace-rail-route',
-      '.workspace-rail-route svg', '#search svg'].map(selector =>
-      document.querySelector(selector).getBoundingClientRect().width)`);
-    assert.deepEqual(await railSizes(), desktopAccountOnly ? [48, 32, 16, 16] : [56, 36, 18, 18]);
-    const outerMargins = await evaluate(`(() => {
-      const panel = document.querySelector('[data-slot=sidebar-inset]').getBoundingClientRect();
-      const top = ${titleBar}?.getBoundingClientRect().bottom ?? 0;
-      return [panel.top - top, innerWidth - panel.right, innerHeight - panel.bottom];
-    })()`);
-    assert.deepEqual(outerMargins, [12, 12, 12], 'workspace margins start below the title bar');
+    const checkRailSizes = async (railWidth, buttonWidth) => {
+      const widths = await evaluate(`['[data-slot=sidebar-gap]', '.workspace-rail-route',
+        '.workspace-rail-route svg', '#search svg'].map(selector =>
+        document.querySelector(selector).getBoundingClientRect().width)`);
+      assert.deepEqual(widths, [railWidth, buttonWidth, 18, 18], 'navigation and search icons share the same size on every platform');
+    };
+    if (desktopAccountOnly) await checkRailSizes(48, 32);
+    else await checkRailSizes(56, 36);
+    const checkWorkspaceEdges = async () => {
+      const edges = await evaluate(`(() => {
+        const panel = document.querySelector('[data-slot=sidebar-inset]').getBoundingClientRect();
+        const bar = ${titleBar}?.getBoundingClientRect();
+        const rail = document.querySelector('[data-slot=sidebar-inner]').getBoundingClientRect();
+        return {
+          margins: [panel.top - (bar?.bottom ?? 0), innerWidth - panel.right, innerHeight - panel.bottom],
+          railOffset: bar ? rail.top - panel.top : null,
+        };
+      })()`);
+      assert.deepEqual(edges.margins, desktopAccountOnly ? [0, 12, 12] : [12, 12, 12],
+        'Windows title bar supplies the top spacing; web keeps all three margins');
+      if (desktopAccountOnly) assert.equal(edges.railOffset, 0, 'rail and workspace start together');
+    };
+    await checkWorkspaceEdges();
     if (desktopAccountOnly) {
       const control = label => `${titleBar}.querySelector("button[aria-label=${label}]")`;
       assert.equal(await evaluate(`${titleBar}.getBoundingClientRect().height`), 40);
@@ -1196,8 +1347,10 @@ try {
       })`), 'workspace and fixed navigation must fit below the title bar');
       await evaluate(`${control('展开主导航')}.click()`);
       await until('!!document.querySelector("[data-slot=sidebar][data-state=expanded]")');
+      await checkWorkspaceEdges();
       await evaluate(`${control('收起主导航')}.click()`);
       await until('!!document.querySelector("[data-slot=sidebar][data-state=collapsed]")');
+      await checkWorkspaceEdges();
       assert.ok(await evaluate(`${control('后退')}.disabled && ${control('前进')}.disabled`));
       await click('通知');
       await until(`location.pathname === '/app/settings/notifications' && !${control('后退')}.disabled`);
@@ -1209,8 +1362,10 @@ try {
       await until(heading('发送设置'));
       await evaluate(`${control('最大化')}.click()`);
       await until(`Boolean(${control('还原')})`);
+      await checkWorkspaceEdges();
       await evaluate(`${control('还原')}.click()`);
       await until(`Boolean(${control('最大化')})`);
+      await checkWorkspaceEdges();
     }
     await until(`${undo}?.textContent.includes('10 秒') && !${undo}.disabled`);
     for (const label of ['默认发件账户','默认回复方式','默认发送动作','加载外链图片']) {
@@ -1237,6 +1392,47 @@ try {
     await reload();
     await until(`${notification}?.getAttribute('aria-checked')==='true' && !${notification}.disabled`);
     assert.deepEqual(await evaluate('settingsPreferenceWrites'), []);
+    if (desktopAccountOnly) {
+      const toggle = "document.querySelector('[role=switch][aria-label=桌面通知]:not([data-disabled])')";
+      await until(`${toggle} && !${toggle}.disabled && ${toggle}.getAttribute('aria-checked')==='false'`);
+      await evaluate(toggle+'.click()');
+      await until(`${toggle}?.getAttribute('aria-checked')==='true' && !${toggle}.disabled`);
+      assert.deepEqual(await evaluate('settingsPreferenceWrites'), [{browserNotificationsEnabled:true}]);
+      const sources = ['新邮件通知', 'Chat 私信通知', '任务提醒'];
+      for (const enabled of [false, true]) {
+        for (const label of sources) {
+          const control = `document.querySelector('[role=switch][aria-label="${label}"]')`;
+          await until(`${control}?.getAttribute('aria-checked')==='${!enabled}' && !${control}.disabled`);
+          await evaluate(control+'.click()');
+          await until(`${control}?.getAttribute('aria-checked')==='${enabled}' && !${control}.disabled`);
+        }
+        await until(`fixtureNotificationListeners().every(count=>count===${Number(enabled)})`);
+      }
+      await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='发送测试通知').click()");
+      await until("fixtureWindowsAlerts.length === 1 && fixtureWindowsAlerts[0].test===true");
+      const sessionRequests = "settingsRequests.filter(p=>p==='/api/account/session').length";
+      const initialSessions = await evaluate(sessionRequests);
+      await evaluate("window.fixtureWindowFocused=false;window.dispatchEvent(new Event('blur'))");
+      await until("fixtureWindowsClaims.length === 3 && fixtureWindowsAlerts.length===3");
+      assert.equal(await evaluate(sessionRequests),initialSessions+1);
+      assert.deepEqual(await evaluate('fixtureWindowsAlerts[1]'), {
+        eventId:'f'.repeat(32), title:'林悦  sender@example.test', body:'打样确认\n请确认样品。', path:'/app/mail', sound:false,
+      });
+      assert.deepEqual(await evaluate('fixtureEventSources'),[]);
+      assert.equal(await evaluate("settingsRequests.some(p=>p.includes('mail-push') || p.includes('notification-preview'))"),false);
+      await evaluate("window.fixtureWindowFocused=true;window.dispatchEvent(new Event('focus'))");
+      await until("document.querySelector('[data-event=mailReceived]')?.textContent.includes('收到新邮件')");
+      assert.equal(await evaluate("document.querySelectorAll('[data-event=mailReceived]').length"),1);
+      assert.equal(await evaluate("fixtureWindowsAlerts.length"),3);
+      await evaluate("window.fixtureClickNotification('https://example.test/')");
+      assert.equal(await evaluate('location.pathname'),'/app/settings/notifications');
+      await evaluate("window.fixtureClickNotification('f'.repeat(32))");
+      await until("location.pathname==='/app/mail'");
+      await evaluate("history.back()");
+      await until("location.pathname==='/app/settings/notifications'");
+      await evaluate("window.fixtureClickNotification('f'.repeat(32))");
+      assert.equal(await evaluate('location.pathname'),'/app/settings/notifications', 'a second click must not reopen the thread');
+    }
     await navigate('/app/settings/webhook' + modeQuery);
     await until(txt('配置 Gmail'));
     await navigate('/app/settings/webhook' + modeQuery + '&member=1');
@@ -1265,7 +1461,7 @@ try {
       assert.equal(await evaluate(`${titleBar}.getBoundingClientRect().height`), 32);
       assert.ok(await evaluate(`${titleBar}.querySelector('[aria-label=前进]').getBoundingClientRect().right <
         ${titleBar}.querySelector('[data-slot=desktop-brand]').getBoundingClientRect().left`));
-      assert.deepEqual(await railSizes(), [64, 36, 18, 18]);
+      await checkRailSizes(64, 36);
     }
     await verifySettingsCentering(modeQuery);
     console.info((desktopAccountOnly ? 'Desktop' : 'Web') + ' mail and notification settings: non-default server values, enabled controls, exactly one PATCH per change, reload persistence, admin/member boundary, denied write and failed-read lock.' + (desktopAccountOnly ? ' No Web SSE.' : ''));

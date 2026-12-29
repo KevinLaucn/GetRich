@@ -5,13 +5,17 @@ import * as glue from '@bitwarden/sdk-internal/bitwarden_wasm_internal_bg.js';
 import wasmUrl from '@bitwarden/sdk-internal/bitwarden_wasm_internal_bg.wasm?url';
 import {resetAuthDiagnostics,authDiagnosticMessage} from './auth-diagnostics.js';
 let ready;
-export async function initSdk(){
-  if(!ready) ready=(async()=>{
-    const wasm=await WebAssembly.instantiateStreaming(fetch(wasmUrl),{'./bitwarden_wasm_internal_bg.js':glue});
-    sdk.init(wasm.instance.exports);
-  })();
-  await ready;
-  return sdk;
+export function initSdk(){
+  if(!ready){
+    ready=(async()=>{
+      const wasm=await WebAssembly.instantiateStreaming(fetch(wasmUrl),{'./bitwarden_wasm_internal_bg.js':glue});
+      sdk.init(wasm.instance.exports);
+      return sdk;
+    })();
+    // A failed preload is retryable. Sign-in awaits the original promise and reports its error.
+    ready.catch(()=>{ready=undefined;});
+  }
+  return ready;
 }
 const repository=(items=[])=>{
   const map=new Map(items.map(x=>[x.id,x]));
@@ -68,7 +72,10 @@ export class VaultSession {
       this.#bridge=bridge();this.#client.km_state_bridge().register_bridge_impl(this.#bridge.impl);
       this.#register(sync);
       stage='unlock';await this.unlock(password);
+      // Decrypt the same response that supplied the account state and revision baseline.
+      stage='sync';const data=await this.#decryptItems(sync);
       complete=true;
+      return data;
     }catch(error){
       // Never surface upstream messages, server payloads, request URLs or account identifiers.
       const safe=typeof error?.message==='string'&&['当前账号需要额外授权，不能在本验证版继续。','当前验证版仅支持个人密码账号，不支持组织或额外认证。','当前验证版仅支持已验证的 V2 加密账号。','保险库解锁协议不受支持。','无法解锁，请核对主密码。','保险库登录需要受信任的安全浏览器上下文。'].includes(error.message);
@@ -107,6 +114,10 @@ export class VaultSession {
     const sync=await this.#syncRaw();
     this.#snapshots=new Map((sync.ciphers??[]).map(x=>[x.id,stable(x)]));
     if(this.#repo){await this.#repo.removeAll();await this.#repo.setBulk((sync.ciphers??[]).map(x=>[x.id,x]));await this.#folderRepo.removeAll();await this.#folderRepo.setBulk((sync.folders??[]).map(x=>[x.id,x]));}else this.#register(sync);
+    return this.#decryptItems(sync);
+  }
+  async #decryptItems(sync){
+    this.#assertToken();if(this.#locked)throw new Error('保险库已锁定。');
     // The SDK accepts the canonical API cipher fields directly, including V2
     // opaque sealed data. SDK returns successes and failures without dropping the latter silently.
     const result=await this.#client.vault().ciphers().decrypt_list_full_with_failures(sync.ciphers??[]);

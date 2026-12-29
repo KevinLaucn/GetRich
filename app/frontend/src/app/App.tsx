@@ -2,8 +2,7 @@ import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef, laz
 import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useToolsSettings } from '@/features/tools/useToolsSettings';
-import { useWebDavSettings } from '@/features/webdav/useWebDavSettings';
+import { useWorkspaceTools } from '@/pages/ToolsWorkspace';
 import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 import { AppShell } from '@/components/blocks/app-shell/components/app-shell';
 import { TitleBarNavigationHost } from './Providers';
@@ -21,8 +20,8 @@ import {
 import { useWorkbenchAssistant } from '@/features/assistant/useWorkbenchAssistant';
 import { WorkspacePage } from '@/pages/WorkspacePage';
 import { readCRM, crmStorageKey } from '@/features/crm/crm-browser-store';
-import { availableNav, views, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
-import { useSocialInbox } from '@/features/chat/useSocialInbox';
+import { availableNav, views, isRouteAvailable, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
+import { useSocialInbox } from '@/hooks/useSocialInbox';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { contactDetailPath, workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
@@ -38,7 +37,7 @@ import { readLocalProfile, saveLocalProfile } from '@/services/auth/local-profil
 import { useAccountMailPreferences } from '@/features/mail/useAccountMailPreferences';
 import { MailSyncProvider, useMailSendQueue, useWatchMailSyncAccounts, type SyncAccountEntry } from '@/features/mail/MailSyncProvider';
 import { useQuietHours } from './useQuietHours';
-import { useMailNotifications } from '@/features/mail/useMailNotifications';
+import { useWorkspaceNotifications } from './useWorkspaceNotifications';
 import { CredentialStepUpDialog } from '@/components/common/CredentialStepUpDialog';
 import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrationHealthAlerts';
 import { canUseMailEndpoint, readMailAccounts } from '@/services/integrations/mail';
@@ -115,6 +114,7 @@ export interface AppProps {
 
 const noLiveMailboxes: never[] = [];
 const dbNotificationKeys: readonly string[] = [
+  'mailOpenTrackingEnabled',
   'mailNotificationsEnabled',
   'chatNotificationsEnabled',
   'taskNotificationsEnabled',
@@ -252,7 +252,12 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     };
   }, [liveMode, accountEmail]);
   const suppressUnreadHints = useQuietHours(profile);
-  useWatchMailSyncAccounts(liveMode ? liveMailboxes : noLiveMailboxes, suppressUnreadHints);
+  useWatchMailSyncAccounts(
+    liveMode ? liveMailboxes : noLiveMailboxes,
+    suppressUnreadHints,
+    liveMode && accountMailPreferences.ready && profile.mailNotificationsEnabled !== false
+      ? profile.mailNotificationScope || 'all' : null,
+  );
   const example = usesExampleData(profile);
   const lastProfile = useRef<LocalProfile>(localProfile);
   const updateProfile = (patch: Partial<LocalProfile>): boolean => {
@@ -271,21 +276,23 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   };
   const updateNotificationPreferences = (patch: Partial<LocalProfile>): Promise<boolean> | boolean =>
     usesAccountApi ? accountMailPreferences.update(patch) : updateProfile(patch);
-  useMailNotifications(
-    usesLiveData(profile) && canUseMailEndpoint() && accountMailPreferences.ready,
+  useWorkspaceNotifications(
+    usesLiveData(profile) && (usesAccountApi || canUseMailEndpoint()) && accountMailPreferences.ready,
     profile,
   );
-  useIntegrationHealthAlerts({ active: usesLiveData(profile) && usesAccountApi, isSuperAdmin, accountEmail });
+  useIntegrationHealthAlerts({
+    active: usesLiveData(profile) && usesAccountApi && accountMailPreferences.ready,
+    isSuperAdmin, accountEmail, preferences: profile,
+  });
   const cacheServerOrigin = isDesktopRuntime() ? getActiveDesktopServer() || 'desktop' : window.location.origin;
   const cacheDataSource = normalizeDataSource(profile.dataSource);
   const cacheScope = useMemo(
     () => ({ serverOrigin: cacheServerOrigin, accountEmail, dataSource: cacheDataSource }),
     [accountEmail, cacheDataSource, cacheServerOrigin],
   );
-  const toolsSettings = useToolsSettings(cacheDataSource === 'live' && getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope));
-  const toolsEnabled = getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope) && cacheDataSource === 'live' && toolsSettings.data?.effectiveEnabled === true && !toolsSettings.isError;
-  const webdavSettings = useWebDavSettings(cacheDataSource === 'live' && getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope));
-  const webdavEnabled = getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope) && cacheDataSource === 'live' && webdavSettings.data?.enabled === true && !webdavSettings.isError;
+  const tools = useWorkspaceTools(
+    cacheDataSource === 'live' && getActiveCacheScopeKey() === formatCacheScopeKey(cacheScope),
+  );
   useLayoutEffect(() => {
     setActiveCacheScope(cacheScope);
     const updateNotificationScope = () => notify.setScope(getMemoryCacheScope());
@@ -372,7 +379,9 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   useEffect(() => () => crmLookup.current?.abort(), [cacheScope]);
   const go = (requestedPage: string, record?: WorkspaceRecord | null): void => {
     crmLookup.current?.abort();
-    const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) && (requestedPage !== 'vault' || vaultEnabled) && (requestedPage !== 'tools' || toolsEnabled) && (requestedPage !== 'webdav' || webdavEnabled) ? requestedPage : 'home';
+    const page = isWorkspaceRoute(requestedPage) && isRouteAvailable(requestedPage, vaultEnabled, tools.enabled)
+      ? requestedPage
+      : 'home';
     setSearch(false);
     if (page === 'contacts' && record?.id) {
       const kind = record.type === 'company' ? 'company' : 'contact';
@@ -458,15 +467,14 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
       <ContextPanelProvider moduleId={route} globalTools={globalContextTools} scopeKey={formatCacheScopeKey(cacheScope)}>
       {hasContactPanel && (
         <RecordContactPanel key={JSON.stringify([accountEmail, cacheDataSource, route])}
-          route={route} source={activeContact} dataSource={cacheDataSource} />
+          route={route} source={activeContact} dataSource={cacheDataSource} canChat={isSuperAdmin} />
       )}
       <div className="reui-app">
         <AppShell
           navigationHost={navigationHost}
           active={route}
           vaultEnabled={vaultEnabled}
-          toolsEnabled={toolsEnabled}
-          webdavEnabled={webdavEnabled}
+          toolsEnabled={tools.enabled}
           onActiveChange={go}
           onSearch={() => setSearch(true)}
           onSettings={() => go('settings')}
@@ -490,6 +498,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         <WorkspacePage
           {...{
             route,
+            tools,
             tab,
             selectTab,
             go,
@@ -518,7 +527,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         <OptionalFeatureBoundary label="全局搜索" onFailure={() => setSearch(false)}>
           <GlobalSearch
             records={[
-              ...availableNav(vaultEnabled, toolsEnabled, webdavEnabled).map(([page, name]) => ({ name, page })),
+              ...availableNav(vaultEnabled, tools.enabled).map(([page, name]) => ({ name, page })),
             ]}
             crmScope={crmMode === 'live' ? formatCacheScopeKey(cacheScope) : null}
             localCrmKey={crmMode === 'live' ? null : localCrmKey}

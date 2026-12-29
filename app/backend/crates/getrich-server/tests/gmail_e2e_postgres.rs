@@ -1629,9 +1629,33 @@ async fn gmail_send_reconciliation_and_edge_cases_e2e() {
 
 static ROUTER_E2E_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-#[tokio::test]
+// These long scenarios poll the entire Axum router inline. In debug builds
+// their combined frames can exceed libtest's default stack. Keep the extra
+// stack local to the two fixtures and propagate any panic to the test runner.
+fn run_router_fixture<F: std::future::Future<Output = ()> + 'static>(fixture: fn() -> F) {
+    let result = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(fixture()));
+        })
+        .unwrap()
+        .join();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[test]
 #[ignore = "requires isolated PostgreSQL fixture"]
-async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
+fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
+    run_router_fixture(router_auth_pubsub_role_and_supervisor);
+}
+
+async fn router_auth_pubsub_role_and_supervisor() {
     let _guard = ROUTER_E2E_LOCK.lock().await;
     use axum::{
         body::{Body, to_bytes},
@@ -3039,9 +3063,13 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
     }
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
-async fn gmail_actions_labels_and_dsn_e2e() {
+fn gmail_actions_labels_and_dsn_e2e() {
+    run_router_fixture(actions_labels_and_dsn);
+}
+
+async fn actions_labels_and_dsn() {
     let _guard = ROUTER_E2E_LOCK.lock().await;
     use axum::{
         Json, Router,

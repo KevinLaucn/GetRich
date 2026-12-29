@@ -1,5 +1,5 @@
 export { ContextPanel, ContextPanelContent } from './ContextPanel';
-export { ContextPanelHeader } from './ContextPanelHeader';
+export { ContextPanelAction, ContextPanelHeader } from './ContextPanelHeader';
 export {
   ContextPanelProvider,
   clampContextPanelWidth,

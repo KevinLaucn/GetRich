@@ -1,10 +1,19 @@
-import { appQueryClient, broadcastQueryInvalidation, getMemoryCacheScope, queryKeys } from './query-client.ts';
+import {
+  appQueryClient,
+  broadcastQueryInvalidation,
+  getMemoryCacheScope,
+  queryKeys,
+} from './query-client.ts';
 
-// All task mutations use these shared cache domains. CRM detail contains
-// recent tasks and pending counts; CRM snapshot/mail/files do not.
+// Task changes affect CRM detail counts and the directory follow-up filter.
 export function invalidateTaskQueries(scope = getMemoryCacheScope()): void {
   if (scope !== getMemoryCacheScope()) return;
-  for (const key of [queryKeys.tasks.all, ['crm', 'tasks'], ['crm', 'detail']] as const) {
+  for (const key of [
+    queryKeys.tasks.all,
+    ['crm', 'tasks'],
+    ['crm', 'detail'],
+    ['crm', 'snapshot'],
+  ] as const) {
     void appQueryClient.invalidateQueries({ queryKey: key });
     broadcastQueryInvalidation(key);
   }

@@ -2,6 +2,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
+import { notify } from '@/components/common/notifications';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
@@ -344,6 +345,7 @@ function ProviderConnectionDialog({
     try {
       if (mode === 'test') {
         const probe = await requestAccountOperation('zernioConfigurationTest', { body: key });
+        if (accountScope !== getMemoryCacheScope()) return;
         setResult({
           ok: probe.state === 'verified',
           message: resultMessages[probe.state] ?? '无法验证连接。',
@@ -357,17 +359,20 @@ function ProviderConnectionDialog({
             webhookSecret: removeZernioWebhook ? null : trimmedSecret || undefined,
           },
         });
+        if (accountScope !== getMemoryCacheScope()) return;
         setConfig(next);
         setApiKey('');
         setWebhookSecret('');
         setRemoveZernioWebhook(false);
-        setResult({ ok: true, message: '已保存配置。' });
+        notify.success({ title: '已保存 Zernio 配置', scopeKey: accountScope });
         if (generation === integrationStatuses.getGeneration()) {
           void refreshIntegrationAfterWrite(provider);
           void refreshIntegrationAfterWrite('lifecycle');
         }
       }
     } catch (reason: unknown) {
+      if (accountScope !== getMemoryCacheScope()) return;
+      if (mode === 'save') notify.error({ title: '未能保存 Zernio 配置', scopeKey: accountScope });
       applyFailure(
         reason,
         mode === 'save' ? '未保存。请先测试连接，再检查配置。' : '暂时无法检测连接，请重试。',

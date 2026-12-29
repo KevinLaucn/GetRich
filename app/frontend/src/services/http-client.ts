@@ -853,6 +853,7 @@ export function watchNotificationStream(
   signal?: AbortSignal,
   onTransportChange?: (open: boolean) => void,
   onChatChanged?: () => void,
+  signalsOnly = false,
 ): () => void {
   // Native HTTP sessions live in the desktop bridge, not the webview cookie
   // jar. Until that bridge supports SSE, its existing notification poller owns
@@ -862,7 +863,9 @@ export function watchNotificationStream(
     return () => {};
   }
   const context = captureRequestContext(signal);
-  const source = new EventSource(new URL(routes.pushForeground.path, context.baseUrl).href);
+  const url = new URL(routes.pushForeground.path, context.baseUrl);
+  if (signalsOnly) url.searchParams.set('signalsOnly', 'true');
+  const source = new EventSource(url.href);
   let closed = false;
   let unsubscribe: (() => void) | undefined;
   const close = () => {
@@ -892,7 +895,7 @@ export function watchNotificationStream(
     if (current()) onTransportChange?.(false);
   });
   source.addEventListener('mail', (event: MessageEvent<string>) => {
-    if (!current()) return;
+    if (signalsOnly || !current()) return;
     try {
       const parsed = zForegroundMailEvent.safeParse(JSON.parse(event.data));
       if (parsed.success)
@@ -905,7 +908,7 @@ export function watchNotificationStream(
     if (event.data === 'invalidate' && current()) onChatChanged?.();
   });
   source.addEventListener('notification', (event: MessageEvent<string>) => {
-    if (!onNotification || !current()) return;
+    if (signalsOnly || !onNotification || !current()) return;
     try {
       const parsed = zWorkspaceNotificationEvent.safeParse(JSON.parse(event.data));
       if (parsed.success)

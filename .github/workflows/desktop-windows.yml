@@ -1,24 +1,6 @@
 name: Desktop / Windows Client
 
 on:
-  pull_request:
-    paths:
-      - 'app/desktop/**'
-      - 'app/frontend/**'
-      - 'app/contracts/**'
-      - 'scripts/release/**'
-      - 'scripts/build/rust-dependencies.mjs'
-      - 'scripts/browser/**'
-      - 'scripts/tests/**'
-      - 'rust-toolchain.toml'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.nvmrc'
-      - 'VERSION'
-      - 'CHANGELOG.md'
-      - '.github/workflows/desktop-windows.yml'
   push:
     branches: [main]
 
@@ -32,7 +14,7 @@ concurrency:
 jobs:
   verify:
     if: >-
-      github.event_name != 'push' || !contains(github.event.head_commit.message, '[docker-only]')
+      github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[docker-only]')
     runs-on: windows-latest
     timeout-minutes: 45
     outputs:
@@ -79,7 +61,7 @@ jobs:
         working-directory: app/desktop/windows/src-tauri
         shell: pwsh
         run: |
-          $config = Join-Path $env:RUNNER_TEMP "getrich-pr-bundle.json"
+          $config = Join-Path $env:RUNNER_TEMP "getrich-unsigned-bundle.json"
           '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8
           npm exec -- tauri build --bundles nsis --config $config
       - run: node scripts/release/check-native-vault-bundle.mjs dist
@@ -97,13 +79,6 @@ jobs:
           name: getrich-installer-screenshots
           path: target/installer-captures/*.png
           if-no-files-found: warn
-      - name: Upload review installer for Windows UI acceptance
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: getrich-windows-pr-installer
-          path: target/release/bundle/nsis/*.exe
-          if-no-files-found: error
       # Only verified main builds populate the cache. Never carry local crates,
       # installer assets, or signed-build configuration across the job boundary.
       - name: Remove workspace crates before caching dependencies

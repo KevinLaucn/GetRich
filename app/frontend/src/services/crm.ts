@@ -29,6 +29,8 @@ import type {
   CrmIdentityInput,
   CrmIdentityLookupResponse,
   CrmIdentityKey,
+  CrmLinkIdentitiesRequest,
+  CrmMailParticipantsData,
   CrmListAddressMailData,
   CrmLookupIdentityData,
   CrmMailListResponse,
@@ -59,6 +61,7 @@ export function toCrmRecord(dto: CrmRecordDto): CrmRecord {
   const salesNumber = dto.salesAmount != null ? Number(dto.salesAmount) : undefined;
   return {
     id: dto.id,
+    isChannelProfile: dto.isChannelProfile ?? undefined,
     externalRef: dto.externalRef ?? undefined,
     type: dto.type === 'company' ? 'company' : 'contact',
     name: dto.name,
@@ -74,6 +77,7 @@ export function toCrmRecord(dto: CrmRecordDto): CrmRecord {
     note: dto.note ?? undefined,
     regionLabel: dto.regionLabel ?? undefined,
     starred: dto.starred,
+    hasPendingTask: dto.hasPendingTask ?? undefined,
     orderCount: dto.orderCount ?? undefined,
     salesAmount: dto.salesAmount ?? undefined,
     salesCurrency: dto.salesCurrency ?? undefined,
@@ -93,7 +97,7 @@ export function toCrmRecord(dto: CrmRecordDto): CrmRecord {
 
 export function toCrmSnapshot(resp: CrmSnapshotResponse): CrmDataSnapshot {
   return {
-    sources: resp.sources.map((s) => ({ id: s.id, name: s.name })),
+    sources: resp.sources,
     levels: resp.levels.map((l) => ({ id: l.id, name: l.name })),
     contacts: resp.contacts.map(toCrmRecord),
     companies: resp.companies.map(toCrmRecord),
@@ -135,10 +139,18 @@ export async function patchCrmRecordApi(
   id: string,
   body: CrmRecordPatchRequest,
 ): Promise<CrmRecord> {
-  const dto = await requestAccountOperation('crmPatchRecord', {
-    path: { kind, id },
-    body,
-  });
+  let dto: CrmRecordDto;
+  try {
+    dto = await requestAccountOperation('crmPatchRecord', {
+      path: { kind, id },
+      body,
+    });
+  } catch (error) {
+    if ((error as ApiContractError)?.code === 'record_modified_concurrently') {
+      await invalidateCrmQueries();
+    }
+    throw error;
+  }
   await invalidateCrmQueries();
   return toCrmRecord(dto);
 }
@@ -157,6 +169,25 @@ export async function bulkPatchCrmRecordsApi(
   const res = await requestAccountOperation('crmBulkPatch', { body });
   await invalidateCrmQueries();
   return res.updatedCount;
+}
+
+export async function saveCrmSourcesApi(
+  previous: CrmClassificationItem[],
+  next: CrmClassificationItem[],
+): Promise<void> {
+  const ids = new Set(previous.map(({ id }) => id));
+  try {
+    await requestAccountOperation('crmSaveSources', {
+      body: {
+        previous: previous.map(({ id, name }) => ({ id, name })),
+        items: next.map(({ id, name }) => ({ id: ids.has(id) ? id : null, name })),
+      },
+    });
+  } catch (error) {
+    if ((error as ApiContractError)?.status === 409) await invalidateCrmQueries();
+    throw error;
+  }
+  await invalidateCrmQueries();
 }
 
 export async function createCrmClassificationApi(
@@ -200,6 +231,16 @@ export async function reorderCrmClassificationsApi(
 
 export function resolveCrmIdentitiesApi(identities: CrmIdentityKey[], signal?: AbortSignal) {
   return requestAccountOperation('crmResolveIdentities', { body: { identities }, signal });
+}
+
+export async function linkCrmIdentitiesApi(body: CrmLinkIdentitiesRequest) {
+  const result = await requestAccountOperation('crmLinkIdentities', { body });
+  await invalidateCrmQueries();
+  return result.contactId;
+}
+
+export function fetchMailParticipants(query: CrmMailParticipantsData['query'], signal: AbortSignal) {
+  return requestAccountOperation('crmMailParticipants', { query, signal });
 }
 
 export async function lookupCrmIdentityApi(
@@ -277,7 +318,7 @@ export async function fetchCrmMailApi(
       ? [...snapshot.companies.filter(r => r.id === id), ...snapshot.contacts.filter(r => r.companyId === id)]
       : snapshot.contacts.filter(r => r.id === id);
     const emails = records.flatMap(record => [
-      record.contact ?? '',
+      record.isChannelProfile ? '' : record.contact ?? '',
       ...(record.identities ?? []).filter(i => i.channel === 'email').map(i => i.externalValue),
     ]);
     const { listDemoContactMail } = await import('./mock/contact-mail');
@@ -509,6 +550,11 @@ function writeAllLocalTasks(tasks: CrmTaskDto[]): void {
   } catch {
     // ignore
   }
+}
+
+export function examplePendingRecordIds(kind: 'contact' | 'company') {
+  return new Set(readAllLocalTasks().filter(t => !t.completedAt)
+    .map(t => kind === 'company' ? t.companyId : t.contactId).filter(Boolean));
 }
 
 function readLocalTasks(

@@ -24,6 +24,10 @@ use uuid::Uuid;
 use crate::pool::DbError;
 use crate::tasks::{TaskListFilter, TaskStore, TaskStoreError};
 
+mod links;
+mod sources;
+pub use links::CrmLinks;
+
 pub const MAX_CRM_FILE_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -49,11 +53,17 @@ impl From<DbError> for CrmError {
 #[derive(Clone)]
 pub struct CrmStore {
     pool: PgPool,
+    manage_shared: bool,
+    source_accounts: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl CrmStore {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            manage_shared: false,
+            source_accounts: Default::default(),
+        }
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -99,7 +109,7 @@ impl CrmStore {
                LEFT JOIN facai.customers co ON co.workspace_id = c.workspace_id
                  AND co.id = c.customer_id AND co.account_subject = c.account_subject
                  AND co.kind = 'company'
-               WHERE c.workspace_id = $1 AND c.account_subject = $2
+               WHERE c.workspace_id = $1 AND c.account_subject = $2 AND NOT c.is_channel_profile
                  AND (c.id = $4 OR strpos(lower(concat_ws(' ', c.name, c.id::text, c.primary_contact, co.name)), lower($3)) > 0)
                UNION ALL
                SELECT co.id, 'company' AS record_type, co.name, co.created_at
@@ -157,7 +167,7 @@ impl CrmStore {
             "(SELECT COUNT(*)::int FROM facai.contacts c
                WHERE c.workspace_id = customers.workspace_id
                  AND c.account_subject = customers.account_subject
-                 AND c.customer_id = customers.id)"
+                 AND c.customer_id = customers.id AND NOT c.is_channel_profile)"
         } else {
             // The overview already loads all contacts; count those in memory.
             "NULL::int"
@@ -180,18 +190,18 @@ impl CrmStore {
         };
 
         let contact_predicate = match (id, kind, include_related) {
-            (Some(_), Some("company"), true) => "AND customer_id = $3",
+            (Some(_), Some("company"), true) => "AND customer_id = $3 AND NOT is_channel_profile",
             (Some(_), Some("company"), false) => "AND false",
             (Some(_), Some("contact"), true) => {
-                "AND (id = $3 OR customer_id = (SELECT customer_id FROM facai.contacts
-                     WHERE workspace_id = $1 AND account_subject = $2 AND id = $3))"
+                "AND (id = $3 OR (NOT is_channel_profile AND customer_id = (SELECT customer_id FROM facai.contacts
+                     WHERE workspace_id = $1 AND account_subject = $2 AND id = $3)))"
             }
             (Some(_), Some("contact"), false) => "AND id = $3",
-            (None, _, _) => "",
+            (None, _, _) => "AND NOT is_channel_profile",
             _ => return Err(CrmError::InvalidInput("invalid_record_type".to_string())),
         };
         let contact_sql = format!(
-            "SELECT id, external_ref, customer_id, source_id, name, status, level_id,
+            "SELECT id, external_ref, customer_id, source_id, name, status, level_id, is_channel_profile,
                     primary_contact, owner_name, note, region_label, starred, order_count,
                     sales_amount::text AS sales_amount, sales_currency, last_contact_at,
                     created_at, updated_at
@@ -211,7 +221,7 @@ impl CrmStore {
         let identity_predicate = if id.is_some() {
             "AND i.contact_id = ANY($3)"
         } else {
-            ""
+            "AND NOT c.is_channel_profile"
         };
         let identity_sql = format!(
             "SELECT i.id, i.contact_id, i.channel, i.identity_scope, i.integration_account_id,
@@ -255,9 +265,22 @@ impl CrmStore {
                 .filter_map(|r| r.get::<Option<Uuid>, _>("level_id"))
                 .collect::<Vec<_>>()
         });
-        let sources = self
+        let mut sources = self
             .list_classifications(workspace_id, subject, "source", source_filter.as_deref())
             .await?;
+        if id.is_none() {
+            let referenced: HashSet<_> = company_rows
+                .iter()
+                .chain(&contact_rows)
+                .filter_map(|r| r.get::<Option<Uuid>, _>("source_id"))
+                .map(|id| id.to_string())
+                .collect();
+            sources.retain(|item| {
+                item.inactive != Some(true)
+                    || self.source_accounts.contains_key(&item.code)
+                    || referenced.contains(&item.id)
+            });
+        }
         let levels = self
             .list_classifications(workspace_id, subject, "level", level_filter.as_deref())
             .await?;
@@ -293,6 +316,29 @@ impl CrmStore {
                 *contact_counts.entry(cid.to_string()).or_insert(0) += 1;
             }
         }
+        // Use the same link semantics as TaskStore::crm_counts. A legacy customer
+        // link can refer to a contact, but a contact link never denotes a company.
+        let pending = if id.is_none() {
+            Some(
+                sqlx::query_as::<_, (String, bool)>(
+                    "SELECT l.entity_ref, bool_or(l.entity_type = 'customer')
+                 FROM facai.tasks t JOIN facai.task_links l
+                   ON l.workspace_id = t.workspace_id AND l.task_id = t.id
+                 WHERE t.workspace_id = $1 AND t.account_subject = $2
+                   AND t.completed_at IS NULL AND t.status <> 'cancelled'
+                   AND l.entity_type IN ('customer', 'contact')
+                 GROUP BY l.entity_ref",
+                )
+                .bind(workspace_id)
+                .bind(subject)
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .collect::<HashMap<_, _>>(),
+            )
+        } else {
+            None
+        };
         let companies = company_rows
             .iter()
             .map(|row| {
@@ -303,7 +349,11 @@ impl CrmStore {
                 let source_id_str = source_id.map(|u| u.to_string());
                 let level_id_str = level_id.map(|u| u.to_string());
                 CrmRecordDto {
+                    has_pending_task: pending
+                        .as_ref()
+                        .map(|links| links.get(&id_str) == Some(&true)),
                     id: id_str.clone(),
+                    is_channel_profile: None,
                     external_ref: row.get("external_ref"),
                     record_type: "company".to_string(),
                     name: row.get("name"),
@@ -359,7 +409,9 @@ impl CrmStore {
                     .map(|i| i.external_value.clone());
                 let primary_contact: Option<String> = row.get("primary_contact");
                 CrmRecordDto {
+                    has_pending_task: pending.as_ref().map(|links| links.contains_key(&id_str)),
                     id: id_str,
+                    is_channel_profile: row.get::<bool, _>("is_channel_profile").then_some(true),
                     external_ref: row.get("external_ref"),
                     record_type: "contact".to_string(),
                     name: row.get("name"),
@@ -421,12 +473,12 @@ impl CrmStore {
             ""
         };
         let sql = format!(
-            "SELECT id, code, name, is_preset, sort_order
+            "SELECT id, code, name, is_preset, sort_order, account_subject
              FROM {table}
              WHERE workspace_id = $1 AND archived_at IS NULL
                AND (account_subject = '' OR account_subject = $2)
                {predicate}
-             ORDER BY sort_order ASC, name ASC"
+             ORDER BY sort_order ASC, name ASC, id ASC"
         );
         let query = sqlx::query(&sql).bind(workspace_id).bind(subject);
         let rows = if let Some(ids) = ids {
@@ -438,16 +490,30 @@ impl CrmStore {
         } else {
             query.fetch_all(&self.pool).await?
         };
-        Ok(rows
+        let mut items: Vec<_> = rows
             .into_iter()
-            .map(|r| CrmClassificationDto {
-                id: r.get::<Uuid, _>("id").to_string(),
-                code: r.get("code"),
-                name: r.get("name"),
-                is_preset: r.get("is_preset"),
-                sort_order: r.get("sort_order"),
+            .map(|r| {
+                let mut item = CrmClassificationDto {
+                    id: r.get::<Uuid, _>("id").to_string(),
+                    code: r.get("code"),
+                    name: r.get("name"),
+                    is_preset: r.get("is_preset"),
+                    sort_order: r.get("sort_order"),
+                    integration: None,
+                    accounts: None,
+                    inactive: None,
+                    read_only: None,
+                };
+                if kind == "source" {
+                    self.describe_source(&mut item, r.get::<&str, _>("account_subject").is_empty());
+                }
+                item
             })
-            .collect())
+            .collect();
+        if kind == "source" {
+            items.sort_by_key(|item| (item.integration.is_none(), item.read_only != Some(true)));
+        }
+        Ok(items)
     }
 
     pub async fn create_classification(
@@ -456,6 +522,8 @@ impl CrmStore {
         req: &CrmClassificationCreateRequest,
     ) -> Result<CrmClassificationDto, CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
+        let mut tx = self.pool.begin().await?;
+        sources::lock_catalog(&mut tx, workspace_id).await?;
         let name = req.name.trim();
         if name.is_empty() {
             return Err(CrmError::InvalidInput(
@@ -471,6 +539,9 @@ impl CrmStore {
                 ));
             }
         };
+        if req.kind == "source" && name.chars().count() > 32 {
+            return Err(CrmError::InvalidInput("invalid_source_name".into()));
+        }
         let existing_sql = format!(
             "SELECT 1 FROM {table} \
              WHERE workspace_id = $1 AND archived_at IS NULL AND lower(btrim(name)) = lower(btrim($2))"
@@ -478,7 +549,7 @@ impl CrmStore {
         if sqlx::query(&existing_sql)
             .bind(workspace_id)
             .bind(name)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?
             .is_some()
         {
@@ -491,7 +562,7 @@ impl CrmStore {
         );
         let max_order: i32 = sqlx::query(&max_order_sql)
             .bind(workspace_id)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?
             .get("max_order");
         let code = format!("custom_{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -506,24 +577,32 @@ impl CrmStore {
             .bind(&code)
             .bind(name)
             .bind(max_order + 10)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(CrmClassificationDto {
             id: row.get::<Uuid, _>("id").to_string(),
             code: row.get("code"),
             name: row.get("name"),
             is_preset: row.get("is_preset"),
             sort_order: row.get("sort_order"),
+            integration: None,
+            accounts: None,
+            inactive: None,
+            read_only: None,
         })
     }
 
     pub async fn update_classification(
         &self,
+        subject: &str,
         kind: &str,
         id: Uuid,
         req: &CrmClassificationUpdateRequest,
     ) -> Result<CrmClassificationDto, CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
+        let mut tx = self.pool.begin().await?;
+        sources::lock_catalog(&mut tx, workspace_id).await?;
         let table = match kind {
             "source" => "facai.crm_sources",
             "level" => "facai.crm_levels",
@@ -533,12 +612,17 @@ impl CrmStore {
                 ));
             }
         };
+        self.lock_editable(&mut tx, workspace_id, subject, kind, id)
+            .await?;
         if let Some(ref name) = req.name {
             let trimmed = name.trim();
             if trimmed.is_empty() {
                 return Err(CrmError::InvalidInput(
                     "classification_name_empty".to_string(),
                 ));
+            }
+            if kind == "source" && trimmed.chars().count() > 32 {
+                return Err(CrmError::InvalidInput("invalid_source_name".into()));
             }
             let dup_sql = format!(
                 "SELECT 1 FROM {table} \
@@ -549,7 +633,7 @@ impl CrmStore {
                 .bind(workspace_id)
                 .bind(id)
                 .bind(trimmed)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *tx)
                 .await?
                 .is_some()
             {
@@ -570,20 +654,32 @@ impl CrmStore {
             .bind(id)
             .bind(req.name.as_deref().unwrap_or(""))
             .bind(req.sort_order)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?
             .ok_or(CrmError::NotFound)?;
+        tx.commit().await?;
         Ok(CrmClassificationDto {
             id: row.get::<Uuid, _>("id").to_string(),
             code: row.get("code"),
             name: row.get("name"),
             is_preset: row.get("is_preset"),
             sort_order: row.get("sort_order"),
+            integration: None,
+            accounts: None,
+            inactive: None,
+            read_only: None,
         })
     }
 
-    pub async fn delete_classification(&self, kind: &str, id: Uuid) -> Result<(), CrmError> {
+    pub async fn delete_classification(
+        &self,
+        subject: &str,
+        kind: &str,
+        id: Uuid,
+    ) -> Result<(), CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
+        let mut tx = self.pool.begin().await?;
+        sources::lock_catalog(&mut tx, workspace_id).await?;
         let (table, col) = match kind {
             "source" => ("facai.crm_sources", "source_id"),
             "level" => ("facai.crm_levels", "level_id"),
@@ -593,6 +689,8 @@ impl CrmStore {
                 ));
             }
         };
+        self.lock_editable(&mut tx, workspace_id, subject, kind, id)
+            .await?;
         let in_use_sql = format!(
             "SELECT (EXISTS(SELECT 1 FROM facai.contacts WHERE workspace_id = $1 AND {col} = $2) \
                  OR EXISTS(SELECT 1 FROM facai.customers WHERE workspace_id = $1 AND {col} = $2)) AS used"
@@ -600,7 +698,7 @@ impl CrmStore {
         let used: bool = sqlx::query(&in_use_sql)
             .bind(workspace_id)
             .bind(id)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?
             .get("used");
         if used {
@@ -613,19 +711,23 @@ impl CrmStore {
         let res = sqlx::query(&del_sql)
             .bind(workspace_id)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         if res.rows_affected() == 0 {
             return Err(CrmError::NotFound);
         }
+        tx.commit().await?;
         Ok(())
     }
 
     pub async fn reorder_classifications(
         &self,
+        subject: &str,
         req: &CrmClassificationReorderRequest,
     ) -> Result<(), CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
+        let mut tx = self.pool.begin().await?;
+        sources::lock_catalog(&mut tx, workspace_id).await?;
         let table = match req.kind.as_str() {
             "source" => "facai.crm_sources",
             "level" => "facai.crm_levels",
@@ -635,10 +737,11 @@ impl CrmStore {
                 ));
             }
         };
-        let mut tx = self.pool.begin().await?;
         for (idx, raw_id) in req.ids.iter().enumerate() {
             let uuid = Uuid::parse_str(raw_id)
                 .map_err(|_| CrmError::InvalidInput("invalid_classification_id".to_string()))?;
+            self.lock_editable(&mut tx, workspace_id, subject, &req.kind, uuid)
+                .await?;
             let sql =
                 format!("UPDATE {table} SET sort_order = $3 WHERE workspace_id = $1 AND id = $2");
             sqlx::query(&sql)
@@ -678,6 +781,10 @@ impl CrmStore {
             .filter(|s| !s.is_empty());
 
         let mut tx = self.pool.begin().await?;
+        if let Some(id) = source_id {
+            self.check_source(&mut tx, workspace_id, subject, id)
+                .await?;
+        }
         let id = if req.record_type == "company" {
             let row = sqlx::query(
                 "INSERT INTO facai.customers \
@@ -766,7 +873,7 @@ impl CrmStore {
 
         let mut tx = self.pool.begin().await?;
         let check_sql = format!(
-            "SELECT updated_at FROM {table} WHERE workspace_id = $1 AND account_subject = $2 AND id = $3 FOR UPDATE"
+            "SELECT updated_at, source_id FROM {table} WHERE workspace_id = $1 AND account_subject = $2 AND id = $3 FOR UPDATE"
         );
         let row = sqlx::query(&check_sql)
             .bind(workspace_id)
@@ -827,6 +934,12 @@ impl CrmStore {
         }
         if let Some(ref source_opt) = req.source_id {
             let sid = parse_optional_uuid(source_opt.as_deref())?;
+            if let Some(id) = sid
+                && sid != row.get::<Option<Uuid>, _>("source_id")
+            {
+                self.check_source(&mut tx, workspace_id, subject, id)
+                    .await?;
+            }
             let sql = format!(
                 "UPDATE {table} SET source_id = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
             );
@@ -967,6 +1080,8 @@ impl CrmStore {
         if let Some(ref source_id) = req.source_id {
             let sid = Uuid::parse_str(source_id)
                 .map_err(|_| CrmError::InvalidInput("invalid_source_id".to_string()))?;
+            self.check_source(&mut tx, workspace_id, subject, sid)
+                .await?;
             let sql = format!(
                 "UPDATE {table} SET source_id = $3, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = ANY($4)"
             );
@@ -1240,13 +1355,27 @@ impl CrmStore {
         let contact_id =
             resolve_record_uuid(&self.pool, workspace_id, subject, "contact", raw_contact_id)
                 .await?;
+        // A mirrored primary value is also consulted by the mail projection and
+        // form fallback. Detach it atomically, preserving later manual edits.
         let res = sqlx::query(
-            "DELETE FROM facai.contact_identities \
-             WHERE workspace_id = $1 AND contact_id = $2 AND id = $3",
+            "WITH removed AS (
+               DELETE FROM facai.contact_identities
+               WHERE workspace_id = $1 AND contact_id = $2 AND id = $3
+               RETURNING external_value, is_primary
+             )
+             UPDATE facai.contacts c
+             SET primary_contact = CASE
+                   WHEN r.is_primary AND c.primary_contact = r.external_value THEN NULL
+                   ELSE c.primary_contact
+                 END,
+                 updated_at = now()
+             FROM removed r
+             WHERE c.workspace_id = $1 AND c.id = $2 AND c.account_subject = $4",
         )
         .bind(workspace_id)
         .bind(contact_id)
         .bind(identity_id)
+        .bind(subject)
         .execute(&self.pool)
         .await?;
         if res.rows_affected() == 0 {
@@ -2190,14 +2319,15 @@ impl CrmStore {
     ) -> Result<CrmImportSnapshotResponse, CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
         let mut tx = self.pool.begin().await?;
+        sources::lock_catalog(&mut tx, workspace_id).await?;
         let mut source_map: HashMap<String, Uuid> = HashMap::new();
         let mut level_map: HashMap<String, Uuid> = HashMap::new();
         let mut company_map: HashMap<String, Uuid> = HashMap::new();
 
         for s in sqlx::query(
-            "SELECT id, lower(btrim(name)) AS lname FROM facai.crm_sources WHERE workspace_id = $1 AND archived_at IS NULL",
+            "SELECT id, lower(btrim(name)) AS lname FROM facai.crm_sources WHERE workspace_id = $1 AND archived_at IS NULL AND account_subject IN ('', $2)",
         )
-        .bind(workspace_id)
+        .bind(workspace_id).bind(subject)
         .fetch_all(&mut *tx)
         .await?
         {
@@ -2641,7 +2771,10 @@ fn collect_email_addresses(
             set.insert(ident.external_value.trim().to_lowercase());
         }
     }
-    if let Some(ref c) = record.contact
+    // A social peer ID can look like an email. Only explicit email identities
+    // supply addresses for linked profiles. CRM also has a legacy free-text field.
+    if record.is_channel_profile != Some(true)
+        && let Some(ref c) = record.contact
         && c.contains('@')
         && !c.trim().starts_with('@')
     {
@@ -2714,7 +2847,23 @@ fn sanitize_mime(mime: &str, filename: &str) -> String {
 
 #[cfg(test)]
 mod identity_tests {
-    use super::scoped_identity_value;
+    use super::{CrmRecordDto, collect_email_addresses, scoped_identity_value};
+
+    #[test]
+    fn linked_profiles_only_use_explicit_email_identities() {
+        let mut profile: CrmRecordDto = serde_json::from_value(serde_json::json!({
+            "id": "test", "type": "contact", "status": "联系人", "name": "Test",
+            "starred": false, "createdAt": "", "updatedAt": "",
+            "contact": "social@example.test", "isChannelProfile": true
+        }))
+        .unwrap();
+        assert!(collect_email_addresses(&profile, &[]).is_empty());
+        profile.is_channel_profile = None;
+        assert_eq!(
+            collect_email_addresses(&profile, &[]),
+            ["social@example.test"]
+        );
+    }
 
     #[test]
     fn scoped_lookup_preserves_provider_keys_and_normalizes_unscoped_values() {

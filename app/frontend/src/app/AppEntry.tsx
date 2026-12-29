@@ -17,6 +17,7 @@ import { isWorkspaceRoute, routeFromPath } from '@/config/navigation';
 import {
   contactDetailFromPath,
   isSettingsSubpath,
+  isToolPath,
   mailThreadIdFromPath,
   signInPath,
   workspacePaths,
@@ -60,6 +61,7 @@ function getErrorStatus(error: unknown): number | undefined {
 
 const isWorkspacePath = (path: string): boolean =>
   (Object.values(workspacePaths) as readonly string[]).includes(path) ||
+  isToolPath(path) ||
   settingsSectionFromPath(path) !== null ||
   Boolean(mailThreadIdFromPath(path)) ||
   Boolean(contactDetailFromPath(path));
@@ -69,7 +71,6 @@ const landingPath = (email: string): string => {
     landing !== 'settings' &&
     landing !== 'vault' &&
     landing !== 'tools' &&
-    landing !== 'webdav' &&
     isWorkspaceRoute(landing)
     ? workspacePaths[landing]
     : workspacePaths.home;

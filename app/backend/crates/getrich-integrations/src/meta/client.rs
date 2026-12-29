@@ -4,8 +4,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
-pub(crate) const META_GRAPH_VERSION: &str = "v22.0";
-const INTERACTIVE_GRAPH_VERSION: &str = "v27.0";
+pub(super) const META_GRAPH_BASE: &str = "https://graph.facebook.com";
+pub(crate) const META_GRAPH_VERSION: &str = "v27.0";
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -46,6 +46,55 @@ pub(crate) async fn read_bounded_json<T: DeserializeOwned>(
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).map_err(|_| ChatCoreError::UpstreamUnavailable)
+}
+
+// Never surface reqwest's raw URL (OAuth code, secret or debug_token input).
+pub(super) async fn graph_json<T: DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+) -> Result<T, ChatCoreError> {
+    let response = request
+        .send()
+        .await
+        .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let detail = read_bounded_json::<MetaGraphErrorEnvelope>(response)
+            .await
+            .ok()
+            .map(|e| e.error);
+        return Err(map_meta_error(status, detail));
+    }
+    read_bounded_json(response).await
+}
+
+/// Mint for this app on demand. Page tokens and BISU tokens cannot administer
+/// an application or inspect another application's grants.
+pub(super) async fn app_access_token(
+    http: &reqwest::Client,
+    base: &str,
+    app_id: &str,
+    app_secret: &str,
+) -> Result<String, ChatCoreError> {
+    if !valid_meta_peer_id(app_id) || app_secret.trim().is_empty() {
+        return Err(ChatCoreError::InvalidTarget);
+    }
+    #[derive(Deserialize)]
+    struct AppToken {
+        access_token: String,
+    }
+    let token: AppToken = graph_json(
+        http.get(format!("{base}/{META_GRAPH_VERSION}/oauth/access_token"))
+            .query(&[
+                ("client_id", app_id),
+                ("client_secret", app_secret),
+                ("grant_type", "client_credentials"),
+            ]),
+    )
+    .await?;
+    if token.access_token.trim().is_empty() {
+        return Err(ChatCoreError::UpstreamUnavailable);
+    }
+    Ok(token.access_token)
 }
 
 /// 将 Meta Graph API 错误映射为公共 `ChatCoreError`，保留 Token 失效、限流与回复窗口语义。
@@ -331,7 +380,7 @@ pub(super) async fn peer_profile(
         "id,first_name,last_name,profile_pic"
     };
     let response = http
-        .get(format!("{base}/{INTERACTIVE_GRAPH_VERSION}/{peer}"))
+        .get(format!("{base}/{META_GRAPH_VERSION}/{peer}"))
         .bearer_auth(token)
         .query(&[("fields", fields)])
         .send()
@@ -398,13 +447,6 @@ pub(super) async fn peer_profile(
 
 // The documented quote envelope is a sibling of message. Keep existing
 // login, subscriptions and plain sends on their configured Graph version.
-pub(crate) fn send_version(cmd: &getrich_core::chat::SendMessageCommand) -> &'static str {
-    if cmd.interaction.is_some() {
-        INTERACTIVE_GRAPH_VERSION
-    } else {
-        META_GRAPH_VERSION
-    }
-}
 pub(crate) fn send_body(
     command: &getrich_core::chat::SendMessageCommand,
     instagram: bool,

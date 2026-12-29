@@ -2,10 +2,12 @@ import { people } from './demo-records.ts';
 import { withContactExample } from './mock/contact-directory.ts';
 import { usesEmptyData, usesExampleData } from '../config/data-source.ts';
 
-export interface CrmClassificationItem {
-  id: string;
-  name: string;
-}
+import type { CrmClassificationDto } from '../generated/api/types.gen';
+
+export type CrmClassificationItem = Pick<
+  CrmClassificationDto,
+  'id' | 'name' | 'integration' | 'accounts' | 'inactive' | 'readOnly'
+> & { code?: string };
 
 export interface CrmBulkChoiceOption {
   id?: string;
@@ -30,6 +32,7 @@ export interface CrmChannelIdentity {
 
 export interface CrmRecord {
   id: string;
+  isChannelProfile?: boolean;
   externalRef?: string;
   type: 'contact' | 'company';
   name: string;
@@ -45,6 +48,7 @@ export interface CrmRecord {
   owner?: string | null;
   regionLabel?: string;
   starred?: boolean;
+  hasPendingTask?: boolean;
   orderCount?: number;
   sales?: string | number;
   salesAmount?: string;

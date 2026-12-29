@@ -1,7 +1,6 @@
 name: Server / Docker Image
 
 on:
-  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
@@ -19,7 +18,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Manual dispatch can also select a branch or tag. Guard each independent job.
   validate:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     services:
@@ -66,6 +67,7 @@ jobs:
 
   # The production Dockerfile builds from the checkout, independent of host Cargo output.
   image-smoke:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -111,11 +113,11 @@ jobs:
       - name: Smoke-test HTTPS reverse proxy and simulated Gmail OAuth
         run: node scripts/check-https-image.mjs getrich:ci
       - name: Smoke-test mail container recovery and Gmail reconciliation (pre-release)
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: node scripts/check-mail-container-recovery.mjs getrich:ci
 
   browser-regression:
     name: Browser Mail & Integration Regression
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -168,7 +170,6 @@ jobs:
           node scripts/browser/settings-sections.mjs --web-account-only
           node scripts/browser/settings-sections.mjs --web-account-only --page-loading-only
       - name: Run full mail browser suite (pre-release)
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -204,6 +205,8 @@ jobs:
           node scripts/browser/mail-reader.mjs --long-mail-fold --fold-short
           node scripts/browser/mail-reader.mjs --long-mail-fold --fold-truncated
           node scripts/browser/mail-sync.mjs
+          node scripts/browser/mail-sync.mjs --notification-claims-only
+          node scripts/browser/mail-sync.mjs --notifications-only
           node scripts/browser/mail-sync.mjs --gmail-native-details-only
           node scripts/browser/mail-sync.mjs --default-sender-menu-only
           node scripts/browser/mail-sync.mjs --history-search-only
@@ -220,6 +223,7 @@ jobs:
           node scripts/browser/focus-audit.mjs --mail-row-context
           node scripts/browser/focus-audit.mjs --mail-mutation-async
           node scripts/browser/chat-workspace-unified.mjs
+          node scripts/browser/chat-workspace-unified.mjs --chat-layout
           node scripts/browser/chat-workspace-unified.mjs --provider-connections
           node scripts/browser/chat-workspace-unified.mjs --partial-provider
           node scripts/browser/chat-workspace-unified.mjs --non-overlap
@@ -283,7 +287,6 @@ jobs:
 
   publish:
     needs: build-amd64
-    # Review branch publishes only the immutable native platform SHA tag.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10

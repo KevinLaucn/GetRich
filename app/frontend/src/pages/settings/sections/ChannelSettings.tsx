@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PlugZap } from 'lucide-react';
+import { notify } from '@/components/common/notifications';
+import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { chatChannelNames } from '@/config/chat-channels';
@@ -7,7 +9,7 @@ import {
   socialInboxError,
   useChatConnections,
   useSocialInboxConfiguration,
-} from '@/features/chat/useSocialInbox';
+} from '@/hooks/useSocialInbox';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { navigateTo } from '@/lib/browser-navigation';
 import { getMemoryCacheScope } from '@/lib/query-client';
@@ -22,6 +24,7 @@ import { integrationStatuses } from '@/services/integrations/connection-state';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 import { integrationSettingsPath } from '../settings-sections';
 import { ChannelConfigurationDialog, MetaChannelConfigurationDialog, type ChannelMeta } from './ChannelConfigurationDialog';
+import { ThreadsSettings } from './ThreadsSettings';
 
 const channelDirectory: Array<{
   id: 'web' | SocialInboxChannel | 'wechat';
@@ -63,8 +66,32 @@ function isSocialInboxChannel(id: string): id is SocialInboxChannel {
   return id === 'instagram' || id === 'facebook' || id === 'whatsapp';
 }
 
+const metaResults = new Map([
+  ['denied', '已取消 Meta 授权。'],
+  ['state_expired', '本次授权已失效，请从当前浏览器重新发起。'],
+  ['configuration_changed', '应用配置已更改，请刷新后重新授权。'],
+  ['exchange_failed', '换取令牌失败，请核对应用密钥和 OAuth 回调地址。'],
+  ['pages_failed', '无法获取完整的主页和消息授权，请核对主页权限。'],
+  ['insufficient_permissions', '账号或消息权限不足，请检查已分享的资产和实际授权。'],
+  ['invalid_token', '令牌已失效，请重新授权。'],
+  ['subscription_failed', '无法验证消息订阅，请检查 Webhook 和账号消息权限。'],
+  ['profile_failed', '无法核实企业或 Instagram 专业账号，请核对配置和已分享的账号。'],
+  ['expiry_unverified', '令牌有效，但期限尚未核实，原授权未被替换。请核对系统用户令牌期限后重新授权。'],
+  ['facebook_pending_verification', 'Facebook 授权已保存，等待各主页的签名事件。'],
+  ['instagram_pending_verification', 'Instagram 授权已保存，等待各账号的签名事件。'],
+]);
+
 export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: boolean }) {
   const managed = live && isSuperAdmin && usesAccountApi;
+  const [result, setResult] = useState('');
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const outcome = url.searchParams.get('meta');
+    if (!managed || !outcome || url.searchParams.has('threads')) return;
+    setResult(outcome);
+    url.searchParams.delete('meta');
+    navigateTo(url.pathname + url.search + url.hash, { replace: true });
+  }, [managed]);
   const snapshot = useSyncExternalStore(
     integrationStatuses.subscribe,
     integrationStatuses.getSnapshot,
@@ -93,7 +120,6 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     unavailableProviders,
   } = useChatConnections(managed);
   const [nativeBusy, setNativeBusy] = useState(false);
-  const [nativeError, setNativeError] = useState('');
   const [activeChannel, setActiveChannel] = useState<ChannelMeta | null>(null);
   const [toggleBusy, setToggleBusy] = useState<Partial<Record<SocialInboxChannel, boolean>>>({});
   const zernioWrite = useRef(false);
@@ -101,7 +127,6 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
   const latestConfig = useRef(config);
   latestConfig.current = config;
   const zernioBusy = Object.values(toggleBusy).some(Boolean);
-  const [toggleError, setToggleError] = useState<Partial<Record<SocialInboxChannel, string>>>({});
 
   useEffect(() => {
     if (managed) void integrationStatuses.refresh('zernio');
@@ -137,7 +162,6 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
       ),
     });
     setToggleBusy((prev) => ({ ...prev, [channelId]: true }));
-    setToggleError((prev) => ({ ...prev, [channelId]: '' }));
     try {
       const next = await requestAccountOperation('socialInboxChannelUpdate', {
         body: {
@@ -155,13 +179,13 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
       const code =
         reason && typeof reason === 'object' && 'code' in reason ? String(reason.code) : '';
       if (code === 'integration_changed') void reloadCachedConfig();
-      setToggleError((prev) => ({
-        ...prev,
-        [channelId]:
+      notify.error({
+        title: `无法更新 ${chatChannelNames[channelId]} 渠道状态`,
+        description:
           code === 'integration_changed'
             ? '配置已在其他窗口更新，请刷新后重试。'
             : socialInboxError(reason),
-      }));
+      });
     } finally {
       zernioWrite.current = false;
       setToggleBusy((prev) => ({ ...prev, [channelId]: false }));
@@ -173,15 +197,18 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     nativeWrite.current = true;
     const scope = getMemoryCacheScope();
     setNativeBusy(true);
-    setNativeError('');
     try {
       await requestAccountOperation('putNativeWebsiteConnection', { body: { enabled } });
       if (getMemoryCacheScope() !== scope) return;
       broadcastChatDirectoryChange();
       const result = await reloadConnections();
-      if (result.isError && getMemoryCacheScope() === scope) setNativeError('设置已提交，但暂无法核对最新连接状态，请刷新。');
+      if (result.isError) notify.warning({
+        title: '设置已提交，但暂无法核对最新连接状态，请刷新。',
+        scopeKey: scope,
+        placement: 'corner',
+      });
     } catch {
-      if (getMemoryCacheScope() === scope) setNativeError('无法更新独立站聊天状态，请刷新后重试。');
+      notify.error({ title: '无法更新独立站聊天状态，请刷新后重试。', scopeKey: scope });
     } finally {
       nativeWrite.current = false;
       setNativeBusy(false);
@@ -190,6 +217,11 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
 
   return (
     <div className="@container grid min-w-0 gap-4">
+      {managed && result && (
+        <Alert variant={metaResults.has(result) && result.endsWith('_pending_verification') ? 'success' : 'error'}>
+          <AlertDescription>{metaResults.get(result) ?? '未完成 Meta 授权，请核对配置后重试。'}</AlertDescription>
+        </Alert>
+      )}
       {needsZernioSetup ? (
         <SettingsGroup id="zernio-channel-connection" title="社媒渠道" icon={PlugZap}>
           <SettingsRow title="Zernio" description="使用 Zernio 接入的渠道需先配置此服务。">
@@ -243,7 +275,6 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                     <Switch aria-label="启用独立站聊天" checked={Boolean(nativeWebsiteConn?.enabled)}
                       disabled={!managed || nativeBusy || connectionsLoading || nativeUnavailable}
                       onCheckedChange={(enabled: boolean) => void handleNativeToggle(enabled)} />
-                    {nativeError && <small role="alert" className="text-destructive">{nativeError}</small>}
                   </>
                 }
               />
@@ -293,7 +324,6 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
           const configuredEnabled = channelState?.configuredEnabled ?? false;
           const hasChannelPresence = connectedCount > 0 || selectedCount > 0 || reconnect > 0;
           const busy = Boolean(toggleBusy[channelId]);
-          const rowError = toggleError[channelId];
 
           let connectionStatus: IntegrationCardApp['connectionStatus'] = 'not_connected';
           let statusLabel = '未连接';
@@ -360,8 +390,15 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
           if (supportsMetaOfficial && metaConnections.length > 0) {
             const enabledCount = metaConnections.filter((c) => c.enabled && c.authorizationState === 'authorized' &&
               c.connectionState === 'connected').length;
-            const metaLabel = enabledCount ? `已启用 ${enabledCount} 个`
-              : metaConnections.some((c) => c.enabled) ? '待验证或重新授权' : '已暂停';
+            const issues = new Set(metaConnections.filter((c) => c.enabled).map((c) => c.authorizationState));
+            const metaLabel = [
+              enabledCount ? `已启用 ${enabledCount} 个` : '',
+              issues.has('insufficient_permissions') ? '权限不足' : '',
+              issues.has('expired') ? '授权到期' : '',
+              issues.has('unavailable') ? '授权不可用，请重新授权' : '',
+              metaConnections.some((c) => c.enabled && c.authorizationState === 'authorized' &&
+                c.connectionState === 'pending_verification') ? '待验签' : '',
+            ].filter(Boolean).join('、') || (issues.size ? '待验证' : '已暂停');
             statusDetail = `Zernio：${statusDetail ?? statusLabel} · Meta 官方：${metaLabel}`;
             if (enabledCount) {
               connectionStatus = 'healthy';
@@ -420,17 +457,14 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                       />
                     )}
                   </div>
-                  {!supportsMetaOfficial && rowError ? (
-                    <small role="alert" className="text-destructive">
-                      {rowError}
-                    </small>
-                  ) : null}
                 </div>
               }
             />
           );
         })}
       </div>
+
+      {managed && <ThreadsSettings />}
 
       {activeChannel && (() => {
         const props = {
@@ -467,7 +501,6 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                   || !config?.revision || (connectedCount === 0 && selectedCount === 0)
                   || busy || zernioBusy,
                 busy,
-                error: toggleError[channelId],
                 onChange: (nextEnabled) => void handleToggleChannel(channelId, nextEnabled),
               }}
             />

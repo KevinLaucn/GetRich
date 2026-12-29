@@ -79,6 +79,8 @@ audit: try {
   const mailWrites = [];
   let rowArchived = false;
   const mutationJobs = new Map();
+  const notificationOffers = [];
+  const notificationClaims = [];
   const mutationPosts = [];
   const mutationRows = new Map();
   let releaseMutationPost;
@@ -193,7 +195,14 @@ audit: try {
       if (sendHistoryAudit && path === base + 'send') {
         assert.fail('Reading cross-device history must never submit mail');
       }
-      // This POST performs a task-link lookup only, not a mutation.
+      // These read-only POSTs must not count as mail writes.
+      if (path === '/api/account/notifications/wait' && request.method === 'POST')
+        return void await send({ event: notificationOffers.shift() ?? null });
+      if (path === '/api/account/notifications/claim' && request.method === 'POST') {
+        const claim = JSON.parse(request.postData);
+        notificationClaims.push(claim);
+        return void await send({ accepted: claim.accept });
+      }
       if (path === '/api/account/tasks/links/lookup' && request.method === 'POST')
         return void await send({ items: [] });
       if (blockSenderAudit && request.method !== 'GET') {
@@ -282,10 +291,12 @@ audit: try {
       if (sendAudit && request.method === 'POST' && path === '/api/account/logout') return void await send({});
       if (request.method !== 'GET') return void await send({ error: 'fixture_write_forbidden' }, 403);
       if (path === '/api/account/session') return void await send({ email: 'dialog-test@example.test', isSuperAdmin: false });
+      if ((mutationAudit || sendHistoryAudit) && path === '/api/account/mail-preferences')
+        return void await send({ ...fixturePreferences, mailNotificationsEnabled: true });
       if ((blockSenderAudit || sendAudit) && path === '/api/account/mail-preferences') return void await send(fixturePreferences);
       if (path === base + 'accounts') return void await send({ accounts: [
         { id: mailbox, email: 'fixture@example.test', provider: 'google', ...(mutationAudit || blockSenderAudit || rowContextAudit || sendAudit || readStateAudit ? { canWrite: true, aliases: ['alias@example.test'] } : {}), ...(sendAudit ? { signatureHtml: '<p>Signature A</p>' } : {}) },
-        ...(sendAudit || mutationAudit ? [
+        ...(sendAudit || mutationAudit || sendHistoryAudit ? [
           { id: 'e'.repeat(64), email: 'second@example.test', provider: 'google', canWrite: true, signatureHtml: '<p>Signature B</p>' },
           { id: 'f'.repeat(64), email: 'readonly@example.test', provider: 'google', canWrite: false },
         ] : []),
@@ -394,10 +405,12 @@ audit: try {
     deviceScaleFactor: 1,
     mobile: false,
   });
+  if (sendHistoryAudit || mutationAudit) await call('Emulation.setFocusEmulationEnabled', { enabled: true });
   await call('Page.navigate', { url: new URL(accountMenuAudit ? '/app' : chatLoadingAudit ? '/app/chat' : '/app/mail', origin).href });
   const check = async (expression) => {
     for (let n = 0; n < 75; n++) {
-      if (await evaluate(expression).catch(() => false)) return;
+      const observed = await evaluate(expression).catch(() => false);
+      if (observed) return observed;
       await wait(95);
     }
     throw Error(
@@ -437,7 +450,7 @@ audit: try {
       const cs=getComputedStyle(f); return {frame:rect(f),rail:rect(r),aside:rect(a),main:rect(m),divider:d&&rect(d),frameColor:cs.borderTopColor,border:parseFloat(cs.borderTopWidth),railColor:getComputedStyle(r).borderInlineStartColor,dividerColor:d&&getComputedStyle(d).backgroundColor,overlay:a.hasAttribute('data-overlay')};
     })()`);
     const near=(a,b,label)=>assert.ok(Math.abs(a-b)<1.1,label+': '+a+' / '+b);
-    for(const width of [1920,1440,1024,390]){
+    for(const width of [1920,1440,1073,1072,1024,390]){
       await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
       for(const path of ['/app/settings/account','/app/mail']){
         await openPath(path);
@@ -466,10 +479,11 @@ audit: try {
         near(after.aside.bottom,before.frame.bottom,'panel bottom');
         near(after.aside.right,after.rail.left,'panel extends left of the fixed rail');
         near(after.rail.right,before.rail.right,'rail stays fixed');
-        if(width>=1024){
+        // Dock only when the full panel leaves more than 40rem for the split.
+        if (before.main.width - after.aside.width > 640) {
           assert.equal(after.overlay,false);
           near(before.main.width-after.main.width,after.aside.width,'panel makes room to its left');
-          assert.ok(after.main.width>=350,JSON.stringify(after));
+          assert.ok(after.main.width>640,JSON.stringify(after));
           if(width>=1440){
             await evaluate("document.querySelector('[aria-label=调整上下文面板宽度]').focus()");
             await key('ArrowLeft','ArrowLeft',37);
@@ -672,8 +686,9 @@ audit: try {
         assert.equal(await evaluate(vaultCount), enabled ? 1 : 0);
       }
     };
-    for (const width of [1920, 1440, 1024, 768, 390]) {
-      await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    for (const width of [1920, 1440, 1024, 768, 390, 375, 320]) {
+      const height = width === 320 ? 568 : width === 375 ? 667 : 900;
+      await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
       await evaluate(`sessionStorage.removeItem(${JSON.stringify(fixtureKey)})`);
       await openPath(workspacePaths.vault);
       await check(`location.pathname === ${JSON.stringify(workspacePaths.home)} && !!document.querySelector(${JSON.stringify(content)})`);
@@ -695,7 +710,20 @@ audit: try {
         assert.equal(layout.panes, 1, path);
         assert.equal(layout.outerTabs, 0, path);
         assert.equal(await evaluate("document.querySelectorAll('[data-slot=breadcrumb]').length"),0,path+' no page breadcrumb');
-        assert.ok(Math.abs(layout.top - 1) < 0.2 && layout.width > 0 && layout.right <= layout.viewport + 1, JSON.stringify(layout));
+        assert.ok(Math.abs(layout.top) < 0.2 && layout.width > 0 && layout.right <= layout.viewport + 1, JSON.stringify(layout));
+        if (path === workspacePaths.contacts || path === workspacePaths.tasks) {
+          const main = '.workspace-split-main';
+          await check(`!!document.querySelector('${main} h1')?.innerText.trim()`);
+          await check(`document.querySelector('${main}').clientHeight === document.querySelector('.workspace-split').clientHeight`);
+          if (width <= 390) {
+            await evaluate(`document.querySelector('${main} [aria-label=展开侧栏]').click()`);
+            await check("!!document.querySelector('.workspace-split-sidebar [aria-label=收起侧栏]')?.offsetWidth");
+            const row = path === workspacePaths.contacts ? 'company' : 'routines';
+            await evaluate(`document.querySelector('.workspace-split-sidebar [data-workspace-row="${row}"]').click()`);
+            await check(`document.querySelector('${main} h1')?.innerText.trim() === '${row === 'company' ? '公司' : '例行任务'}'`);
+            await check(`document.querySelector('${main}').clientHeight === document.querySelector('.workspace-split').clientHeight`);
+          }
+        }
         if (path === workspacePaths.vault) await assertVaultNav(true, width);
         if (width >= 1024 && path === workspacePaths.mail) {
           const workflow = '[aria-label="邮件工作流"] [data-workspace-row="待回复"]';
@@ -914,9 +942,15 @@ audit: try {
     console.log(label, await focus());
   };
   const pointer = async (selector, button = 'left', horizontal = 0.5, vertical = 0.5, hold = 0) => {
-    await check(`!!document.querySelector(${JSON.stringify(selector)})?.getClientRects().length`);
-    const point = await evaluate(
-      `(() => {const e=document.querySelector(${JSON.stringify(selector)}); e.scrollIntoView({block:'nearest'}); const b=e.getBoundingClientRect(); return {x:b.x+b.width*${horizontal},y:b.y+b.height*${vertical}};})()`,
+    // Reconciliation can replace a row between two separate CDP evaluations.
+    const point = await check(
+      `(() => {
+        const element = document.querySelector(${JSON.stringify(selector)});
+        if (!element?.getClientRects().length) return null;
+        element.scrollIntoView({block:'nearest'});
+        const box = element.getBoundingClientRect();
+        return {x:box.x+box.width*${horizontal},y:box.y+box.height*${vertical}};
+      })()`,
     );
     await call('Input.dispatchMouseEvent', {
       type: 'mousePressed',
@@ -950,11 +984,41 @@ audit: try {
     record.push(item);
     console.log(JSON.stringify(item));
   };
+  async function checkLateFailures(mailNotice, jobs) {
+    const offers = [...jobs, crypto.randomUUID()].map((job, index) => ({
+      receipt: crypto.randomUUID(), id: job.replaceAll('-', ''), kind: 'mail_new', mailNotice,
+      title: index === jobs.length ? '另一个任务失败' : '重复的失败提醒', description: '模拟任务',
+      path: mailNotice === 'send_failed' ? '/app/mail?tab=sent' : '/app/mail',
+      recipient: 'dialog-test@example.test', sourceAccountId: 'system', workspaceScope: 'fixture',
+      createdAt: new Date().toISOString(), previewRedacted: false, target: { type: 'mail_thread', threadId: '' },
+    }));
+    notificationOffers.push(...offers);
+    await check("document.body.innerText.includes('另一个任务失败')");
+    assert.deepEqual(notificationClaims.map(({ receipt, accept }) => accept && receipt).sort(),
+      offers.map(({ receipt }) => receipt).sort(), 'A locally reported job still needs a positive delivery claim');
+    assert.equal(await evaluate("document.body.innerText.includes('重复的失败提醒')"), false);
+  }
   if (sendHistoryAudit) {
     const historyButton = "document.querySelector('[data-mail-folder-send-failure][title=查看发送记录]')";
     await check(`!!${historyButton}`);
-    await evaluate(`${historyButton}.click()`);
+    await check(`!!document.querySelector('[data-event="mailSendFailed"][data-placement="corner"]')`);
+    await click('.mx-account-trigger');
+    const other = "[...document.querySelectorAll('[role=menuitemradio]')].find(el => el.textContent.includes('second@example.test'))";
+    await check(`!!${other}`);
+    await evaluate(`${other}.click()`);
+    await check("document.querySelector('.mx-account-trigger').textContent.includes('second@example.test')");
+    await evaluate("history.pushState(null, '', '/app/home'); window.dispatchEvent(new Event('workspace:navigate'))");
+    await check("location.pathname === '/app/home' && !document.querySelector('.mx-nav')");
+    const fromCard = "[...document.querySelectorAll('[data-event=mailSendFailed] button')].find(el => el.textContent.trim() === '查看发送记录')";
+    await check(`!!${fromCard}`);
+    await evaluate(`${fromCard}.click()`);
     const historyDialog = "document.querySelector('[role=dialog]')";
+    await check(`location.search === '?tab=sent' && ${historyDialog}?.textContent.includes('fixture@example.test') && ${historyDialog}?.textContent.includes('00000005')`);
+    assert.equal(await evaluate(`${historyDialog}.textContent.includes('00000002')`), false);
+    await key('Escape', 'Escape', 27);
+    await check(`!${historyDialog} && !!${historyButton}`);
+    await checkLateFailures('send_failed', ['709e7777-0000-4000-8000-000000000005']);
+    await evaluate(`${historyButton}.click()`);
     await check(`${historyDialog}?.textContent.includes('等待发送') && ${historyDialog}?.textContent.includes('已发送箱已核对') && ${historyDialog}?.textContent.includes('已发送箱尚未核对')`);
     assert.equal(await evaluate(`${historyDialog}.textContent.includes('00000002')`), true);
     assert.equal(await evaluate("Object.keys(localStorage).some(k => k.includes('send-history'))"), false);
@@ -988,7 +1052,7 @@ audit: try {
     }
     await start('message A', 'draft A');
     await press('发送');
-    await check(`!document.querySelector('${reply}') && !!${button('撤销')}`);
+    await check(`!document.querySelector('${reply}') && !!${button('撤销发送')}`);
     await start('message B', 'draft B');
     await evaluate(`(() => {
       const picker = document.querySelector('${reply} input[type=file]');
@@ -1012,7 +1076,7 @@ audit: try {
     await evaluate("[...document.querySelectorAll('[role=menuitemradio]')].find(el => el.textContent.includes('second@example.test')).click()");
     await check(`document.querySelector('${senderSelector}').getAttribute('aria-label').includes('second@example.test') && !/正在上传|上传失败/.test(document.querySelector('${reply}').textContent)`);
     assert.equal(await evaluate("document.querySelector('[aria-label^=邮箱账号]').getAttribute('aria-label').includes('fixture@example.test')"), true);
-    await press('撤销');
+    await press('撤销发送');
     await check(`document.querySelector('${reply} [contenteditable=true]')?.textContent.includes('draft B')`);
     await press('发送');
     await check(`document.querySelector('${reply} [contenteditable=true]')?.textContent.includes('draft A')`);
@@ -1022,7 +1086,7 @@ audit: try {
     for(let n=0;n<95 && !releaseSend;n++) await wait(100);
     assert.ok(releaseSend, 'Pending message should dispatch after route change');
     assert.equal(sendSubmissions.length, 2, 'Each intent is durably submitted once, before any undo');
-    assert.equal(await evaluate(`!!${button('撤销')}`), false);
+    assert.equal(await evaluate(`!!${button('撤销发送')}`), false);
     assert.equal(sentPayloads.length, 1);
     assert.equal(sentPayloads[0].account, 'e'.repeat(64));
     assert.equal(sentPayloads[0].subject, 'message B');
@@ -1117,7 +1181,7 @@ audit: try {
       }
       job.state=succeeded?'succeeded':'failed';
     };
-    const toast = label => `[...document.querySelectorAll('[data-sonner-toast]')].some(el=>el.textContent.includes(${JSON.stringify(label)}))`;
+    const toast = (label, placement = 'top') => `[...document.querySelectorAll('[data-sonner-toast] [data-placement="${placement}"]')].some(el=>el.textContent.includes(${JSON.stringify(label)}))`;
     await check(present(mutationThread));
     await check(present(mutationSecond));
     await action(mutationThread,'移至废纸篓');
@@ -1148,7 +1212,7 @@ audit: try {
     await nav('收件箱');
     await check(present(mutationThread));
     complete(failed,false);
-    await check(toast('恢复邮件未能完全完成'));
+    await check(toast('移回收件箱未全部完成', 'corner'));
     await check(`!${present(mutationThread)}`);
     await nav('废纸篓');
     await check(present(mutationThread));
@@ -1157,7 +1221,7 @@ audit: try {
     await nav('收件箱');
     await check(present(mutationThread));
     complete(restore);
-    await check(toast('已恢复到收件箱'));
+    await check(toast('已移回收件箱'));
     await action(mutationThread,'收藏');
     const star = await waitJob(4);
     await nav('收藏');
@@ -1176,7 +1240,7 @@ audit: try {
     await nav('收件箱');
     failMutationCounts = true;
     await action(mutationThread,'归档');
-    await check(toast('已完成并归档'));
+    await check(toast('已归档'));
     await nav('已归档');
     await check(present(mutationThread));
     await action(mutationThread,'恢复到收件箱');
@@ -1206,12 +1270,18 @@ audit: try {
     const batchLast=await waitJob(7);
     const batchFirst=[...mutationJobs.values()][5];
     await check(`!${present(mutationThread)} && !${present(mutationSecond)}`);
-    assert.equal(await evaluate(toast('已对 2 个会话')),false);
+    assert.equal(await evaluate(toast('已移至废纸篓 2 个会话')),false);
     complete(batchFirst);
     complete(batchLast,false);
-    await check(toast('部分会话'));
+    await check(toast('已移至废纸篓 1 个会话', 'corner'));
+    await check(toast('另有 1 个未全部完成', 'corner'));
     const failedRow=batchLast.row.id;
+    await check(`!!document.querySelector('[data-placement="corner"] a[href="/app/mail?thread=${failedRow}"][aria-label="查看未完成项"]')`);
     await check(present(failedRow));
+    await evaluate("document.querySelectorAll('[data-source=mail][data-placement=corner] [aria-label=关闭通知]').forEach(button=>button.click())");
+    const failedIds = [...mutationJobs].filter(([, job]) => job.state === 'failed').map(([id]) => id);
+    assert.equal(failedIds.length, 2);
+    await checkLateFailures('mutation_failed', failedIds);
     assert.equal(mutationPosts.filter(({action})=>action!=='archive').length,7);
     console.log('Mail mutation async: delayed admission, stale lists, folder and account switch, success and failed restore, star/read, internal archive/restore despite count errors and batch reconciliation verified.');
     break audit;
@@ -1236,7 +1306,7 @@ audit: try {
     await pointer(row, 'right');
     await check(`!!document.querySelector('${archive}')`);
     await pointer(archive);
-    await check("document.body.innerText.includes('已完成并归档')");
+    await check("[...document.querySelectorAll('[data-sonner-toast] [data-placement=top]')].some(el=>el.textContent.includes('已归档'))");
     await check(`!document.querySelector('${row}')`);
     assert.deepEqual(mailWrites, [{ account: 'a'.repeat(64), thread: '709e1111-0000-4000-8000-000000000001' }]);
     console.log('Mail row context: no trailing actions, right-click and Shift+F10, narrow viewport, and exactly one archive request verified.');
@@ -1592,12 +1662,17 @@ audit: try {
       }
       console.log(`Workspace: 6 routes fit at ${width}px`);
     }
-    for (const width of [2048,1330,390]) {
-      await resize(width);
+    for (const width of [2048,1330,390,320]) {
+      if (width === 320) {
+        await call('Emulation.setDeviceMetricsOverride', { width, height: 568, deviceScaleFactor: 1, mobile: false });
+      } else await resize(width);
       await openPath('/app/mail');
       await routeCheck('/app/mail');
       await click('.mx-row');
       await check("!!document.querySelector('.mx-thread-letter')");
+      if (width <= 390) {
+        await check("document.querySelector('.workspace-split-main').clientHeight === document.querySelector('.workspace-split').clientHeight");
+      }
       const article=await evaluate(`(() => {
         const node=document.querySelector('.mx-thread-letter');
         return { width: Math.round(node.getBoundingClientRect().width),
@@ -1608,8 +1683,24 @@ audit: try {
         article.scroll<=article.inner+2,JSON.stringify({width,...article}));
       await openPath('/app/chat');
       await routeCheck('/app/chat');
+      if (width >= 1330) {
+        await check("!!document.querySelector('.cx-nav input')");
+        const gap = await evaluate(`document.querySelector('.cx-nav input').getBoundingClientRect().top -
+          document.querySelector('.cx-nav .workspace-sidebar-header').getBoundingClientRect().bottom`);
+        assert.equal(gap, 12, 'Chat has one shared header-to-search gap');
+      }
       await click('.cx-row');
       await check("!!document.querySelector('.cx-detail-head')?.getClientRects().length && !!document.querySelector('.cx-thread')");
+      if (width <= 390) {
+        await check(`(() => {
+          const pane = document.querySelector('.cx-detail');
+          const header = pane.querySelector('.cx-detail-head');
+          const editor = pane.querySelector('.cx-compose-editor')?.getBoundingClientRect();
+          const actions = pane.querySelector('.cx-composer-actions')?.getBoundingClientRect();
+          return pane.clientHeight === pane.closest('.workspace-split').clientHeight &&
+            header.scrollWidth <= header.clientWidth && editor?.height > 0 && editor.bottom <= actions?.top + 1;
+        })()`);
+      }
       const chat=await evaluate(`(() => {
         const pane=document.querySelector('.cx-detail');
         const thread=document.querySelector('.cx-thread');

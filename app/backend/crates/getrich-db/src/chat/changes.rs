@@ -13,6 +13,77 @@ pub(crate) fn key(id: &str) -> Vec<u8> {
     Sha256::digest(id.as_bytes()).to_vec()
 }
 
+/// Overlay operator metadata after the provider page cache. Never write it to that cache.
+pub async fn apply_stars(
+    pool: &PgPool,
+    connection: &ChannelConnection,
+    items: &mut [getrich_core::chat::ChatConversation],
+) -> Result<(), sqlx::Error> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let keys: Vec<_> = items
+        .iter()
+        .map(|item| key(&item.external_thread_key))
+        .collect();
+    let stars: std::collections::HashSet<Vec<u8>> = sqlx::query_scalar(
+        "SELECT thread_hash FROM facai.chat_thread_stars
+         WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3
+         AND thread_hash=ANY($4::bytea[])",
+    )
+    .bind(connection.workspace_id)
+    .bind(connection.connection_id)
+    .bind(connection.auth_generation)
+    .bind(&keys)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+    for (item, hash) in items.iter_mut().zip(keys) {
+        item.starred = stars.contains(&hash);
+    }
+    Ok(())
+}
+
+pub async fn set_star(
+    pool: &PgPool,
+    connection: &ChannelConnection,
+    thread: &str,
+    starred: bool,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT 1 FROM facai.chat_connections
+         WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3
+           AND configuration_revision=$4 AND enabled AND connection_state='connected'
+           AND authorization_state='authorized' FOR SHARE",
+    )
+    .bind(connection.workspace_id)
+    .bind(connection.connection_id)
+    .bind(connection.auth_generation)
+    .bind(connection.configuration_revision)
+    .fetch_one(&mut *tx)
+    .await?;
+    let sql = if starred {
+        "INSERT INTO facai.chat_thread_stars(workspace_id,connection_id,auth_generation,thread_hash)
+         VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM facai.chat_thread_stars
+         WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3 AND thread_hash=$4"
+    };
+    let result = sqlx::query(sql)
+        .bind(connection.workspace_id)
+        .bind(connection.connection_id)
+        .bind(connection.auth_generation)
+        .bind(key(thread))
+        .execute(&mut *tx)
+        .await?;
+    if result.rows_affected() > 0 {
+        bump(&mut tx, connection.workspace_id, connection.connection_id).await?;
+    }
+    tx.commit().await
+}
+
 pub async fn bump(
     tx: &mut Transaction<'_, Postgres>,
     workspace: Uuid,

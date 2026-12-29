@@ -19,6 +19,14 @@ export async function startMetaFacebookOAuth() {
   return requestAccountOperation('startMetaFacebookOauth');
 }
 
+export function readFacebookWebhook(signal?: AbortSignal) {
+  return requestAccountOperation('getMetaFacebookWebhook', { signal });
+}
+
+export function configureFacebookWebhook(expectedRevision: string) {
+  return requestAccountOperation('configureMetaFacebookWebhook', { body: { expectedRevision } });
+}
+
 export async function fetchMetaInstagramConfig(signal?: AbortSignal) {
   return requestAccountOperation('getMetaInstagramConfig', {
     signal,

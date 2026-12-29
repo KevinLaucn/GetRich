@@ -2,6 +2,7 @@ use getrich_agent::policy::AgentExecutionPolicy;
 use getrich_agent::registry::ProviderRegistry;
 use getrich_agent::runtime::AgentRuntime;
 use getrich_core::agent::CODEX_PROVIDER_ID;
+pub use getrich_core::contracts::NotificationClient as NotificationSurface;
 use getrich_core::contracts::{ForegroundMailEvent, WorkspaceNotificationEvent};
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::account::AccountMailPreferencesStore;
@@ -20,7 +21,7 @@ use getrich_integrations::codex::CodexRuntimeManager;
 use getrich_integrations::gmail::GmailClient;
 use getrich_integrations::web_push::VapidConfig;
 use sha2::Sha256;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -393,10 +394,58 @@ pub struct PendingAck {
     pub tx: oneshot::Sender<bool>,
 }
 
+struct WaitingClient {
+    id: Uuid,
+    subject: String,
+    session: String,
+    surface: NotificationSurface,
+    time_zone: String,
+    tx: oneshot::Sender<WorkspaceNotificationEvent>,
+}
+
+struct PendingClaim {
+    subject: String,
+    session: String,
+    // The client must wait for the worker's durable decision before showing anything.
+    tx: oneshot::Sender<oneshot::Sender<bool>>,
+}
+
+pub(crate) enum OnlineOffer {
+    Replaced,
+    Declined,
+    Accepted(oneshot::Sender<bool>),
+}
+
+#[derive(Default)]
+struct NotificationWaiters {
+    clients: Vec<WaitingClient>,
+    claims: HashMap<String, PendingClaim>,
+    renewing: VecDeque<(String, NotificationSurface, tokio::time::Instant)>,
+}
+
+const HANDOFF_WINDOW: std::time::Duration = std::time::Duration::from_millis(350);
+
+impl NotificationWaiters {
+    fn mark_renewing(&mut self, subject: &str, surface: NotificationSurface) {
+        // A long poll is single-shot. Keep the previous priority briefly
+        // while that same client opens its next HTTP request during a burst.
+        if self.renewing.len() >= 1024 {
+            self.renewing.pop_front();
+        }
+        self.renewing.push_back((
+            subject.to_owned(),
+            surface,
+            tokio::time::Instant::now() + HANDOFF_WINDOW,
+        ));
+    }
+}
+
 pub struct MailForegroundHub {
     closing: AtomicBool,
     streams: Mutex<HashMap<String, ForegroundStream>>,
     pending: Mutex<HashMap<String, PendingAck>>,
+    online: Mutex<NotificationWaiters>,
+    client_registered: tokio::sync::Notify,
 }
 
 impl Default for MailForegroundHub {
@@ -411,7 +460,193 @@ impl MailForegroundHub {
             closing: AtomicBool::new(false),
             streams: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            online: Mutex::default(),
+            client_registered: tokio::sync::Notify::new(),
         }
+    }
+
+    pub async fn wait_notification(
+        &self,
+        subject: String,
+        session: String,
+        surface: NotificationSurface,
+        time_zone: String,
+    ) -> Option<WorkspaceNotificationEvent> {
+        let (tx, rx) = oneshot::channel();
+        let id = Uuid::new_v4();
+        {
+            let mut online = self.online.lock().await;
+            if self.closing.load(Ordering::Acquire) {
+                return None;
+            }
+            online.clients.retain(|c| !c.tx.is_closed());
+            // Keep parallel tabs independent, but bound overlapping HTTP requests.
+            if online.clients.len() >= 1024
+                || online
+                    .clients
+                    .iter()
+                    .filter(|c| c.session == session)
+                    .count()
+                    >= 16
+            {
+                return None;
+            }
+            online.clients.push(WaitingClient {
+                id,
+                subject,
+                session,
+                surface,
+                time_zone,
+                tx,
+            });
+        }
+        self.client_registered.notify_waiters();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), rx).await;
+        let mut online = self.online.lock().await;
+        if let Some(i) = online.clients.iter().position(|c| c.id == id) {
+            let expired = online.clients.remove(i);
+            online.mark_renewing(&expired.subject, expired.surface);
+        }
+        result.ok()?.ok()
+    }
+
+    pub(crate) async fn online_candidates(
+        &self,
+        subject: &str,
+        surface: NotificationSurface,
+    ) -> Vec<(Uuid, String)> {
+        let limit = tokio::time::Instant::now() + HANDOFF_WINDOW;
+        loop {
+            let registered = self.client_registered.notified();
+            let deadline = {
+                let mut online = self.online.lock().await;
+                let available: Vec<_> = online
+                    .clients
+                    .iter()
+                    .rev()
+                    .filter(|c| c.subject == subject && c.surface == surface && !c.tx.is_closed())
+                    .map(|c| (c.id, c.time_zone.clone()))
+                    .collect();
+                if !available.is_empty() {
+                    return available;
+                }
+                let now = tokio::time::Instant::now();
+                while online.renewing.front().is_some_and(|entry| entry.2 <= now) {
+                    online.renewing.pop_front();
+                }
+                let Some(entry) = online
+                    .renewing
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.0 == subject && entry.1 == surface)
+                else {
+                    return Vec::new();
+                };
+                entry.2.min(limit)
+            };
+            if tokio::time::Instant::now() >= deadline
+                || tokio::time::timeout_at(deadline, registered).await.is_err()
+            {
+                return Vec::new();
+            }
+        }
+    }
+
+    /// A cancelled poll may be replaced by a different surface. Wait only
+    /// at the end of dispatch, with no DB connection or client lock held.
+    pub(crate) async fn wait_for_handoff(&self, subject: &str, foreground_only: bool) -> bool {
+        let deadline = tokio::time::Instant::now() + HANDOFF_WINDOW;
+        loop {
+            let registered = self.client_registered.notified();
+            if self.closing.load(Ordering::Acquire) {
+                return false;
+            }
+            if self.online.lock().await.clients.iter().any(|client| {
+                client.subject == subject
+                    && !client.tx.is_closed()
+                    && (!foreground_only || client.surface == NotificationSurface::Foreground)
+            }) {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline
+                || tokio::time::timeout_at(deadline, registered).await.is_err()
+            {
+                return false;
+            }
+        }
+    }
+
+    pub(crate) async fn offer_online(
+        &self,
+        id: Uuid,
+        event: WorkspaceNotificationEvent,
+    ) -> OnlineOffer {
+        let receipt = event.receipt.clone();
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut online = self.online.lock().await;
+            online.claims.retain(|_, claim| !claim.tx.is_closed());
+            let Some(index) = online
+                .clients
+                .iter()
+                .position(|c| c.id == id && c.subject == event.recipient)
+            else {
+                return OnlineOffer::Replaced;
+            };
+            let client = online.clients.remove(index);
+            if client.tx.send(event).is_err() {
+                return OnlineOffer::Replaced;
+            }
+            online.mark_renewing(&client.subject, client.surface);
+            online.claims.insert(
+                receipt.clone(),
+                PendingClaim {
+                    subject: client.subject,
+                    session: client.session,
+                    tx,
+                },
+            );
+        }
+        // A timeout drops the decision channel. A concurrent late claimant can
+        // never receive permission if dispatch has already moved to a fallback.
+        let decision = tokio::time::timeout(std::time::Duration::from_secs(2), rx).await;
+        self.online.lock().await.claims.remove(&receipt);
+        match decision {
+            Ok(Ok(tx)) if !tx.is_closed() => OnlineOffer::Accepted(tx),
+            _ => OnlineOffer::Declined,
+        }
+    }
+
+    pub async fn claim_notification(
+        &self,
+        subject: &str,
+        session: &str,
+        receipt: &str,
+        accept: bool,
+    ) -> bool {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut online = self.online.lock().await;
+            let Some(claim) = online.claims.get(receipt) else {
+                return false;
+            };
+            if claim.subject != subject || claim.session != session {
+                return false;
+            }
+            let claim = online.claims.remove(receipt).unwrap();
+            if !accept || claim.tx.send(tx).is_err() {
+                return false;
+            }
+        }
+        rx.await.unwrap_or(false)
+    }
+
+    pub(crate) async fn has_stream(&self, device: &str) -> bool {
+        self.streams
+            .lock()
+            .await
+            .get(device)
+            .is_some_and(|stream| !stream.tx.is_closed())
     }
 
     pub async fn register(
@@ -435,6 +670,8 @@ impl MailForegroundHub {
         self.closing.store(true, Ordering::Release);
         self.streams.lock().await.clear();
         self.pending.lock().await.clear();
+        *self.online.lock().await = NotificationWaiters::default();
+        self.client_registered.notify_waiters();
     }
 
     pub async fn unregister_stream(&self, device: &str, id: Uuid) {

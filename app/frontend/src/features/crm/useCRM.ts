@@ -14,6 +14,7 @@ export interface UseCrmResult extends CrmDataSnapshot {
   isError?: boolean;
   error?: unknown;
   isServerBacked?: boolean;
+  retry?: () => void;
 }
 
 const EMPTY_SERVER_SNAPSHOT: CrmDataSnapshot = {
@@ -27,6 +28,7 @@ export function useCRM(
   key: string | null = null,
   profile?: CrmDataProfile | null,
   accountEmail?: string | null,
+  refreshSources = false,
 ): UseCrmResult {
   const snapshot = useCallback(() => readCRM(key), [key]);
   const browserSnapshot = useSyncExternalStore(subscribeCRM, snapshot, snapshot);
@@ -37,6 +39,8 @@ export function useCRM(
     queryKey: queryKeys.crm.snapshot(scope),
     queryFn: ({ signal }) => fetchCrmSnapshot(profile, accountEmail, signal),
     enabled: mode === 'live',
+    refetchOnMount: refreshSources ? 'always' : true,
+    refetchOnWindowFocus: refreshSources ? 'always' : undefined,
     staleTime: cachePolicies.crmList.staleTime,
     gcTime: cachePolicies.crmList.gcTime,
   });
@@ -52,6 +56,7 @@ export function useCRM(
       isError: query.isError,
       error: query.error,
       isServerBacked: true,
+      retry: () => void query.refetch(),
     };
   }
   return {

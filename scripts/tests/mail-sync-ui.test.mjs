@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   isSyncInProgress,
   lastSyncTimestamp,
+  mailSyncFeedback,
   normalizeMailSyncStatus,
   syncCountLabel,
   syncFreshnessAdvanced,
@@ -109,7 +110,29 @@ test('Gmail history-only status changes render and no-op successful checks avoid
   assert.match(mailSyncRequestNotice({ requested: false, state: 'reauth_required' }), /授权/);
   assert.match(mailSyncRequestNotice({ requested: false, state: 'rate_limited' }), /限流/);
   assert.match(mailSyncRequestNotice({ requested: false, state: 'syncing' }), /进行中/);
-  assert.match(mailSyncRequestNotice({ requested: true, state: 'idle' }), /已完成/);
+  assert.equal(mailSyncRequestNotice({ requested: true, state: 'idle' }), '已提交同步请求');
+});
+
+test('mail progress has a trustworthy denominator, follows the same job, and never calls admission completion', () => {
+  const running = status('syncing', { totalCount: 20, lastSyncedAt: dates[0] });
+  const progress = mailSyncFeedback(undefined, running);
+  assert.equal(progress.event, 'syncRunning');
+  assert.equal(progress.progress, 60);
+  assert.equal(mailSyncFeedback(running, running), null);
+  assert.equal(mailSyncFeedback(running, running, undefined, true).progress, 60);
+  assert.equal(mailSyncFeedback(running, status('running', { totalCount: 10 })).progress, undefined);
+  const idle = status('idle', { lastSyncedAt: dates[0] });
+  assert.equal(mailSyncFeedback(idle, idle, { state: 'idle', requested: true }).tone, 'info');
+  assert.equal(mailSyncFeedback(running, idle), 'dismiss');
+  assert.equal(mailSyncFeedback(status('running', { lastSyncedAt: dates[1] }), idle), 'dismiss');
+  assert.equal(mailSyncFeedback(running, status('idle', { lastSyncedAt: dates[1] })).event, 'syncCompleted');
+  assert.equal(mailSyncFeedback(running, status('failed')).event, 'syncFailed');
+  assert.equal(mailSyncFeedback(undefined, status('failed')), null);
+  assert.equal(mailSyncFeedback(running, { enabled: false }), 'dismiss');
+  assert.equal(mailSyncFeedback(undefined, status('rate_limited'), { state: 'rate_limited', requested: false }).tone, 'error');
+  const retry = mailSyncFeedback(running, status('rate_limited', { error: 'provider_limit' }));
+  assert.equal(retry.event, 'syncRunning');
+  assert.match(retry.title, /等待重试/);
 });
 
 test('canonical archive revision is compared as an exact integer including microseconds and zero', () => {

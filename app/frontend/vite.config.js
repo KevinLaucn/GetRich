@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'node:url';
 import { isAbsolute } from 'node:path';
 import { readFileSync } from 'node:fs';
+import { publicDocumentPaths } from '../contracts/navigation/page-paths.mjs';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
 
@@ -42,6 +43,10 @@ export default defineConfig(({ mode }) => {
     },
     resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)), '@getrich/vault-sdk-worker?worker': (vaultProof ? vaultWorker : bundledVaultWorker) + '?worker' } },
     build: {
+      rollupOptions: {
+        input: ['index', ...Object.values(publicDocumentPaths).map((path) => path.slice(1))]
+          .map((name) => fileURLToPath(new URL(`./${name}.html`, import.meta.url))),
+      },
       outDir: fileURLToPath(new URL('../../dist', import.meta.url)),
       emptyOutDir: true,
     },

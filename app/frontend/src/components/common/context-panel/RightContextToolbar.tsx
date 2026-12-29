@@ -2,6 +2,7 @@ import { Tooltip } from '@base-ui/react/tooltip';
 import { PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { cn } from 'cn';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
+import { panelHeader } from '@/components/common/workspace-panel-chrome';
 import { Button } from '@/components/ui/button';
 import { useContextPanel } from './ContextPanelProvider';
 
@@ -51,7 +52,7 @@ export function RightContextToolbar() {
         className="relative z-20 flex min-h-0 w-(--size-context-toolbar) shrink-0 flex-col border-s border-(--color-workspace-outline) bg-(--shell-sheet)"
       >
         <div className="relative flex min-h-0 flex-1 flex-col items-center pb-2">
-          <div className="flex h-(--size-workspace-toolbar-compact) w-full shrink-0 items-center justify-center border-b border-(--color-divider)">
+          <div className={cn(panelHeader, 'w-full justify-center')}>
             <ActionTooltip
               side="left"
               label={open ? '收起面板' : '展开面板'}

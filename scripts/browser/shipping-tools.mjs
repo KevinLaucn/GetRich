@@ -22,7 +22,8 @@ import {createRoot} from 'react-dom/client';
 import {QueryClientProvider} from '@tanstack/react-query';
 import {ThemeProvider} from 'next-themes';
 import '/src/styles/index.css';
-import {ToolsPage} from '/src/features/tools/ToolsPage.tsx';
+import {ToolsWorkspace,useWorkspaceTools} from '/src/pages/ToolsWorkspace.tsx';
+import {readPath,subscribeToPath} from '/src/lib/browser-navigation.ts';
 import {setActiveCacheScope,getMemoryCacheScope,appQueryClient} from '/src/lib/query-client';
 import {toolsSettingsKey} from '/src/services/tools.ts';
 const scope=(email)=>setActiveCacheScope({serverOrigin:location.origin,accountEmail:email,dataSource:'live'});
@@ -40,6 +41,10 @@ window.fetch=async(input,init)=>{
  const req=input instanceof Request?input:new Request(new URL(input,location.origin),init);
  const url=new URL(req.url);
  if(url.pathname==='/api/account/tools/settings')return Response.json(window.disabled?{...settings,effectiveEnabled:false,enabled:false}:settings);
+ if(url.pathname==='/api/account/webdav/settings')return Response.json({
+   enabled:false,effectiveEnabled:false,available:false,canManage:true,r2Configured:false,
+   storageState:'not_configured',serviceUrl:location.origin+'/dav/',usedBytes:0,quotaBytes:0,activeCredentialCount:0,
+ });
  if(url.pathname==='/api/account/tools/shipping-rates'){
   const body=await req.json();window.requests.push(body);
   if(window.hold)await new Promise(r=>{window.releaseQuote=r});
@@ -57,7 +62,13 @@ scope('alice@example.test');
 window.changeScope=()=>scope('bob@example.test');
 window.onlyUps=()=>appQueryClient.setQueryData(toolsSettingsKey(getMemoryCacheScope()),{...settings,revision:'ups-only',availableProviders:settings.availableProviders.filter(p=>p.providerId==='ups')});
 window.disableTool=()=>{window.disabled=true;appQueryClient.setQueryData(toolsSettingsKey(getMemoryCacheScope()),{...settings,effectiveEnabled:false,enabled:false});};
-createRoot(document.getElementById('root')).render(React.createElement(ThemeProvider,{attribute:'class'},React.createElement(QueryClientProvider,{client:appQueryClient},React.createElement(ToolsPage))));
+history.replaceState(null,'','/app/tools');
+function Fixture() {
+ const pathname=React.useSyncExternalStore(subscribeToPath,readPath);
+ const tools=useWorkspaceTools(true);
+ return React.createElement(ToolsWorkspace,{pathname,tools});
+}
+createRoot(document.getElementById('root')).render(React.createElement(ThemeProvider,{attribute:'class'},React.createElement(QueryClientProvider,{client:appQueryClient},React.createElement(Fixture))));
 </script></body></html>`;
 try {
   await writeFile(path, fixture, { flag: 'wx' });
@@ -152,6 +163,7 @@ try {
   await until(hasText('打开工具'));
   await click('打开工具');
   await until(hasText('查询条件'));
+  assert.equal(await evaluate('location.pathname + location.search'), '/app/tools/shipping-rates');
   assert.equal(await evaluate('document.body.textContent.includes("发货地：中国")'), true);
   assert.equal(await evaluate(hasText('518000')), false, 'origin address leaked into query header');
   assert.equal(await evaluate('document.getElementById("shipping-date").tagName'), 'BUTTON');
@@ -412,7 +424,7 @@ try {
   assert.equal(await evaluate(hasText('UPS Saver')), true);
   assert.equal(await evaluate(hasText('报价于')), true);
   await evaluate('window.disableTool()');
-  await until(hasText('暂无已启用的工具'));
+  await until(hasText('运费查询尚未启用。'));
   assert.equal(await evaluate('!!document.querySelector("#shipping-country")'), false);
   console.info(
     'Tools: browser gate, country search, compact quote, partial failures, sandbox/currency and edit race verified.',

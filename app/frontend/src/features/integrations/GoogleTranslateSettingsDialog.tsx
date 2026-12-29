@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CircleAlert, CircleCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
+import { notify } from '@/components/common/notifications';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
@@ -75,7 +76,6 @@ export function GoogleTranslateSettingsDialog({
   const [testResult, setTestResult] = useState<GoogleTranslateTestResponse | null>(null);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
     if (!open || !canManage) {
@@ -87,7 +87,6 @@ export function GoogleTranslateSettingsDialog({
     setLoadError('');
     setError('');
     setTestResult(null);
-    setSavedNotice(false);
     setApiKeyDraft('');
     keyReveal.clear();
     void getGoogleTranslateConfig(controller.signal)
@@ -110,7 +109,6 @@ export function GoogleTranslateSettingsDialog({
   async function handleTest() {
     setBusy('test');
     setError('');
-    setSavedNotice(false);
     setTestResult(null);
     try {
       const res = await testGoogleTranslateConfig({
@@ -136,7 +134,6 @@ export function GoogleTranslateSettingsDialog({
     }
     setBusy('save');
     setError('');
-    setSavedNotice(false);
     try {
       const updated = await saveGoogleTranslateConfig({
         apiKey: apiKeyDraft.trim() || undefined,
@@ -146,7 +143,7 @@ export function GoogleTranslateSettingsDialog({
       setConfig(updated);
       setApiKeyDraft('');
       keyReveal.clear();
-      setSavedNotice(true);
+      notify.success({ title: 'Google Translate 配置已保存并验证。', scopeKey: keyReveal.accountScope });
       await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -259,7 +256,6 @@ export function GoogleTranslateSettingsDialog({
                           setApiKeyDraft(value);
                           setTestResult(null);
                           setError('');
-                          setSavedNotice(false);
                         }}
                       />
                     </form>}
@@ -279,7 +275,6 @@ export function GoogleTranslateSettingsDialog({
                         setTargetLang(value);
                         setTestResult(null);
                         setError('');
-                        setSavedNotice(false);
                       }}
                     >
                       <SelectTrigger id="gt-target-lang">
@@ -310,12 +305,6 @@ export function GoogleTranslateSettingsDialog({
                     </Alert>
                   ) : null}
 
-                  {!loading && savedNotice ? (
-                    <Alert variant="success">
-                      <CircleCheck className="size-4" />
-                      <AlertDescription>Google Translate 配置已保存并验证。</AlertDescription>
-                    </Alert>
-                  ) : null}
 
                   {!loading && (error || keyReveal.revealError) ? (
                     <Alert variant="error">

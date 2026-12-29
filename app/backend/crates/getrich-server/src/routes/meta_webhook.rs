@@ -37,7 +37,7 @@ struct MetaChallengeQuery {
     challenge: Option<String>,
 }
 
-// A Facebook app secret never authorizes an Instagram event, or vice versa.
+// Both channels may use one Meta app. Verify the object and account independently.
 fn endpoint_channel(path: &str) -> Option<(ChatChannel, &'static str)> {
     match path {
         "facebook" => Some((ChatChannel::Facebook, "meta-facebook")),
@@ -53,8 +53,8 @@ struct VerifiedConfig {
     verify_token: Option<String>,
     generation: Option<Uuid>,
     account_ids: Vec<String>,
-    credentials_present: bool,
-    may_promote_connection: bool,
+    promotable_accounts: Vec<String>,
+    missing_credentials: Vec<String>,
 }
 
 async fn read_config(
@@ -77,9 +77,14 @@ async fn read_config(
                 secret: saved.app_secret,
                 verify_token: saved.verify_token,
                 generation: saved.webhook_generation,
+                missing_credentials: saved
+                    .page_tokens
+                    .iter()
+                    .filter(|(_, token)| token.trim().is_empty())
+                    .map(|(id, _)| id.clone())
+                    .collect(),
                 account_ids: saved.page_tokens.into_keys().collect(),
-                credentials_present: true,
-                may_promote_connection: true,
+                promotable_accounts: Vec::new(),
             })),
         ChatChannel::Instagram => Ok(admin
             .store
@@ -87,14 +92,37 @@ async fn read_config(
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
             .map(|(rev, saved)| {
-                let credentials_present = saved
-                    .access_token
-                    .as_deref()
-                    .is_some_and(|token| !token.trim().is_empty());
-                let token_valid = credentials_present
-                    && saved
-                        .access_token_expires_at_ms
-                        .is_some_and(|expiry| expiry > chrono::Utc::now().timestamp_millis());
+                let now = chrono::Utc::now().timestamp_millis();
+                let mut accounts: Vec<String> = saved
+                    .grants
+                    .values()
+                    .flat_map(|grant| grant.account_ids.iter().cloned())
+                    .collect();
+                let promotable_accounts = accounts
+                    .iter()
+                    .filter(|id| saved.grant(id).is_some_and(|grant| grant.usable(now)))
+                    .cloned()
+                    .collect();
+                let legacy = saved.config_id.is_none() && accounts.is_empty();
+                if legacy {
+                    accounts.extend(saved.ig_user_id.iter().cloned());
+                }
+                let missing_credentials = accounts
+                    .iter()
+                    .filter(|id| {
+                        if legacy {
+                            saved
+                                .access_token
+                                .as_deref()
+                                .is_none_or(|s| s.trim().is_empty())
+                        } else {
+                            saved
+                                .grant(id)
+                                .is_none_or(|g| g.access_token.trim().is_empty())
+                        }
+                    })
+                    .cloned()
+                    .collect();
                 VerifiedConfig {
                     revision: rev,
                     enabled: saved.enabled,
@@ -104,9 +132,9 @@ async fn read_config(
                     // Webhook signatures use the app secret, not the access
                     // token. Preserve signed messages for a still-bound identity
                     // after its read/send token expires.
-                    account_ids: saved.ig_user_id.into_iter().collect(),
-                    credentials_present,
-                    may_promote_connection: token_valid,
+                    account_ids: accounts,
+                    missing_credentials,
+                    promotable_accounts,
                 }
             })),
         _ => Ok(None),
@@ -185,7 +213,12 @@ async fn receive(
     if events.is_empty() {
         return StatusCode::OK;
     }
-    if !config.credentials_present {
+    if events.iter().any(|event| {
+        event
+            .provider_account_id
+            .as_ref()
+            .is_some_and(|id| config.missing_credentials.contains(id))
+    }) {
         // A configured account with a missing credential is inconsistent; do
         // not acknowledge and silently discard its legitimate signed events.
         return StatusCode::SERVICE_UNAVAILABLE;
@@ -232,19 +265,30 @@ async fn receive(
         // Explicitly revoked or disabled local bindings are never eligible.
         return StatusCode::FORBIDDEN;
     }
-    if process_normalized_events(
-        &state,
-        integration,
-        generation,
-        Some(config.revision),
-        config.may_promote_connection,
-        &connections,
-        events,
-    )
-    .await
-    .is_err()
-    {
-        return StatusCode::SERVICE_UNAVAILABLE;
+    // Mixed batches can contain both active and expired grants.
+    let (promote, retain): (Vec<_>, Vec<_>) = events.into_iter().partition(|event| {
+        channel == ChatChannel::Facebook
+            || event
+                .provider_account_id
+                .as_ref()
+                .is_some_and(|id| config.promotable_accounts.contains(id))
+    });
+    for (may_promote, batch) in [(true, promote), (false, retain)] {
+        if !batch.is_empty()
+            && process_normalized_events(
+                &state,
+                integration,
+                generation,
+                Some(config.revision),
+                may_promote,
+                &connections,
+                batch,
+            )
+            .await
+            .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
     }
     StatusCode::OK
 }

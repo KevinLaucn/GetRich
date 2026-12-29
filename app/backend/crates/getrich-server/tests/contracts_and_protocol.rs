@@ -14,6 +14,9 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+#[path = "support/notification_delivery.rs"]
+mod notification_delivery;
+
 fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
     let config = AppConfig {
         runtime: RuntimeMode::Host,
@@ -382,6 +385,43 @@ async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
 
     let app = build_router(test_state(dist_dir.clone()));
 
+    // Crawlers and signed-out users must get the actual document without a session or SPA.
+    for (path, filename) in [
+        ("/privacy", "privacy.html"),
+        ("/terms", "terms.html"),
+        ("/data-deletion", "data-deletion.html"),
+    ] {
+        std::fs::write(dist_dir.join(filename), filename).unwrap();
+        for method in ["GET", "HEAD"] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header(header::HOST, "127.0.0.1:4180")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "text/html; charset=utf-8"
+            );
+            assert_eq!(
+                res.headers()[header::CACHE_CONTROL],
+                "no-cache, must-revalidate"
+            );
+            assert!(res.headers().contains_key("content-security-policy"));
+            assert!(!res.headers().contains_key(header::SET_COOKIE));
+            let bytes = to_bytes(res.into_body(), 4096).await.unwrap();
+            let expected = if method == "GET" { filename } else { "" };
+            assert_eq!(bytes.as_ref(), expected.as_bytes());
+        }
+    }
+
     // 1. SPA deep link serves index.html with CSP & X-Frame-Options
     let res = app
         .clone()
@@ -403,6 +443,26 @@ async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
         res.headers().get("x-content-type-options").unwrap(),
         "nosniff"
     );
+
+    for (path, expected) in [
+        ("/app/tools/shipping-rates", StatusCode::OK),
+        ("/app/tools/webdav", StatusCode::OK),
+        ("/app/webdav", StatusCode::NOT_FOUND),
+        ("/app/tools/unknown", StatusCode::NOT_FOUND),
+    ] {
+        let page = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:4180")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.status(), expected, "{path}");
+    }
 
     for (path, expected, wasm_eval) in [
         (
@@ -903,6 +963,89 @@ fn saved_zernio_settings_legacy_compat_and_channel_enablement_isolation() {
     assert_eq!(settings.active_inbox_accounts().len(), 1);
 }
 
+#[tokio::test]
+async fn notification_delivery_requires_own_session_and_valid_receipt() {
+    use getrich_db::notifications::UnifiedNotificationStore;
+    use getrich_server::state::{MailForegroundHub, NotificationRuntime};
+    use serde_json::json;
+
+    let mut state = test_state(std::env::temp_dir());
+    let runtime = Arc::get_mut(&mut state).unwrap();
+    let sessions = AccountSessionStore::new(
+        Some("0123456789abcdef0123456789abcdef:770e00ae1f540f94632e16a6c17f302c90a9ea9e8f09c783d9469d6b306ef036".into()),
+        Some("admin@example.test".into()),
+        false,
+        4180,
+    );
+    let (token, _) = sessions
+        .authenticate("admin@example.test", "correct-horse-battery-staple", None)
+        .await
+        .unwrap();
+    let cookie = sessions.cookie_header(&token, 600);
+    runtime.sessions = Some(Arc::new(sessions));
+    runtime.notifications = Some(Arc::new(NotificationRuntime {
+        store: UnifiedNotificationStore::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://localhost/unused")
+                .unwrap(),
+        ),
+        foreground: Arc::new(MailForegroundHub::new()),
+    }));
+    let router = build_router(state);
+    let origin = "http://127.0.0.1:4180";
+    let post = |route: &str, auth: bool, from: &str, body: serde_json::Value| {
+        let mut req = Request::post(format!("/api/account/notifications/{route}"))
+            .header(header::HOST, "127.0.0.1:4180")
+            .header(header::ORIGIN, from)
+            .header(header::CONTENT_TYPE, "application/json");
+        if auth {
+            req = req.header(header::COOKIE, cookie.split(';').next().unwrap());
+        }
+        router
+            .clone()
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+    };
+    let unknown = json!({"receipt":uuid::Uuid::new_v4(), "accept":true});
+    for route in ["wait", "claim"] {
+        assert_eq!(
+            post(route, false, origin, json!({}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            post(route, true, "https://other.example", json!({}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    for invalid in [
+        json!({"surface":"foreground","timeZone":"UTC","recipient":"other@example.test"}),
+        json!({"surface":"foreground","timeZone":"bad zone"}),
+        json!({"surface":"unknown","timeZone":"UTC"}),
+    ] {
+        assert_eq!(
+            post("wait", true, origin, invalid).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let invalid = json!({"receipt":"invalid","accept":true});
+    assert_eq!(
+        post("claim", true, origin, invalid).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let response = post("claim", true, origin, unknown).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        json!({"accepted":false})
+    );
+}
+
 #[test]
 fn unified_notification_preview_redaction_safe_routing_and_scope() {
     use getrich_core::contracts::{NotificationKind, NotificationTarget};
@@ -964,6 +1107,20 @@ fn unified_notification_preview_redaction_safe_routing_and_scope() {
     assert_eq!(open.path, "/app/chat");
     assert!(matches!(open.target, NotificationTarget::ChatInbox { .. }));
 
+    let mail = StoredNotificationEvent {
+        kind: "mail_new".into(),
+        target_type: "mail_thread".into(),
+        target_payload: serde_json::json!({"threadId":Uuid::new_v4(), "senderEmail":"sender@example.test"}),
+        channel: None,
+        ..stored_chat
+    };
+    let shown = build_event_for_target(&mail, true);
+    assert_eq!(shown.sender_email.as_deref(), Some("sender@example.test"));
+    let hidden = serde_json::to_string(&build_event_for_target(&mail, false)).unwrap();
+    for sensitive in ["sender@example.test", "Alice", "@brand", "Secret pricing"] {
+        assert!(!hidden.contains(sensitive));
+    }
+
     // 生产与本地预览作用域必须隔离
     let mut cfg = AppConfig::from_env().unwrap();
     cfg.dev_mode = true;
@@ -1023,6 +1180,41 @@ async fn scoped_routes_raise_body_limit_above_2mib_without_changing_global_defau
 }
 
 #[tokio::test]
+async fn meta_admin_routes_reject_anonymous_requests_before_external_io() {
+    let app = build_router(test_state(std::env::temp_dir()));
+    for (method, path) in [
+        ("GET", "facebook/webhook"),
+        ("POST", "facebook/webhook"),
+        ("GET", "facebook/configuration"),
+        ("GET", "instagram/configuration"),
+        ("GET", "threads/configuration"),
+        ("PUT", "threads/configuration"),
+        ("GET", "threads/oauth/start"),
+        ("POST", "threads/refresh"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(format!("/api/account/integrations/meta/{path}"))
+                    .header(header::HOST, "127.0.0.1:4180")
+                    .header(header::ORIGIN, "http://127.0.0.1:4180")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn crm_search_keeps_authenticated_query_boundary() {
     let app = build_router(test_state(std::env::temp_dir()));
     let response = app
@@ -1044,6 +1236,14 @@ async fn crm_search_keeps_authenticated_query_boundary() {
 async fn contact_panel_routes_require_login_and_reject_invalid_query_as_json() {
     let app = build_router(test_state(std::env::temp_dir()));
     for (path, expected) in [
+        (
+            "/api/account/crm/mail/participants?q=peer",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "/api/account/crm/mail/participants?q=a&q=b",
+            StatusCode::BAD_REQUEST,
+        ),
         (
             "/api/account/crm/mail/threads?email=qa%40example.test&threadId=00000000-0000-4000-8000-000000000001",
             StatusCode::UNAUTHORIZED,
@@ -1109,6 +1309,55 @@ async fn crm_search_returns_json_for_invalid_query_over_http() {
         .no_proxy()
         .build()
         .unwrap();
+    let link = serde_json::json!({
+        "anchor": {"channel":"email","externalValue":"first@example.test"},
+        "name":"Fixture",
+        "add":[{"channel":"instagram","externalValue":"@handle"}],
+        "removeIds":[]
+    });
+    for (auth, expected) in [
+        ("", StatusCode::UNAUTHORIZED),
+        (cookie.as_str(), StatusCode::BAD_REQUEST),
+    ] {
+        let response = client
+            .post(format!("{origin}/api/account/crm/identities/link"))
+            .header(header::ORIGIN, &origin)
+            .header(header::COOKIE, auth)
+            .json(&link)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    }
+    let member_store = Arc::new(AccountSessionStore::new(
+        Some(VERIFIER.into()),
+        Some("another-admin@example.test".into()),
+        false,
+        4180,
+    ));
+    let (member_token, _) = member_store
+        .authenticate(email, "correct-horse-battery-staple", None)
+        .await
+        .unwrap();
+    let mut member_state = test_state(std::env::temp_dir());
+    Arc::get_mut(&mut member_state).unwrap().sessions = Some(member_store);
+    let rejected = build_router(member_state)
+        .oneshot(
+            Request::post("/api/account/crm/identities/link")
+                .header(header::HOST, "127.0.0.1:4180")
+                .header(header::ORIGIN, "http://127.0.0.1:4180")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(
+                    header::COOKIE,
+                    format!("getrich_session_4180={member_token}"),
+                )
+                .body(Body::from(link.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
     for (query, origin_header, expected, error) in [
         (
             "",
@@ -1260,15 +1509,41 @@ async fn crm_file_download_returns_exact_bytes_and_rejects_cross_account_files_o
         ids.push(file.id);
     }
 
-    let mut shared = test_state(std::env::temp_dir());
+    // Opt-in check of the account-enabled web build against this disposable database.
+    let dist = std::env::var_os("GETRICH_CRM_DIST").map(PathBuf::from);
+    let mut shared = test_state(dist.clone().unwrap_or_else(std::env::temp_dir));
     let state = Arc::get_mut(&mut shared).unwrap();
     state.config.port = address.port();
     state.config.public_port = address.port();
     state.config.public_origin = origin.clone();
     state.config.allowed_hosts = vec![address.to_string()];
     state.sessions = Some(sessions);
-    state.crm_store = Some(store);
-    let server = tokio::spawn(axum::serve(listener, build_router(shared)).into_future());
+    if dist.is_some() {
+        state.config.mail_provider = MailProviderMode::Gmail;
+        state.config.admin_email = Some(email.into());
+        state.config.admin_verifier = Some(VERIFIER.into());
+    }
+    state.crm_store = Some(store.clone());
+    let crypto = getrich_core::crypto::CredentialCrypto::from_encoded(
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    )
+    .unwrap();
+    let integrations = getrich_db::integration_settings::IntegrationSettingsStore::new(
+        store.pool().clone(),
+        crypto.clone(),
+    );
+    state.crypto = Some(crypto);
+    state.integrations = Some(
+        getrich_server::integration_settings::IntegrationAdministration::new(
+            integrations.clone(),
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap(),
+    );
+    let server = tokio::spawn(axum::serve(listener, build_router(shared.clone())).into_future());
     let client = getrich_integrations::http_client_builder()
         .no_proxy()
         .build()
@@ -1314,7 +1589,230 @@ async fn crm_file_download_returns_exact_bytes_and_rejects_cross_account_files_o
             serde_json::json!({"error": expected_error})
         );
     }
+    use getrich_db::integration_settings::Provider;
+    use getrich_server::integration_settings::SavedEtsySettings;
+    let snapshot = || async {
+        let response = client
+            .get(format!("{origin}/api/account/crm/snapshot"))
+            .header(header::ORIGIN, &origin)
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response
+            .json::<getrich_core::contracts::CrmSnapshotResponse>()
+            .await
+            .unwrap()
+    };
+    let before = snapshot().await;
+    assert!(!before.sources.iter().any(|s| s.code == "etsy"));
+    let admin = shared.integrations.as_ref().unwrap();
+    use getrich_server::chat::zernio_lifecycle::persist_zernio_configuration;
+    let mut social: getrich_server::integration_settings::SavedZernioSettings =
+        serde_json::from_value(serde_json::json!({
+            "enabled":true, "api_key":"fixture-only",
+            "inbox_accounts":[
+                {"id":"studio","channel":"instagram","label":"@studio"},
+                {"id":"store","channel":"instagram","label":"@store"}
+            ]
+        }))
+        .unwrap();
+    let revision = persist_zernio_configuration(admin, None, &social)
+        .await
+        .unwrap()
+        .unwrap();
+    let social_sources = snapshot().await.sources;
+    let mut ig = social_sources.iter().filter(|s| s.code == "instagram");
+    let platform = ig.next().unwrap();
+    assert!(ig.next().is_none());
+    assert_eq!(platform.accounts.as_deref().unwrap(), ["@store", "@studio"]);
+    social.inbox_accounts.remove(0);
+    let revision = persist_zernio_configuration(admin, Some(revision), &social)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        snapshot()
+            .await
+            .sources
+            .iter()
+            .any(|s| s.id == platform.id && s.accounts.as_ref().is_some_and(|a| a.len() == 1))
+    );
+    social.enabled = false;
+    persist_zernio_configuration(admin, Some(revision), &social)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(snapshot().await.sources.iter().any(|s| s.id == platform.id
+        && s.inactive == Some(true)
+        && s.accounts.as_ref().is_some_and(Vec::is_empty)));
+    let mut config: SavedEtsySettings = serde_json::from_value(serde_json::json!({
+        "keystring": "fixture", "shared_secret": "fixture", "access_token": "fictional",
+        "refresh_token": "fixture", "token_expires_at":"2099-01-01T00:00:00Z",
+        "last_health":"healthy", "selected_shop_id":"42", "shops":[{"shopId":"42","shopName":"Prints Studio"}]
+    })).unwrap();
+    let revision = integrations
+        .write(Provider::Etsy, None, &config)
+        .await
+        .unwrap()
+        .unwrap();
+    let connected = snapshot().await;
+    let etsy = connected.sources.iter().find(|s| s.code == "etsy").unwrap();
+    assert_eq!(etsy.accounts.as_deref().unwrap(), ["Prints Studio"]);
+    assert_eq!(etsy.read_only, Some(true));
+    let record = |name: &str| {
+        client
+            .post(format!("{origin}/api/account/crm/records"))
+            .header(header::ORIGIN, &origin)
+            .header(header::COOKIE, &cookie)
+            .json(&serde_json::json!({"type":"company","name":name,"sourceId":etsy.id}))
+    };
+    assert_eq!(
+        record("来源联调公司").send().await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    config.enabled = false;
+    let revision = integrations
+        .write(Provider::Etsy, Some(revision), &config)
+        .await
+        .unwrap()
+        .unwrap();
+    let disconnected = snapshot().await;
+    assert!(
+        disconnected
+            .sources
+            .iter()
+            .any(|s| s.id == etsy.id && s.inactive == Some(true))
+    );
+    assert!(
+        disconnected
+            .companies
+            .iter()
+            .any(|c| c.source_name.as_deref() == Some("Etsy"))
+    );
+    assert_eq!(
+        record("停用后拒绝新增").send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    config.enabled = true;
+    integrations
+        .write(Provider::Etsy, Some(revision), &config)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        snapshot()
+            .await
+            .sources
+            .iter()
+            .any(|s| s.id == etsy.id && s.inactive == Some(false))
+    );
+    if dist.is_some() {
+        getrich_server::chat::service::ChatCoreService::new(&shared)
+            .set_native_website_enabled(true)
+            .await
+            .unwrap();
+        verify_crm_directory_in_browser(&store, email, origin.clone()).await;
+        assert!(
+            snapshot()
+                .await
+                .sources
+                .iter()
+                .any(|s| s.name == "展会扫码" && s.integration.is_none())
+        );
+    }
     server.abort();
+}
+
+async fn verify_crm_directory_in_browser(
+    store: &getrich_db::crm::CrmStore,
+    email: &str,
+    origin: String,
+) {
+    use getrich_core::contracts::{
+        CrmClassificationCreateRequest, CrmFileUploadRequest, CrmRecordCreateRequest,
+        CrmTaskCreateRequest,
+    };
+    let source = store
+        .create_classification(
+            email,
+            &CrmClassificationCreateRequest {
+                kind: "source".into(),
+                name: "目录联调来源".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let contact = store
+        .create_record(
+            email,
+            &CrmRecordCreateRequest {
+                record_type: "contact".into(),
+                name: "目录联调客户".into(),
+                contact: Some("directory@example.test".into()),
+                company_id: None,
+                source_id: Some(source.id),
+                level_id: None,
+                status: None,
+                owner: Some(email.into()),
+                note: None,
+                region_label: Some("上海".into()),
+                starred: Some(false),
+                identities: None,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .create_task(
+            email,
+            &CrmTaskCreateRequest {
+                contact_id: Some(contact.id.clone()),
+                company_id: None,
+                title: "核对联调样品".into(),
+                description: None,
+                assignee: Some(email.into()),
+                due_at: None,
+                target_type: None,
+                target_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .upload_file(
+            email,
+            &CrmFileUploadRequest {
+                contact_id: Some(contact.id.clone()),
+                company_id: None,
+                filename: "directory-fixture.txt".into(),
+                mime_type: "text/plain".into(),
+                content_base64: "Zml4dHVyZQ==".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let result = tokio::process::Command::new("node")
+        .arg("../../../../scripts/browser/crm-settings.mjs")
+        .arg("--native-http")
+        .arg(origin)
+        .arg(&contact.id)
+        .kill_on_drop(true)
+        .status()
+        .await
+        .unwrap();
+    assert!(result.success(), "built CRM browser check failed");
+    let snapshot = store.read_snapshot(email).await.unwrap();
+    let saved = snapshot
+        .contacts
+        .iter()
+        .find(|r| r.id == contact.id)
+        .unwrap();
+    assert_eq!(saved.name, "目录联调客户（修订）");
+    assert!(saved.starred);
+    assert_eq!(saved.note.as_deref(), Some("联调保存备注"));
+    assert_eq!(saved.has_pending_task, Some(false));
 }
 
 #[tokio::test]
@@ -2180,9 +2678,12 @@ async fn website_chat_guest_http_lifecycle_is_scoped_idempotent_and_revocable() 
     );
     let crypto =
         CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+    let fixture_verifier = Some("000102030405060708090a0b0c0d0e0f:7b598e2e83ccccf734917795a87939b837fff7fc5f29f617c772388a5882e2e6".to_owned());
     let sessions = Arc::new(AccountSessionStore::new(
-        Some("000102030405060708090a0b0c0d0e0f:7b598e2e83ccccf734917795a87939b837fff7fc5f29f617c772388a5882e2e6".to_owned()),
-        Some("admin@getrich.example".to_owned()), false, 4180,
+        fixture_verifier.clone(),
+        Some("admin@getrich.example".to_owned()),
+        false,
+        4180,
     ));
     let (admin_token, _) = sessions
         .authenticate("admin@getrich.example", "correct-horse-battery", None)
@@ -2484,6 +2985,68 @@ async fn website_chat_guest_http_lifecycle_is_scoped_idempotent_and_revocable() 
     assert_eq!(status, StatusCode::OK, "{marked}");
     assert_eq!(marked["unreadCount"], 0);
 
+    // Optional full browser path against the disposable website fixture only.
+    if let Some(dist) = std::env::var_os("GETRICH_CHAT_DIST") {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let mut shared = test_state(dist.into());
+        let browser = Arc::get_mut(&mut shared).unwrap();
+        // Match the account-enabled host build. No mailbox or provider credentials are configured.
+        browser.config.mail_provider = MailProviderMode::Gmail;
+        browser.config.port = addr.port();
+        browser.config.public_port = addr.port();
+        browser.config.public_origin = origin.clone();
+        browser.config.allowed_hosts = vec![addr.to_string()];
+        browser.config.admin_verifier = fixture_verifier.clone();
+        browser.sessions = Some(Arc::new(AccountSessionStore::new(
+            fixture_verifier,
+            browser.config.admin_email.clone(),
+            false,
+            addr.port(),
+        )));
+        let crypto =
+            CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+        browser.crypto = Some(crypto.clone());
+        browser.integrations = Some(
+            IntegrationAdministration::new(
+                IntegrationSettingsStore::new(pool.clone(), crypto),
+                false,
+                false,
+                false,
+            )
+            .await
+            .unwrap(),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, build_router(shared)).await.unwrap();
+        });
+        let result = tokio::process::Command::new("node")
+            .arg("../../../../scripts/browser/chat-workspace-unified.mjs")
+            .arg("--native-http")
+            .arg(origin)
+            .arg(format!(
+                "{connection_id}:{}",
+                b_history["conversationId"].as_str().unwrap()
+            ))
+            .kill_on_drop(true)
+            .status()
+            .await
+            .unwrap();
+        server.abort();
+        assert!(result.success(), "built Chat browser check failed");
+        for (guest, sent, reply) in [
+            (&b, "from B", "Browser reply to B"),
+            (&a, "hello from A", "staff reply"),
+        ] {
+            let (status, received) = call(&app, "GET", MESSAGES, guest, None).await;
+            assert_eq!(status, StatusCode::OK, "{received}");
+            assert_eq!(received["messages"].as_array().unwrap().len(), 2);
+            assert_eq!(received["messages"][0]["text"], sent);
+            assert_eq!(received["messages"][1]["text"], reply);
+        }
+    }
+
     assert_eq!(
         call(&app, "PUT", NATIVE, &admin, Some(json!({"enabled":false})))
             .await
@@ -2683,4 +3246,198 @@ async fn website_chat_guest_http_lifecycle_is_scoped_idempotent_and_revocable() 
     );
     assert_eq!(reading.await.unwrap().0, StatusCode::UNAUTHORIZED);
     assert_eq!(renewal.await.unwrap().0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL push fixture"]
+async fn push_status_head_binds_the_current_signed_in_subscription() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
+    use getrich_db::{
+        account::AccountMailPreferencesStore, pool::open_url_pool, push::MailPushStore,
+    };
+    use getrich_integrations::web_push::{VapidConfig, push_endpoint_digest};
+    use getrich_server::state::{MailForegroundHub, PushRuntime};
+    use uuid::Uuid;
+
+    let dsn = std::env::var("GETRICH_PUSH_TEST_APP_URL").expect("isolated push fixture");
+    let url = url::Url::parse(&dsn).unwrap();
+    assert_eq!(url.host_str(), Some("127.0.0.1"));
+    assert!(url.port().is_some_and(|port| port > 1023 && port != 5432));
+    assert_eq!(url.path(), "/getrich_push_test");
+    assert_eq!(url.username(), "getrich_mail_app");
+    let pool = open_url_pool(&dsn, 2).await.unwrap();
+    let prefs = AccountMailPreferencesStore::new(pool.clone());
+    let store = MailPushStore::new(pool.clone());
+    // The concurrent delivery test uses the separate local-preview namespace.
+    let account = "production-admin:admin@example.test";
+    let other = "production-admin:other@example.test";
+    for subject in [account, other] {
+        prefs
+            .update(
+                subject,
+                &MailPreferencesPatch {
+                    browser_notifications_enabled: Some(true),
+                    mail_notifications_enabled: Some(true),
+                    mail_notification_scope: Some("all".into()),
+                    mail_notification_preview: Some(false),
+                    mail_notification_sound: Some(true),
+                    quiet_hours_enabled: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let crypto = CredentialCrypto::from_encoded(&URL_SAFE_NO_PAD.encode([42u8; 32])).unwrap();
+    let device = Uuid::new_v4();
+    let id = device.to_string();
+    let ctx = EncryptionContext {
+        purpose: "mail-web-push",
+        workspace_id: "production-admin",
+        record_id: &id,
+    };
+    let endpoint = format!("https://example.test/isolated-push/{device}");
+    let subscription = serde_json::json!({
+        "endpoint":endpoint, "keys":{"p256dh":"fixture","auth":"fixture"}
+    })
+    .to_string();
+    let sealed = crypto.encrypt(&subscription, &ctx).unwrap();
+    let digest = push_endpoint_digest(&endpoint);
+    assert!(
+        store
+            .put_device(account, device, &digest, &sealed, "UTC")
+            .await
+            .unwrap()
+    );
+    let expected = crypto.stable_id("mail-push-binding-v1", &[&id, &sealed]);
+    let mut state = test_state(std::env::temp_dir());
+    let runtime = Arc::get_mut(&mut state).unwrap();
+    let sessions = AccountSessionStore::new(
+        Some("0123456789abcdef0123456789abcdef:770e00ae1f540f94632e16a6c17f302c90a9ea9e8f09c783d9469d6b306ef036".into()),
+        Some("admin@example.test".into()), false, 4180,
+    );
+    let (token, _) = sessions
+        .authenticate("admin@example.test", "correct-horse-battery-staple", None)
+        .await
+        .unwrap();
+    let cookie = format!(
+        "{}; {}",
+        sessions
+            .cookie_header(&token, 600)
+            .split(';')
+            .next()
+            .unwrap(),
+        sessions
+            .push_cookie_header(&id, 600)
+            .split(';')
+            .next()
+            .unwrap()
+    );
+    runtime.sessions = Some(Arc::new(sessions));
+    runtime.crypto = Some(crypto.clone());
+    runtime.notifications = Some(Arc::new(getrich_server::state::NotificationRuntime {
+        store: getrich_db::notifications::UnifiedNotificationStore::new(pool),
+        foreground: Arc::new(MailForegroundHub::new()),
+    }));
+    runtime.push = Some(Arc::new(PushRuntime {
+        store: store.clone(),
+        vapid: VapidConfig {
+            subject: String::new(),
+            public_key: String::new(),
+            private_key: String::new(),
+        },
+        foreground: Arc::new(MailForegroundHub::new()),
+        http_client: runtime.http_client.clone(),
+    }));
+    let app = build_router(state);
+    let status = |method: &str, site: &str| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(method)
+                .uri("/api/account/mail-push")
+                .header(header::HOST, "127.0.0.1:4180")
+                .header(header::COOKIE, &cookie)
+                .header("sec-fetch-site", site)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let binding = "x-getrich-push-binding";
+    for method in ["GET", "HEAD"] {
+        let response = status(method, "same-origin").await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(binding)
+                .and_then(|h| h.to_str().ok()),
+            Some(expected.as_str())
+        );
+        if method == "HEAD" {
+            let policy = response.headers()["x-getrich-push-policy"]
+                .to_str()
+                .unwrap();
+            let flags: Vec<_> = policy.split_whitespace().collect();
+            assert!(flags.contains(&"sound") && flags.contains(&"mail"));
+            assert!(!flags.contains(&"preview"));
+            assert!(!flags.iter().any(|flag| flag.starts_with("mail-scope:")));
+            assert!(
+                to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+    let mailbox = "fixture-mailbox";
+    prefs
+        .update(
+            account,
+            &MailPreferencesPatch {
+                mail_notification_scope: Some(mailbox.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let filtered = status("HEAD", "same-origin").await.unwrap();
+    let policy = filtered.headers()["x-getrich-push-policy"]
+        .to_str()
+        .unwrap();
+    let scope = crypto.stable_id("mail-push-scope-v1", &[&expected, mailbox]);
+    let filters: Vec<_> = policy
+        .split_whitespace()
+        .filter_map(|f| f.strip_prefix("mail-scope:"))
+        .collect();
+    assert_eq!(filters, [scope.as_str()]);
+    assert!(!policy.contains(mailbox));
+    prefs
+        .update(
+            account,
+            &MailPreferencesPatch {
+                browser_notifications_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let muted = status("HEAD", "same-origin").await.unwrap();
+    assert_eq!(muted.headers()["x-getrich-push-policy"], "muted");
+    let denied = status("HEAD", "cross-site").await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(!denied.headers().contains_key(binding));
+    store.remove_device(account, device).await.unwrap();
+    let rotated = crypto.encrypt(&subscription, &ctx).unwrap();
+    assert!(
+        store
+            .put_device(other, device, &digest, &rotated, "UTC")
+            .await
+            .unwrap()
+    );
+    let stale = status("HEAD", "same-origin").await.unwrap();
+    assert_eq!(stale.status(), StatusCode::OK);
+    assert!(!stale.headers().contains_key(binding));
+    assert!(!stale.headers().contains_key("x-getrich-push-policy"));
+    store.remove_device(other, device).await.unwrap();
 }

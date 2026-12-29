@@ -7,7 +7,7 @@ import { refreshChatConnection } from '@/services/chat/cache';
 import {
   connectionIdentity, connectionPrecondition, socialReplyFailure, type SocialInboxState,
   type WorkspaceChatConversation, type useSocialInboxMessages,
-} from './useSocialInbox';
+} from '@/hooks/useSocialInbox';
 import {
   chatReplyAttemptStorageKey,
   chatReplyFingerprint,
@@ -351,7 +351,7 @@ export function useChatRead(
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (record !== seenRead.current || record.pending || record.complete || document.hidden ||
-            !document.hasFocus() || scroll.current !== viewport ||
+            !document.hasFocus() || scroll.current !== viewport || !viewport.clientWidth || !viewport.clientHeight ||
             viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 8) return;
         record.pending = true;
         void markConnectionRead({

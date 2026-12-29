@@ -56,7 +56,8 @@ regression: try {
       const email='mail-sync@example.test';
       const auditSkeleton = ${process.argv.includes('--skeleton-audit') || process.argv.includes('--inbox-skeleton-only')};
       const auditMailPreferences = ${process.argv.includes('--mail-preferences-only') || process.argv.includes('--default-sender-menu-only')};
-      const auditNotifications = ${process.argv.includes('--notifications-only')};
+      const auditClaims = ${process.argv.includes('--notification-claims-only')};
+      const auditNotifications = auditClaims || ${process.argv.includes('--notifications-only')};
       const auditPartialInbox = ${process.argv.includes('--partial-classified-only')};
       const auditHistorySearch = ${process.argv.includes('--history-search-only')};
       window.historySearchReads = [];
@@ -102,6 +103,16 @@ regression: try {
       window.finishSkeleton = key => pendingSkeleton[key]();
       if (auditNotifications) {
         window.notifications = [];
+        window.claims = [];
+        window.approvals = new Set();
+        window.waiters = new Map();
+        window.offer = (event, allow) => {
+          const receipt = crypto.randomUUID();
+          if (allow) window.approvals.add(receipt);
+          const [resolve] = window.waiters.keys();
+          window.waiters.delete(resolve);
+          resolve(Response.json({event:{...event,receipt}}));
+        };
         window.notificationJsErrors = [];
         window.addEventListener('error', e => window.notificationJsErrors.push(e.message));
         window.previewReads = [];
@@ -109,16 +120,23 @@ regression: try {
         window.notificationAvatarRequests = 0;
         window.playedSounds = 0;
         window.permissionRequests = 0;
-        window.fakeForeground = true;
+        window.fakeForeground = window.top === window;
         document.hasFocus = () => window.fakeForeground;
         window.Notification = class {
-          static permission = 'default';
+          static permission = auditClaims ? 'granted' : 'default';
           static async requestPermission() {
             window.permissionRequests++;
             this.permission = 'granted';
             return 'granted';
           }
-          constructor(title, options) { window.notifications.push({title,...options}); }
+          constructor(title, options) {
+            if (window.rejectNative === 'throw') throw Error('Synthetic notification failure');
+            if (window.rejectNative === 'error') {
+              queueMicrotask(()=>{ this.onerror?.(); this.onerror?.(); });
+              return;
+            }
+            window.notifications.push({title,...options});
+          }
         };
         window.AudioContext = class {
           state = 'running';
@@ -139,8 +157,9 @@ regression: try {
         const endpoint = 'https://fcm.googleapis.com/fcm/send/fixture';
         const getRegistration = navigator.serviceWorker.getRegistration.bind(navigator.serviceWorker);
         navigator.serviceWorker.getRegistration = (...args) => !window.fixturePushEnabled ? getRegistration(...args) : Promise.resolve({
+          scope:new URL('/app/', location.origin).href,
           pushManager:{ getSubscription:async()=>({endpoint, options:{applicationServerKey:new Uint8Array([1,2,3]).buffer}}) },
-          active:{postMessage:({type,id},[port])=>{
+          active:{scriptURL:new URL('/mail-push-sw.js', location.origin).href, state:'activated', postMessage:({type,id},[port])=>{
             if(type==='mail-alert-commit') { port.postMessage(true); return; }
             if(type==='mail-alert-release') { seen.delete(id); port.postMessage(true); return; }
             const first=!seen.has(id); seen.add(id); port.postMessage(first);
@@ -162,6 +181,27 @@ regression: try {
         }
         const account=mailboxName(url.searchParams.get('account'));
         const route=url.pathname;
+        if(route==='/api/account/notifications/wait') {
+          if(!auditClaims) return Response.json({error:'missing_route'},{status:404});
+          if(window.simulateOutage) {
+            window.simulateOutage=false;
+            window.outageSeen=true;
+            return Response.json({error:'not_available'},{status:503});
+          }
+          const signal = init?.signal ?? uri.signal;
+          return new Promise((resolve,reject)=>{
+            const abort=()=>{window.waiters.delete(resolve);reject(new DOMException('Cancelled','AbortError'));};
+            if(signal?.aborted) return abort();
+            window.waiters.set(resolve,JSON.parse(init.body).surface);
+            signal?.addEventListener('abort', abort, {once:true});
+          });
+        }
+        if(auditClaims && route==='/api/account/notifications/claim') {
+          const req=JSON.parse(init.body);
+          window.claims.push(req);
+          if (window.holdClaim) await new Promise(resolve => { window.resumeClaim=resolve; });
+          return Response.json({accepted:req.accept && window.approvals.delete(req.receipt)});
+        }
         if(route.startsWith('/api/mail/')) window.liveMailRequests++;
         if(route==='/api/account/session') {
           const value={email,isSuperAdmin:sessionStorage.getItem('mail-admin-fixture')==='yes'};
@@ -180,17 +220,21 @@ regression: try {
           return Promise.resolve(Response.json({accepted:true}));
         }
         if(route==='/api/account/mail-preferences') {
+          if(auditClaims && window.top===window && init?.method!=='PATCH') {
+            window.prefsReads=(window.prefsReads ?? 0)+1;
+            if(window.prefsReads<=2) return Response.json({error:'database_unavailable'},{status:503});
+          }
           if(auditNotifications || auditMailPreferences) {
             const hour = new Date().getHours();
             const clock = value => String(value % 24).padStart(2, '0') + ':00';
             const stored=JSON.parse(sessionStorage.getItem('notification-fixture')||'null') ?? {
-              mailRemoteImagesEnabled:false, mailRemoteImagesMode:'manual', mailOpenTrackingEnabled:false,
+              mailRemoteImagesEnabled:false, mailRemoteImagesMode:'manual', mailOpenTrackingEnabled:auditClaims,
               mailBlockTrackersEnabled:true, mailBlockedSenders:[], mailAutoArchiveOnSend:false,
               mailDefaultReplyMode:'reply', mailDefaultSendAccount:'primary', mailUndoSendSeconds:5,
               mailNotificationsEnabled:true, chatNotificationsEnabled:true, taskNotificationsEnabled:true,
               mailNotificationScope:'all', mailNotificationPreview:true,
-              mailNotificationSound:false, quietHoursEnabled:false, quietHoursStart:clock(hour),
-              quietHoursEnd:clock(hour+1), browserNotificationsEnabled:false,
+              mailNotificationSound:auditClaims, quietHoursEnabled:false, quietHoursStart:clock(hour),
+              quietHoursEnd:clock(hour+1), browserNotificationsEnabled:auditClaims,
             };
             if(init?.method==='PATCH') {
               Object.assign(stored,JSON.parse(init.body));
@@ -551,6 +595,112 @@ regression: try {
     console.log('Verified mailbox preferences load, save, and reload with auto-sync disabled and a complete Rust response.');
     break regression;
   }
+  if (process.argv.includes('--notification-claims-only')) {
+    await call('Page.navigate', { url: new URL('/app/settings/notifications', previewOrigin).href });
+    const waiting = surface => check(`window.waiters.size===1 && [...window.waiters.values()][0]==='${surface}'`);
+    const threadId='ad047648-059b-4c92-8c39-e15fa4cc564a';
+    const path='/app/mail?thread='+threadId;
+    const activeCards = `[...document.querySelectorAll('[data-sonner-toast]:not([data-removed=true])')]`;
+    const cards = `${activeCards}.filter(el=>el.querySelector('a[href="${path}"]'))`;
+    const mail = {
+      id:'d'.repeat(32), kind:'mail_new', workspaceScope:'local-preview', recipient:'local-preview:mail-sync@example.test',
+      sourceAccountId:'a'.repeat(64), createdAt:new Date().toISOString(), previewRedacted:false,
+      title:'林悦', senderEmail:'sender@example.test', subtitle:'打样确认', description:'请确认样品。',
+      target:{type:'mail_thread',threadId}, path,
+    };
+    let count=0;
+    const deliver = async (event, allow=true, surface='foreground') => {
+      await waiting(surface);
+      await evaluate(`window.offer(${JSON.stringify(event)}, ${allow})`);
+      await check(`window.claims.length===${++count}`);
+      await waiting(surface);
+      await wait(80);
+    };
+    await check("document.querySelector('[aria-label=通知提示音]')?.getAttribute('aria-checked')==='true'");
+    await waiting('foreground');
+    assert.equal(await evaluate('window.prefsReads'),3,'the receiver should recover from a preferences outage without a reload');
+    assert.equal(await evaluate("window.streams.filter(s=>!s.closed && String(s.url).includes('signalsOnly=true')).length"),1);
+    await deliver(mail, false);
+    assert.equal(await evaluate(cards+'.length'),0);
+    assert.equal(await evaluate('window.playedSounds'),0);
+    await deliver(mail);
+    await check(cards+'.length===1');
+    const text=await evaluate(cards+'[0].textContent');
+    for(const part of [mail.title,mail.senderEmail,mail.subtitle,mail.description]) assert.ok(text.includes(part));
+    await deliver(mail,false);
+    assert.equal(await evaluate(cards+'.length'),1);
+    assert.equal(await evaluate('window.playedSounds'),1);
+    await deliver({...mail,id:'e'.repeat(32),mailNotice:'opened',title:'邮件有打开记录',description:'发给多位收件人'});
+    await check(cards+".some(card=>card.textContent.includes('邮件有打开记录'))");
+    assert.equal(await evaluate('window.playedSounds'),1);
+    assert.deepEqual(await evaluate('window.notifications'),[]);
+    await evaluate(`history.replaceState({}, '', '${path}')`);
+    await deliver({...mail,id:'c'.repeat(32),title:'当前线程'});
+    assert.equal(await evaluate(cards+".some(card=>card.textContent.includes('当前线程'))"),false);
+    assert.equal(await evaluate('window.playedSounds'),1);
+    await evaluate("history.replaceState({}, '', '/app/settings/notifications');window.simulateOutage=true");
+    await evaluate("window.fakeForeground=false; window.dispatchEvent(new Event('blur'))");
+    await check("window.outageSeen===true");
+    await deliver({...mail,id:'f'.repeat(32)},true,'browser');
+    await check('window.notifications.length===1');
+    const background=await evaluate('window.notifications[0]');
+    assert.ok(background.title.includes(mail.title) && background.title.includes(mail.senderEmail));
+    assert.equal(background.body,mail.subtitle+'\n'+mail.description);
+    await deliver({...mail,id:'a'.repeat(32),mailNotice:'opened'},true,'browser');
+    assert.equal(await evaluate('window.claims.at(-1).accept'),false);
+    await evaluate("window.fakeForeground=true; window.dispatchEvent(new Event('focus'))");
+    await waiting('foreground');
+    await evaluate("window.holdClaim=true");
+    await deliver({...mail,id:'1'.repeat(32)});
+    await evaluate("window.fakeForeground=false;window.dispatchEvent(new Event('blur'));window.holdClaim=false;window.resumeClaim()");
+    await waiting('browser');
+    await check("window.notifications.length===2");
+    assert.equal(await evaluate('window.playedSounds'),1);
+    await evaluate("window.rejectNative='throw'");
+    await deliver({...mail,id:'2'.repeat(32),sourceAccountId:'2'.repeat(64)},true,'browser');
+    await evaluate("window.rejectNative='error'");
+    await deliver({...mail,id:'3'.repeat(32),sourceAccountId:'3'.repeat(64)},true,'browser');
+    await evaluate("window.fakeForeground=true;window.dispatchEvent(new Event('focus'))");
+    await waiting('foreground');
+    await check(cards+".filter(el=>el.textContent.includes('收到新邮件')).length===2");
+    assert.equal(await evaluate('window.playedSounds'),3);
+    await deliver({...mail,id:'4'.repeat(32),sourceAccountId:'4'.repeat(64),title:'Retire preview'});
+    await check(cards+".some(el=>el.textContent.includes('Retire preview'))");
+    await evaluate("document.querySelector('[aria-label=通知内容预览]').click()");
+    await check("document.querySelector('[aria-label=通知内容预览]').getAttribute('aria-checked')==='false'");
+    await check("!document.body.textContent.includes('Retire preview') && !document.body.textContent.includes('sender@example.test')");
+    await deliver({...mail,id:'b'.repeat(32),sourceAccountId:'b'.repeat(64),title:'Hidden sender',description:'Hidden body'});
+    await check(cards+".some(card=>card.textContent.includes('收到新邮件'))");
+    assert.equal(await evaluate(activeCards+".some(el=>el.textContent.includes('Hidden'))"),false);
+    assert.equal(await evaluate('window.notifications.length'),2);
+    await evaluate("window.dispatchEvent(new Event('pagehide'))");
+    await check("window.waiters.size===0 && window.streams.every(s=>s.closed)");
+    await evaluate("window.dispatchEvent(new Event('pageshow'))");
+    await waiting('foreground');
+    // Same-origin windows compete for the HTTP/1.1 connection pool. Simulate
+    // five other app instances, retire the lock owner and observe takeover.
+    await evaluate(`window.peers=Array.from({length:5},()=>{
+      const frame=document.createElement('iframe');
+      frame.hidden=true;
+      frame.src=location.href;
+      document.body.append(frame);
+      return frame;
+    });
+    window.receivers=()=>peers.filter(f=>f.contentWindow?.waiters?.size===1);
+    window.contenders=async()=> (await navigator.locks.query()).pending
+      .filter(lock=>lock.name.startsWith('getrich:notification-wait:')).length;
+    true`);
+    await check('window.contenders().then(n=>n===4 && receivers().length===1)');
+    await waiting('foreground');
+    await evaluate('receivers()[0].remove()');
+    await check('window.contenders().then(n=>n===3 && receivers().length===1)');
+    await evaluate('window.peers.forEach(frame=>frame.remove())');
+    await waiting('foreground');
+    assert.deepEqual(await evaluate('window.previewReads'),[]);
+    assert.deepEqual(await evaluate('window.notificationJsErrors'),[]);
+    console.log('Verified claims, replay refusal, single sound, first open, focus changes, native failures, preview revocation, page resume and multi-tab takeover.');
+    break regression;
+  }
   if (process.argv.includes('--notifications-only')) {
     await call('Page.navigate', { url: new URL('/app/settings/notifications', previewOrigin).href });
     const toggle = async (label, enabled) => {
@@ -641,7 +791,7 @@ regression: try {
     await evaluate("window.fakeForeground=false; window.dispatchEvent(new Event('blur'))");
     await poll(4);
     assert.deepEqual(await evaluate('window.notifications'), [{
-      title:'收到新邮件', body:'您有一封新邮件。', tag:'getrich-mail:mailbox-a-message-4',
+      title:'收到新邮件', body:'您有一封新邮件。', tag:'getrich-mail:mailbox-a-message-4', silent:false,
     }]);
     await evaluate("window.fakeForeground=true; window.dispatchEvent(new Event('focus'))");
     await poll(4);
@@ -659,7 +809,7 @@ regression: try {
     await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '发送测试通知').click()");
     await check("window.notifications.length === 2");
     assert.deepEqual(await evaluate('window.notifications.at(-1)'), {
-      title:'Fixture sender', body:'Fixture subject\nFixture snippet', tag:'facai-notification-test', renotify:true,
+      title:'Fixture sender  sender@example.test', body:'Fixture subject\nFixture snippet', tag:'facai-notification-test', renotify:true, silent:false,
     });
     await toggle('通知内容预览', false);
     await evaluate("window.fixturePushEnabled=true; window.dispatchEvent(new Event('workspace:mail-push-change'))");

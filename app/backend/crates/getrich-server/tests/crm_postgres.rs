@@ -1,11 +1,130 @@
 use getrich_core::contracts::{
     CrmBulkPatchRequest, CrmClassificationCreateRequest, CrmFileUploadRequest, CrmIdentityInput,
     CrmIdentityKey, CrmImportClassificationItem, CrmImportRecordItem, CrmImportSnapshotRequest,
-    CrmRecordCreateRequest, CrmRecordPatchRequest, CrmTaskCreateRequest, CrmTaskPatchRequest,
+    CrmLinkIdentitiesRequest, CrmRecordCreateRequest, CrmRecordPatchRequest, CrmTaskCreateRequest,
+    CrmTaskPatchRequest,
 };
 use getrich_db::crm::{CrmError, CrmStore};
 use getrich_db::pool::open_url_pool;
 use uuid::Uuid;
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture via app/backend/tests/run-rust-postgres.sh"]
+async fn crm_sources_are_atomic_scoped_and_keep_integration_history() {
+    use getrich_core::contracts::{CrmManualSource, CrmSaveSourcesRequest};
+    let pool = open_url_pool(&std::env::var("GETRICH_CRM_TEST_DB_URL").unwrap(), 5)
+        .await
+        .unwrap();
+    let store = CrmStore::new(pool.clone());
+    let subject = "crm-sources@example.test";
+    let manual = || async {
+        store
+            .read_snapshot(subject)
+            .await
+            .unwrap()
+            .sources
+            .into_iter()
+            .filter(|s| s.integration.is_none())
+            .map(|s| CrmManualSource {
+                id: Some(s.id),
+                name: s.name,
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = manual().await;
+    let mut add = CrmSaveSourcesRequest {
+        previous: initial.clone(),
+        items: initial.clone(),
+    };
+    for name in ["展会 A", "展会 B"] {
+        add.items.push(CrmManualSource {
+            id: None,
+            name: name.into(),
+        });
+    }
+    store.save_sources(subject, &add).await.unwrap();
+    assert!(
+        matches!(store.save_sources(subject,&add).await,Err(CrmError::Conflict(code)) if code=="sources_changed")
+    );
+    let saved = manual().await;
+    let id = saved.last().unwrap().id.as_deref().unwrap();
+    let source = Uuid::parse_str(id).unwrap();
+    assert!(matches!(
+        store
+            .delete_classification("other@example.test", "source", source)
+            .await,
+        Err(CrmError::NotFound)
+    ));
+    let mut change = CrmSaveSourcesRequest {
+        previous: saved.clone(),
+        items: saved.clone(),
+    };
+    let start = initial.len();
+    change.items[start..].reverse();
+    change.items[start].name = "展会 A".into();
+    assert!(
+        matches!(store.save_sources(subject,&change).await,Err(CrmError::Conflict(code)) if code=="classification_name_duplicate")
+    );
+    assert_eq!(manual().await, saved);
+    change.items[start].name = "展会 C".into();
+    store.save_sources(subject, &change).await.unwrap();
+    assert_eq!(manual().await, change.items);
+    let customer = serde_json::from_value(
+        serde_json::json!({"type":"contact","name":"来源测试","sourceId":id}),
+    )
+    .unwrap();
+    assert!(matches!(
+        store.create_record("other@example.test", &customer).await,
+        Err(CrmError::InvalidInput(_))
+    ));
+    store.create_record(subject, &customer).await.unwrap();
+    let mut remove = CrmSaveSourcesRequest {
+        previous: change.items.clone(),
+        items: initial,
+    };
+    assert!(
+        matches!(store.save_sources(subject,&remove).await,Err(CrmError::Conflict(code)) if code=="classification_in_use")
+    );
+    remove.items.push(change.items[start].clone());
+    store.save_sources(subject, &remove).await.unwrap();
+    assert_eq!(manual().await, remove.items);
+    let admin = store.for_catalog(true, [("instagram".into(), vec!["@studio".into()])].into());
+    let active = admin
+        .read_snapshot(subject)
+        .await
+        .unwrap()
+        .sources
+        .into_iter()
+        .find(|s| s.code == "instagram")
+        .unwrap();
+    assert!(
+        matches!(admin.delete_classification(subject,"source",Uuid::parse_str(&active.id).unwrap()).await,Err(CrmError::Conflict(code)) if code=="source_read_only")
+    );
+
+    // Exercise the legacy archived-preset repair with a conflicting custom name,
+    // isolated from other test cases in an uncommitted transaction.
+    let mut tx = pool.begin().await.unwrap();
+    let (workspace, old_id): (Uuid, Uuid) = sqlx::query_as(
+        "UPDATE facai.crm_sources SET archived_at=now() WHERE code='instagram' RETURNING workspace_id, id"
+    ).fetch_one(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO facai.crm_sources(workspace_id,code,name) VALUES($1,'legacy_custom','Instagram')")
+        .bind(workspace).execute(&mut *tx).await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/0176_crm_integration_sources.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let restored: String = sqlx::query_scalar(
+        "SELECT name FROM facai.crm_sources WHERE id=$1 AND archived_at IS NULL",
+    )
+    .bind(old_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(restored, "Instagram（集成）");
+    tx.rollback().await.unwrap();
+}
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL fixture via app/backend/tests/run-rust-postgres.sh"]
@@ -358,6 +477,28 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
         )
         .await
         .expect("create task");
+    let pending = store.read_snapshot(subject).await.unwrap();
+    let linked = pending
+        .contacts
+        .iter()
+        .find(|r| r.id == contact.id)
+        .unwrap();
+    assert_eq!(linked.has_pending_task, Some(true));
+    assert!(
+        pending
+            .companies
+            .iter()
+            .all(|r| r.has_pending_task == Some(false))
+    );
+    assert!(
+        store
+            .read_snapshot("other@example.test")
+            .await
+            .unwrap()
+            .contacts
+            .iter()
+            .all(|r| r.id != contact.id)
+    );
     let task_uuid = Uuid::parse_str(&task.id).expect("task uuid");
     let patched_task = store
         .patch_task(
@@ -374,6 +515,13 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
         .await
         .expect("complete task");
     assert!(patched_task.completed_at.is_some());
+    let completed = store.read_snapshot(subject).await.unwrap();
+    let linked = completed
+        .contacts
+        .iter()
+        .find(|r| r.id == contact.id)
+        .unwrap();
+    assert_eq!(linked.has_pending_task, Some(false));
     store
         .delete_task(subject, task_uuid)
         .await
@@ -595,6 +743,24 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
         .expect("idempotent second import");
     assert_eq!(second.imported_companies, 0);
     assert_eq!(second.imported_contacts, 0);
+
+    // A different hand-entered contact must survive detaching the old primary.
+    let manual = serde_json::from_value(serde_json::json!({"contact":"new@example.test"})).unwrap();
+    let revised = store
+        .patch_record(subject, "contact", &contact.id, &manual)
+        .await
+        .unwrap();
+    let primary = revised.identities.iter().find(|i| i.is_primary).unwrap();
+    store
+        .remove_identity(subject, &contact.id, Uuid::parse_str(&primary.id).unwrap())
+        .await
+        .unwrap();
+    let after = store
+        .read_detail(subject, "contact", &contact.id)
+        .await
+        .unwrap();
+    assert_eq!(after.record.contact.as_deref(), Some("new@example.test"));
+    assert_eq!(after.record.identities.len(), revised.identities.len() - 1);
 }
 
 #[tokio::test]
@@ -704,6 +870,24 @@ async fn crm_mail_projections_are_accessible_to_app_role_but_scoped_to_owned_rec
             .bind(ws).bind(account).bind(message)
             .bind(if related {matching_email} else {"unrelated@example.test"})
             .execute(&owner).await.unwrap();
+        sqlx::query(
+            "INSERT INTO facai.mail_message_participants(workspace_id,account_id,message_id,address_type,address,display_name)
+             VALUES ($1,$2,$3,'cc',$4,'Contact picker'), ($1,$2,$3,'bcc','hidden@example.test','Contact picker'),
+                    ($1,$2,$3,'to',$5,'Contact picker'), ($1,$2,$3,'cc','alias@example.test','Contact picker')",
+        )
+        .bind(ws)
+        .bind(account)
+        .bind(message)
+        .bind(format!("peer-{tag}@example.test"))
+        .bind(format!("{tag}@example.test"))
+        .execute(&owner)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE facai.mail_accounts SET send_aliases = ARRAY['Alias@example.test'] WHERE id = $1")
+            .bind(account)
+            .execute(&owner)
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO facai.mail_attachments(workspace_id,message_id,external_id,filename,mime_type,byte_size,is_inline)
              VALUES($1,$2,'attachment','fixture.pdf','application/pdf',12,false),
@@ -883,4 +1067,155 @@ async fn crm_mail_projections_are_accessible_to_app_role_but_scoped_to_owned_rec
             .await,
         Err(CrmError::NotFound)
     ));
+    let first = store
+        .mail_participants("Contact picker", None, 1)
+        .await
+        .unwrap();
+    assert_eq!(first.items[0].email, "peer-shared-match@example.test");
+    let second = store
+        .mail_participants("Contact picker", first.next_cursor.as_deref(), 1)
+        .await
+        .unwrap();
+    assert_eq!(second.items[0].email, "peer-shared-unrelated@example.test");
+    assert!(second.next_cursor.is_none());
+    assert_channel_links(&store, subject, ws, matching_email, &record.id).await;
+    // Unlinking a primary email must not keep using it to match mail. The
+    // social identity linked above remains available to this same record.
+    let primary = Uuid::parse_str(&record.identities[0].id).unwrap();
+    store
+        .remove_identity(subject, &record.id, primary)
+        .await
+        .unwrap();
+    let after = store
+        .read_detail(subject, "contact", &record.id)
+        .await
+        .unwrap();
+    assert_eq!(after.mail_count, 0);
+    assert_ne!(after.record.contact.as_deref(), Some(matching_email));
+    assert_eq!(after.record.identities.len(), 1);
+    assert_eq!(after.record.identities[0].channel, "facebook");
+}
+
+async fn assert_channel_links(
+    store: &CrmStore,
+    subject: &str,
+    ws: Uuid,
+    owned_email: &str,
+    customer: &str,
+) {
+    use serde_json::json;
+    let peer = "peer-shared-match@example.test";
+    let social = |channel: &'static str| async move {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO facai.chat_connections
+               (workspace_id,channel,provider,provider_integration_ref,provider_account_id,display_name)
+             VALUES ($1,$2,'meta',$3,'crm-picker','Sample') RETURNING connection_id",
+        )
+        .bind(ws)
+        .bind(channel)
+        .bind(format!("meta-{channel}"))
+        .fetch_one(store.pool())
+        .await.unwrap();
+        json!({"channel":channel, "externalValue":"Opaque.Peer", "integrationAccountId":id,
+               "identityScope":format!("meta:{id}")})
+    };
+    let ig = social("instagram").await;
+    let fb = social("facebook").await;
+    let email = |value: &str| json!({"channel":"email", "externalValue":value});
+    let mut req: CrmLinkIdentitiesRequest = serde_json::from_value(json!({
+        "name":"Picker profile", "anchor":email(peer), "add":[ig,fb], "removeIds":[]
+    }))
+    .unwrap();
+    let save = |req: &CrmLinkIdentitiesRequest| {
+        store.link_identities(subject, CrmStore::validate_links(req).unwrap(), true)
+    };
+    let mut private = req.clone();
+    private.anchor.external_value = "peer-private-match@example.test".into();
+    assert!(matches!(save(&private).await, Err(CrmError::NotFound)));
+    let (a, b) = tokio::join!(save(&req), save(&req));
+    let profile = a.unwrap().contact_id;
+    assert_eq!(profile, b.unwrap().contact_id);
+    let detail = store
+        .read_detail(subject, "contact", &profile)
+        .await
+        .unwrap();
+    assert_eq!(detail.record.is_channel_profile, Some(true));
+    assert_eq!(detail.record.identities.len(), 3);
+    assert_eq!(detail.mail_count, 1);
+    assert!(
+        store
+            .search_records(subject, "Picker profile")
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(
+        !store
+            .read_snapshot(subject)
+            .await
+            .unwrap()
+            .contacts
+            .iter()
+            .any(|c| c.id == profile)
+    );
+    for identity in &req.add {
+        let result = store
+            .lookup_scoped_identity(
+                subject,
+                &identity.channel,
+                &identity.external_value,
+                identity.identity_scope.as_ref().unwrap(),
+                identity.integration_account_id.as_ref().unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.exact_contact_id.as_deref(), Some(profile.as_str()));
+    }
+    let id_for = |channel| {
+        detail
+            .record
+            .identities
+            .iter()
+            .find(|i| i.channel == channel)
+            .unwrap()
+            .id
+            .clone()
+    };
+    req.contact_id = Some(profile.clone());
+    req.add.clear();
+    req.remove_ids = vec![id_for("facebook"), id_for("email")];
+    assert!(matches!(save(&req).await, Err(CrmError::Conflict(_))));
+    req.remove_ids.pop();
+    req.add
+        .push(serde_json::from_value(email(owned_email)).unwrap());
+    assert!(matches!(save(&req).await, Err(CrmError::Conflict(_))));
+    req.add.clear();
+    assert!(matches!(
+        store
+            .link_identities(
+                "other-subject@example.test",
+                CrmStore::validate_links(&req).unwrap(),
+                true
+            )
+            .await,
+        Err(CrmError::NotFound)
+    ));
+    save(&req).await.unwrap();
+    assert_eq!(
+        store
+            .read_detail(subject, "contact", &profile)
+            .await
+            .unwrap()
+            .record
+            .identities
+            .len(),
+        2
+    );
+    // A previously unowned peer can link to one existing customer without a new profile.
+    let attach: CrmLinkIdentitiesRequest = serde_json::from_value(json!({
+        "name":"No rename", "anchor":fb, "add":[email(owned_email)], "removeIds":[]
+    }))
+    .unwrap();
+    assert_eq!(save(&attach).await.unwrap().contact_id, customer);
 }

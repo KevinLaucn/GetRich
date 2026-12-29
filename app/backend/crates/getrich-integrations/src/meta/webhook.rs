@@ -83,6 +83,7 @@ struct MetaInboundMessage {
     mid: Option<String>,
     text: Option<String>,
     is_echo: Option<bool>,
+    is_self: Option<bool>,
     #[serde(default)]
     attachments: serde_json::Value,
 }
@@ -104,14 +105,28 @@ struct MetaRead {
 #[error("invalid Meta webhook payload")]
 pub struct MetaWebhookParseError;
 
+/// Unified Login examples include both a single envelope and arrays. Require
+/// every envelope to match the same endpoint before any event can be routed.
+fn envelopes(raw_body: &[u8]) -> Result<MetaWebhookPayload, MetaWebhookParseError> {
+    if raw_body.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'[') {
+        return serde_json::from_slice(raw_body).map_err(|_| MetaWebhookParseError);
+    }
+    let batch: Vec<MetaWebhookPayload> =
+        serde_json::from_slice(raw_body).map_err(|_| MetaWebhookParseError)?;
+    let mut batch = batch.into_iter();
+    let mut first = batch.next().ok_or(MetaWebhookParseError)?;
+    for item in batch {
+        if item.object != first.object {
+            return Err(MetaWebhookParseError);
+        }
+        first.entry.extend(item.entry);
+    }
+    Ok(first)
+}
+
 /// Match the provider-specific endpoint before normalizing events.
 pub fn meta_webhook_channel(raw_body: &[u8]) -> Result<Option<ChatChannel>, MetaWebhookParseError> {
-    #[derive(Deserialize)]
-    struct Object {
-        object: String,
-    }
-    let obj: Object = serde_json::from_slice(raw_body).map_err(|_| MetaWebhookParseError)?;
-    Ok(match obj.object.as_str() {
+    Ok(match envelopes(raw_body)?.object.as_str() {
         "page" => Some(ChatChannel::Facebook),
         "instagram" => Some(ChatChannel::Instagram),
         _ => None,
@@ -145,8 +160,7 @@ fn usable_thread(value: Option<String>) -> Option<String> {
 pub fn parse_meta_webhook_events(
     raw_body: &[u8],
 ) -> Result<Vec<NormalizedWebhookEvent>, MetaWebhookParseError> {
-    let payload: MetaWebhookPayload =
-        serde_json::from_slice(raw_body).map_err(|_| MetaWebhookParseError)?;
+    let payload = envelopes(raw_body)?;
     let channel = match payload.object.as_str() {
         "page" => ChatChannel::Facebook,
         "instagram" => ChatChannel::Instagram,
@@ -169,6 +183,11 @@ pub fn parse_meta_webhook_events(
             // Ignore metadata events without well-formed scoped identity; never
             // invent a deduplication key for messages without a provider ID.
             if let Some(msg) = item.message {
+                // Dashboard self-tests must not activate a pending connection,
+                // open a reply window, or notify operators.
+                if msg.is_self == Some(true) {
+                    continue;
+                }
                 let is_echo = sender_id.as_deref() == Some(entry.id.as_str());
                 if msg.is_echo == Some(true) && !is_echo {
                     continue;
@@ -339,6 +358,25 @@ pub fn parse_meta_webhook_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unified_login_batches_exclude_self_tests_and_reject_mixed_channels() {
+        let body = br#"[{"object":"instagram","entry":[{"id":"100","messaging":[
+            {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"test","is_self":true}},
+            {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"real"}}
+        ]}]},{"object":"instagram","entry":[{"id":"300","messaging":[
+            {"sender":{"id":"400"},"recipient":{"id":"300"},"read":{"mid":"seen"}}
+        ]}]}]"#;
+        assert_eq!(meta_webhook_channel(body), Ok(Some(ChatChannel::Instagram)));
+        let events = parse_meta_webhook_events(body).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].external_message_id.as_deref(), Some("real"));
+        assert_eq!(events[1].provider_account_id.as_deref(), Some("300"));
+        assert_eq!(events[1].external_message_id.as_deref(), Some("seen"));
+        let mixed = br#"[{"object":"instagram"},{"object":"page"}]"#;
+        assert!(meta_webhook_channel(mixed).is_err());
+        assert!(parse_meta_webhook_events(mixed).is_err());
+    }
 
     #[test]
     fn verifies_meta_challenge_in_constant_time() {

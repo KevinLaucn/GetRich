@@ -18,7 +18,14 @@ test('Vault account Worker validates internal requests and successful replies on
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === './sdk.js' && context.parentURL?.endsWith('/native-worker.js')) {
-        return nextResolve('data:text/javascript,export class VaultSession { async signIn() {} async items() { return { items: [], folders: [], failures: [] }; } destroy() {} }', context);
+        const sdk = `
+          export async function initSdk() {}
+          export class VaultSession {
+            async signIn() { return { items: [], folders: [], failures: 0 }; }
+            async items() { return { items: [], folders: [{ id: 'new', name: 'After refresh' }], failures: 0 }; }
+            destroy() {}
+          }`;
+        return nextResolve('data:text/javascript,' + encodeURIComponent(sdk), context);
       }
       return nextResolve(specifier, context);
     },
@@ -123,8 +130,9 @@ test('Vault account Worker validates internal requests and successful replies on
 
       replies.push({ body: { challenge } }, { body: { challenge: null, email, masterPassword: password } });
       const unlock = await rpc('autoLogin', origin, '', pin, true);
-      assert.deepEqual(unlock.result, { items: [], folders: [], failures: [] });
+      assert.deepEqual(unlock.result, { items: [], folders: [], failures: 0 }, 'unlock reuses the initial sync');
       assert.ok(!JSON.stringify(unlock).includes(password));
+      assert.deepEqual((await rpc('list')).result.folders, [{ id: 'new', name: 'After refresh' }]);
 
       replies.push({ status: 403, body: { message: 'synthetic-invalid-secret' } });
       const failed = await rpc('autoLogin', origin, '', pin, true);

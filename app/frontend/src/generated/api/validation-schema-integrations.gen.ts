@@ -390,13 +390,25 @@ export const zMedusaUpdateRequest = z.strictObject({
     selectedStoreId: z.string().nullish()
 });
 
+export const zMetaGrantSummary = z.object({
+    accounts: z.int().gte(0),
+    expiresAtMs: z.int().nullish(),
+    grantedScopes: z.array(z.string()),
+    nonExpiring: z.boolean()
+});
+
 export const zMetaIntegrationConfigurationResponse = z.object({
     appId: z.string().nullish(),
+    configId: z.string().nullish(),
     configured: z.boolean(),
+    confirmNonExpiring: z.boolean(),
     connectedAccounts: z.int().gte(0),
     enabled: z.boolean(),
+    grants: z.array(zMetaGrantSummary),
     hasAccessToken: z.boolean(),
     hasAppSecret: z.boolean(),
+    hasVerifyToken: z.boolean(),
+    oauthCallbackUrl: z.string(),
     revision: z.uuid().nullish(),
     webhookUrl: z.string()
 });
@@ -404,13 +416,25 @@ export const zMetaIntegrationConfigurationResponse = z.object({
 export const zMetaIntegrationConfigurationUpdate = z.object({
     appId: z.string().nullish(),
     appSecret: z.string().nullish(),
+    configId: z.string().nullish(),
+    confirmNonExpiring: z.boolean().nullish(),
+    disconnect: z.boolean().nullish(),
     enabled: z.boolean(),
     expectedRevision: z.uuid().nullish(),
+    reuseFacebookSecret: z.boolean().nullish(),
     verifyToken: z.string().nullish()
 });
 
 export const zMetaOAuthStartResponse = z.object({
     authorizeUrl: z.string()
+});
+
+export const zPageWebhookRequest = z.strictObject({
+    expectedRevision: z.uuid()
+});
+
+export const zPageWebhookStatus = z.object({
+    active: z.boolean()
 });
 
 export const zCodexTestResponse = z.object({
@@ -469,6 +493,29 @@ export const zShippingRateQuoteRequest = z.strictObject({
     weight: z.number(),
     weightUnit: zShippingWeightUnit.nullish(),
     width: z.number().nullish()
+});
+
+export const zThreadsCheck = z.strictObject({
+    expectedRevision: z.uuid()
+});
+
+export const zThreadsConfiguration = z.object({
+    appId: z.string(),
+    callbackUrl: z.string(),
+    enabled: z.boolean(),
+    expiresAtMs: z.int().nullish(),
+    hasAppSecret: z.boolean(),
+    needsReauthorization: z.boolean(),
+    revision: z.uuid().nullish(),
+    username: z.string().nullish()
+});
+
+export const zThreadsUpdate = z.strictObject({
+    appId: z.string(),
+    appSecret: z.string().nullish(),
+    disconnect: z.boolean().optional(),
+    enabled: z.boolean(),
+    expectedRevision: z.uuid().nullish()
 });
 
 export const zUpsConfigurationResponse = z.object({
@@ -777,7 +824,13 @@ export const zMedusaConfigTestBody = zMedusaTestRequest;
 
 export const zPutMetaFacebookConfigBody = zMetaIntegrationConfigurationUpdate;
 
+export const zConfigureMetaFacebookWebhookBody = zPageWebhookRequest;
+
 export const zPutMetaInstagramConfigBody = zMetaIntegrationConfigurationUpdate;
+
+export const zPutMetaThreadsConfigBody = zThreadsUpdate;
+
+export const zRefreshMetaThreadsBody = zThreadsCheck;
 
 export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
 

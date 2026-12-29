@@ -217,12 +217,16 @@ pub async fn handle_request(
         return res;
     }
 
-    let is_page = is_app_page_path(path);
-    let rel = if is_page {
-        "index.html"
-    } else {
-        path.trim_start_matches('/')
+    // Public documents must render without starting the SPA or restoring a session.
+    let page = match path {
+        "/privacy" | "/privacy/" => Some("privacy.html"),
+        "/terms" | "/terms/" => Some("terms.html"),
+        "/data-deletion" | "/data-deletion/" => Some("data-deletion.html"),
+        _ if is_app_page_path(path) => Some("index.html"),
+        _ => None,
     };
+    let is_page = page.is_some();
+    let rel = page.unwrap_or_else(|| path.trim_start_matches('/'));
 
     let dist_root = match tokio::fs::canonicalize(&state.config.dist_dir).await {
         Ok(p) => p,

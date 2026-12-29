@@ -245,6 +245,9 @@ pub struct SendAttachment {
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatConversation {
+    #[serde(default)]
+    #[schema(required = false)]
+    pub starred: bool,
     pub connection_id: Uuid,
     pub conversation_id: Option<Uuid>,
     pub display_number: Option<u64>,

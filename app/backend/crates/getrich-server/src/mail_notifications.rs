@@ -290,11 +290,14 @@ where
     let Ok(sub) = serde_json::from_str::<PushSubscription>(&plain) else {
         return "failed";
     };
+    let binding = crate::notifications::push_binding(crypto, &device, &row.encrypted_subscription);
     let payload = json!({
         "title": title,
         "body": body,
         "path": path,
         "notificationId": topic,
+        "binding": binding,
+        "mailScope": crate::notifications::push_mail_scope(crypto, &binding, local_id),
         "tag": format!("mail:{topic}"),
         "topic": topic,
     });

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   isAppPagePath,
   signInPath,
+  toolPaths,
   workspacePaths,
   workspaceRoot,
   workspaceRedirectPath,
@@ -120,11 +121,23 @@ test('tools path and feature management settings have canonical distinct paths',
   assert.ok(filterSettingsGroups('运费查询').flatMap(({sections}) => sections).some(section => section.id === 'features'));
 });
 
-test('webdav path resolves under workspace and keeps /dav protocol endpoint outside SPA routes', () => {
-  assert.equal(workspacePaths.webdav, '/app/webdav');
-  assert.equal(isAppPagePath('/app/webdav'), true);
-  assert.equal(workspaceRouteKey('/app/webdav'), 'webdav');
-  assert.equal(workspaceRedirectPath('/webdav'), '/app/webdav');
+test('tool detail pages share the Tools navigation item and only accept registered paths', () => {
+  assert.equal(toolPaths.shippingRates, '/app/tools/shipping-rates');
+  assert.equal(toolPaths.webdav, '/app/tools/webdav');
+  for (const path of Object.values(toolPaths)) {
+    assert.equal(isAppPagePath(path), true);
+    assert.equal(workspaceRouteKey(path), 'tools');
+    assert.equal(workspaceRedirectPath(path), null);
+    assert.equal(workspaceRedirectPath(path + '/'), path);
+  }
+  assert.equal(Object.hasOwn(workspacePaths, 'webdav'), false);
+  for (const path of ['/webdav', '/app/webdav', '/app/webdav/', '/app/tools/other', '/app/tools/webdav/files']) {
+    assert.equal(isAppPagePath(path), false);
+    assert.equal(workspaceRedirectPath(path), null);
+  }
+});
+
+test('WebDAV protocol endpoints stay outside SPA routes', () => {
   assert.equal(isAppPagePath('/dav'), false);
   assert.equal(isAppPagePath('/dav/'), false);
   assert.equal(isAppPagePath('/dav/Tampermonkey/scripts.json'), false);

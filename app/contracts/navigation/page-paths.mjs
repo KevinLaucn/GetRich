@@ -1,4 +1,9 @@
 export const signInPath = '/sign-in';
+export const publicDocumentPaths = Object.freeze({
+  privacy: '/privacy',
+  terms: '/terms',
+  dataDeletion: '/data-deletion',
+});
 export const workspaceRoot = '/app';
 export const workspacePaths = Object.freeze({
   home: `${workspaceRoot}/home`,
@@ -8,9 +13,13 @@ export const workspacePaths = Object.freeze({
   tasks: `${workspaceRoot}/tasks`,
   vault: `${workspaceRoot}/vault`,
   tools: `${workspaceRoot}/tools`,
-  webdav: `${workspaceRoot}/webdav`,
   settings: `${workspaceRoot}/settings`,
 });
+export const toolPaths = Object.freeze({
+  shippingRates: `${workspacePaths.tools}/shipping-rates`,
+  webdav: `${workspacePaths.tools}/webdav`,
+});
+export const isToolPath = (path) => Object.values(toolPaths).includes(path);
 export const taskDetailPath = (taskId) =>
   typeof taskId === 'string' && taskId.trim()
     ? `${workspacePaths.tasks}?task=${encodeURIComponent(taskId.trim())}`
@@ -73,7 +82,7 @@ export function mailDetailRedirect(path, search) {
   return path + search === target ? null : target;
 }
 
-const paths = new Set(Object.values(workspacePaths));
+const paths = new Set([...Object.values(workspacePaths), ...Object.values(toolPaths)]);
 const settingsSuffix = /^\/[a-z][a-z-]*$/;
 
 export function isSettingsSubpath(path) {

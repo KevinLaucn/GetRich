@@ -681,6 +681,42 @@ async fn assert_chat_sync(app: &Router, cookie: Option<&str>, directory: &Value)
     assert_eq!(page["items"][0]["unreadCount"], 5);
     assert_eq!(page["items"][0]["participantId"], "fixture-peer");
     assert_eq!(page["items"][0]["unreadCountKnown"], true);
+    assert_eq!(page["items"][0]["starred"], false);
+    let star = "/api/account/chat/connections/star";
+    let mut flag = target("zernio");
+    flag["externalThreadKey"] = page["items"][0]["externalThreadKey"].clone();
+    flag["starred"] = json!(true);
+    assert!(
+        !request(app, "POST", star, None, ORIGIN, flag.clone())
+            .await
+            .0
+            .is_success()
+    );
+    for (key, value) in [
+        ("authGeneration", json!(uuid::Uuid::new_v4())),
+        ("configurationRevision", json!(uuid::Uuid::new_v4())),
+        ("externalThreadKey", json!("wrong-scope-thread")),
+        ("externalThreadKey", json!("")),
+    ] {
+        let mut invalid = flag.clone();
+        invalid[key] = value;
+        assert!(
+            !request(app, "POST", star, cookie, ORIGIN, invalid)
+                .await
+                .0
+                .is_success()
+        );
+    }
+    for enabled in [true, true, false] {
+        flag["starred"] = json!(enabled);
+        let (code, saved) = request(app, "POST", star, cookie, ORIGIN, flag.clone()).await;
+        assert_eq!(code, StatusCode::OK, "{saved}");
+        assert_eq!(saved["starred"], enabled);
+        let (_, page) = request(app, "POST", list, cookie, ORIGIN, target("zernio")).await;
+        assert_eq!(page["items"][0]["starred"], enabled);
+        assert_eq!(page["items"][1]["starred"], false);
+        assert_eq!(page["items"][0]["unreadCount"], 5);
+    }
 
     let (code, session) = request(
         app,
@@ -920,7 +956,8 @@ async fn run_provider_fixture() {
                     (
                         StatusCode::OK,
                         Json(json!({"data": [
-                            {"id":"wa-1","platform":"whatsapp","status":"connected"},
+                            {"id":"wa-1","platform":"whatsapp","status":"connected",
+                              "username":"+1 202 555 0146","displayName":"Sales"},
                             {"id":"ig-1","platform":"instagram","status":"connected","needsReconnection":true},
                             {"id":"other-1","platform":"linkedin","status":"connected"}
                         ], "pagination":{"hasMore":false}})),
@@ -1600,6 +1637,7 @@ async fn run_provider_fixture() {
     let (_, config_res) = request(&app, "GET", SOCIAL_CONFIG, cookie, ORIGIN, Value::Null).await;
     assert_eq!(config_res["accounts"].as_array().unwrap().len(), 1);
     assert_eq!(config_res["accounts"][0]["channel"], "whatsapp");
+    assert_eq!(config_res["accounts"][0]["label"], "+1 202 555 0146");
     assert_eq!(config_res["selectedAccountIds"], json!([]));
     assert!(!config_res.to_string().contains(ZERNIO_KEY));
     let (code, _) = request(
@@ -2510,7 +2548,7 @@ async fn run_provider_fixture() {
         webhook_generation: Some(uuid::Uuid::new_v4()),
         ..Default::default()
     };
-    verification_settings
+    let legacy_revision = verification_settings
         .write(Provider::MetaInstagram, None, &ig)
         .await
         .unwrap()
@@ -2608,6 +2646,95 @@ async fn run_provider_fixture() {
         .await
         .unwrap(),
         2
+    );
+    // Authorization failures are scoped to a single BISU, even when two
+    // businesses use the same app. No requests leave this local fixture.
+    let mut unified = ig;
+    unified.config_id = Some("777".into());
+    for (business, accounts) in [("1", vec!["300", "301"]), ("2", vec!["302"])] {
+        unified.bind_grant(
+            business.into(),
+            getrich_server::integration_settings::InstagramBusinessGrant {
+                access_token: format!("fixture-{business}"),
+                account_ids: accounts.into_iter().map(str::to_owned).collect(),
+                granted_scopes: vec!["instagram_basic".into(), "instagram_manage_messages".into()],
+                expires_at_ms: None,
+                non_expiring: true,
+            },
+        );
+    }
+    let revision = verification_settings
+        .write(Provider::MetaInstagram, Some(legacy_revision), &unified)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut bindings = Vec::new();
+    for id in ["300", "301", "302"] {
+        bindings.push(
+            conn_store
+                .upsert(&UpsertChatConnection {
+                    workspace_id: workspace,
+                    account_subject: None,
+                    channel: ChatChannel::Instagram,
+                    provider: ChatProviderKind::Meta,
+                    provider_integration_ref: "meta-instagram",
+                    provider_account_id: id,
+                    native_account_ref: Some(id),
+                    display_name: "fixture",
+                    avatar_url: None,
+                    enabled: true,
+                    authorization_state: AuthorizationState::Authorized,
+                    connection_state: ConnectionState::PendingVerification,
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(
+        deliver_ig("unified-4").await.unwrap().status(),
+        StatusCode::OK
+    );
+    let current = conn_store
+        .get_by_id(workspace, bindings[0].connection_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.connection_state, ConnectionState::Connected);
+    use getrich_server::chat::meta_lifecycle::record_meta_request_error;
+    for rev in [legacy_revision, revision] {
+        record_meta_request_error(
+            &state,
+            &current,
+            Some(rev),
+            &getrich_core::chat::ChatCoreError::Unauthorized,
+        )
+        .await;
+        for (i, original) in bindings.iter().enumerate() {
+            let refreshed = conn_store
+                .get_by_id(workspace, original.connection_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let affected = i < 2 && rev == revision;
+            assert_eq!(
+                refreshed.authorization_state,
+                if affected {
+                    AuthorizationState::Unavailable
+                } else {
+                    AuthorizationState::Authorized
+                }
+            );
+            if i != 0 {
+                assert_eq!(
+                    refreshed.auth_generation != original.auth_generation,
+                    affected
+                );
+            }
+        }
+    }
+    assert_eq!(
+        deliver_ig("invalid-5").await.unwrap().status(),
+        StatusCode::FORBIDDEN
     );
     task.abort();
 }

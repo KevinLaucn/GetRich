@@ -26,6 +26,7 @@ const contactFallback = (
 );
 
 export interface RecordContactPanelProps {
+  canChat: boolean;
   route: string;
   dataSource: DataSourceMode;
   source?: ContactSource | null;
@@ -35,7 +36,7 @@ export interface RecordContactPanelProps {
  * 业务模块上下文工具注册器：
  * 通过全局 ContextPanelProvider 声明当前模块右侧工具栏与面板，不自建右侧面板或悬浮胶囊按钮。
  */
-export function RecordContactPanel({ route, source, dataSource }: RecordContactPanelProps) {
+export function RecordContactPanel({ route, source, dataSource, canChat }: RecordContactPanelProps) {
   const [selection, setSelection] = useState<{ thread?: string; email: string }>();
   const tools = useMemo<readonly ContextToolDefinition[]>(() => {
     const views = [
@@ -50,6 +51,7 @@ export function RecordContactPanel({ route, source, dataSource }: RecordContactP
       render: ({ closeOverlay }) => (
         <OptionalFeatureBoundary label={label} fallback={contactFallback}>
           <ContactProfile
+            canChat={canChat}
             view={id}
             source={source}
             route={route}
@@ -61,7 +63,7 @@ export function RecordContactPanel({ route, source, dataSource }: RecordContactP
         </OptionalFeatureBoundary>
       ),
     }));
-  }, [route, source, dataSource, selection]);
+  }, [route, source, dataSource, selection, canChat]);
 
   useRegisterContextTools(route, tools);
   return null;

@@ -166,6 +166,8 @@ for (const [id, { path, method, parameters, operation }] of specs) {
 
 const vaultBoundary = 'app/frontend/src/services/integrations/vaultwarden-account-contract.ts';
 const sseParser = 'app/frontend/src/services/agent/sse-parser.ts';
+const pushWorker = 'app/frontend/public/mail-push-sw.js';
+let seenPushProbe = false;
 const seenVaultBoundary = new Set();
 const vaultPaths = new Map([
   ['/api/account/integrations/vaultwarden/unlock', ['POST', 'vaultwardenUnlock']],
@@ -196,6 +198,32 @@ function allowedGeneratedImport(node, file) {
 }
 function scan(node, file, parent) {
   if (!node || typeof node !== 'object') return;
+  // The standalone worker must verify the active subscription with no page
+  // open. Permit exactly one header-only probe of the generated status path.
+  if (file === pushWorker && node.type === 'CallExpression' && node.callee.name === 'fetch') {
+    assert(!seenPushProbe && node.arguments.length === 2, 'Unexpected push worker request');
+    const [url, options] = node.arguments;
+    assert.equal(url.type, 'StringLiteral');
+    assert.equal(url.value, apiOperationMetadata.pushStatus.path);
+    assert.equal(options.type, 'ObjectExpression');
+    const required = new Map(Object.entries({
+      method: 'HEAD', mode: 'same-origin', credentials: 'same-origin',
+      cache: 'no-store', redirect: 'error', signal: null,
+    }));
+    for (const property of options.properties) {
+      assert(property.type === 'ObjectProperty' && !property.computed && !property.shorthand);
+      const key = property.key.name;
+      assert(required.has(key), 'Unexpected or duplicate push probe option');
+      if (key !== 'signal') {
+        assert.equal(property.value.type, 'StringLiteral');
+        assert.equal(property.value.value, required.get(key));
+      }
+      required.delete(key);
+    }
+    assert.equal(required.size, 0, 'Missing push probe option');
+    seenPushProbe = true;
+    return scan(options, file, node);
+  }
   if (
     file === vaultBoundary &&
     node.type === 'IfStatement' &&
@@ -353,6 +381,7 @@ function walk(dir) {
 }
 walk(join(root, 'app/frontend/src'));
 walk(join(root, 'app/frontend/public'));
+assert(seenPushProbe, 'Push subscription binding probe missing');
 assert.equal(seenVaultBoundary.size, vaultPaths.size, 'Vault account mapping coverage drift');
 
 const sdkText = readFileSync(join(root, 'app/frontend/src/generated/api/sdk.gen.ts'), 'utf8');

@@ -11,7 +11,7 @@
 | 技能                    | 什么时候用                                    | 入口                                                     |
 | ----------------------- | --------------------------------------------- | -------------------------------------------------------- |
 | `getrich-bugfix`        | pstack Bug Fix 的 GetRich 专属约束、数据权威与回归门禁；降级时仍执行 | [SKILL.md](skills/getrich-bugfix/SKILL.md) |
-| `facai-ui`              | 修改搞钱办 UI、修复样式、引入组件或验收交互 | [SKILL.md](skills/facai-ui/SKILL.md) → [docs/ui.md](../docs/ui.md) |
+| `facai-ui`              | 制作或更新任何独立 HTML 预览、修改 UI、修复样式、引入组件或验收交互 | [SKILL.md](skills/facai-ui/SKILL.md) → [docs/ui.md](../docs/ui.md) |
 | `shadcn`                | 查找、安装、组合或更新 shadcn/ReUI 组件       | [SKILL.md](skills/shadcn/SKILL.md)                       |
 | `migrate-radix-to-base` | 只有明确需要把 Radix 组件改为 Base UI 时      | [SKILL.md](skills/migrate-radix-to-base/SKILL.md)        |
 | `facai-api-contracts` | 新增、修改或验收 API、数据访问和接口兼容性 | [SKILL.md](skills/facai-api-contracts/SKILL.md) → [共享契约](../docs/contracts/README.md) · [后台任务](../docs/background-jobs.md) |

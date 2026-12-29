@@ -1,4 +1,9 @@
-import type { NotificationPriority, NotificationTone } from './notification-types';
+import type {
+  NotificationInput,
+  NotificationPlacement,
+  NotificationPriority,
+  NotificationTone,
+} from './notification-types';
 
 export const NOTIFICATION_DURATION = {
   default: 6000,
@@ -8,6 +13,8 @@ export const NOTIFICATION_DURATION = {
   error: 8000,
 
   mailReceived: 8000,
+  mailOpened: 8000,
+  taskReceived: 6000,
   mailSending: Infinity,
   mailSent: 4000,
   mailSendFailed: 15000,
@@ -43,10 +50,28 @@ export const NOTIFICATION_INTERACTION_POLICY = {
   loadingDelayMs: 300,
   loadingMinVisibleMs: 500,
   maxVisible: 3,
+  maxQueued: 6,
   maxPersistentVisible: 1,
 } as const;
 
 export type NotificationEvent = keyof typeof NOTIFICATION_DURATION;
+
+export function resolveNotificationPlacement(input: NotificationInput): NotificationPlacement {
+  const { tone, event, source, duration, priority, placement } = input;
+  if (tone === 'error' || priority === 'critical' || input.href || tone === 'progress' ||
+      source === 'sync' || source === 'update' || typeof input.progress === 'number') return 'corner';
+  if (event === 'mailSending' && input.undoUntil !== undefined) return 'top';
+  if (event && !['default', 'success', 'info', 'warning', 'mailSent', 'mailSending'].includes(event)) {
+    return 'corner';
+  }
+  if (placement) return placement;
+  if (event === 'mailSending') return 'top';
+  if (duration === Infinity || input.action || input.preview || input.subtitle || tone === 'loading') {
+    return 'corner';
+  }
+  if (event === 'mailSent' || tone === 'success') return 'top';
+  return input.description || source === 'chat' || source === 'system' ? 'corner' : 'top';
+}
 
 export const PRIORITY_RANK: Record<NotificationPriority, number> = {
   low: 0,

@@ -4,7 +4,6 @@ import { chatTabsForConnectedChannels } from './chat-channels';
 import { workspacePaths, workspaceRouteKey } from './page-paths';
 import { mailViews } from './mail-views';
 import {
-  HardDrive,
   LayoutDashboard,
   Mail,
   MessagesSquare,
@@ -36,7 +35,6 @@ export const nav: NavItemTuple[] = [
   ['tasks', '任务', CheckSquare2],
   ['vault', '保险库', ShieldCheck],
   ['tools', '工具', Wrench],
-  ['webdav', 'WebDAV', HardDrive],
   ['settings', '设置', Settings],
 ];
 export const views: Record<WorkspaceRoute, readonly string[]> = {
@@ -48,7 +46,6 @@ export const views: Record<WorkspaceRoute, readonly string[]> = {
   tasks: ['待办', '例行任务'],
   vault: ['保险库'],
   tools: ['工具'],
-  webdav: ['WebDAV'],
   settings: ['设置'],
 };
 export const scopes = {
@@ -57,8 +54,7 @@ export const scopes = {
     老客户: (x: StatusRecord): boolean => x.status === '老客户',
   },
 };
-export const title = (route: string): string =>
-  nav.find((x) => x[0] === route)?.[1] ?? nav[0][1];
+export const title = (route: string): string => nav.find((x) => x[0] === route)?.[1] ?? nav[0][1];
 export const isWorkspaceRoute = (key: string): key is WorkspaceRoute =>
   Object.hasOwn(workspacePaths, key);
 export const routeFromPath = workspaceRouteKey;
@@ -69,26 +65,13 @@ export const RAIL_ITEMS: RailItem[] = nav.map(([id, label, Icon]) => ({
   icon: <Icon aria-hidden="true" />,
 }));
 
-// Optional features (vault, tools, webdav) must be gated consistently in both desktop and Web navigation.
-export const availableNav = (
+export const isRouteAvailable = (
+  route: WorkspaceRoute,
   vaultEnabled: boolean,
-  toolsEnabled = false,
-  webdavEnabled = false,
-) =>
-  nav.filter(
-    ([route]) =>
-      (route !== 'vault' || vaultEnabled) &&
-      (route !== 'tools' || toolsEnabled) &&
-      (route !== 'webdav' || webdavEnabled),
-  );
-export const availableRailItems = (
-  vaultEnabled: boolean,
-  toolsEnabled = false,
-  webdavEnabled = false,
-) =>
-  RAIL_ITEMS.filter(
-    ({ id }) =>
-      (id !== 'vault' || vaultEnabled) &&
-      (id !== 'tools' || toolsEnabled) &&
-      (id !== 'webdav' || webdavEnabled),
-  );
+  toolsEnabled: boolean,
+) => (route !== 'vault' || vaultEnabled) && (route !== 'tools' || toolsEnabled);
+
+export const availableNav = (vaultEnabled: boolean, toolsEnabled = false) =>
+  nav.filter(([route]) => isRouteAvailable(route, vaultEnabled, toolsEnabled));
+export const availableRailItems = (vaultEnabled: boolean, toolsEnabled = false) =>
+  RAIL_ITEMS.filter(({ id }) => isRouteAvailable(id, vaultEnabled, toolsEnabled));

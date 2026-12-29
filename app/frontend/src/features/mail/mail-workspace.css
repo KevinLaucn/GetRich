@@ -505,18 +505,11 @@
 .mx-star {
   color: var(--color-mail-star);
 }
-.mx-notice,
 .mx-attach-note {
   color: var(--color-text-muted);
   padding: calc(var(--spacing) * 2.25) calc(var(--spacing) * 3.5);
   font-size: var(--font-size-ui);
   border-bottom: 1px solid var(--color-line);
-}
-.mx-notice {
-  display: flex;
-  align-items: center;
-  gap: calc(var(--spacing) * 1.5);
-  color: var(--color-accent);
 }
 .mx-letter {
   padding-block: calc(var(--spacing) * 5);
@@ -1322,7 +1315,7 @@
     grid-template-columns: minmax(0, 1fr) auto;
     gap: calc(var(--spacing) * 1.25);
     padding-block: var(--space-workspace-list-inset);
-    overflow: visible;
+    overflow-y: auto;
   }
   .mx-nav-title,
   .mx-demo,
@@ -1359,7 +1352,7 @@
     padding-inline: var(--space-workspace-list-inset);
   }
 }
-@container workspace-pane (max-width: 36rem) {
+@container workspace-pane (max-width: 40rem) {
   .mx-message-list {
     --mx-list-row-height: calc(var(--spacing) * 12.5);
   }
@@ -1382,6 +1375,8 @@
   .mx-msg > span {
     display: none;
   }
+}
+@container workspace-pane (max-width: 36rem) {
   .mx-thread-header {
     --mx-thread-preview-column-gap: calc(var(--spacing) * 2);
     align-items: start;
@@ -1416,6 +1411,16 @@
   .mx-detail-actions .mx-detail-action {
     width: 32px;
     height: 36px;
+  }
+}
+@container workspace-pane (max-width: 24rem) {
+  .mx-row-columns {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) fit-content(50%);
+    column-gap: var(--space-workspace-edge);
+  }
+  .mx-end {
+    flex-wrap: wrap;
+    row-gap: 0;
   }
 }
 

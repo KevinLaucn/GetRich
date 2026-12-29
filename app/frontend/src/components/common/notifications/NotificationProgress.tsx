@@ -10,6 +10,7 @@ export function NotificationProgress({ value, variant = 'tone' }: NotificationPr
     <span
       className="workspace-notification__progress"
       role="progressbar"
+      aria-label="当前进度"
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={clamped}
