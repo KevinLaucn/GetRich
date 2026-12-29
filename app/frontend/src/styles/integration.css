@@ -142,9 +142,9 @@
   }
 }
 
-/* Keep the touch input minimum on phones, including narrow portrait windows.
-   On desktop, input-group's responsive base size must match WorkspaceInput. */
-@media (min-width: 48rem), (pointer: fine) {
+/* Keep the input size floor on narrow touch screens. Use the shared control
+   size in narrow windows with a precise pointer or no pointing device. */
+@media (min-width: 48rem), (pointer: fine), (pointer: none) {
   :is(.integration-form, .integration-field) :is([data-slot='workspace-input'], [data-slot='input-group-control'], [data-slot='select-trigger']) {
     font-size: var(--font-size-ui);
     line-height: var(--line-height-ui);

@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.100] - 2026-12-30
+
+### 修复
+
+- 修复服务连接和渠道弹窗在窄窗口无指针设备时输入框字号不一致的问题，窄触屏保留较大字号。
+
 ## [0.1.99] - 2026-12-30
 
 ### 新增

@@ -12,9 +12,17 @@ const loopbackFixtureHost = fixtureTls && fixtureOrigin.hostname.endsWith('.exam
 const fixtureLoopback = loopbackFixtureHost
   ? [`--ignore-certificate-errors-spki-list=${fixtureTls}`]
   : [];
+const auditDialogLayout = process.argv.includes('--dialog-loading-layout');
+const layoutArgs = auditDialogLayout
+  ? ['--blink-settings=primaryPointerType=1,availablePointerTypes=1']
+  : [];
 let browser;
 integrationAudit: try {
-  browser = await startIsolatedChromium({ prefix: 'getrich-integrations-', extraArgs: fixtureLoopback, loopbackFixtureHost });
+  browser = await startIsolatedChromium({
+    prefix: 'getrich-integrations-',
+    extraArgs: [...fixtureLoopback, ...layoutArgs],
+    loopbackFixtureHost,
+  });
   const ws = browser.socket;
   let id = 0;
   const call = (method, params = {}) =>
@@ -840,7 +848,7 @@ integrationAudit: try {
     console.log('Shipping, Google Translate, commerce and Codex late responses and changed credentials PASS');
     break integrationAudit;
   }
-  if (process.argv.includes('--dialog-loading-layout')) {
+  if (auditDialogLayout) {
     const providers = [
       ['Gmail', '/api/integrations/gmail', '[role=dialog] input[type=password]'],
       ['Zernio', '/api/account/integrations/zernio/configuration', '#zernio_api_key'],
@@ -971,6 +979,14 @@ integrationAudit: try {
         await check("getComputedStyle(document.querySelector('[role=dialog][data-open]')).opacity === '1'");
         const loaded = await measure();
         await assertLayout(provider, width);
+        if (width === 640 && provider === 'Gmail') {
+          const clientId = "document.getElementById('gmail-client-id')";
+          assert.equal(await evaluate("matchMedia('(pointer: none)').matches"), true);
+          await call('Emulation.setTouchEmulationEnabled', { enabled: true });
+          assert.equal(await evaluate("matchMedia('(pointer: coarse)').matches"), true);
+          assert.equal(await evaluate(`getComputedStyle(${clientId}).fontSize`), '16px');
+          await call('Emulation.setTouchEmulationEnabled', { enabled: false });
+        }
         if (!loading) {
           await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
           assert.deepEqual(await measure(), loaded, `${provider} stays at its opening size`);
