@@ -1,13 +1,13 @@
 import { Spinner } from '@/components/ui/spinner';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react';
+import { CircleAlert, CircleCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { notify } from '@/components/common/notifications';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
+import { DialogFooter } from '@/components/ui/dialog';
+import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -25,7 +25,7 @@ import {
 } from '@/services/integrations/connection-state';
 import { IntegrationCard, type IntegrationCardApp } from './IntegrationCard';
 import { IntegrationBrand } from '@/components/common/IntegrationBrand';
-import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
+import { IntegrationDialogIdentity, IntegrationSecretInput, integrationDialogFooter } from './integration-dialog-chrome';
 import { chatChannelNames } from '@/config/chat-channels';
 import { requestCredentialPassword } from '@/components/common/CredentialStepUpDialog';
 import { getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
@@ -68,6 +68,7 @@ export function ProviderConnectionCard({
   statusDetail?: string;
   initiallyOpen?: boolean;
 }) {
+  const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const [open, setOpen] = useState(canManage && initiallyOpen === true);
   const [toggleBusy, setToggleBusy] = useState(false);
   const [toggleError, setToggleError] = useState<string>();
@@ -132,9 +133,9 @@ export function ProviderConnectionCard({
       />
       {canManage && open && (
         <ProviderConnectionDialog
+          key={scope}
           provider={provider}
           name={app.name ?? provider}
-          purpose={app.purpose}
           close={() => setOpen(false)}
         />
       )}
@@ -145,12 +146,10 @@ export function ProviderConnectionCard({
 function ProviderConnectionDialog({
   provider,
   name,
-  purpose,
   close,
 }: {
   provider: Provider;
   name: string;
-  purpose?: string;
   close: () => void;
 }) {
   const [config, setConfig] = useState<ZernioIntegrationConfigurationResponse>();
@@ -201,6 +200,9 @@ function ProviderConnectionDialog({
   }>();
   const zernio = config;
   const loading = !config && !readError;
+  // Saved credentials shown by the eye button never enter the editable draft.
+  const replacingKey = Boolean(config?.hasApiKey && apiKey.trim());
+  const keepWebhook = Boolean(config?.hasWebhookSecret && !replacingKey && !removeZernioWebhook);
   const snapshot = useSyncExternalStore(integrationStatuses.subscribe, integrationStatuses.getSnapshot);
   const zernioStatus = snapshot.zernio?.data;
   const authorizedAccounts = zernioStatus?.state === 'verified' ? zernioStatus.authorizedAccounts ?? [] : [];
@@ -221,6 +223,7 @@ function ProviderConnectionDialog({
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
+    setReadError(false);
     void requestAccountOperation('zernioConfigurationRead', { signal })
       .then(
         (value: ZernioIntegrationConfigurationResponse) => {
@@ -273,7 +276,8 @@ function ProviderConnectionDialog({
     setRevealed({ credential, pending: true });
     try {
       const account_password = await requestCredentialPassword(controller.signal);
-      if (!account_password) { if (!controller.signal.aborted) hideCredential(); return; }
+      if (controller.signal.aborted || accountScope !== getMemoryCacheScope()) return;
+      if (!account_password) { hideCredential(); return; }
       const data = await requestAccountOperation('integrationCredentialReveal', {
         body: { credential, revision: config.revision, account_password },
         signal: controller.signal,
@@ -297,38 +301,34 @@ function ProviderConnectionDialog({
     update: (value: string) => void,
   ) {
     const active = revealed?.credential === credential ? revealed : undefined;
-    const visible = Boolean(active && !active.pending);
     return (
-      <div className="grid gap-1">
+      <div className="integration-form-row">
         <label htmlFor={credential}>{label}</label>
-        {!config ? <Skeleton className="h-8 w-full" /> : <InputGroup>
-          <InputGroupInput
+        {!config ? <Skeleton className="h-8 w-full" /> : (
+          <IntegrationSecretInput
             id={credential}
-            type={visible ? 'text' : 'password'}
-            autoComplete="new-password"
-            spellCheck={false}
-            value={active?.value ?? draft}
-            readOnly={active?.value !== undefined}
+            label={label}
+            appearance="surface"
+            disabled={credential === 'zernio_webhook_secret' && removeZernioWebhook}
+            value={draft}
+            saved={saved && !conflictStale}
             placeholder={placeholder}
-            onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-              if (active?.pending) hideCredential();
-              update(event.target.value);
+            revealed={active?.value}
+            revealBusy={active?.pending}
+            onToggleReveal={() => void toggleCredential(credential, draft)}
+            onClearReveal={hideCredential}
+            onCancelReveal={hideCredential}
+            draftVisibility={{
+              visible: Boolean(active && !active.pending),
+              toggle: () => void toggleCredential(credential, draft),
+            }}
+            onChange={(value) => {
+              if (!value) hideCredential();
+              update(value);
               setResult(undefined);
             }}
           />
-          <InputGroupAddon align="inline-end">
-            <InputGroupButton
-              size="icon-xs"
-              aria-label={active ? `隐藏${label}` : `显示${label}`}
-              aria-pressed={visible}
-              aria-busy={active?.pending}
-              disabled={!active && !draft && (!saved || conflictStale)}
-              onClick={() => void toggleCredential(credential, draft)}
-            >
-              {active ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-            </InputGroupButton>
-          </InputGroupAddon>
-        </InputGroup>}
+        )}
       </div>
     );
   }
@@ -383,8 +383,7 @@ function ProviderConnectionDialog({
   }
 
   const footer = (
-    <footer className={integrationDialogFooter}>
-      <small className="text-muted-foreground">测试不会改动已保存的配置。</small>
+    <DialogFooter className={integrationDialogFooter}>
       <div className="flex flex-wrap justify-end gap-2">
         {conflictStale ? (
           <Button
@@ -407,32 +406,35 @@ function ProviderConnectionDialog({
           size="sm"
           variant="outline"
           disabled={!canSubmit}
+          title="测试不会改动已保存的配置"
           onClick={() => void submit('test')}
         >
           {busy === 'test' ? <><Spinner aria-hidden="true" />正在检测…</> : '测试连接'}
         </Button>
+      </div>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="button" size="sm" variant="ghost" disabled={!!busy} onClick={close}>关闭</Button>
         <Button type="button" size="sm" disabled={!canSubmit} onClick={() => void submit('save')}>
           {busy === 'save' ? <><Spinner aria-hidden="true" />正在保存…</> : '保存配置'}
         </Button>
       </div>
-    </footer>
+    </DialogFooter>
   );
 
   return (
-    <Modal title={`配置 ${name}`} close={close} bodyLayout="flush" width="wide" footer={footer}>
-      <div className="grid gap-4 px-5 py-4">
-        <IntegrationDialogIdentity id={provider} name={name} purpose={purpose} />
+    <Modal title={<IntegrationDialogIdentity id={provider} name={name} badge={config ? (!config.configured ? '未配置' : config.enabled ? '已配置' : '已停用') : undefined} />} close={close} dismissDisabled={!!busy} bodyLayout="flush" width="wide" footer={footer}>
+      <div className="integration-form">
         {!secure ? (
           <Alert variant="warning">
             <CircleAlert aria-hidden="true" />
             <AlertDescription>请通过 HTTPS 打开后台，再输入凭据。</AlertDescription>
           </Alert>
         ) : null}
-        <Frame>
+        <Frame spacing="sm">
           <FrameHeader>
             <FrameTitle>连接配置</FrameTitle>
           </FrameHeader>
-          <FramePanel className="grid gap-3" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
+          <FramePanel className="grid min-w-0 gap-3" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
             {readError ? (
               <>
                 <p role="alert">无法读取配置。</p>
@@ -456,21 +458,38 @@ function ProviderConnectionDialog({
                   apiKey,
                   Boolean(config?.hasApiKey),
                   config?.hasApiKey ? '已保存，留空则保留' : '输入 API Key',
-                  setApiKey,
+                  (value) => {
+                    if (value.trim()) {
+                      if (revealed?.credential === 'zernio_webhook_secret') hideCredential();
+                      setRemoveZernioWebhook(false);
+                    }
+                    setApiKey(value);
+                  },
                 )}
-                <label className="grid gap-1">
-                  Webhook 地址
-                  {zernio ? <Input type="url" readOnly value={zernio.webhookUrl ?? ''} /> : <Skeleton className="h-8 w-full" />}
-                </label>
+                {replacingKey && (
+                  <Alert variant="warning">
+                    <CircleAlert aria-hidden="true" />
+                    <AlertDescription>
+                      如果新 API Key 与原值不同，保存后将清除原收件账号绑定、渠道设置和 Webhook 签名密钥。如需继续接收推送，请填写新签名密钥。
+                    </AlertDescription>
+                  </Alert>
+                )}
+                <div className="integration-form-row">
+                  <label htmlFor="zernio-webhook">Webhook 地址</label>
+                  {zernio ? (
+                    <WorkspaceInput id="zernio-webhook" type="url" appearance="surface" className="h-8 px-2.5"
+                      readOnly value={zernio.webhookUrl ?? ''} title={zernio.webhookUrl ?? ''} onFocus={event => event.currentTarget.select()} />
+                  ) : <Skeleton className="h-8 w-full" />}
+                </div>
                 {credentialField(
                   'zernio_webhook_secret',
                   'Webhook 签名密钥',
                   webhookSecret,
-                  Boolean(zernio?.hasWebhookSecret) && !apiKey.trim() && !removeZernioWebhook,
-                  zernio?.hasWebhookSecret ? '已保存，留空则保留' : '填写 Zernio v2 Webhook 密钥',
+                  keepWebhook,
+                  keepWebhook ? '已保存，留空则保留' : removeZernioWebhook ? '保存时将停用 Webhook' : '填写 Zernio v2 Webhook 密钥',
                   setWebhookSecret,
                 )}
-                {zernio?.hasWebhookSecret && (
+                {zernio?.hasWebhookSecret && !replacingKey && (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <small role="status" className="text-muted-foreground">
@@ -496,8 +515,8 @@ function ProviderConnectionDialog({
             )}
           </FramePanel>
         </Frame>
-        {authorizedAccounts.length > 0 && (
-          <Frame>
+        {!replacingKey && authorizedAccounts.length > 0 && (
+          <Frame spacing="sm">
             <FrameHeader><FrameTitle>已授权账号</FrameTitle></FrameHeader>
             <FramePanel className="divide-y divide-border">
               {authorizedAccounts.map(({ platform, label }, index) => (

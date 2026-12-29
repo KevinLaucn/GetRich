@@ -138,10 +138,14 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
   }, [managed, reloadCachedConfig]);
 
   const handleUpdated = useCallback((next: SocialInboxConfiguration) => {
-    commitConfig(next);
+    // 开关切换或清空绑定时，PATCH 不会重新拉取目录，不能将空响应当作账号全部失效。
+    const updated = config && !next.accounts.length && !next.accountsUnavailable
+      ? { ...next, accounts: config.accounts, accountsUnavailable: config.accountsUnavailable }
+      : next;
+    commitConfig(updated);
     void integrationStatuses.refresh('zernio');
     void reloadConnections();
-  }, [commitConfig, reloadConnections]);
+  }, [commitConfig, config, reloadConnections]);
 
   async function handleToggleChannel(channelId: SocialInboxChannel, nextEnabled: boolean) {
     if (!config?.revision || zernioWrite.current) return;
@@ -218,7 +222,7 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
   return (
     <div className="@container grid min-w-0 gap-4">
       {managed && result && (
-        <Alert variant={metaResults.has(result) && result.endsWith('_pending_verification') ? 'success' : 'error'}>
+        <Alert variant={metaResults.has(result) && result.endsWith('_pending_verification') ? 'success' : 'destructive'}>
           <AlertDescription>{metaResults.get(result) ?? '未完成 Meta 授权，请核对配置后重试。'}</AlertDescription>
         </Alert>
       )}
@@ -466,10 +470,12 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
 
       {managed && <ThreadsSettings />}
 
-      {activeChannel && (() => {
+      {managed && activeChannel && (() => {
         const props = {
           open: true,
-          onOpenChange: (nextOpen: boolean) => { if (!nextOpen) setActiveChannel(null); },
+          onOpenChange: (nextOpen: boolean) => {
+            if (!nextOpen) setActiveChannel((current) => current === activeChannel ? null : current);
+          },
           channel: activeChannel,
           config,
           loading: configLoading,

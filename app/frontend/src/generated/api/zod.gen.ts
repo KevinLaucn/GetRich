@@ -873,6 +873,7 @@ export const zGmailIntegrationConfigurationResponse = z.object({
     configured: z.boolean(),
     enabled: z.boolean(),
     hasClientSecret: z.boolean(),
+    optionalScopes: z.array(z.string()).optional(),
     pubsubAudience: z.string().nullish(),
     pubsubEnabled: z.boolean(),
     pubsubProjectId: z.string().nullish(),

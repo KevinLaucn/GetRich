@@ -10,7 +10,6 @@ import {
   UsersRound,
   CheckSquare2,
   Settings,
-  ShieldCheck,
   Wrench,
 } from 'lucide-react';
 
@@ -33,7 +32,6 @@ export const nav: NavItemTuple[] = [
   ['chat', '网站消息', MessagesSquare],
   ['contacts', '客户', UsersRound],
   ['tasks', '任务', CheckSquare2],
-  ['vault', '保险库', ShieldCheck],
   ['tools', '工具', Wrench],
   ['settings', '设置', Settings],
 ];
@@ -44,7 +42,6 @@ export const views: Record<WorkspaceRoute, readonly string[]> = {
   chat: chatTabsForConnectedChannels([]),
   contacts: ['客户'],
   tasks: ['待办', '例行任务'],
-  vault: ['保险库'],
   tools: ['工具'],
   settings: ['设置'],
 };
@@ -65,13 +62,10 @@ export const RAIL_ITEMS: RailItem[] = nav.map(([id, label, Icon]) => ({
   icon: <Icon aria-hidden="true" />,
 }));
 
-export const isRouteAvailable = (
-  route: WorkspaceRoute,
-  vaultEnabled: boolean,
-  toolsEnabled: boolean,
-) => (route !== 'vault' || vaultEnabled) && (route !== 'tools' || toolsEnabled);
+export const isRouteAvailable = (route: WorkspaceRoute, toolsEnabled: boolean) =>
+  route !== 'tools' || toolsEnabled;
 
-export const availableNav = (vaultEnabled: boolean, toolsEnabled = false) =>
-  nav.filter(([route]) => isRouteAvailable(route, vaultEnabled, toolsEnabled));
-export const availableRailItems = (vaultEnabled: boolean, toolsEnabled = false) =>
-  RAIL_ITEMS.filter(({ id }) => isRouteAvailable(id, vaultEnabled, toolsEnabled));
+export const availableNav = (toolsEnabled = false) =>
+  nav.filter(([route]) => isRouteAvailable(route, toolsEnabled));
+export const availableRailItems = (toolsEnabled: boolean) =>
+  RAIL_ITEMS.filter(({ id }) => isRouteAvailable(id, toolsEnabled));

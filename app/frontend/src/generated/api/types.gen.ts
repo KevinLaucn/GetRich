@@ -1268,6 +1268,10 @@ export type GmailIntegrationConfigurationResponse = {
     configured: boolean;
     enabled: boolean;
     hasClientSecret: boolean;
+    /**
+     * Additional consent requested for contact avatars. Older servers omit this field.
+     */
+    optionalScopes?: Array<string>;
     pubsubAudience?: string | null;
     pubsubEnabled: boolean;
     pubsubProjectId?: string | null;

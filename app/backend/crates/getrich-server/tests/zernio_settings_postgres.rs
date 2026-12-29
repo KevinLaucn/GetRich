@@ -1239,7 +1239,10 @@ async fn run_provider_fixture() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{saved_gmail}");
-    assert_eq!(saved_gmail["optionalScopes"], initial_gmail["optionalScopes"]);
+    assert_eq!(
+        saved_gmail["optionalScopes"],
+        initial_gmail["optionalScopes"]
+    );
     let (changed_id, _) = request(
         &app,
         "PUT",

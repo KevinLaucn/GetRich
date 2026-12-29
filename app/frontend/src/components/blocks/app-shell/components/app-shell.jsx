@@ -55,7 +55,6 @@ function TitleBarNavigation() {
 export function AppShell({
   active = "home",
   navigationHost,
-  vaultEnabled = false,
   toolsEnabled = false,
   onActiveChange,
   children,
@@ -84,7 +83,6 @@ export function AppShell({
       <AppSidebar
         showTrigger={!navigationHost}
         active={railItem}
-        vaultEnabled={vaultEnabled}
         toolsEnabled={toolsEnabled}
         onActiveChange={setRailItem}
         onSearch={onSearch}

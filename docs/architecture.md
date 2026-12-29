@@ -94,7 +94,7 @@ flowchart LR
 
 - “安全”显示登录信息与当前会话退出，保留密码修改、两步验证和其他设备管理的界面，未接入时不执行这些操作。邮件未读数和会话未读圆点默认显示，可在「通知」关闭；邮箱偏好按稳定账号 ID 单独保存，只影响未读数字，不改变邮件的未读状态或列表；免打扰仍按设备时间临时隐藏提示，不改变未读状态；桌面通知在 HTTPS 或浏览器信任的本机地址上，由用户打开开关时请求浏览器授权；保存设备内偏好，测试通知走原生 API 并遵守免打扰。已配置 Web Push 的本机服务支持站内与系统通知的互斥投递，详见 [邮件 Web Push](mail-web-push.md)。账号邮件偏好读取服务器；设备实际授权和演示偏好仍留在浏览器。
 
-- 工具目录 `/app/tools` 与独立页面 `/app/tools/shipping-rates`、`/app/tools/webdav` 共用主导航「工具」。任一工具启用即显示入口，各页面独立检查对应配置并按需加载。新增工具时同步登记 `app/contracts/navigation/page-paths.mjs` 的 `toolPaths` 和 Rust `getrich-core/src/navigation.rs` 的页面路径。WebDAV 同步客户端仍使用 `/dav/`。
+- 工具目录 `/app/tools` 与独立页面 `/app/tools/shipping-rates`、`/app/tools/webdav`、`/app/tools/vault` 共用主导航「工具」。任一工具可用即显示入口，各页面独立检查对应配置或会话权限并按需加载。新增工具时同步登记 `app/contracts/navigation/page-paths.mjs` 的 `toolPaths` 和 Rust `getrich-core/src/navigation.rs` 的页面路径。WebDAV 同步客户端仍使用 `/dav/`。
 - `app/frontend/src/pages/settings/SettingsPage.tsx` 负责双栏骨架和设置导航。分组、条目、搜索关键字及子路由统一由 `settings-sections.ts` 定义。每项使用 `/app/settings/<id>`，地址决定选中项，支持直达、刷新和浏览器前进/后退。`/app/settings` 保留桌面默认内容，窄屏显示设置目录；子路由在窄屏直接打开详情。
 - 账号页在 `sections/AccountSettings.tsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区偏好用于工作台邮件和聊天日期格式，不改变服务端原始时间戳。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
 - 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.tsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。

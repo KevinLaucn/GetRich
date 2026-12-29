@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Check, CircleCheck, Copy, ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Check, CircleCheck, Copy, ExternalLink, RefreshCw } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
+import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
+import { DialogFooter } from '@/components/ui/dialog';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
-import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
-import { integrationDialogFooter } from '@/features/integrations/integration-dialog-chrome';
+import {
+  IntegrationPermissions,
+  IntegrationScopeGrid,
+  integrationDialogFooter,
+  integrationInputGroup,
+} from '@/features/integrations/integration-dialog-chrome';
 import { WorkspaceSecretInput } from '@/components/common/WorkspaceSecretInput';
 import { Switch } from '@/components/ui/switch';
 import type { MetaIntegrationConfigurationResponse } from '@/services/http-client';
@@ -98,6 +104,7 @@ export function useMetaChannelConfiguration({
     const version = epoch.current;
     const current = () => !controller.signal.aborted && epoch.current === version && scope === getMemoryCacheScope();
     setLoading(true);
+    setConfirmAction(null);
     setError('');
     setAppSecret('');
     setVerifyToken('');
@@ -113,7 +120,10 @@ export function useMetaChannelConfiguration({
       setConfig(null);
       setError(conflictMessage ? conflictMessage + ' 暂无法读取最新配置，请重试。' : '暂时无法读取 Meta 官方接入配置，请稍后重试。');
     } finally {
-      if (current()) setLoading(false);
+      if (current()) {
+        readController.current = null;
+        setLoading(false);
+      }
     }
   }, [isFacebook, scope]);
 
@@ -139,7 +149,8 @@ export function useMetaChannelConfiguration({
 
   async function handleSave(disconnect = false) {
     const version = epoch.current;
-    if (!config || writeEpoch.current === version) return;
+    if (!config || loading || readController.current || busy || writeEpoch.current === version) return;
+    if (disconnect && (dirty || confirmAction !== 'disconnect')) return;
     writeEpoch.current = version;
     const current = () => epoch.current === version && scope === getMemoryCacheScope();
     setSaving(true);
@@ -262,7 +273,7 @@ export function useMetaChannelConfiguration({
     : '尚未授权或授权已过期';
 
   const footer = (
-    <div className={integrationDialogFooter}>
+    <DialogFooter className={integrationDialogFooter}>
       <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
         {loading ? <><Spinner className="size-3.5" /> 读取配置</>
           : !config ? '配置读取失败'
@@ -270,8 +281,8 @@ export function useMetaChannelConfiguration({
           : config.configured ? <><CircleCheck className="size-3.5 text-success-foreground" /> 配置已保存</>
           : '请先保存配置'}
       </span>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>关闭</Button>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => onOpenChange(false)}>关闭</Button>
         {!config && !loading && (
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void loadConfig()}>重新读取配置</Button>
         )}
@@ -283,130 +294,153 @@ export function useMetaChannelConfiguration({
           {authorizing ? <Spinner className="size-3.5" /> : <ExternalLink className="size-3.5" />}
         </Button>
       </div>
-    </div>
+    </DialogFooter>
   );
 
+  const fieldSkeleton = <Skeleton className="h-8 w-full" />;
+  const switchSkeleton = <Skeleton className="h-4 w-8 shrink-0 rounded-full" />;
   const content = (
-    <div className="grid min-w-0 gap-4 px-5 py-4">
-      {loading && !config ? (
-        <div className="grid gap-3">
-          <Skeleton className="h-6 w-1/2" />
-          {Array.from({ length: isFacebook ? 4 : 6 }, (_, index) => (
-            <div className="grid gap-1.5" key={index}>
-              <Skeleton className="h-4 w-1/3" />
-              <Skeleton className="h-8 w-full" />
-            </div>
-          ))}
-          <Skeleton className="h-20 w-full" />
-        </div>
-      ) : config ? (
-        <>
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="text-sm font-medium">启用官方接入</span>
-              <Switch checked={enabled} disabled={loading || busy} onCheckedChange={setEnabled} aria-label={`启用 ${title}`} />
-            </div>
-            <div className="flex min-w-0 items-center gap-2">
-              <Badge variant={config.hasAccessToken && config.enabled && config.connectedAccounts > 0 ? 'success-light' : 'outline'}>
-                {connectedLabel}
-              </Badge>
-              <Button type="button" size="icon-sm" variant="ghost" aria-label="刷新官方接入状态" disabled={loading || busy || dirty} onClick={() => void loadConfig()}>
-                {loading ? <Spinner aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
-              </Button>
-            </div>
-          </div>
-          <Separator />
-          <section aria-label="应用凭据" className="grid min-w-0 gap-3">
-            <h3 className="text-sm font-medium">{title}</h3>
-            <div className="grid gap-1.5">
-              <label htmlFor="metaAppId" className="text-sm font-medium">App ID</label>
-              <WorkspaceInput id="metaAppId" value={appId} inputMode="numeric" autoComplete="off"
-                onChange={(e) => { setAppId(e.target.value); setConfirmNever(false); setReuseSecret(false); }}
-                placeholder="输入 Meta App ID" disabled={loading || busy} />
-            </div>
-            <div className="grid gap-1.5">
-              <label htmlFor="metaConfigId" className="text-sm font-medium">
-                {isFacebook ? 'Facebook Login for Business 配置 ID（可选）' : 'Unified Login 配置 ID（必填）'}
-              </label>
-              <WorkspaceInput id="metaConfigId" inputMode="numeric" autoComplete="off" value={configId}
-                onChange={(e) => { setConfigId(e.target.value); setConfirmNever(false); }}
-                placeholder={isFacebook ? '仅支持用户令牌配置，勿填 Instagram 配置 ID' : '输入 Instagram config_id'}
-                disabled={loading || busy} />
-            </div>
-            {!isFacebook && (
-              <label className="flex items-center gap-2 text-sm">
-                <Switch checked={reuseSecret} disabled={loading || busy || !appId.trim()}
-                  onCheckedChange={(checked: boolean) => { setReuseSecret(checked); setAppSecret(''); }} />
-                本次保存时使用 Facebook 已保存的同一应用密钥
-              </label>
-            )}
-            <div className="grid gap-1.5">
-              <label htmlFor="metaAppSecret" className="text-sm font-medium">App Secret</label>
-              <WorkspaceSecretInput
-                id="metaAppSecret" label="App Secret" value={appSecret} onChange={setAppSecret}
-                placeholder={reuseSecret ? '服务器核对 App ID 后复制一次' : sameApp && config.hasAppSecret ? '已保存，输入新密钥可替换' : '输入 Meta App Secret'}
-                disabled={loading || busy || reuseSecret}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <label htmlFor="metaVerifyToken" className="text-sm font-medium">Webhook Verify Token</label>
-              <WorkspaceSecretInput
-                id="metaVerifyToken" label="Webhook Verify Token" value={verifyToken} onChange={setVerifyToken}
-                placeholder={config.hasVerifyToken ? '已保存，输入新令牌可替换' : '尚未保存，请与开发者后台使用相同的验证令牌'}
-                disabled={loading || busy}
-              />
-              <small className="text-muted-foreground">密钥和验证令牌由服务端加密保存，留空保留原值。</small>
-            </div>
-            {!isFacebook && (
-              <label className="flex items-center gap-2 text-sm">
-                <Switch checked={confirmNever} disabled={loading || busy || !configId.trim()} onCheckedChange={setConfirmNever} />
-                已在此配置中确认系统用户令牌设为「永不」过期
-              </label>
-            )}
-            {(config.hasAccessToken || config.grants.length > 0) && (
-              <small className="text-muted-foreground">更换应用、密钥、配置 ID 或令牌期限设置会清除本渠道所有账号授权。</small>
-            )}
-          </section>
-          <Separator />
-          <section aria-label="授权权限" className="grid min-w-0 gap-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4 text-muted-foreground" /> 授权权限</h3>
-              <Badge variant="secondary">聊天所需 · {requiredScopes.length} 项</Badge>
-            </div>
-            <div className="flex min-w-0 flex-wrap gap-2">
-              {requiredScopes.map((permission) => (
-                <Badge key={permission} variant="outline" className="max-w-full whitespace-normal break-all">{permission}</Badge>
-              ))}
-            </div>
-            {config.grants.map((grant, index) => (
-              <div key={index} className="grid min-w-0 gap-1 break-all text-sm">
+    <div className="integration-form">
+      <Frame spacing="sm" className="min-w-0">
+        <FrameHeader>
+          <FrameTitle>连接配置</FrameTitle>
+        </FrameHeader>
+        <FramePanel className="grid min-w-0 gap-3">
+          {loading || config ? (
+            <>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">启用官方接入</span>
+                <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+                  {config ? (
+                    <Badge
+                      variant={config.hasAccessToken && config.enabled && config.connectedAccounts > 0 ? 'success-light' : 'outline'}
+                      className="h-auto min-h-5 max-w-full whitespace-normal"
+                    >
+                      {connectedLabel}
+                    </Badge>
+                  ) : <Skeleton className="h-5 w-24" />}
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label="刷新官方接入状态"
+                    disabled={loading || busy || dirty} onClick={() => void loadConfig()}>
+                    {loading ? <Spinner aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+                  </Button>
+                  {config ? (
+                    <Switch checked={enabled} disabled={loading || busy} onCheckedChange={setEnabled}
+                      aria-label={`启用 ${title}`} />
+                  ) : switchSkeleton}
+                </div>
+              </div>
+              <div className="integration-form-row">
+                <label htmlFor="metaAppId">App ID</label>
+                {config ? (
+                  <WorkspaceInput id="metaAppId" value={appId} inputMode="numeric" autoComplete="off"
+                    appearance="surface" className="h-8 px-2.5"
+                    onChange={(e) => { setAppId(e.target.value); setConfirmNever(false); setReuseSecret(false); }}
+                    placeholder="输入 Meta App ID" disabled={loading || busy} />
+                ) : fieldSkeleton}
+              </div>
+              <div className="integration-form-row">
+                <label htmlFor="metaConfigId" title={isFacebook ? 'Facebook Login for Business 配置 ID' : 'Unified Login 配置 ID'}>
+                  配置 ID<span className="text-xs text-muted-foreground">{isFacebook ? '（可选）' : '（必填）'}</span>
+                </label>
+                {config ? (
+                  <WorkspaceInput id="metaConfigId" inputMode="numeric" autoComplete="off" value={configId}
+                    appearance="surface" className="h-8 px-2.5"
+                    onChange={(e) => { setConfigId(e.target.value); setConfirmNever(false); }}
+                    placeholder={isFacebook ? '仅支持用户令牌配置，勿填 Instagram 配置 ID' : '输入 Instagram config_id'}
+                    disabled={loading || busy} />
+                ) : fieldSkeleton}
+              </div>
+              {!isFacebook && (
+                <label className="flex min-w-0 items-center justify-between gap-3 text-sm">
+                  <span>本次保存时使用 Facebook 已保存的同一应用密钥</span>
+                  {config ? (
+                    <Switch checked={reuseSecret} disabled={loading || busy || !appId.trim()}
+                      onCheckedChange={(checked: boolean) => { setReuseSecret(checked); setAppSecret(''); }} />
+                  ) : switchSkeleton}
+                </label>
+              )}
+              <div className="integration-form-row">
+                <label htmlFor="metaAppSecret">App Secret</label>
+                {config ? (
+                  <WorkspaceSecretInput
+                    id="metaAppSecret" label="App Secret" value={appSecret} onChange={setAppSecret}
+                    appearance="surface"
+                    placeholder={reuseSecret ? '服务器核对 App ID 后复制一次' : sameApp && config.hasAppSecret ? '已保存，输入新密钥可替换' : '输入 Meta App Secret'}
+                    disabled={loading || busy || reuseSecret}
+                  />
+                ) : fieldSkeleton}
+              </div>
+              <div className="integration-form-row">
+                <label htmlFor="metaVerifyToken">Webhook Verify Token</label>
+                {config ? (
+                  <WorkspaceSecretInput
+                    id="metaVerifyToken" label="Webhook Verify Token" value={verifyToken} onChange={setVerifyToken}
+                    appearance="surface"
+                    placeholder={config.hasVerifyToken ? '已保存，输入新令牌可替换' : '尚未保存，请与开发者后台使用相同的验证令牌'}
+                    disabled={loading || busy}
+                  />
+                ) : fieldSkeleton}
+                <small className="text-muted-foreground">密钥和验证令牌由服务端加密保存，留空保留原值。</small>
+              </div>
+              {!isFacebook && (
+                <label className="flex min-w-0 items-center justify-between gap-3 text-sm">
+                  <span>已在此配置中确认系统用户令牌设为「永不」过期</span>
+                  {config ? (
+                    <Switch checked={confirmNever} disabled={loading || busy || !configId.trim()} onCheckedChange={setConfirmNever} />
+                  ) : switchSkeleton}
+                </label>
+              )}
+              {(config?.hasAccessToken || !!config?.grants.length) && (
+                <small className="text-muted-foreground">更换应用、密钥、配置 ID 或令牌期限设置会清除本渠道所有账号授权。</small>
+              )}
+            </>
+          ) : (
+            <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
+          )}
+        </FramePanel>
+      </Frame>
+      {(loading || config) && (
+        <Frame spacing="sm" className="min-w-0">
+          <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
+            <FrameTitle>授权与回调</FrameTitle>
+            <Badge variant="outline">聊天所需 {requiredScopes.length} 项</Badge>
+          </FrameHeader>
+          <FramePanel className="grid min-w-0 gap-3">
+            {config?.grants.map((grant, index) => (
+              <div key={index} className="grid min-w-0 gap-1 text-sm">
                 <span>授权组 {index + 1} · {grant.accounts} 个账号 · {grant.expiresAtMs
                   ? (grant.expiresAtMs <= Date.now() ? '已过期' : new Date(grant.expiresAtMs).toLocaleString() + ' 到期')
                   : grant.nonExpiring ? '无固定期限，可被撤销' : '期限待核实'}</span>
-                <small className="text-muted-foreground">授权时已授予 {grant.grantedScopes.join('、')}</small>
+                <small className="text-muted-foreground">已授予 {grant.grantedScopes.length} 项权限</small>
               </div>
             ))}
-            <div className="grid min-w-0 gap-1.5">
-              <label htmlFor="metaOAuthUrl" className="text-sm font-medium">OAuth 回调地址</label>
-              <WorkspaceInput id="metaOAuthUrl" readOnly value={config.oauthCallbackUrl} onFocus={(e) => e.target.select()} />
+            <div className="integration-form-row">
+              <label htmlFor="metaOAuthUrl">OAuth 回调地址</label>
+              {config ? (
+                <WorkspaceInput id="metaOAuthUrl" readOnly value={config.oauthCallbackUrl} title={config.oauthCallbackUrl}
+                  appearance="surface" className="h-8 px-2.5" onFocus={(event) => event.currentTarget.select()} />
+              ) : fieldSkeleton}
             </div>
-            {config.webhookUrl && (
-              <div className="grid min-w-0 gap-1.5">
-                <label htmlFor="metaWebhookUrl" className="text-sm font-medium">Webhook 回调地址</label>
-                <InputGroup className="bg-muted">
-                  <InputGroupInput id="metaWebhookUrl" readOnly value={config.webhookUrl} className="font-mono text-xs min-w-0" />
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupButton type="button" size="xs" aria-label="复制 Webhook 回调地址" onClick={copyWebhook}>
-                      {callbackCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                      {callbackCopied ? '已复制' : '复制'}
-                    </InputGroupButton>
-                  </InputGroupAddon>
-                </InputGroup>
+            {(!config || config.webhookUrl) && (
+              <div className="integration-form-row">
+                <label htmlFor="metaWebhookUrl">Webhook 回调地址</label>
+                {config?.webhookUrl ? (
+                  <InputGroup className={integrationInputGroup}>
+                    <InputGroupInput id="metaWebhookUrl" readOnly value={config.webhookUrl} title={config.webhookUrl}
+                      className="min-w-0 text-(length:--font-size-ui)" />
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton type="button" size="icon-xs" aria-label="复制 Webhook 回调地址"
+                        title={callbackCopied ? '已复制' : '复制 Webhook 回调地址'} onClick={copyWebhook}>
+                        {callbackCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  </InputGroup>
+                ) : fieldSkeleton}
               </div>
             )}
             {isFacebook ? (
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" size="sm" disabled={loading || busy || dirty || !config.hasAppSecret}
+                <Button type="button" variant="outline" size="sm" disabled={loading || busy || dirty || !config?.hasAppSecret}
                   onClick={() => void handleWebhook(false)}>检查 Page 订阅</Button>
                 <Button type="button" variant="outline" size="sm" disabled={!canAuthorize}
                   onClick={() => setConfirmAction('webhook')}>配置 Page 订阅</Button>
@@ -414,11 +448,11 @@ export function useMetaChannelConfiguration({
             ) : (
               <small className="text-muted-foreground">请在 Meta 开发者后台配置 Instagram Webhook，订阅 messages 和 messaging_seen。</small>
             )}
-            {(config.hasAccessToken || config.grants.length > 0) && (
+            {(config?.hasAccessToken || !!config?.grants.length) && (
               <Button type="button" variant="outline" size="sm" className="justify-self-start" disabled={dirty || loading || busy}
                 onClick={() => setConfirmAction('disconnect')}>断开本地授权</Button>
             )}
-            {confirmAction && !dirty && (
+            {confirmAction && !dirty && !loading && (
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span>{confirmAction === 'webhook'
                   ? '将向 Meta 提交当前应用的 Page 回调和消息、回显、送达、已读订阅。'
@@ -430,10 +464,23 @@ export function useMetaChannelConfiguration({
                 </Button>
               </div>
             )}
-          </section>
-        </>
-      ) : null}
-      {error && <Alert variant="error"><AlertDescription>{error}</AlertDescription></Alert>}
+            <IntegrationPermissions scopes={requiredScopes}>
+              {config?.grants.map(({ grantedScopes }, index) => {
+                const matches = grantedScopes.length === requiredScopes.length &&
+                  requiredScopes.every(scope => grantedScopes.includes(scope));
+                if (!grantedScopes.length || matches) return null;
+                return (
+                  <div className="grid min-w-0 gap-1.5" key={index}>
+                    <small>授权组 {index + 1} 已授予</small>
+                    <IntegrationScopeGrid scopes={grantedScopes} />
+                  </div>
+                );
+              })}
+            </IntegrationPermissions>
+          </FramePanel>
+        </Frame>
+      )}
+      {config && error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
       {notice && <Alert variant="success"><AlertDescription>{notice}</AlertDescription></Alert>}
     </div>
   );

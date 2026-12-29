@@ -1,4 +1,5 @@
 import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { navigateDocument } from './document-ready.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
@@ -103,22 +104,22 @@ integrationAudit: try {
         {id:'fixture-fb',channel:'facebook',label:'Studio FB page'},
       ];
       window.channelSettings={whatsapp:{enabled:false},facebook:{enabled:false},instagram:{enabled:false}};
-      window.inboxAccounts=[];
+      window.inboxAccounts = [];
+      window.accountsUnavailable = false;
+      window.bindingWrites = [];
+      const channelFor = id => id === 'unavailable-fb' ? 'facebook' : socialAccounts.find(a => a.id === id)?.channel;
       const buildInboxConfig=()=>{
         const channels=['instagram','facebook','whatsapp'].map(ch=>{
-          const selectedCount=window.inboxAccounts.filter(id=>{
-            const acc=socialAccounts.find(a=>a.id===id);
-            return acc?.channel===ch;
-          }).length;
+          const selectedCount=window.inboxAccounts.filter(id=>channelFor(id)===ch).length;
           const configuredEnabled=window.channelSettings[ch]?.enabled ?? (selectedCount>0);
           return {channel:ch,configuredEnabled,effectiveEnabled:window.zernio.enabled && configuredEnabled,selectedAccountCount:selectedCount};
         });
         return {
           configured:window.zernio.configured,
           serviceEnabled:window.zernio.enabled,
-          accountsUnavailable:false,
+          accountsUnavailable:window.accountsUnavailable,
           revision:'inbox-revision',
-          accounts:socialAccounts,
+          accounts:window.accountsUnavailable ? [] : socialAccounts.concat(window.extraAccounts ?? []),
           selectedAccountIds:[...window.inboxAccounts],
           channelSettings:channels,
         };
@@ -141,7 +142,8 @@ integrationAudit: try {
         trackingAvailable:false,
         callbackUrl:'https://test.example.test/api/integrations/gmail/callback',
         pubsubWebhookUrl:'https://test.example.test/webhooks/gmail/pubsub',
-        requiredScopes:['https://www.googleapis.com/auth/gmail.modify','https://www.googleapis.com/auth/gmail.settings.basic'],
+        requiredScopes:['https://www.googleapis.com/auth/gmail.modify','https://www.googleapis.com/auth/gmail.settings.basic','openid','https://www.googleapis.com/auth/userinfo.email','https://www.googleapis.com/auth/userinfo.profile'],
+        optionalScopes:['https://www.googleapis.com/auth/contacts.readonly','https://www.googleapis.com/auth/contacts.other.readonly'],
       };
       window.zernio={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookUrl:'https://test.example.test/webhooks/zernio'};
       window.googleTranslate={configured:false,enabled:true,revision:null,health:'not_connected',defaultTargetLanguage:'zh-CN'};
@@ -216,7 +218,11 @@ integrationAudit: try {
         if (pathname === '/api/account/integrations/amazon-ads' && method === 'GET') return Response.json(amazonAds);
         if(pathname==='/api/account/session') return Promise.resolve(sessionStorage.getItem('fixture-session-expired')
           ? Response.json({error:'login_required'},{status:401}) : Response.json({email,isSuperAdmin:true,vaultwardenOrigin:window.vaultwarden.enabled?'https://vault.example.test/vault':undefined}));
-        if(pathname==='/api/account/integrations/vaultwarden'&&method==='GET') return Response.json(vaultConfig());
+        if(pathname==='/api/account/integrations/vaultwarden'&&method==='GET') {
+          const status = Number(sessionStorage.getItem('fixture-config-error'));
+          if (status) return Response.json({error:status===403?'forbidden':'unavailable'}, {status});
+          return Response.json(vaultConfig());
+        }
         if (method === 'GET' && pathname === '/api/account/integrations/medusa') {
           return Response.json({ configured:false, enabled:true, hasSecretApiKey:false, health:'not_connected', stores:[] });
         }
@@ -244,7 +250,9 @@ integrationAudit: try {
             window.channelSettings[input.channel]={enabled:input.enabled};
           }
           if(Array.isArray(input.accountIds)){
-            const others=window.inboxAccounts.filter(id=>socialAccounts.find(a=>a.id===id)?.channel!==input.channel);
+            window.bindingWrites.push(input);
+            if(window.holdBindingWrite) await new Promise(resolve=>{window.finishBindingWrite=resolve;});
+            const others=window.inboxAccounts.filter(id=>channelFor(id)!==input.channel);
             const valid=input.accountIds.filter(id=>socialAccounts.some(a=>a.id===id && a.channel===input.channel));
             if(valid.length!==input.accountIds.length) return Response.json({error:'inbox_account_unavailable'},{status:422});
             window.inboxAccounts=[...others,...valid];
@@ -253,7 +261,9 @@ integrationAudit: try {
             }
           }
           window.inboxBound=window.inboxAccounts.includes('fixture-wa') && window.zernio.enabled && (window.channelSettings.whatsapp?.enabled ?? false);
-          return Response.json(buildInboxConfig());
+          const updated=buildInboxConfig();
+          if(!input.accountIds?.length) updated.accounts=[];
+          return Response.json(updated);
         }
         if(pathname==='/api/account/chat/inbox' || pathname==='/api/account/chat/inbox/page'){
           const activeAccounts=socialAccounts.filter(a=>window.inboxAccounts.includes(a.id) && window.zernio.enabled && (window.channelSettings[a.channel]?.enabled ?? false));
@@ -295,6 +305,10 @@ integrationAudit: try {
           const keys={gmail_client_secret:'fixture-gmail-key',zernio_api_key:'fixture-zernio-key'};
           const expected=credential==='zernio_api_key'?window.zernio.revision:window.gmail.revision;
           if(revision!==expected || !(credential in keys)) return Response.json({error:'integration_changed'},{status:409});
+          if(window.holdReveal) {
+            req.signal.addEventListener('abort',()=>{window.revealAborted=true;},{once:true});
+            await new Promise(resolve=>{window.finishReveal=resolve;});
+          }
           return Response.json({value:keys[credential]});
         }
         if(pathname==='/api/integrations/gmail'){
@@ -685,6 +699,10 @@ integrationAudit: try {
         yuntu: { appId:'fixture-app', hasAppSecret:true },
       };
       Object.assign(window.etsy, { configured:true, authorized:true, keystring:'fixture-key', hasSharedSecret:true, revision:'fixture-revision' });
+      Object.assign(window.googleTranslate, { configured:true, enabled:true, health:'healthy', revision:'gt-start' });
+      const medusa = { configured:true, enabled:true, health:'healthy', revision:'store-initial',
+        baseUrl:'https://old.example.test', hasSecretApiKey:true, selectedStoreId:'old',
+        stores:[{id:'old',name:'Original store'}] };
       window.race = { failRead:false, lifecycle:0, configReads:0, writes:[], finish:null };
       window.fetch = async (input, init) => {
         const req = input instanceof Request ? input : new Request(input, init);
@@ -693,7 +711,32 @@ integrationAudit: try {
         if (!path.startsWith(prefix)) return original(input, init);
         const [provider, action = 'save'] = path.slice(prefix.length).split('/');
         if (provider === 'lifecycle' && req.method === 'GET') race.lifecycle++;
-        if (!shipping[provider] && !['amazon-ads', 'etsy'].includes(provider)) return original(input, init);
+        if (provider === 'codex') {
+          const state = race.codex ?? 'connected';
+          if (action === 'status') return Response.json({
+            state, providerId:'openai-codex', installed:true, enabled:state!=='disabled', compatible:true,
+            account:state==='connected' ? {authMode:'chatgpt', email:'test@example.test'} : null,
+            pendingLoginId:state==='authorizing' ? 'current-login' : null,
+            preferences:{updatedAt:'2026-12-01T00:00:00Z'}
+          });
+          if (action === 'models') return Response.json({items:[]});
+          if (action === 'usage') return Response.json({available:false});
+          if (action === 'login') {
+            race.codex = 'authorizing';
+            return Response.json({mode:'chatgpt_device_code',loginId:'current-login',userCode:'FIXTURE-CODE'});
+          }
+          if (action === 'logout') race.codex = 'disconnected';
+          return Response.json({ok:true,state:race.codex ?? state,message:'fixture-connected'});
+        }
+        if (provider === 'medusa') {
+          if (req.method === 'GET') return Response.json(medusa);
+          const body = await req.json();
+          const stores = [{id:'next',name:'New store'}];
+          if (action === 'test') return Response.json({state:'verified',stores});
+          race.store = body.selectedStoreId;
+          return Response.json({...medusa,baseUrl:body.baseUrl,selectedStoreId:body.selectedStoreId,stores,revision:'store-saved'});
+        }
+        if (!shipping[provider] && !['amazon-ads', 'etsy', 'google-translate'].includes(provider)) return original(input, init);
         const shippingConfig = shipping[provider] && { configured:true, enabled:true, environment:'production',
           health:'healthy', revision:'fixture-revision', ...shipping[provider] };
         if (req.method === 'GET') {
@@ -715,6 +758,7 @@ integrationAudit: try {
       await check(`${button}?.disabled === false`);
       await evaluate(`${button}.click()`);
       await check("typeof race.finish === 'function'");
+      assert.equal(await evaluate(`document.querySelector('${secret}').matches(':disabled')`), true, `${name} must lock the draft while ${action} is pending`);
       assert.deepEqual(await evaluate('race.writes.splice(0)'), [[provider, action === 'save' ? 'PUT' : 'POST', action]]);
       await close();
       await open(name);
@@ -740,6 +784,7 @@ integrationAudit: try {
       await check(`!!${field}?.value && !!${trial}`);
       const originalValue = await evaluate(`${field}.value`);
       await enter(selector, 'old-draft');
+      assert.deepEqual(await evaluate(`[${test}.disabled, ${saveButton}.disabled]`), [true, true], `${name} changed account must require fresh credentials`);
       await close();
       await evaluate('race.failRead = true');
       await open(name);
@@ -752,6 +797,9 @@ integrationAudit: try {
       await check(`${field}?.value === ${JSON.stringify(originalValue)} && !${test}.disabled && !${saveButton}.disabled && !!${trial}`);
       await completeAfterReopen(name, provider, secret, 'save', '保存配置');
     }
+    await open('Google Translate');
+    await check("document.querySelector('#gt-target-lang')?.textContent.includes('简体中文')");
+    await completeAfterReopen('Google Translate', 'google-translate', '#gt-api-key', 'save', '保存配置');
     for (const [name, provider, secret, verify, disconnect] of [
       ['Amazon Ads', 'amazon-ads', '#ads-client-secret', '验证连接', '断开本地授权'],
       ['Etsy', 'etsy', '#etsy-shared-secret', '验证与识别店铺', '断开本地连接'],
@@ -761,7 +809,35 @@ integrationAudit: try {
         await completeAfterReopen(name, provider, secret, action, label);
       }
     }
-    console.log('Shipping failed read and recovery, commerce late save, verify and disconnect PASS');
+    await open('Medusa');
+    await check("document.querySelector('#medusa-store')?.textContent.includes('Original store')");
+    await enter('#medusa-url', 'https://new.example.test');
+    const verifyStore = buttonByText('只读验证连接');
+    await check("!document.querySelector('#medusa-store') && "+verifyStore+'.disabled && '+saveButton+'.disabled');
+    await enter('#medusa-secret', 'sk_fixture_new');
+    await evaluate(verifyStore+'.click()');
+    await check("document.querySelector('#medusa-store')?.textContent.includes('New store')");
+    await evaluate(saveButton+'.click()');
+    await check("race.store === 'next'");
+    await close();
+    await open('OpenAI Codex');
+    const dialogIncludes = text => `document.querySelector('[role=dialog]').textContent.includes(${JSON.stringify(text)})`;
+    const login = buttonByText('使用设备码授权（推荐远程服务端）');
+    await check('!!'+buttonByText('断开账号'));
+    await evaluate(testButton+'.click()');
+    await check(dialogIncludes('fixture-connected')+' && !'+buttonByText('断开账号')+'.disabled');
+    await evaluate(buttonByText('断开账号')+'.click()');
+    await check(login+'?.disabled===false');
+    assert.equal(await evaluate(dialogIncludes('fixture-connected')),false);
+    await evaluate(login+'.click()');
+    await check(dialogIncludes('FIXTURE-CODE')+' && !'+buttonByText('刷新状态')+'.disabled');
+    await evaluate("race.codex='connected';"+buttonByText('刷新状态')+'.click()');
+    await check('!!'+buttonByText('断开账号'));
+    await evaluate("race.codex='disabled';"+buttonByText('刷新状态')+'.click()');
+    await check(login+'?.disabled===true');
+    assert.equal(await evaluate(dialogIncludes('FIXTURE-CODE')+' || !!'+buttonByText('取消授权')),false);
+    await close();
+    console.log('Shipping, Google Translate, commerce and Codex late responses and changed credentials PASS');
     break integrationAudit;
   }
   if (process.argv.includes('--dialog-loading-layout')) {
@@ -786,6 +862,46 @@ integrationAudit: try {
       const { height } = dialog.getBoundingClientRect();
       return { height, titleTop: title.getBoundingClientRect().top, footerTop: footer.getBoundingClientRect().top };
     })()`);
+    const assertLayout = async (provider, width) => {
+      const problems = await evaluate(`(() => {
+        const dialog = document.querySelector('[role=dialog][data-open]');
+        const body = dialog.querySelector('.business-dialog');
+        const form = body.querySelector('.integration-form');
+        const rect = e => e.getBoundingClientRect();
+        const issues = [];
+        const bounds = rect(dialog);
+        if (bounds.left < 0 || bounds.right > innerWidth || bounds.top < 0 || bounds.bottom > innerHeight ||
+            body.scrollWidth > body.clientWidth + 1 || dialog.scrollWidth > dialog.clientWidth + 1) issues.push('viewport overflow');
+        const fixed = () => ['dialog-header','dialog-footer'].map(slot => rect(dialog.querySelector('[data-slot='+slot+']')).top);
+        const before = fixed();
+        body.scrollTop = body.scrollHeight;
+        if (fixed().some((top,i) => top !== before[i])) issues.push('header/footer moved');
+        body.scrollTop = 0;
+        const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        const stacked = form.clientWidth < 34 * root;
+        const fields = form.querySelectorAll('[data-slot=workspace-input], [data-slot=input-group-control], [data-slot=select-trigger]');
+        for (const field of fields) {
+          if (!field.offsetWidth) continue;
+          const control = field.closest('[data-slot=input-group]') || field;
+          const row = field.closest('.integration-form-row');
+          if (!row) continue;
+          const expected = rect(row).left + (stacked ? 0 : root * 11.5);
+          if (Math.abs(rect(control).left - expected) > 1 || Math.abs(rect(control).right - rect(row).right) > 1)
+            issues.push('grid: ' + field.id + ' at ' + rect(control).left + ' expected ' + expected);
+          if (rect(control).height !== root * 2 || getComputedStyle(field).fontSize !== '13px')
+            issues.push('field: ' + field.id + ' height=' + rect(control).height + ' font=' + getComputedStyle(field).fontSize);
+        }
+        for (const grid of form.querySelectorAll('.integration-scopes')) {
+          const items = Array.from(grid.children);
+          for (const item of items) {
+            if (Math.abs(rect(item).width - rect(items[0]).width) > 1 || getComputedStyle(item.querySelector('code')).fontSize !== '12px' ||
+                item.scrollWidth > item.clientWidth + 1) issues.push('scope: ' + item.textContent);
+          }
+        }
+        return issues;
+      })()`);
+      assert.deepEqual(problems, [], width + 'px ' + provider);
+    };
     const shifts = [];
     const holdConfig = (path) => evaluate(`(() => {
       const originalFetch = window.fetch;
@@ -804,8 +920,8 @@ integrationAudit: try {
         });
       };
     })()`);
-    for (const width of [1440, 390]) {
-      await call('Emulation.setDeviceMetricsOverride', { width, height: width === 1440 ? 960 : 570, deviceScaleFactor: 1, mobile: false });
+    for (const width of [1440, 1024, 640, 390]) {
+      await call('Emulation.setDeviceMetricsOverride', { width, height: width === 1440 ? 960 : width === 1024 ? 640 : 570, deviceScaleFactor: 1, mobile: false });
       await call('Page.navigate', { url: base + '/app/settings/connections' });
       for (const [provider, path, ready, opensWhenReady] of providers) {
         if (provider === 'Frankfurter' && width === 390) {
@@ -854,6 +970,7 @@ integrationAudit: try {
         await check(`!!document.querySelector(${JSON.stringify(ready)})`);
         await check("getComputedStyle(document.querySelector('[role=dialog][data-open]')).opacity === '1'");
         const loaded = await measure();
+        await assertLayout(provider, width);
         if (!loading) {
           await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
           assert.deepEqual(await measure(), loaded, `${provider} stays at its opening size`);
@@ -909,7 +1026,7 @@ integrationAudit: try {
     await evaluate(buttonByText('验证并启用')+'.click()');
     await check("window.vaultPinConfigured && !document.querySelector('[role=dialog][data-open]')");
     assert.equal(await evaluate("!!document.getElementById('credential-step-up-password')"),false);
-    await call('Page.navigate',{url:base+'/app/settings/connections?category=tools'});
+    await navigateDocument(call, evaluate, base+'/app/settings/connections?category=tools');
     await open('Vaultwarden');
     await check("!!"+buttonByText('重置解锁码')+" && !document.querySelector('#vault-setup-code')");
     await evaluate(buttonByText('重置解锁码')+'.click()');
@@ -918,7 +1035,9 @@ integrationAudit: try {
     await check("!!"+buttonByText('确认重置'));
     for (const width of [1440, 390, 320]) {
       await call('Emulation.setDeviceMetricsOverride', {width,height:900,deviceScaleFactor:1,mobile:false});
-      await wait(100);
+      await check(`innerWidth === ${width} && [...document.querySelectorAll('[role=dialog]')].some(d =>
+        d.textContent.includes('确认重置') && getComputedStyle(d).opacity === '1' &&
+        d.getBoundingClientRect().width <= innerWidth - 30 && d.getAnimations().every(a => a.playState !== 'running'))`);
       const geometry=await evaluate(`(() => {
         const dialog=[...document.querySelectorAll('[role=dialog]')].find(d=>d.textContent.includes('确认重置'));
         const body=dialog.querySelector('.business-dialog');
@@ -935,7 +1054,17 @@ integrationAudit: try {
     await enter(recoveryPin,'721459');
     await evaluate(buttonByText('确认重置')+'.click()');
     await check("window.fixturePin==='721459' && !"+buttonByText('确认重置'));
-    await call('Page.navigate',{url:base+'/app/vault'});
+    await call('Page.navigate',{url:base+'/app/tools'});
+    const vaultCard = "document.querySelector('main button[aria-label=打开保险箱]')";
+    await check(`!!${vaultCard}`);
+    await evaluate(`${vaultCard}.focus(); ${vaultCard}.click()`);
+    const focusedPin = "location.pathname==='/app/tools/vault' && document.activeElement?.id==='vault-unlock-code'";
+    await check(focusedPin);
+    await call('Input.insertText',{text:'12'});
+    assert.equal(await evaluate("document.querySelector('#vault-unlock-code').value"), '12');
+    await navigateDocument(call, evaluate);
+    await check(focusedPin);
+    assert.equal(await evaluate("document.activeElement.value"), '');
     const pageButton=label=>`[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(label)})`;
     await check("!!document.querySelector('#vault-unlock-code') && !!"+pageButton('找回解锁码'));
     assert.equal(await evaluate(`(() => {
@@ -948,10 +1077,12 @@ integrationAudit: try {
     })()`),true,'Locked vault keeps only aligned unlock controls and recovery');
     assert.equal(await evaluate("document.querySelector('#vault-unlock-code').getAttribute('autocomplete')"),'off');
     assert.equal(await evaluate("!!"+pageButton('使用搞钱办登录密码')),false);
-    await enter('#vault-unlock-code','721459');
+    await call('Input.insertText',{text:'721459'});
+    assert.equal(await evaluate("window.vaultLoginCalls.length"), 0, 'Typing must not submit the PIN');
     await evaluate(pageButton('解锁保险库')+'.click()');
     await check('!!'+pageButton('锁定保险库'));
     await evaluate(pageButton('锁定保险库')+'.click()');
+    await check(focusedPin);
     await check("document.querySelector('#vault-unlock-code')?.value==='' && !!"+pageButton('找回解锁码'));
     await evaluate(pageButton('找回解锁码')+'.click()');
     await check("!!"+buttonByText('确认重置'));
@@ -968,7 +1099,17 @@ integrationAudit: try {
     await evaluate(pageButton('解锁保险库')+'.click()');
     await check('!!'+pageButton('锁定保险库'));
     assert.equal(await evaluate("!!document.getElementById('credential-step-up-password')"),false);
-    console.log('Vault PIN initial setup, hidden configured PIN, verified recovery, failed SDK login rejection, PIN-only unlock PASS (synthetic worker)');
+    await evaluate("sessionStorage.setItem('fixture-config-error','403')");
+    await navigateDocument(call, evaluate);
+    await check("document.body.textContent.includes('当前无权访问保险库')");
+    assert.equal(await evaluate("!!document.querySelector('#vault-unlock-code') || !!"+pageButton('刷新核对')), false);
+    await evaluate("sessionStorage.setItem('fixture-config-error','503')");
+    await navigateDocument(call, evaluate);
+    await check("document.body.textContent.includes('暂时无法读取保险库配置') && !!"+pageButton('刷新核对'));
+    await evaluate("sessionStorage.removeItem('fixture-config-error');"+pageButton('刷新核对')+'.click()');
+    await check(focusedPin);
+    assert.equal(await evaluate("document.activeElement.value"), '');
+    console.log('Vault PIN setup, recovery, login, unlock, permission denial and retry PASS (synthetic worker)');
     break integrationAudit;
   }
   if (process.argv.includes('--vault-switch-only')) {
@@ -979,7 +1120,7 @@ integrationAudit: try {
     await evaluate(vaultSwitch+".click()");
     await check(vaultSwitch+"?.getAttribute('aria-checked')==='false' && window.vaultwarden.enabled===false");
     await check(vaultCard+"?.textContent.includes('已停用') && "+vaultCard+"?.textContent.includes('配置')");
-    await call('Page.reload');
+    await navigateDocument(call, evaluate);
     await check(vaultSwitch+"?.getAttribute('aria-checked')==='false'");
     await evaluate('window.failNextToggle=true;'+vaultSwitch+'.click()');
     await check(vaultSwitch+"?.getAttribute('aria-checked')==='false' && !"+vaultSwitch+"?.disabled && document.body.textContent.includes('配置已在其他窗口更新')");
@@ -994,6 +1135,7 @@ integrationAudit: try {
     assert.equal(await evaluate("!!document.querySelector('[role=switch][aria-label=\"启用 Google Translate\"]')"), false);
     await enter('#gt-api-key', 'synthetic-google-key');
     await evaluate(saveButton + '.click()');
+    await check("document.body.textContent.includes('Google Translate 配置已保存，尚未验证。')");
     const googleSwitch = "document.querySelector('[role=switch][aria-label=\"启用 Google Translate\"]')";
     await check(googleSwitch + "?.getAttribute('aria-checked')==='true'");
     await evaluate("document.querySelector('[role=dialog] button[aria-label=关闭]').click()");
@@ -1098,6 +1240,7 @@ integrationAudit: try {
     await open('Facebook');
     await check(tab('官方 API')+"?.getAttribute('aria-selected')==='true'");
     await check("document.querySelector('#metaAppId')?.value==='1234567890'");
+    await evaluate(buttonByText('权限明细')+'.click()');
     await check("document.querySelector('[role=dialog]').textContent.includes('pages_manage_metadata')");
     assert.equal(await evaluate("document.querySelector('#metaConfigId').value"),'');
     assert.equal(await evaluate("document.querySelector('#metaOAuthUrl').value===window.meta.facebook.oauthCallbackUrl"),true);
@@ -1166,10 +1309,12 @@ integrationAudit: try {
     await open('Instagram');
     await check(tab('官方 API')+"?.getAttribute('aria-selected')==='true'");
     await check("document.querySelector('#metaAppId')?.value==='1234567890'");
+    await evaluate(buttonByText('权限明细')+'.click()');
     await check("document.querySelector('[role=dialog]').textContent.includes('instagram_manage_messages')");
     await check("document.querySelector('#metaConfigId')?.value==='12345678'");
     await check("document.querySelector('[role=dialog]').textContent.includes('无固定期限，可被撤销')");
-    await check("document.querySelector('[role=dialog]').textContent.includes('授权时已授予 instagram_basic')");
+    await check("document.querySelector('[role=dialog]').textContent.includes('已授予 2 项权限')");
+    await check("document.querySelector('[role=dialog] .integration-scopes')?.textContent.includes('instagram_basic')");
     await check("document.querySelector('[role=dialog]').textContent.includes('开发者后台配置 Instagram Webhook')");
     assert.equal(await evaluate("document.querySelector('#metaOAuthUrl').value===window.meta.instagram.oauthCallbackUrl"),true);
     assert.equal(await evaluate("document.querySelector('#metaVerifyToken').placeholder.includes('已保存') && document.querySelector('#metaVerifyToken').value===''"),true);
@@ -1202,6 +1347,58 @@ integrationAudit: try {
     await check("document.querySelector('[role=dialog]').textContent.includes('Studio Business')");
     assert.equal(await evaluate("!!document.querySelector('[role=dialog] [role=tablist]')"),false);
     assert.equal(await evaluate("document.querySelector('[role=dialog]').textContent.includes('Studio FB page')"),false);
+    // The provider may recover without changing the stored binding revision.
+    await evaluate(`window.inboxAccounts=['fixture-fb','unavailable-fb','fixture-wa'];
+      window.accountsUnavailable=true; document.querySelector('[aria-label=刷新账号列表]').click()`);
+    await check("document.querySelector('[role=dialog]').textContent.includes('暂时无法读取 Zernio 账号')");
+    await evaluate('window.accountsUnavailable=false;'+buttonByText('重新加载')+'.click()');
+    const wa = selector('[aria-label="接收 Studio Business 的会话"]');
+    await check('!!'+wa);
+    assert.equal(await evaluate(wa+".getAttribute('aria-checked')"),'true','recover the saved selection without a revision change');
+    assert.equal(await evaluate(saveButton+'.disabled'),true,'reloading is not an edit');
+    const cleanup = buttonByText('移除不可用绑定');
+    assert.equal(await evaluate('!!'+cleanup),false,'missing Facebook binding must not be removable from WhatsApp');
+    await evaluate(close+'.click()');
+    await check("!document.querySelector('[role=dialog]')");
+    await open('Facebook');
+    await evaluate(tab('Zernio')+'.click()');
+    await check('!!'+cleanup);
+    const reloadDirectory = (extras) => evaluate(`window.extraAccounts=${JSON.stringify(extras)};document.querySelector('[aria-label=刷新账号列表]').click()`);
+    const extra = {id:'extra-fb',channel:'facebook',label:'Extra page'};
+    const recovered = {id:'unavailable-fb',channel:'facebook',label:'Recovered page'};
+    const extraSwitch = selector('[aria-label="接收 Extra page 的会话"]');
+    const recoveredSwitch = selector('[aria-label="接收 Recovered page 的会话"]');
+    await reloadDirectory([extra]);
+    await check('!!'+extraSwitch);
+    await evaluate(extraSwitch+'.click()');
+    await check('!'+saveButton+'.disabled');
+    await reloadDirectory([extra,recovered]);
+    await check(recoveredSwitch+"?.getAttribute('aria-checked')==='true'");
+    assert.equal(await evaluate(extraSwitch+".getAttribute('aria-checked')"), 'true');
+    await reloadDirectory([]);
+    await check('!'+extraSwitch+' && !'+cleanup+'?.disabled && !!'+cleanup);
+    assert.equal(await evaluate(saveButton+'.disabled'), true, 'do not submit an invisible edit');
+    await evaluate('window.holdBindingWrite=true;'+cleanup+'.click()');
+    await check("typeof window.finishBindingWrite==='function'");
+    assert.deepEqual(await evaluate('window.bindingWrites[0].accountIds'),['fixture-fb']);
+    assert.equal(await evaluate(buttonByText('关闭')+'.disabled'),true);
+    await evaluate("window.finishBindingWrite()");
+    await check("!"+cleanup);
+    assert.deepEqual(await evaluate('window.inboxAccounts.slice().sort()'),['fixture-fb','fixture-wa']);
+    await evaluate(close+'.click()');
+    await check("!document.querySelector('[role=dialog]')");
+    await open('WhatsApp');
+    await evaluate('window.finishBindingWrite=null;'+wa+'.click()');
+    await check('!'+saveButton+'.disabled');
+    await evaluate(saveButton+'.click()');
+    await check("typeof window.finishBindingWrite==='function'");
+    assert.equal(await evaluate(buttonByText('关闭')+'.disabled'),true);
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    assert.equal(await evaluate("!!document.querySelector('[role=dialog][data-open]')"),true);
+    await evaluate("window.finishBindingWrite()");
+    await check("!document.querySelector('[role=dialog]')");
+    assert.deepEqual(await evaluate('window.inboxAccounts'),['fixture-fb']);
     console.log('Facebook Page check/confirm, Instagram Unified Login, same-app secret reuse, saved verify token, Zernio drafts, conflict recovery, WhatsApp, 1440/390/320 layout PASS');
     break integrationAudit;
   }
@@ -1256,12 +1453,18 @@ integrationAudit: try {
   await enter('[role=dialog] input:not([type=password])', 'fixture-app');
   await enter('[role=dialog] input[type=password]', 'fixture-gmail-key');
   const gmailTestBtn = buttonByText('测试配置');
-  const gmailSaveBtn = buttonByText('保存');
+  const gmailSaveBtn = buttonByText('保存配置');
   await check(gmailTestBtn + ' && !' + gmailTestBtn + '.disabled');
   await evaluate(gmailTestBtn + '.click()');
   await check("document.querySelector('[role=dialog]').textContent.includes('请先保存当前配置并授权邮箱，再测试实际连接')");
   assert.equal(await evaluate('window.gmail.configured'), false);
-  assert.equal(await evaluate("document.querySelector('[role=dialog] input[placeholder=\"https://test.example.test/webhooks/gmail/pubsub\"]')?.value"), 'https://test.example.test/webhooks/gmail/pubsub');
+  await evaluate(buttonByText('权限明细') + '.click()');
+  await check("document.querySelector('.integration-scopes')?.textContent.includes('userinfo.profile')");
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[role=dialog] .integration-scopes')].map(grid=>grid.querySelectorAll('code').length)"),[5,2]);
+  assert.equal(await evaluate("document.querySelector('[role=dialog]').textContent.includes('contacts.other.readonly')"),true);
+  await evaluate(buttonByText('Pub/Sub 推送参数') + '.click()');
+  await check("!!document.querySelector('[role=dialog] input[placeholder=\"my-gcp-project\"]')");
+  assert.equal(await evaluate("document.querySelector('#gmail-webhook')?.value"), 'https://test.example.test/webhooks/gmail/pubsub');
   await enter('[role=dialog] input[placeholder="my-gcp-project"]', 'fixture-project');
   await evaluate("document.querySelector('[role=dialog] [role=switch]').click()");
   await check("document.querySelector('[role=dialog] [role=switch]').getAttribute('aria-checked')==='true'");
@@ -1273,21 +1476,34 @@ integrationAudit: try {
   assert.deepEqual(await evaluate('window.revealCalls'), []);
   await evaluate("document.querySelector('[role=article][aria-label=\"Gmail\"] button')?.click()");
   await check("document.querySelector('[role=dialog]')?.textContent.includes('配置 Gmail')");
+  await check("document.querySelector('#gmail-client-id')?.value==='fixture-app'");
+  const gmailTestButton = buttonByText('测试配置');
+  await evaluate("document.querySelector('#gmail-sync').click()");
+  await check(gmailTestButton + ".disabled && document.body.textContent.includes('请先保存配置再测试')");
+  assert.equal(await evaluate(gmailSaveBtn+'.disabled'), false);
+  await evaluate("document.querySelector('#gmail-sync').click()");
+  await check('!'+gmailTestButton+'.disabled');
+  await enter('#gmail-client-id','replaced-app');
+  assert.equal(await evaluate(gmailSaveBtn+'.disabled'),true,'a new client ID requires its own secret');
+  assert.equal(await evaluate("document.querySelector('#gmail-secret').placeholder.includes('留空')"),false);
+  await enter('#gmail-client-id','fixture-app');
+  await check('!'+gmailSaveBtn+'.disabled');
+  await evaluate(buttonByText('Pub/Sub 推送参数') + '.click()');
   await check("document.querySelector('[role=dialog] [role=switch]').getAttribute('aria-checked')==='false' && document.querySelector('[role=dialog] input[placeholder=\"my-gcp-project\"]').value==='fixture-project'");
-  await check("!!document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]')");
-  await evaluate("document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]').click()");
+  await check("!!document.querySelector('[role=dialog] button[aria-label=\"显示密钥\"]')");
+  await evaluate("document.querySelector('[role=dialog] button[aria-label=\"显示密钥\"]').click()");
   await check(credentialPrompt + "?.type==='password'");
   await evaluate("[..."+credentialPrompt + ".closest('[role=dialog]').querySelectorAll('[data-slot=dialog-footer] button')].find(button=>button.textContent.trim()==='取消').click()");
   await check('!'+credentialPrompt);
   assert.deepEqual(await evaluate('window.revealCalls'), []);
-  await evaluate("document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]').click()");
+  await evaluate("document.querySelector('[role=dialog] button[aria-label=\"显示密钥\"]').click()");
   await confirmCredentialPassword();
   await check("document.querySelector('[role=dialog] input[type=text][readonly]')?.value === 'fixture-gmail-key'");
   assert.equal(await evaluate("[JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(x=>x.includes('fixture-gmail-key'))"), false);
   await evaluate("document.querySelector('[role=dialog] button[aria-label=\"隐藏密钥\"]')?.click()");
   await check("!!document.querySelector('[role=dialog] input[type=password]')");
   assert.deepEqual(await evaluate('window.revealCalls'), ['gmail_client_secret']);
-  await evaluate(buttonByText('取消') + '?.click()');
+  await evaluate(buttonByText('关闭') + '?.click()');
   await check("!document.querySelector('[role=dialog][data-open]')");
   const gmailSwitch = 'document.querySelector(\'[role=switch][aria-label="启用 Gmail"]\')';
   await check(gmailSwitch + "?.getAttribute('aria-checked')==='true'");
@@ -1330,10 +1546,25 @@ integrationAudit: try {
     await check("document.querySelector('[role=dialog]').textContent.includes(" + JSON.stringify(message) + ")");
     await check("document.getElementById('zernio_api_key')?.type==='password' && document.getElementById('zernio_api_key').value===''");
   }
+  await evaluate(`window.holdReveal=true;document.querySelector('[role=dialog] button[aria-label="显示API Key"]').click()`);
+  await confirmCredentialPassword();
+  await check("typeof window.finishReveal==='function'");
+  const cancelReveal = `document.querySelector('[aria-label="取消显示API Key"]')`;
+  await check(cancelReveal+"?.disabled===false");
+  await evaluate(cancelReveal+'.click()');
+  await check('window.revealAborted');
+  await evaluate("window.holdReveal=false; window.finishReveal()");
+  await check("document.querySelector('#zernio_api_key').type==='password' && !document.querySelector('#zernio_api_key').value");
   await revealSaved('API Key', 'zernio_api_key', 'fixture-zernio-key');
+  const keyChangeWarning = "document.querySelector('[role=dialog]').textContent.includes('清除原收件账号绑定')";
+  assert.equal(await evaluate(keyChangeWarning), false);
+  await enter('#zernio_api_key','replacement-fixture');
+  await check(keyChangeWarning);
+  await enter('#zernio_api_key','');
+  await check('!'+keyChangeWarning);
   await check("document.querySelector('[role=dialog]').textContent.includes('Studio Business')");
   await check("document.querySelector('[role=dialog]').textContent.includes('Studio FB page')");
-  assert.equal(await evaluate("!!document.querySelector('[role=dialog] footer.workspace-card-surface')"), true);
+  assert.equal(await evaluate("!!document.querySelector('[role=dialog] [data-slot=dialog-footer].workspace-card-surface')"), true);
   await evaluate("document.querySelector('[role=dialog] [aria-label=关闭]').click()");
   await check("!document.querySelector('[role=dialog][data-open]')");
   const connectionsUrl = await evaluate('location.pathname + location.search');

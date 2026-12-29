@@ -104,7 +104,10 @@ export function NativeVaultPage({origin}:{origin:string}){
   const iconSessionRef=useRef<VaultSiteIconSession|null>(null);
   const [iconSession,setIconSession]=useState<VaultSiteIconSession|null>(null);
   const [config,setConfig]=useState<VaultwardenConfigurationResponse|null>(null),[pin,setPin]=useState(''),[resetOpen,setResetOpen]=useState(false);
+  const [configIssue, setConfigIssue] = useState<{ message: string; retry?: boolean } | null>(null);
+  const [configAttempt, setConfigAttempt] = useState(0);
   const hasPin=Boolean(config?.hasPin);
+  const unlockInput = useRef<HTMLInputElement>(null);
   const [data,setData]=useState(empty),[filter,setFilter]=useState('all'),[query,setQuery]=useState(''),[detail,setDetail]=useState<VaultDetail|null>(null);
   const [draft,setDraft]=useState<VaultDraft|null>(null),[editing,setEditing]=useState<string|null>(null),[conflict,setConflict]=useState(false);
   const [pendingReconcile,setPendingReconcile]=useState(false);
@@ -157,14 +160,42 @@ export function NativeVaultPage({origin}:{origin:string}){
     window.addEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.addEventListener('pagehide',onPageHide);
     return()=>{active.current=false;generation.current++;iconSessionRef.current?.close();iconSessionRef.current=null;worker.current?.close();worker.current=null;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.removeEventListener('pagehide',onPageHide);};
   },[owner,origin]);
-  useEffect(()=>{
-    if(mode==='open'||mode==='loading')return;
-    const controller=new AbortController();setPin('');setConfig(null);
-    void getVaultwardenConfig(controller.signal).then(config=>{
-      if(!controller.signal.aborted)setConfig(config.origin===origin?config:null);
-    },()=>{});
-    return()=>controller.abort();
-  },[mode,owner,origin]);
+  useEffect(() => {
+    setConfig(null);
+    setConfigIssue(null);
+    if (mode === 'open' || mode === 'loading') return;
+    const controller = new AbortController();
+    setPin('');
+    void getVaultwardenConfig(controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      if (!result.origin) {
+        setConfigIssue({ message: '尚未配置保险库，请在「设置 → 服务连接 → Vaultwarden」完成配置。' });
+      } else if (!result.enabled || result.origin !== origin) {
+        setConfigIssue({ message: '保险库已停用或地址已变更，请刷新页面后重新进入。' });
+      } else if (!result.hasPin) {
+        setConfigIssue({ message: '请先在「设置 → 服务连接 → Vaultwarden」配置账号和解锁码。' });
+      } else {
+        setConfig(result);
+      }
+    }, (error: unknown) => {
+      if (controller.signal.aborted) return;
+      const status = (error as VaultError)?.status;
+      if (status === 401) {
+        setConfigIssue({ message: '登录已失效，请重新登录。' });
+      } else if (status === 403) {
+        setConfigIssue({ message: '当前无权访问保险库，请使用超级管理员账号并通过 HTTPS 访问。' });
+      } else {
+        setConfigIssue({ message: '暂时无法读取保险库配置，请检查网络后重试。', retry: true });
+      }
+    });
+    return () => controller.abort();
+  }, [mode, owner, origin, configAttempt]);
+  useEffect(() => {
+    // The field starts disabled. Respect any focus chosen while settings loaded.
+    if (hasPin && document.activeElement === document.body) {
+      unlockInput.current?.focus({ preventScroll: true });
+    }
+  }, [hasPin]);
   function rpc<T>(kind:string,...args:unknown[]):Promise<T>{
     return worker.current?worker.current.rpc<T>(kind,...args):Promise.reject(Object.assign(new Error('加密工作单元尚未启动'),{workerClosed:true}));
   }
@@ -245,14 +276,24 @@ export function NativeVaultPage({origin}:{origin:string}){
   if(mode==='loading')return <PageLoading label="正在解锁保险库" />;
   if(mode!=='open')return <div className="flex min-h-0 flex-1 items-center justify-center p-4"><section className="flex w-full max-w-xs flex-col gap-4 rounded-xl border bg-background p-6">
     <div className="flex flex-col items-center gap-2 text-center"><LockKeyhole className="size-7 text-muted-foreground" aria-hidden="true"/><h1 className="text-lg font-medium">密码保险库</h1></div>
-    <form onSubmit={event=>void authenticate(event)} className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-        <label htmlFor="vault-unlock-code">输入 6 位解锁码</label>
-        {hasPin&&<Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs" disabled={busy||!config?.hasPassword} onClick={()=>setResetOpen(true)}>找回解锁码</Button>}
-      </div>
-      <VaultUnlockCodeInput id="vault-unlock-code" label="保险库解锁码" value={pin} onChange={setPin} disabled={busy||!hasPin}/>
-      <Button type="submit" disabled={busy||!hasPin||pin.length!==6}>{busy?<><Spinner aria-hidden="true"/>正在验证…</>:'解锁保险库'}</Button>
-    </form>
+    {configIssue ? (
+      <VaultFeedback
+        title="无法解锁"
+        message={configIssue.message}
+        onRefresh={configIssue.retry ? () => setConfigAttempt(attempt => attempt + 1) : undefined}
+      />
+    ) : (
+      <form onSubmit={event=>void authenticate(event)} className="flex flex-col gap-3" aria-busy={!config || busy}>
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <label htmlFor="vault-unlock-code">输入 6 位解锁码</label>
+          {hasPin&&<Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-xs" disabled={busy||!config?.hasPassword} onClick={()=>setResetOpen(true)}>找回解锁码</Button>}
+        </div>
+        <VaultUnlockCodeInput ref={unlockInput} id="vault-unlock-code" label="保险库解锁码" value={pin} onChange={setPin} disabled={busy||!hasPin}/>
+        <Button type="submit" disabled={busy||!hasPin||pin.length!==6}>
+          {!config ? <><Spinner aria-hidden="true"/>正在读取配置…</> : busy ? <><Spinner aria-hidden="true"/>正在验证…</> : '解锁保险库'}
+        </Button>
+      </form>
+    )}
     {resetOpen&&config?.revision&&config.origin&&<VaultPinResetDialog title={hasPin?'找回解锁码':'设置解锁码'} initialEmail={config.vaultEmail??''} close={()=>setResetOpen(false)}
       onReset={async(email,password,newPin,signal)=>{
         const {resetVaultwardenPin}=await import('@/services/integrations/vaultwarden-session');

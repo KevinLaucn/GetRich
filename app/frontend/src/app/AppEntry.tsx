@@ -20,6 +20,7 @@ import {
   isToolPath,
   mailThreadIdFromPath,
   signInPath,
+  toolPaths,
   workspacePaths,
   workspaceRoot,
   workspaceRedirectPath,
@@ -69,7 +70,6 @@ const landingPath = (email: string): string => {
   const { landing } = readLocalProfile(email) as { landing?: string };
   return landing &&
     landing !== 'settings' &&
-    landing !== 'vault' &&
     landing !== 'tools' &&
     isWorkspaceRoute(landing)
     ? workspacePaths[landing]
@@ -148,7 +148,7 @@ export function AppEntry() {
             const destination=requestedVault;requestedVault=null;
             if(account.vaultwardenOrigin?.replace(/\/$/,'')===destination){
               // Navigate only after the authoritative account response admits the capability.
-              setTimeout(()=>{if(!cancelled&&readPath().startsWith(workspacePaths.settings))navigateTo(workspacePaths.vault);},0);
+              setTimeout(()=>{if(!cancelled&&readPath().startsWith(workspacePaths.settings))navigateTo(toolPaths.vault);},0);
             }else window.dispatchEvent(new Event(VAULTWARDEN_SESSION_CLEAR));
           }
           if (reconnect) {
@@ -281,7 +281,7 @@ export function AppEntry() {
       const target = resume.current;
       resume.current = null;
       replaceRoute(target);
-    } else if (session && target === workspacePaths.vault && !session.vaultwardenOrigin) {
+    } else if (session && target === toolPaths.vault && !session.vaultwardenOrigin) {
       replaceRoute(workspacePaths.home);
     } else if (session && target !== path) {
       replaceRoute(target + location.search);
@@ -335,7 +335,7 @@ export function AppEntry() {
       <Suspense fallback={workspaceLoading}>
         <App
           key={sessionServerOrigin+'::'+session.email.toLowerCase()}
-          route={routeFromPath(path) === 'vault' && !session.vaultwardenOrigin ? 'home' : routeFromPath(path)}
+          route={path === toolPaths.vault && !session.vaultwardenOrigin ? 'home' : routeFromPath(path)}
           accountEmail={session.email}
           isSuperAdmin={useRemoteAccount && session.isSuperAdmin === true}
           onSignOut={async (): Promise<void> => {

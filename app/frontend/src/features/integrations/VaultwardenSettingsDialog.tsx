@@ -2,16 +2,18 @@ import { VaultUnlockCodeInput } from '@/components/common/VaultUnlockCodeInput';
 import { useEffect, useRef, useState } from 'react';
 import { VaultPinResetDialog } from '@/components/common/VaultPinResetDialog';
 import { Modal } from '@/components/common/Modal';
-import { Input } from '@/components/ui/input';
+import { WorkspaceInput } from '@/components/common/WorkspaceField';
+import { DialogFooter } from '@/components/ui/dialog';
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Alert, AlertDescription } from '@/components/reui/alert';
-import { CircleAlert, CircleCheck } from 'lucide-react';
+import { CircleAlert, CircleCheck, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Spinner } from '@/components/ui/spinner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { notify } from '@/components/common/notifications';
-import { IntegrationDialogIdentity, IntegrationSecretInput, integrationDialogFooter } from './integration-dialog-chrome';
+import { IntegrationDialogIdentity, IntegrationSecretInput, integrationDialogFooter, integrationInputGroup } from './integration-dialog-chrome';
 import { VaultwardenClientLinks } from './VaultwardenClientLinks';
 import { refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
 import { getVaultwardenConfig, saveVaultwardenConfig, testVaultwardenConfig } from '@/services/integrations/vaultwarden';
@@ -141,81 +143,310 @@ export function VaultwardenSettingsDialog({ close }: { close: () => void }) {
     } catch (error) { discard();setError(errorText(error)); }
     finally { credentials.secret='';setBusy(null); }
   };
+  const copyOrigin = async () => {
+    try {
+      await navigator.clipboard.writeText(origin.trim());
+      notify.success({ title: '已复制服务器地址' });
+    } catch {
+      notify.error({ title: '复制地址失败' });
+    }
+  };
   return (
-    <><Modal title="配置 Vaultwarden" close={close} dismissDisabled={Boolean(busy)} bodyLayout="flush" width="wide"
-      footer={<div className={integrationDialogFooter}>
-        <Button type="button" size="sm" variant="outline" onClick={() => void test()} disabled={!config || !origin.trim() || Boolean(busy)}>{busy === 'test' && <Spinner />}测试连接</Button>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="ghost" onClick={close} disabled={Boolean(busy)}>取消</Button>
-          <Button type="button" size="sm" onClick={() => void save()} disabled={!config || !origin.trim() || Boolean(busy)}>{busy === 'save' && <Spinner />}{enabled ? '验证并启用' : '保存'}</Button>
-        </div>
-      </div>}>
-      <div className="grid gap-4 px-5 py-4 min-w-0 wrap-anywhere">
-        <IntegrationDialogIdentity id="vaultwarden" name="Vaultwarden" purpose="兼容 Bitwarden 客户端协议的 Rust 服务端" badge={config?(config.origin?config.enabled?'已配置':'已停用':'未配置'):undefined}/>
-        {error&&<Alert variant="destructive" role="alert"><CircleAlert className="size-4"/><AlertDescription>{error}</AlertDescription></Alert>}
-        {testedVersion&&<Alert variant="success" role="status"><CircleCheck className="size-4"/><AlertDescription>连接成功 · {testedVersion}</AlertDescription></Alert>}
-        <Frame>
-          <FrameHeader><FrameTitle>连接配置</FrameTitle></FrameHeader>
-          <FramePanel className="grid min-w-0 gap-4" aria-busy={loading || undefined} aria-label={loading ? '正在读取配置' : undefined}>
-            {(loading || config) && <>
-              <div className="grid min-w-0 gap-1.5">
-                <label htmlFor="vaultwarden-origin" className="text-sm font-medium">服务器地址</label>
-                {loading ? <Skeleton className="h-8 w-full" /> : <div className="flex min-w-0 items-center gap-2">
-                  <Input id="vaultwarden-origin" name="origin" value={origin} onChange={e=>{discard();setOrigin(e.target.value);setTestedVersion('');setError('');}} disabled={Boolean(busy)} placeholder="https://app.example.com/vault"/>
-                  <Button type="button" size="sm" variant="outline" disabled={!origin.trim()||Boolean(busy)} onClick={()=>void navigator.clipboard.writeText(origin.trim()).then(()=>notify.success({title:'已复制服务器地址'}),()=>notify.error({title:'复制地址失败'}))}>复制地址</Button>
-                </div>}
-                <small className="text-muted-foreground">支持受信任的公网 HTTPS 服务根地址或 /vault 路径。</small>
-              </div>
-              <div className="flex min-w-0 items-center justify-between gap-3 pe-3">
-                <div className="grid min-w-0 gap-1.5">
-                  <label htmlFor="vaultwarden-enabled" className="text-sm font-medium">启用保险库</label>
-                  <small className="text-muted-foreground">{native?'验证并启用后直接进入保险库。':'启用后从左侧打开密码保险库；停用不停止服务或删除密码。'}</small>
+    <>
+      <Modal
+        title={
+          <IntegrationDialogIdentity
+            id="vaultwarden"
+            name="Vaultwarden"
+            badge={
+              config
+                ? config.origin
+                  ? config.enabled
+                    ? '已配置'
+                    : '已停用'
+                  : '未配置'
+                : undefined
+            }
+          />
+        }
+        close={close}
+        dismissDisabled={Boolean(busy)}
+        bodyLayout="flush"
+        width="wide"
+        footer={
+          <DialogFooter className={integrationDialogFooter}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void test()}
+              disabled={!config || !origin.trim() || Boolean(busy)}
+            >
+              {busy === 'test' && <Spinner />}测试连接
+            </Button>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={close}
+                disabled={Boolean(busy)}
+              >
+                关闭
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void save()}
+                disabled={!config || !origin.trim() || Boolean(busy)}
+              >
+                {busy === 'save' && <Spinner />}
+                {enabled ? '验证并启用' : '保存配置'}
+              </Button>
+            </div>
+          </DialogFooter>
+        }
+      >
+        <div className="integration-form">
+          {error && (
+            <Alert variant="destructive" role="alert">
+              <CircleAlert className="size-4" />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          {testedVersion && (
+            <Alert variant="success" role="status">
+              <CircleCheck className="size-4" />
+              <AlertDescription>连接成功 · {testedVersion}</AlertDescription>
+            </Alert>
+          )}
+          <Frame spacing="sm">
+            <FrameHeader>
+              <FrameTitle>连接配置</FrameTitle>
+            </FrameHeader>
+            <FramePanel
+              className="grid min-w-0 gap-3"
+              aria-busy={loading || undefined}
+              aria-label={loading ? '正在读取配置' : undefined}
+            >
+              {(loading || config) && (
+                <>
+                  <div className="integration-form-row">
+                    <label htmlFor="vaultwarden-origin" className="text-sm font-medium">
+                      服务器地址
+                    </label>
+                    {loading ? (
+                      <Skeleton className="h-8 w-full" />
+                    ) : (
+                      <InputGroup className={integrationInputGroup}>
+                        <InputGroupInput
+                          id="vaultwarden-origin"
+                          name="origin"
+                          value={origin}
+                          title={origin}
+                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                            discard();
+                            setOrigin(e.target.value);
+                            setTestedVersion('');
+                            setError('');
+                          }}
+                          disabled={Boolean(busy)}
+                          placeholder="https://app.example.com/vault"
+                          className="min-w-0 text-(length:--font-size-ui)"
+                        />
+                        <InputGroupAddon align="inline-end">
+                          <InputGroupButton
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            title="复制服务器地址"
+                            aria-label="复制服务器地址"
+                            disabled={!origin.trim() || Boolean(busy)}
+                            onClick={copyOrigin}
+                          >
+                            <Copy className="size-3.5" aria-hidden="true" />
+                          </InputGroupButton>
+                        </InputGroupAddon>
+                      </InputGroup>
+                    )}
+                    <small className="text-muted-foreground">
+                      支持受信任的公网 HTTPS 服务根地址或 /vault 路径。
+                    </small>
+                  </div>
+                  <div className="flex min-w-0 items-center justify-between gap-3">
+                    <div className="grid min-w-0 gap-1.5">
+                      <label htmlFor="vaultwarden-enabled" className="text-sm font-medium">
+                        启用保险库
+                      </label>
+                      <small className="text-muted-foreground">
+                        {native
+                          ? '验证并启用后直接进入保险库。'
+                          : '启用后从「工具」页打开保险箱。停用不会停止服务或删除密码。'}
+                      </small>
+                    </div>
+                    {loading ? (
+                      <Skeleton className="h-4 w-8 shrink-0" />
+                    ) : (
+                      <Switch
+                        id="vaultwarden-enabled"
+                        aria-label="启用保险库"
+                        checked={enabled}
+                        disabled={Boolean(busy)}
+                        onCheckedChange={(value: boolean) => {
+                          discard();
+                          setEnabled(value);
+                        }}
+                      />
+                    )}
+                  </div>
+                  {loading ? (
+                    <Skeleton className="h-lh w-36" />
+                  ) : (
+                    config?.verifiedVersion && (
+                      <small className="text-muted-foreground">
+                        最近验证的服务版本：{config.verifiedVersion}
+                      </small>
+                    )
+                  )}
+                  {origin.trim().startsWith('http://') && (
+                    <small className="text-muted-foreground">
+                      当前 HTTP 地址仅用于探活；注册及登录需要受信任的 HTTPS。
+                    </small>
+                  )}
+                </>
+              )}
+            </FramePanel>
+          </Frame>
+          {config && native && enabled && (
+            <Frame spacing="sm">
+              <FrameHeader>
+                <FrameTitle>账号授权</FrameTitle>
+              </FrameHeader>
+              <FramePanel className="grid min-w-0 gap-3">
+                <div className="integration-form-row">
+                  <label htmlFor="vaultwarden-email" className="text-sm font-medium">
+                    保险库邮箱
+                  </label>
+                  <WorkspaceInput
+                    appearance="surface"
+                    className="h-8 px-2.5"
+                    id="vaultwarden-email"
+                    name="vaultEmail"
+                    type="email"
+                    autoComplete="username"
+                    value={vaultEmail}
+                    disabled={Boolean(busy)}
+                    onChange={(e) => {
+                      discard();
+                      setVaultEmail(e.target.value);
+                    }}
+                  />
                 </div>
-                {loading ? <Skeleton className="h-4 w-8 shrink-0" /> : <Switch id="vaultwarden-enabled" aria-label="启用保险库" checked={enabled} disabled={Boolean(busy)} onCheckedChange={(value:boolean)=>{discard();setEnabled(value);}}/>}
-              </div>
-              {loading ? <Skeleton className="h-lh w-36" /> : config?.verifiedVersion && <small className="text-muted-foreground">最近验证的服务版本：{config.verifiedVersion}</small>}
-              {origin.trim().startsWith('http://')&&<small className="text-muted-foreground">当前 HTTP 地址仅用于探活；注册及登录需要受信任的 HTTPS。</small>}
-            </>}
-          </FramePanel>
-        </Frame>
-        {config&&native&&enabled&&<Frame>
-          <FrameHeader><FrameTitle>账号授权</FrameTitle></FrameHeader>
-          <FramePanel className="grid min-w-0 gap-4">
-            <div className="grid gap-1.5">
-              <label htmlFor="vaultwarden-email" className="text-sm font-medium">保险库邮箱</label>
-              <Input id="vaultwarden-email" name="vaultEmail" type="email" autoComplete="username" value={vaultEmail} disabled={Boolean(busy)} onChange={e=>{discard();setVaultEmail(e.target.value);}}/>
-            </div>
-            <div className="grid gap-1.5">
-              <label htmlFor="vaultMasterPassword" className="text-sm font-medium">Vaultwarden 主密码</label>
-              <form autoComplete="off" className="contents" onSubmit={e=>e.preventDefault()}>
-                <IntegrationSecretInput id="vaultMasterPassword" label="Vaultwarden 主密码" autoComplete="current-password" value={masterPassword} placeholder={config.hasPassword?'已加密保存':''} disabled={Boolean(busy)} onChange={value=>{discard();setMasterPassword(value);}}/>
-              </form>
-              <small className="text-muted-foreground">主密码加密保存在服务器，用于解锁保险库；不会回显。</small>
-            </div>
-            <div className="grid gap-2 border-t pt-4">
-              <label htmlFor={needsPin?'vault-setup-code':undefined} className="text-sm font-medium">保险库解锁码</label>
-              {needsPin?<><small className="text-muted-foreground">设置 6 位数字，用于快速解锁。</small>
-                <VaultUnlockCodeInput id="vault-setup-code" label="保险库解锁码" value={pin} onChange={setPin} disabled={Boolean(busy)}/>
-                {config.hasPassword&&!masterPassword&&!accountVerified&&<small className="text-muted-foreground">首次设置请同时输入 Vaultwarden 主密码。</small>}
-              </>:<div className="flex items-center justify-between gap-2"><small className="text-muted-foreground">已设置</small>
-                <Button type="button" size="sm" variant="outline" disabled={Boolean(busy)} onClick={()=>setResetOpen(true)}>重置解锁码</Button>
-              </div>}
-            </div>
-            {accountVerified&&<Alert variant="success" role="status"><CircleCheck className="size-4"/><AlertDescription>账号已验证</AlertDescription></Alert>}
-          </FramePanel>
-        </Frame>}
-        <Frame>
-          <FrameHeader><FrameTitle>客户端</FrameTitle></FrameHeader>
-          <FramePanel className="grid min-w-0 gap-4"><VaultwardenClientLinks/></FramePanel>
-        </Frame>
-      </div>
-    </Modal>
-    {resetOpen&&config?.revision&&config.origin&&<VaultPinResetDialog title="重置解锁码" initialEmail={config.vaultEmail??''} close={()=>setResetOpen(false)}
-      onReset={async(email,password,newPin,signal)=>{
-        const {resetVaultwardenPin}=await import('@/services/integrations/vaultwarden-session');
-        const result=await resetVaultwardenPin<VaultwardenConfigurationResponse>(owner,config.origin!,config.revision!,email,password,newPin,signal);
-        if(alive.current&&!signal.aborted){setConfig(result);setPin('');notify.success({title:'保险库解锁码已重置'});}
-      }}/>}
+                <div className="integration-form-row">
+                  <label htmlFor="vaultMasterPassword" className="text-sm font-medium">
+                    主密码
+                  </label>
+                  <form autoComplete="off" className="min-w-0" onSubmit={(e) => e.preventDefault()}>
+                    <IntegrationSecretInput
+                      appearance="surface"
+                      id="vaultMasterPassword"
+                      label="Vaultwarden 主密码"
+                      autoComplete="current-password"
+                      value={masterPassword}
+                      placeholder={config.hasPassword ? '已加密保存' : ''}
+                      disabled={Boolean(busy)}
+                      onChange={(value) => {
+                        discard();
+                        setMasterPassword(value);
+                      }}
+                    />
+                  </form>
+                  <small className="text-muted-foreground">
+                    主密码加密保存在服务器，用于解锁保险库；不会回显。
+                  </small>
+                </div>
+                <div className="integration-form-row">
+                  <label
+                    htmlFor={needsPin ? 'vault-setup-code' : undefined}
+                    className="text-sm font-medium"
+                  >
+                    保险库解锁码
+                  </label>
+                  {needsPin ? (
+                    <div className="grid min-w-0 gap-1.5">
+                      <small className="text-muted-foreground">设置 6 位数字，用于快速解锁。</small>
+                      <VaultUnlockCodeInput
+                        id="vault-setup-code"
+                        label="保险库解锁码"
+                        value={pin}
+                        onChange={setPin}
+                        disabled={Boolean(busy)}
+                      />
+                      {config.hasPassword && !masterPassword && !accountVerified && (
+                        <small className="text-muted-foreground">
+                          首次设置请同时输入 Vaultwarden 主密码。
+                        </small>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex min-h-8 min-w-0 flex-wrap items-center justify-between gap-2">
+                      <small className="text-muted-foreground">已设置</small>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={Boolean(busy)}
+                        onClick={() => setResetOpen(true)}
+                      >
+                        重置解锁码
+                      </Button>
+                    </div>
+                  )}
+                </div>
+                {accountVerified && (
+                  <Alert variant="success" role="status">
+                    <CircleCheck className="size-4" />
+                    <AlertDescription>账号已验证</AlertDescription>
+                  </Alert>
+                )}
+              </FramePanel>
+            </Frame>
+          )}
+          <Frame spacing="sm">
+            <FrameHeader>
+              <FrameTitle>客户端</FrameTitle>
+            </FrameHeader>
+            <FramePanel className="grid min-w-0 gap-3">
+              <VaultwardenClientLinks />
+            </FramePanel>
+          </Frame>
+        </div>
+      </Modal>
+      {resetOpen && config?.revision && config.origin && (
+        <VaultPinResetDialog
+          title="重置解锁码"
+          initialEmail={config.vaultEmail ?? ''}
+          close={() => setResetOpen(false)}
+          onReset={async (email, password, newPin, signal) => {
+            const { resetVaultwardenPin } =
+              await import('@/services/integrations/vaultwarden-session');
+            const result = await resetVaultwardenPin<VaultwardenConfigurationResponse>(
+              owner,
+              config.origin!,
+              config.revision!,
+              email,
+              password,
+              newPin,
+              signal,
+            );
+            if (alive.current && !signal.aborted) {
+              setConfig(result);
+              setPin('');
+              notify.success({ title: '保险库解锁码已重置' });
+            }
+          }}
+        />
+      )}
     </>
   );
 }

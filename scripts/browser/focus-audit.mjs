@@ -2,7 +2,7 @@ import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { createHash } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { workspacePaths } from '../../app/contracts/navigation/page-paths.mjs';
+import { toolPaths, workspacePaths } from '../../app/contracts/navigation/page-paths.mjs';
 
 // Optional Chromium regression. All application API requests are blocked.
 const origin = new URL(process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178');
@@ -672,29 +672,31 @@ audit: try {
     const panel = '[data-workspace-panel]';
     const content = '[data-workspace-content]';
     const fixtureKey = 'focus-audit-vault-origin';
-    const pages = Object.entries(workspacePaths).filter(([route]) => route !== 'vault').map(([, path]) => path);
-    const vaultCount = "[...document.querySelectorAll('[data-sidebar=menu-button]')].filter(el => el.textContent.trim() === '保险库').length";
+    const pages = Object.values(workspacePaths);
+    const vaultCount = "document.querySelectorAll('[data-sidebar=menu-button]:is([aria-label=保险库],[aria-label=保险箱])').length";
+    const toolsActive = "!!document.querySelector('[data-sidebar=menu-button][aria-label=工具][aria-current=page]')";
     const assertVaultNav = async (enabled, width) => {
       if (width < 768) {
         await check("!!document.querySelector('header [data-sidebar=trigger]')");
         await evaluate("document.querySelector('header [data-sidebar=trigger]').click()");
         await check("!!document.querySelector('[data-sidebar=sidebar][data-mobile=true]')");
-        assert.equal(await evaluate(vaultCount), enabled ? 1 : 0);
+      }
+      assert.equal(await evaluate(vaultCount), 0);
+      assert.equal(await evaluate(toolsActive), enabled);
+      if (width < 768) {
         await key('Escape', 'Escape', 27);
         await check("!document.querySelector('[data-sidebar=sidebar][data-mobile=true]')");
-      } else {
-        assert.equal(await evaluate(vaultCount), enabled ? 1 : 0);
       }
     };
     for (const width of [1920, 1440, 1024, 768, 390, 375, 320]) {
       const height = width === 320 ? 568 : width === 375 ? 667 : 900;
       await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
       await evaluate(`sessionStorage.removeItem(${JSON.stringify(fixtureKey)})`);
-      await openPath(workspacePaths.vault);
+      await openPath(toolPaths.vault);
       await check(`location.pathname === ${JSON.stringify(workspacePaths.home)} && !!document.querySelector(${JSON.stringify(content)})`);
       await assertVaultNav(false, width);
-      for (const path of [...pages, workspacePaths.vault]) {
-        if (path === workspacePaths.vault) {
+      for (const path of [...pages, toolPaths.vault]) {
+        if (path === toolPaths.vault) {
           await evaluate(`sessionStorage.setItem(${JSON.stringify(fixtureKey)}, 'https://vault.example.test')`);
         }
         await openPath(path);
@@ -724,7 +726,7 @@ audit: try {
             await check(`document.querySelector('${main}').clientHeight === document.querySelector('.workspace-split').clientHeight`);
           }
         }
-        if (path === workspacePaths.vault) await assertVaultNav(true, width);
+        if (path === toolPaths.vault) await assertVaultNav(true, width);
         if (width >= 1024 && path === workspacePaths.mail) {
           const workflow = '[aria-label="邮件工作流"] [data-workspace-row="待回复"]';
           await check(`!!document.querySelector(${JSON.stringify(workflow)})`);

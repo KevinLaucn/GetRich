@@ -2453,13 +2453,61 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
         "PUT",
         "/api/account/integrations/yuntu",
         cookie,
-        Some(json!({"environment": "sandbox", "appId": "yt-app", "appSecret": "yt-sec"})),
+        Some(json!({
+            "environment": "sandbox", "appId": "yt-app", "appSecret": "yt-sec",
+            "sourceKey": "fixture-source", "originCode": "SZX"
+        })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    // Legacy sandbox credentials must not be used to authenticate against production.
+    let yuntu_path = "/api/account/integrations/yuntu";
+    let (_, _, saved) = req_json(&app, "GET", yuntu_path, cookie, None).await;
+    let (st, _, retained) = req_json(
+        &app,
+        "PUT",
+        yuntu_path,
+        cookie,
+        Some(json!({
+            "environment":"sandbox", "appId":"yt-app", "revision":saved["revision"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(retained["sourceKey"], "fixture-source");
+    assert_eq!(retained["originCode"], "SZX");
+    let (st, _, cleared) = req_json(
+        &app,
+        "PUT",
+        yuntu_path,
+        cookie,
+        Some(json!({
+            "environment":"sandbox", "appId":"yt-app", "revision":retained["revision"],
+            "sourceKey":null, "originCode":null
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(cleared["sourceKey"].is_null() && cleared["originCode"].is_null());
+
+    // A scope change must never carry credentials into tests or saved settings.
     for (provider, edit) in [
+        (
+            "fedex",
+            json!({"environment":"sandbox","accountNumber":"987654321"}),
+        ),
+        (
+            "ups",
+            json!({"environment":"sandbox","accountNumber":"123456","clientId":"ups-cid"}),
+        ),
+        (
+            "ups",
+            json!({"environment":"sandbox","accountNumber":"987654","clientId":"other-cid"}),
+        ),
+        (
+            "yuntu",
+            json!({"environment":"sandbox","appId":"other-app"}),
+        ),
         (
             "fedex",
             json!({"environment":"production","accountNumber":"123456789"}),

@@ -5,6 +5,7 @@ import { toolPaths, workspacePaths, workspaceSettingsPath } from '@/config/page-
 import { useToolsSettings } from '@/features/tools/useToolsSettings';
 import { useWebDavSettings } from '@/features/webdav/useWebDavSettings';
 import { navigateTo } from '@/lib/browser-navigation';
+import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 
 const ToolsPage = lazy(() => import('@/features/tools/ToolsPage'));
 const ShippingRatePage = lazy(() =>
@@ -13,8 +14,12 @@ const ShippingRatePage = lazy(() =>
   })),
 );
 const WebDavPage = lazy(() => import('@/features/webdav/WebDavPage'));
+const VaultPage = lazy(() =>
+  import('./vault/VaultPage').then(({ VaultPage }) => ({ default: VaultPage })),
+);
 
 export function useWorkspaceTools(active: boolean) {
+  const vaultEnabled = Boolean(useVaultwardenOrigin());
   const shippingQuery = useToolsSettings(active);
   const webdavQuery = useWebDavSettings(active);
   const shipping =
@@ -26,13 +31,23 @@ export function useWorkspaceTools(active: boolean) {
     webdavQuery.eligible && !webdavQuery.isError && webdavQuery.data?.enabled
       ? webdavQuery.data
       : null;
-  return { shippingQuery, webdavQuery, shipping, webdav, enabled: Boolean(shipping || webdav) };
+  return {
+    shippingQuery,
+    webdavQuery,
+    shipping,
+    webdav,
+    vaultEnabled,
+    enabled: Boolean(shipping || webdav || vaultEnabled),
+  };
 }
 
 export type WorkspaceTools = ReturnType<typeof useWorkspaceTools>;
 
 export function ToolsWorkspace({ pathname, tools }: { pathname: string; tools: WorkspaceTools }) {
-  const { shippingQuery, webdavQuery, shipping, webdav } = tools;
+  const { shippingQuery, webdavQuery, shipping, webdav, vaultEnabled } = tools;
+  if (pathname === toolPaths.vault) {
+    return vaultEnabled ? <VaultPage /> : null;
+  }
   if (pathname === toolPaths.webdav) {
     if (!webdav) {
       return unavailable('WebDAV', 'WebDAV 服务尚未启用。', [webdavQuery], tools.enabled);
@@ -65,7 +80,9 @@ export function ToolsWorkspace({ pathname, tools }: { pathname: string; tools: W
   if (!tools.enabled) {
     return unavailable('工具', '当前没有启用的工具。', [shippingQuery, webdavQuery]);
   }
-  return <ToolsPage shipping={shipping} webdavEnabled={Boolean(webdav)} />;
+  return (
+    <ToolsPage shipping={shipping} webdavEnabled={Boolean(webdav)} vaultEnabled={vaultEnabled} />
+  );
 }
 
 function unavailable(

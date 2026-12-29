@@ -11,7 +11,6 @@ import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 declare const __GETRICH_CLIENT_SOURCE_URL__: string;
 import { WorkspaceFileInput, WorkspaceInput } from '@/components/common/WorkspaceField';
 import { availableNav } from '@/config/navigation';
-import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 import { workspaceFontOptions } from '@/config/workspace-fonts';
 import { useContextPanel } from '@/components/common/context-panel';
 import { avatarMimeTypes, prepareAvatar, profileNameLimit } from '@/services/auth/local-profile';
@@ -66,7 +65,9 @@ export function AccountSettings({
   profile,
   updateProfile,
 }: AccountSettingsProps) {
-  const landingPages = availableNav(Boolean(useVaultwardenOrigin())).filter(([route]) => route !== 'settings' && route !== 'vault').map(([value, label]) => ({ value, label }));
+  const landingPages = availableNav()
+    .filter(([route]) => route !== 'settings')
+    .map(([value, label]) => ({ value, label }));
   const { open: contextOpen, activeToolId, selectTool } = useContextPanel();
   const assistant = contextOpen && activeToolId === 'assistant';
   const { theme, setTheme } = useTheme();

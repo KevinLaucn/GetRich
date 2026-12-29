@@ -55,6 +55,58 @@
   .business-content {
     min-width: 0;
   }
+  .integration-form {
+    container: integration-form / inline-size;
+    @apply grid min-w-0 gap-3 p-4 wrap-anywhere;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .integration-form :is([data-slot='frame'], [data-slot='frame-panel'], fieldset) {
+    min-inline-size: 0;
+  }
+  .integration-form-row {
+    @apply grid min-w-0 items-start gap-1.5;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .integration-form-row > * {
+    min-inline-size: 0;
+  }
+  .integration-form-row > :first-child {
+    @apply text-sm font-medium wrap-anywhere;
+  }
+  .integration-form :is([role='switch'], [role='checkbox']) {
+    flex-shrink: 0;
+  }
+  .integration-form [data-slot='select-value'] {
+    @apply min-w-0 truncate;
+  }
+  .integration-form-row > form {
+    inline-size: 100%;
+  }
+  /* Measure the actual form after dialog gutters, including classic Windows scrollbars. */
+  @container integration-form (min-width: 32rem) {
+    .integration-form-row {
+      grid-template-columns: calc(var(--spacing) * 42) minmax(0, 1fr);
+      column-gap: calc(var(--spacing) * 4);
+    }
+    .integration-form-row > :first-child {
+      align-content: center;
+      min-block-size: calc(var(--spacing) * 8);
+    }
+    .integration-form-row > :not(:first-child) {
+      grid-column: 2;
+    }
+  }
+  .integration-scopes {
+    --scope-track: calc(var(--spacing) * 46);
+    @apply grid min-w-0 gap-x-2 gap-y-1.5;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--scope-track)), 1fr));
+  }
+  .integration-scopes[data-width='medium'] {
+    --scope-track: max(calc(var(--spacing) * 54), calc(50% - var(--spacing)));
+  }
+  .integration-scopes[data-width='long'] {
+    --scope-track: calc(var(--spacing) * 66);
+  }
   .business-content,
   .business-dialog {
     font: var(--font-size-body)/var(--line-height-body) var(--font-family);
@@ -87,6 +139,15 @@
       var(--border-rainbow-soft);
     background-origin: border-box;
     background-clip: padding-box, border-box;
+  }
+}
+
+/* Keep the touch input minimum on phones, including narrow portrait windows.
+   On desktop, input-group's responsive base size must match WorkspaceInput. */
+@media (min-width: 48rem), (pointer: fine) {
+  :is(.integration-form, .integration-field) :is([data-slot='workspace-input'], [data-slot='input-group-control'], [data-slot='select-trigger']) {
+    font-size: var(--font-size-ui);
+    line-height: var(--line-height-ui);
   }
 }
 

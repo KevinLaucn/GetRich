@@ -10,10 +10,10 @@ pub const WORKSPACE_PATHS: &[&str] = &[
     "/app/chat",
     "/app/contacts",
     "/app/tasks",
-    "/app/vault",
     "/app/tools",
     "/app/tools/shipping-rates",
     "/app/tools/webdav",
+    "/app/tools/vault",
     "/app/settings",
 ];
 
@@ -142,6 +142,7 @@ mod tests {
             "/app/tools",
             "/app/tools/shipping-rates",
             "/app/tools/webdav",
+            "/app/tools/vault",
         ] {
             assert!(is_app_page_path(path));
             assert_eq!(workspace_redirect_path(path), None);
@@ -151,6 +152,12 @@ mod tests {
             );
         }
         for path in [
+            "/app/vault",
+            "/app/vault/",
+            "/vault",
+            "/vault/",
+            "/vault/api/config",
+            "/app/tools/vault/other",
             "/webdav",
             "/app/webdav",
             "/app/webdav/",

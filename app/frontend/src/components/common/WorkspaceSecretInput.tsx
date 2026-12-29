@@ -22,9 +22,12 @@ export interface WorkspaceSecretInputProps {
   readOnly?: boolean;
   required?: boolean;
   appearance?: 'default' | 'surface';
+  /** A provider may own a single timed reveal across multiple drafts. */
+  draftVisibility?: { visible: boolean; toggle: () => void };
   onChange: (value: string) => void;
   onToggleReveal?: () => void;
   onClearReveal?: () => void;
+  onCancelReveal?: () => void;
 }
 
 /**
@@ -45,15 +48,18 @@ export function WorkspaceSecretInput({
   readOnly = false,
   required = false,
   appearance = 'default',
+  draftVisibility,
   onChange,
   onToggleReveal,
   onClearReveal,
+  onCancelReveal,
 }: WorkspaceSecretInputProps) {
   const [draftVisible, setDraftVisible] = useState(false);
   const hasSavedReveal = revealed !== null;
   const hasDraft = value.length > 0;
-  const visible = hasSavedReveal || (draftVisible && hasDraft);
+  const visible = hasSavedReveal || ((draftVisibility?.visible ?? draftVisible) && hasDraft);
   const canToggle = hasDraft || (saved && Boolean(onToggleReveal));
+  const canCancel = revealBusy && Boolean(onCancelReveal);
 
   useEffect(() => {
     if (!hasDraft && draftVisible) {
@@ -68,6 +74,10 @@ export function WorkspaceSecretInput({
       return;
     }
     if (hasDraft) {
+      if (draftVisibility) {
+        draftVisibility.toggle();
+        return;
+      }
       setDraftVisible((prev) => !prev);
       return;
     }
@@ -100,13 +110,13 @@ export function WorkspaceSecretInput({
         <InputGroupButton
           type="button"
           size="icon-xs"
-          aria-label={visible ? `隐藏${label}` : `显示${label}`}
+          aria-label={canCancel ? `取消显示${label}` : visible ? `隐藏${label}` : `显示${label}`}
           aria-pressed={visible}
           aria-busy={revealBusy}
-          disabled={disabled || revealBusy || (!visible && !canToggle)}
-          onClick={handleToggle}
+          disabled={disabled || (revealBusy ? !canCancel : !visible && !canToggle)}
+          onClick={canCancel ? onCancelReveal : handleToggle}
         >
-          {visible ? <EyeOff aria-hidden="true" className="size-3.5" /> : <Eye aria-hidden="true" className="size-3.5" />}
+          {visible || canCancel ? <EyeOff aria-hidden="true" className="size-3.5" /> : <Eye aria-hidden="true" className="size-3.5" />}
         </InputGroupButton>
       </InputGroupAddon>
     </InputGroup>

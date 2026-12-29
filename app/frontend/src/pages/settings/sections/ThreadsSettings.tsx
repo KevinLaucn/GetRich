@@ -46,8 +46,8 @@ function ThreadsFields({ scope }: { scope: string }) {
   const pending = useRef<AbortController | null>(null);
   const dirty = !!config && (appId.trim() !== config.appId || !!secret.trim() || enabled !== config.enabled);
   const ready = config?.hasAppSecret && config.enabled && !busy && !dirty;
-  const canSave = dirty && /^\d{1,32}$/.test(appId.trim()) && (secret.trim() ||
-    (config?.hasAppSecret && config.appId === appId.trim()));
+  const hasSavedSecret = config?.hasAppSecret && config.appId === appId.trim();
+  const canSave = dirty && /^\d{1,32}$/.test(appId.trim()) && (secret.trim() || hasSavedSecret);
 
   function receive(data: ThreadsConfiguration) {
     setConfig(data);
@@ -154,25 +154,33 @@ function ThreadsFields({ scope }: { scope: string }) {
       {(loading || config) && (
         <>
           <SettingsRow title="启用 Threads" description="停用后保留本地授权并暂停自动续期。" loading={loading}>
-            <Switch checked={enabled} onCheckedChange={setEnabled} disabled={locked} aria-label="启用 Threads" />
+            <Switch checked={enabled} onCheckedChange={setEnabled} disabled={locked} aria-label="启用 Threads" className="ms-auto flex" />
           </SettingsRow>
           <SettingsRow title="Threads App ID" labelFor="threadsAppId" loading={loading}>
-            <WorkspaceInput id="threadsAppId" inputMode="numeric" autoComplete="off" value={appId}
-              onChange={(event) => setAppId(event.currentTarget.value)} disabled={locked} />
+            <div className="integration-field w-64 max-w-full">
+              <WorkspaceInput id="threadsAppId" appearance="surface" className="h-8 px-2.5"
+                inputMode="numeric" autoComplete="off" value={appId}
+                onChange={(event) => setAppId(event.currentTarget.value)} disabled={locked} />
+            </div>
           </SettingsRow>
           <SettingsRow title="Threads App Secret" labelFor="threadsSecret" loading={loading}
             description="请使用 Threads 专用密钥。更换应用或密钥后需要重新授权。">
-            <WorkspaceSecretInput id="threadsSecret" label="Threads App Secret" value={secret}
-              placeholder={config?.hasAppSecret ? '已保存，留空保留' : '输入应用密钥'}
-              onChange={setSecret} disabled={locked} />
+            <div className="integration-field w-64 max-w-full">
+              <WorkspaceSecretInput id="threadsSecret" label="Threads App Secret" value={secret}
+                appearance="surface" placeholder={hasSavedSecret ? '已保存，留空保留' : '输入应用密钥'}
+                onChange={setSecret} disabled={locked} />
+            </div>
           </SettingsRow>
           <SettingsRow title="OAuth 回调地址" labelFor="threadsCallback" loading={loading}
             description="复制到 Threads 应用的有效重定向 URI。">
-            <WorkspaceInput id="threadsCallback" readOnly value={config?.callbackUrl ?? ''}
-              onFocus={(event) => event.currentTarget.select()} />
+            <div className="integration-field w-64 max-w-full">
+              <WorkspaceInput id="threadsCallback" readOnly value={config?.callbackUrl ?? ''}
+                title={config?.callbackUrl} appearance="surface" className="h-8 px-2.5"
+                onFocus={(event) => event.currentTarget.select()} />
+            </div>
           </SettingsRow>
           <SettingsRow title="账号授权" description={dirty ? '请先保存配置。' : status} loading={loading}>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 @sm:justify-end">
               <Button type="button" size="sm" variant="outline" disabled={locked || !canSave}
                 onClick={() => void run('save')}>保存配置</Button>
               {config?.username && !config.needsReauthorization && (
@@ -186,7 +194,7 @@ function ThreadsFields({ scope }: { scope: string }) {
           </SettingsRow>
           {(config?.username || config?.needsReauthorization) && (
             <SettingsRow title="断开连接" description="仅清除本地授权并停用，保留应用配置。">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 @sm:justify-end">
                 {confirmDisconnect && (
                   <Button type="button" size="sm" variant="ghost" disabled={busy}
                     onClick={() => setConfirmDisconnect(false)}>取消</Button>

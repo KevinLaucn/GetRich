@@ -613,6 +613,9 @@ pub struct GmailIntegrationConfigurationResponse {
     pub callback_url: String,
     pub pubsub_webhook_url: String,
     pub required_scopes: Vec<String>,
+    /// Additional consent requested for contact avatars. Older servers omit this field.
+    #[schema(required = false)]
+    pub optional_scopes: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1288,7 +1291,11 @@ pub struct YunTuUpdateRequest {
     pub environment: ShippingEnvironment,
     pub app_id: String,
     pub app_secret: Option<String>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true)]
     pub source_key: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true)]
     pub origin_code: Option<Option<String>>,
     pub revision: Option<Option<String>>,
 }

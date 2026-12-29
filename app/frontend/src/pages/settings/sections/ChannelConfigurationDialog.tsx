@@ -5,8 +5,11 @@ import { Modal } from '@/components/common/Modal';
 import { WorkspaceTabs, WorkspaceTabList, WorkspaceTab, WorkspaceTabPanel } from '@/components/common/WorkspaceTabs';
 import { useMetaChannelConfiguration, type MetaChannelKind } from './MetaChannelDialog';
 import { Alert, AlertDescription } from '@/components/reui/alert';
+import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
+import { DialogFooter } from '@/components/ui/dialog';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import {
   IntegrationDialogIdentity,
@@ -65,13 +68,13 @@ function useZernioChannelConfiguration({
   onSetupService,
   channelToggle,
 }: ChannelConfigurationDialogProps) {
-  const [selection, setSelection] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [edits, setEdits] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [saving, setSaving] = useState(false);
+  const busy = saving || Boolean(channelToggle?.busy);
   const [saveError, setSaveError] = useState('');
   const [conflictStale, setConflictStale] = useState(false);
 
   const accounts = (config?.accounts ?? []).filter((account) => account.channel === channel.id);
-  const allAccounts = config?.accounts ?? [];
   const selectedIds = config?.selectedAccountIds ?? [];
   const channelState = config?.channelSettings.find((entry) => entry.channel === channel.id);
 
@@ -79,31 +82,26 @@ function useZernioChannelConfiguration({
   const persistedChannelIds = selectedIds.filter((id) =>
     accounts.some((account) => account.id === id),
   );
-  // 其他渠道及当前无法归属的绑定账号数量，用于计算全局 8 个账号上限
-  const otherSelectedCount = selectedIds.length - persistedChannelIds.length;
-  // 若账号列表已加载成功，检查是否有已绑定但不在当前 Zernio 账号列表里的不可用账号
-  const unavailableBoundIds =
-    config && !config.accountsUnavailable
-      ? selectedIds.filter((id) => !allAccounts.some((account) => account.id === id))
-      : [];
+  // 目录可在同一配置版本内变化。只叠加本次明确切换的账号，恢复的绑定沿用服务端选择。
+  const selection = accounts
+    .filter(({ id }) => edits.get(id) ?? selectedIds.includes(id))
+    .map(({ id }) => id);
+  const unavailable = Boolean(config?.accountsUnavailable);
+  const dirty = unavailable ? edits.size > 0 : accounts.some(({ id }) => edits.has(id));
+  const selectedCount = channelState?.selectedAccountCount ?? persistedChannelIds.length;
+  const unavailableCount = unavailable ? 0 : Math.max(0, selectedCount - persistedChannelIds.length);
+  const totalSelectedCount = dirty && !unavailable
+    ? selectedIds.length - selectedCount + selection.length
+    : selectedIds.length;
+  const limitReached = totalSelectedCount >= MAX_INBOX_ACCOUNTS;
+  const canSubmit = Boolean(config?.revision && !busy && !loading && !conflictStale);
 
-  // 每次打开弹窗或切换渠道或远端 revision 变化时，重置局部草稿与错误状态（防跨渠道串扰）
   useEffect(() => {
-    if (!open) return;
-    setSelection(persistedChannelIds);
+    setEdits(new Map());
     setSaveError('');
     setConflictStale(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, channel.id, config?.revision]);
 
-  const dirty =
-    Boolean(config) &&
-    (selection.length !== persistedChannelIds.length ||
-      selection.some((id) => !persistedChannelIds.includes(id)));
-
-  const totalSelectedCount = otherSelectedCount + selection.length;
-  const limitReached = totalSelectedCount >= MAX_INBOX_ACCOUNTS;
-  const unavailable = Boolean(config?.accountsUnavailable);
   const statusBadge = channelState?.effectiveEnabled
     ? '已启用'
     : channelState?.configuredEnabled === false
@@ -112,44 +110,9 @@ function useZernioChannelConfiguration({
         ? '已授权'
         : '未连接';
 
-  async function save() {
-    if (!config?.revision || !dirty || busy) return;
-    const activeChannel = channel.id;
-    setBusy(true);
-    setSaveError('');
-    setConflictStale(false);
-    try {
-      const next = await requestAccountOperation('socialInboxChannelUpdate', {
-        body: {
-          revision: config.revision,
-          channel: activeChannel,
-          accountIds: selection,
-        },
-      });
-      // 保留已有 accounts 列表（当本次清空渠道账号时服务端不额外请求 Zernio）
-      const merged: SocialInboxConfiguration =
-        next.accounts.length === 0 && config.accounts.length > 0 && !next.accountsUnavailable
-          ? { ...next, accounts: config.accounts }
-          : next;
-      onUpdated(merged);
-      if (closeOnSave) onOpenChange(false);
-    } catch (reason: unknown) {
-      const code =
-        reason && typeof reason === 'object' && 'code' in reason ? String(reason.code) : '';
-      if (code === 'integration_changed') {
-        setConflictStale(true);
-        setSaveError('配置已在其他窗口更新，请重新加载后再试。');
-      } else {
-        setSaveError(socialInboxError(reason));
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function clearChannelBinding() {
-    if (!config?.revision || busy) return;
-    setBusy(true);
+  async function save(accountIds: string[]) {
+    if (!config?.revision || !canSubmit) return;
+    setSaving(true);
     setSaveError('');
     setConflictStale(false);
     try {
@@ -157,14 +120,11 @@ function useZernioChannelConfiguration({
         body: {
           revision: config.revision,
           channel: channel.id,
-          accountIds: [],
+          accountIds,
         },
       });
-      const merged: SocialInboxConfiguration =
-        next.accounts.length === 0 && config.accounts.length > 0 && !next.accountsUnavailable
-          ? { ...next, accounts: config.accounts }
-          : next;
-      onUpdated(merged);
+      setEdits(new Map());
+      onUpdated(next);
       if (closeOnSave) onOpenChange(false);
     } catch (reason: unknown) {
       const code =
@@ -176,12 +136,12 @@ function useZernioChannelConfiguration({
         setSaveError(socialInboxError(reason));
       }
     } finally {
-      setBusy(false);
+      setSaving(false);
     }
   }
 
   const footer = (
-    <div className={integrationDialogFooter}>
+    <DialogFooter className={integrationDialogFooter}>
       <small className="text-muted-foreground">
         {dirty
           ? '有未保存的更改'
@@ -189,95 +149,124 @@ function useZernioChannelConfiguration({
             ? `全局已选 ${totalSelectedCount} / ${MAX_INBOX_ACCOUNTS} 个收件账号`
             : '仅同步选中的账号'}
       </small>
-      <div className="flex items-center gap-2">
-        <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-          取消
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onOpenChange(false)}>
+          关闭
         </Button>
         <Button
           type="button"
           size="sm"
-          disabled={!dirty || busy || loading}
-          onClick={() => void save()}
+          disabled={!dirty || !canSubmit || unavailable}
+          onClick={() => void save(selection)}
         >
-          {busy ? <><Spinner aria-hidden="true" />正在保存…</> : '保存配置'}
+          {saving ? (
+            <>
+              <Spinner aria-hidden="true" />
+              正在保存…
+            </>
+          ) : (
+            '保存配置'
+          )}
         </Button>
       </div>
-    </div>
+    </DialogFooter>
   );
 
   const content = (
-      <div className="grid gap-4 px-5 py-4">
-        <IntegrationDialogIdentity
-          id={channel.id}
-          name={channel.name}
-          purpose={channel.purpose}
-          badge={statusBadge}
-        />
+    <div className="integration-form">
+      {reconnectCount > 0 ? (
+        <Alert variant="warning">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription>
+            当前渠道有 {reconnectCount} 个账号授权异常或待重新连接，请点击下方「添加账号」前往
+            Zernio 处理后重新加载。
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
-        {channelToggle ? (
-          <div className="grid gap-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">启用 Zernio 接入</span>
-              <Switch
-                checked={channelToggle.checked}
-                disabled={channelToggle.disabled || dirty || busy}
-                aria-label={`启用 Zernio ${channel.name}`}
-                onCheckedChange={channelToggle.onChange}
-              />
+      {saveError ? (
+        <Alert variant="destructive">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{saveError}</span>
+            {conflictStale ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={loading || busy}
+                onClick={onReload}
+              >
+                重新加载
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <Frame spacing="sm" className="min-w-0">
+        <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
+          <FrameTitle>收件账号</FrameTitle>
+          {loading && !config ? (
+            <Skeleton className="h-5 w-12" />
+          ) : (
+            <Badge variant={statusBadge === '已启用' ? 'success-light' : 'outline'}>
+              {statusBadge}
+            </Badge>
+          )}
+        </FrameHeader>
+        <FramePanel className="@container min-w-0 p-0">
+          {channelToggle && (
+            <div className="grid min-w-0 gap-1 px-3 pt-3">
+              <div className="flex min-w-0 items-center justify-between gap-3">
+                <span className="text-sm font-medium">启用 Zernio 接入</span>
+                <Switch
+                  checked={channelToggle.checked}
+                  disabled={channelToggle.disabled || dirty || busy}
+                  aria-label={`启用 Zernio ${channel.name}`}
+                  onCheckedChange={channelToggle.onChange}
+                />
+              </div>
+              {dirty && <small className="text-muted-foreground">请先保存收件账号更改。</small>}
+              {channelToggle.error && (
+                <small role="alert" className="text-destructive">
+                  {channelToggle.error}
+                </small>
+              )}
             </div>
-            {dirty && <small className="text-muted-foreground">请先保存收件账号更改。</small>}
-            {channelToggle.error && <small role="alert" className="text-destructive">{channelToggle.error}</small>}
-          </div>
-        ) : null}
-
-        {reconnectCount > 0 ? (
-          <Alert variant="warning">
-            <CircleAlert aria-hidden="true" />
-            <AlertDescription>
-              当前渠道有 {reconnectCount} 个账号授权异常或待重新连接，请点击下方「添加账号」前往 Zernio 处理后重新加载。
-            </AlertDescription>
-          </Alert>
-        ) : null}
-
-        {saveError ? (
-          <Alert variant="error">
-            <CircleAlert aria-hidden="true" />
-            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-              <span>{saveError}</span>
-              {conflictStale ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={loading}
-                  onClick={onReload}
-                >
-                  重新加载
-                </Button>
-              ) : null}
-            </AlertDescription>
-          </Alert>
-        ) : null}
-
-        <Frame>
-          <FrameHeader>
-            <FrameTitle>收件账号</FrameTitle>
-          </FrameHeader>
-          <FramePanel className="p-0">
+          )}
+          <dl>
             {serviceSetupHref ? (
               <SettingsRow title="先配置 Zernio 服务" description="完成服务配置后即可添加账号。">
-                <Button type="button" variant="outline" size="sm" nativeButton={false} render={
-                  <a href={serviceSetupHref} onClick={onSetupService ? (event) => {
-                    event.preventDefault();
-                    onSetupService();
-                  } : undefined} />
-                }>配置 Zernio 服务</Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  nativeButton={false}
+                  render={
+                    <a
+                      href={serviceSetupHref}
+                      onClick={
+                        onSetupService
+                          ? (event) => {
+                              event.preventDefault();
+                              onSetupService();
+                            }
+                          : undefined
+                      }
+                    />
+                  }
+                >
+                  配置 Zernio 服务
+                </Button>
               </SettingsRow>
             ) : loading && !config ? (
-              <SettingsRow title="正在读取已授权账号" loading />
+              <SettingsRow title="正在读取已授权账号" loading>
+                <Switch disabled className="ms-auto flex" />
+              </SettingsRow>
             ) : loadError && !config ? (
               <SettingsRow title={<span role="alert">{loadError}</span>}>
-                <Button type="button" variant="outline" size="sm" onClick={onReload}>
+                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onReload}>
                   重新加载
                 </Button>
               </SettingsRow>
@@ -288,19 +277,19 @@ function useZernioChannelConfiguration({
                     title="暂时无法读取 Zernio 账号"
                     description="已保留原有账号绑定；你仍可清空本渠道绑定或稍后重试。"
                   >
-                    <div className="flex items-center gap-2">
-                      {persistedChannelIds.length > 0 || unavailableBoundIds.length > 0 ? (
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      {selectedCount > 0 ? (
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
-                          disabled={busy}
-                          onClick={() => void clearChannelBinding()}
+                          disabled={!canSubmit || dirty}
+                          onClick={() => void save([])}
                         >
                           清空本渠道绑定
                         </Button>
                       ) : null}
-                      <Button type="button" variant="outline" size="sm" onClick={onReload}>
+                      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onReload}>
                         重新加载
                       </Button>
                     </div>
@@ -312,7 +301,7 @@ function useZernioChannelConfiguration({
                     title={`暂无已授权的 ${channel.name} 账号`}
                     description="授权完成后点击右侧「重新加载」刷新账号列表。"
                   >
-                    <Button type="button" variant="outline" size="sm" onClick={onReload}>
+                    <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onReload}>
                       重新加载
                     </Button>
                   </SettingsRow>
@@ -330,17 +319,17 @@ function useZernioChannelConfiguration({
                       <Switch
                         id={`channel-account-${account.id}`}
                         aria-label={`接收 ${account.label} 的会话`}
+                        className="ms-auto flex"
                         checked={checked}
-                        disabled={busy || (!checked && limitReached)}
+                        disabled={!canSubmit || unavailable || (!checked && limitReached)}
                         onCheckedChange={(on: boolean) => {
                           setSaveError('');
-                          setSelection((prev) =>
-                            on
-                              ? prev.includes(account.id)
-                                ? prev
-                                : [...prev, account.id]
-                              : prev.filter((item) => item !== account.id),
-                          );
+                          setEdits((previous) => {
+                            const next = new Map(previous);
+                            if (on === selectedIds.includes(account.id)) next.delete(account.id);
+                            else next.set(account.id, on);
+                            return next;
+                          });
                         }}
                       />
                     </SettingsRow>
@@ -354,28 +343,25 @@ function useZernioChannelConfiguration({
                   />
                 ) : null}
 
-                {unavailableBoundIds.length > 0 ? (
+                {unavailableCount > 0 ? (
                   <SettingsRow
-                    title={`存在 ${unavailableBoundIds.length} 个已不可用的绑定账号`}
-                    description="该账号可能已在 Zernio 解除授权。"
+                    title={`存在 ${unavailableCount} 个已不可用的绑定账号`}
+                    description="保存本渠道账号时也会移除不可用绑定。"
                   >
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={busy}
-                      onClick={() => void clearChannelBinding()}
+                      disabled={!canSubmit || dirty}
+                      onClick={() => void save(persistedChannelIds)}
                     >
                       移除不可用绑定
                     </Button>
                   </SettingsRow>
                 ) : null}
 
-                <SettingsRow
-                  title="添加账号"
-                  description={`连接其他 ${channel.name} 账号`}
-                >
-                  <div className="flex items-center gap-2">
+                <SettingsRow title="添加账号" description={`连接其他 ${channel.name} 账号`}>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <Button
                       type="button"
                       variant="ghost"
@@ -392,11 +378,7 @@ function useZernioChannelConfiguration({
                       size="sm"
                       nativeButton={false}
                       render={
-                        <a
-                          href="https://zernio.com"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        />
+                        <a href="https://zernio.com" target="_blank" rel="noopener noreferrer" />
                       }
                     >
                       添加账号
@@ -406,28 +388,38 @@ function useZernioChannelConfiguration({
                 </SettingsRow>
               </>
             )}
-          </FramePanel>
-        </Frame>
-      </div>
+          </dl>
+        </FramePanel>
+      </Frame>
+    </div>
   );
 
-  return { content, footer, busy: busy || Boolean(channelToggle?.busy) };
+  return { content, footer, busy };
 }
 
 export function ChannelConfigurationDialog(props: ChannelConfigurationDialogProps) {
   const panel = useZernioChannelConfiguration(props);
   if (!props.open) return null;
   return (
-    <Modal title={`配置 ${props.channel.name}`} close={() => props.onOpenChange(false)} bodyLayout="flush" width="wide" footer={panel.footer}>
+    <Modal
+      title={<IntegrationDialogIdentity id={props.channel.id} name={props.channel.name} />}
+      close={() => props.onOpenChange(false)}
+      bodyLayout="flush"
+      width="wide"
+      dismissDisabled={panel.busy}
+      footer={panel.footer}
+    >
       {panel.content}
     </Modal>
   );
 }
 
-export function MetaChannelConfigurationDialog(props: ChannelConfigurationDialogProps & {
-  channel: ChannelMeta & { id: MetaChannelKind };
-  onMetaSaved: () => void;
-}) {
+export function MetaChannelConfigurationDialog(
+  props: ChannelConfigurationDialogProps & {
+    channel: ChannelMeta & { id: MetaChannelKind };
+    onMetaSaved: () => void;
+  },
+) {
   const [selected, setSelected] = useState<'official' | 'zernio'>('official');
   const official = useMetaChannelConfiguration({
     open: props.open,
@@ -443,10 +435,11 @@ export function MetaChannelConfigurationDialog(props: ChannelConfigurationDialog
   if (!props.open) return null;
   return (
     <Modal
-      title={`配置 ${props.channel.name}`}
+      title={<IntegrationDialogIdentity id={props.channel.id} name={props.channel.name} />}
       close={() => props.onOpenChange(false)}
       bodyLayout="flush"
       width="wide"
+      dismissDisabled={busy}
       footer={selected === 'official' ? official.footer : zernio.footer}
     >
       <WorkspaceTabs
@@ -456,9 +449,13 @@ export function MetaChannelConfigurationDialog(props: ChannelConfigurationDialog
         }}
         className="min-w-0"
       >
-        <WorkspaceTabList aria-label="聊天接入方式" className="mx-5 mt-4">
-          <WorkspaceTab value="official" disabled={busy && selected !== 'official'}>官方 API</WorkspaceTab>
-          <WorkspaceTab value="zernio" disabled={busy && selected !== 'zernio'}>Zernio</WorkspaceTab>
+        <WorkspaceTabList aria-label="聊天接入方式" className="mx-4 mt-4">
+          <WorkspaceTab value="official" disabled={busy && selected !== 'official'}>
+            官方 API
+          </WorkspaceTab>
+          <WorkspaceTab value="zernio" disabled={busy && selected !== 'zernio'}>
+            Zernio
+          </WorkspaceTab>
         </WorkspaceTabList>
         <WorkspaceTabPanel value="official">{official.content}</WorkspaceTabPanel>
         <WorkspaceTabPanel value="zernio">{zernio.content}</WorkspaceTabPanel>

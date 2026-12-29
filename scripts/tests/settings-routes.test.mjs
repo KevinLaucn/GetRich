@@ -124,6 +124,7 @@ test('tools path and feature management settings have canonical distinct paths',
 test('tool detail pages share the Tools navigation item and only accept registered paths', () => {
   assert.equal(toolPaths.shippingRates, '/app/tools/shipping-rates');
   assert.equal(toolPaths.webdav, '/app/tools/webdav');
+  assert.equal(toolPaths.vault, '/app/tools/vault');
   for (const path of Object.values(toolPaths)) {
     assert.equal(isAppPagePath(path), true);
     assert.equal(workspaceRouteKey(path), 'tools');
@@ -131,7 +132,12 @@ test('tool detail pages share the Tools navigation item and only accept register
     assert.equal(workspaceRedirectPath(path + '/'), path);
   }
   assert.equal(Object.hasOwn(workspacePaths, 'webdav'), false);
-  for (const path of ['/webdav', '/app/webdav', '/app/webdav/', '/app/tools/other', '/app/tools/webdav/files']) {
+  assert.equal(Object.hasOwn(workspacePaths, 'vault'), false);
+  for (const path of [
+    '/app/vault', '/app/vault/', '/vault', '/vault/', '/vault/api/config',
+    '/webdav', '/app/webdav', '/app/webdav/',
+    '/app/tools/other', '/app/tools/webdav/files', '/app/tools/vault/other',
+  ]) {
     assert.equal(isAppPagePath(path), false);
     assert.equal(workspaceRedirectPath(path), null);
   }

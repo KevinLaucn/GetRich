@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { ArrowRight, Database } from 'lucide-react';
+import { ArrowRight, Database, KeyRound, LockKeyhole, ShieldCheck, Vault } from 'lucide-react';
 import { Frame, FramePanel } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
 import { IntegrationBrand } from '@/components/common/IntegrationBrand';
@@ -83,7 +83,7 @@ function ShippingRouteArtwork() {
   );
 }
 
-function WebDavRouteArtwork() {
+function ToolRouteArtwork({ vault = false }: { vault?: boolean }) {
   return (
     <div
       className="pointer-events-none absolute top-1/2 right-1 grid h-26 w-[44%] -translate-y-1/2 place-items-center text-(--color-tool-route-grid)"
@@ -114,13 +114,17 @@ function WebDavRouteArtwork() {
             stroke="var(--color-tool-route-node-border)"
             strokeWidth="1"
           />
-          <path
-            d="M-7-5h5l2 3h7v8H-7z"
-            stroke="var(--color-tool-route-ink)"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          {vault ? (
+            <KeyRound x="-8" y="-8" size="16" color="var(--color-tool-route-ink)" />
+          ) : (
+            <path
+              d="M-7-5h5l2 3h7v8H-7z"
+              stroke="var(--color-tool-route-ink)"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
         </g>
         <g transform="translate(128 26)">
           <rect
@@ -133,13 +137,17 @@ function WebDavRouteArtwork() {
             stroke="var(--color-tool-route-node-border)"
             strokeWidth="1"
           />
-          <path
-            d="M-8 2a4 4 0 0 1 4-4 5 5 0 0 1 9-1 3.5 3.5 0 0 1 0 7H-5a3 3 0 0 1-3-2z"
-            stroke="var(--color-tool-route-ink)"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          {vault ? (
+            <Vault x="-8" y="-8" size="16" color="var(--color-tool-route-ink)" />
+          ) : (
+            <path
+              d="M-8 2a4 4 0 0 1 4-4 5 5 0 0 1 9-1 3.5 3.5 0 0 1 0 7H-5a3 3 0 0 1-3-2z"
+              stroke="var(--color-tool-route-ink)"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
         </g>
         <g transform="translate(76 49)">
           <circle
@@ -148,13 +156,17 @@ function WebDavRouteArtwork() {
             stroke="var(--color-tool-route-tile-edge)"
             strokeWidth="1"
           />
-          <path
-            d="M-7-1a7 7 0 0 1 12-5l2 2M7-8v4H3M7 1A7 7 0 0 1-5 6l-2-2M-7 8V4h4"
-            stroke="var(--color-tool-route-ink)"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          {vault ? (
+            <LockKeyhole x="-8" y="-8" size="16" color="var(--color-tool-route-ink)" />
+          ) : (
+            <path
+              d="M-7-1a7 7 0 0 1 12-5l2 2M7-8v4H3M7 1A7 7 0 0 1-5 6l-2-2M-7 8V4h4"
+              stroke="var(--color-tool-route-ink)"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
         </g>
       </svg>
     </div>
@@ -164,128 +176,125 @@ function WebDavRouteArtwork() {
 export function ToolsPage({
   shipping,
   webdavEnabled,
+  vaultEnabled,
 }: {
   shipping: ToolsSettingsResponse | null;
   webdavEnabled: boolean;
+  vaultEnabled: boolean;
 }) {
+  const tools = [
+    {
+      enabled: Boolean(shipping),
+      path: toolPaths.shippingRates,
+      title: '运费查询',
+      openLabel: '打开运费查询',
+      description: '比较多家物流运费与时效',
+      artwork: <ShippingRouteArtwork />,
+    },
+    {
+      enabled: webdavEnabled,
+      path: toolPaths.webdav,
+      title: 'WebDAV',
+      openLabel: '打开 WebDAV',
+      description: '远程文件同步与备份',
+      artwork: <ToolRouteArtwork />,
+      badge: { icon: Database, label: 'R2 私有存储' },
+    },
+    {
+      enabled: vaultEnabled,
+      path: toolPaths.vault,
+      title: '保险箱',
+      openLabel: '打开保险箱',
+      description: '管理密码与安全笔记',
+      artwork: <ToolRouteArtwork vault />,
+      badge: { icon: ShieldCheck, label: 'Vaultwarden' },
+    },
+  ];
   return (
     <main className="min-h-0 flex-1 overflow-auto">
       <div className="workspace-content-width flex flex-col gap-6" data-content-width="page">
         <h1 className="text-xl font-semibold tracking-tight">工具</h1>
         <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2">
-          {shipping && (
-            <Frame
-              spacing="default"
-              className="group cursor-pointer transition-colors hover:border-ring"
-              onClick={() => navigateTo(toolPaths.shippingRates)}
-            >
-              <FramePanel fit={undefined} className="flex flex-col p-0!">
-                <div className="relative flex min-h-29 flex-col justify-center overflow-hidden bg-[linear-gradient(115deg,var(--card)_13%,var(--color-tool-route-wash)_100%)] px-4.5 py-4">
-                  <div className="relative z-10 max-w-[56%]">
-                    <h2 className="text-base font-semibold tracking-tight">运费查询</h2>
-                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                      比较多家物流运费与时效
-                    </p>
+          {tools
+            .filter((tool) => tool.enabled)
+            .map(({ path, title, openLabel, description, artwork, badge }) => (
+              <Frame
+                key={path}
+                spacing="default"
+                className="group cursor-pointer transition-colors hover:border-ring"
+                onClick={() => navigateTo(path)}
+              >
+                <FramePanel fit={undefined} className="flex flex-col p-0!">
+                  <div className="relative flex min-h-29 flex-col justify-center overflow-hidden bg-[linear-gradient(115deg,var(--card)_13%,var(--color-tool-route-wash)_100%)] px-4.5 py-4">
+                    <div className="relative z-10 max-w-[56%]">
+                      <h2 className="text-base font-semibold tracking-tight">{title}</h2>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                        {description}
+                      </p>
+                    </div>
+                    {artwork}
                   </div>
-                  <ShippingRouteArtwork />
-                </div>
-                <div className="flex min-h-10 items-center justify-between gap-2 border-t border-border px-3.5 py-2">
-                  <div className="flex items-center gap-1.5" aria-label="可用运输服务">
-                    {shipping.availableProviders.map((provider) => {
-                      const isFedex = provider.providerId === 'fedex';
-                      const isYuntu = provider.providerId === 'yuntu';
-                      return (
-                        <ActionTooltip
-                          key={provider.providerId}
-                          label={provider.carrierName}
-                          trigger={
-                            <span
-                              aria-label={provider.carrierName}
-                              className={
-                                isFedex
-                                  ? 'inline-flex h-6 w-9 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-provider-bg) px-1'
-                                  : isYuntu
-                                    ? 'inline-flex size-6 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-yuntu-bg) px-1 text-(--color-tool-yuntu-ink)'
-                                    : 'inline-flex size-6 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-provider-bg) p-0.5'
+                  <div className="flex min-h-10 items-center justify-between gap-2 border-t border-border px-3.5 py-2">
+                    {badge ? (
+                      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <span
+                          className="inline-flex size-6 items-center justify-center rounded-md border border-border bg-card text-(--color-tool-storage-ink)"
+                          aria-hidden="true"
+                        >
+                          <badge.icon className="size-3.5" aria-hidden="true" />
+                        </span>
+                        <span>{badge.label}</span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5" aria-label="可用运输服务">
+                        {shipping?.availableProviders.map((provider) => {
+                          const isFedex = provider.providerId === 'fedex';
+                          const isYuntu = provider.providerId === 'yuntu';
+                          return (
+                            <ActionTooltip
+                              key={provider.providerId}
+                              label={provider.carrierName}
+                              trigger={
+                                <span
+                                  aria-label={provider.carrierName}
+                                  className={
+                                    isFedex
+                                      ? 'inline-flex h-6 w-9 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-provider-bg) px-1'
+                                      : isYuntu
+                                        ? 'inline-flex size-6 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-yuntu-bg) px-1 text-(--color-tool-yuntu-ink)'
+                                        : 'inline-flex size-6 items-center justify-center overflow-hidden rounded-md border border-border bg-(--color-tool-provider-bg) p-0.5'
+                                  }
+                                >
+                                  <IntegrationBrand id={provider.providerId} compact />
+                                  <span className="sr-only">{provider.carrierName}</span>
+                                </span>
                               }
-                            >
-                              <IntegrationBrand id={provider.providerId} compact />
-                              <span className="sr-only">{provider.carrierName}</span>
-                            </span>
-                          }
-                        />
-                      );
-                    })}
-                  </div>
-                  <Button
-                    type="button"
-                    aria-label="打开运费查询"
-                    variant="link"
-                    size="xs"
-                    className="ml-auto h-auto shrink-0 gap-1.5 p-0 text-xs font-medium text-(--color-tool-link) hover:no-underline"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      navigateTo(toolPaths.shippingRates);
-                    }}
-                  >
-                    打开工具{' '}
-                    <ArrowRight
-                      className="size-3.5 transition-transform group-hover:translate-x-0.5"
-                      aria-hidden="true"
-                    />
-                  </Button>
-                </div>
-              </FramePanel>
-            </Frame>
-          )}
-
-          {webdavEnabled && (
-            <Frame
-              spacing="default"
-              className="group cursor-pointer transition-colors hover:border-ring"
-              onClick={() => navigateTo(toolPaths.webdav)}
-            >
-              <FramePanel fit={undefined} className="flex flex-col p-0!">
-                <div className="relative flex min-h-29 flex-col justify-center overflow-hidden bg-[linear-gradient(115deg,var(--card)_13%,var(--color-tool-route-wash)_100%)] px-4.5 py-4">
-                  <div className="relative z-10 max-w-[56%]">
-                    <h2 className="text-base font-semibold tracking-tight">WebDAV</h2>
-                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                      远程文件同步与备份
-                    </p>
-                  </div>
-                  <WebDavRouteArtwork />
-                </div>
-                <div className="flex min-h-10 items-center justify-between gap-2 border-t border-border px-3.5 py-2">
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <span
-                      className="inline-flex size-6 items-center justify-center rounded-md border border-border bg-card text-(--color-tool-storage-ink)"
-                      aria-hidden="true"
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                    <Button
+                      type="button"
+                      aria-label={openLabel}
+                      variant="link"
+                      size="xs"
+                      className="ml-auto h-auto shrink-0 gap-1.5 p-0 text-xs font-medium text-(--color-tool-link) hover:no-underline"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        navigateTo(path);
+                      }}
                     >
-                      <Database className="size-3.5" aria-hidden="true" />
-                    </span>
-                    <span>R2 私有存储</span>
+                      打开工具{' '}
+                      <ArrowRight
+                        className="size-3.5 transition-transform group-hover:translate-x-0.5"
+                        aria-hidden="true"
+                      />
+                    </Button>
                   </div>
-                  <Button
-                    type="button"
-                    aria-label="打开 WebDAV"
-                    variant="link"
-                    size="xs"
-                    className="ml-auto h-auto shrink-0 gap-1.5 p-0 text-xs font-medium text-(--color-tool-link) hover:no-underline"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      navigateTo(toolPaths.webdav);
-                    }}
-                  >
-                    打开工具{' '}
-                    <ArrowRight
-                      className="size-3.5 transition-transform group-hover:translate-x-0.5"
-                      aria-hidden="true"
-                    />
-                  </Button>
-                </div>
-              </FramePanel>
-            </Frame>
-          )}
+                </FramePanel>
+              </Frame>
+            ))}
         </div>
       </div>
     </main>

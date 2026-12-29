@@ -11,13 +11,13 @@ export declare const workspacePaths: Readonly<{
   chat: string;
   contacts: string;
   tasks: string;
-  vault: string;
   tools: string;
   settings: string;
 }>;
 export declare const toolPaths: Readonly<{
   shippingRates: string;
   webdav: string;
+  vault: string;
 }>;
 export declare function isToolPath(path: string): boolean;
 export declare function taskDetailPath(taskId: string): string;

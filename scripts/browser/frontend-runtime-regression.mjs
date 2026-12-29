@@ -371,7 +371,7 @@ try {
       longTasksSupported,longTaskCount,longTaskDurationMs:Math.round(longTaskDuration),longTaskMaxMs:Math.round(longTaskMax)});
   })();`,
   });
-  await call('Page.navigate', { url: origin + '/app/vault' });
+  await call('Page.navigate', { url: origin + '/app/tools/vault' });
   await until('location.pathname==="/app/home" && !!' + query(nav('运营总览')));
   assert.equal(await evalJs('!!' + query(nav('保险库'))), false, 'unauthorized Vault rail hidden');
   assert.equal(
@@ -384,10 +384,14 @@ try {
   // a native Worker for that unsupported external address.
   permittedVault = true;
   await call('Page.reload', { ignoreCache: true });
-  await until(query(nav('保险库')));
-  await pointer(nav('保险库'));
+  await until(query(nav('工具')));
+  assert.equal(await evalJs('!!' + query(nav('保险库'))), false, 'no standalone Vault rail');
+  await pointer(nav('工具'));
+  const vaultCard = 'main button[aria-label="打开保险箱"]';
+  await until(query(vaultCard));
+  await pointer(vaultCard);
   await until(
-    'location.pathname==="/app/vault" && document.body.innerText.includes("密码保险库") && document.body.innerText.includes("此服务地址暂不支持原生密码管理")',
+    'location.pathname==="/app/tools/vault" && document.body.innerText.includes("密码保险库") && document.body.innerText.includes("此服务地址暂不支持原生密码管理")',
   );
   assert.equal(
     await evalJs('__runtimeAudit().workerCreated'),
@@ -407,7 +411,7 @@ try {
   // document for the stress phase (never reload to hide leaked state).
   permittedVault = false;
   await call('Page.reload', { ignoreCache: true });
-  await until(query(nav('运营总览')) + ' && !' + query(nav('保险库')));
+  await until(query(nav('运营总览')) + ' && !' + query(nav('工具')) + ' && !' + query(nav('保险库')));
   await until(query('button', '自定义首页'));
   const documentEpoch = await evalJs('performance.timeOrigin');
   async function snapshot(round) {

@@ -18446,6 +18446,13 @@
           "hasClientSecret": {
             "type": "boolean"
           },
+          "optionalScopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Additional consent requested for contact avatars. Older servers omit this field."
+          },
           "pubsubAudience": {
             "type": [
               "string",

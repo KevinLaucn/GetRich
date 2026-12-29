@@ -27,7 +27,9 @@ import {
 } from '@/components/ui/combobox';
 import {
   Dialog,
+  DialogClose,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -37,7 +39,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Input } from '@/components/ui/input';
+import { WorkspaceInput, workspaceFieldSurface } from '@/components/common/WorkspaceField';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { frankfurterOptions } from '@/config/integrations/frankfurter';
@@ -197,209 +199,241 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>连接 {app.name}</DialogTitle>
+        <DialogTitle>
+          <IntegrationDialogIdentity
+            id={app.id}
+            name={app.name ?? 'Frankfurter'}
+            badge="公开免密钥"
+          />
+        </DialogTitle>
         <DialogDescription className="sr-only">配置参考汇率的基准货币与资产。</DialogDescription>
       </DialogHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="flex flex-col gap-4 px-5 py-4">
-          <IntegrationDialogIdentity id={app.id} name={app.name ?? app.id} purpose={app.purpose} badge="公开免密钥" />
-
-          <Frame className="min-w-0">
+      <div className="business-dialog min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="integration-form">
+          <Frame spacing="sm">
             <FrameHeader>
               <FrameTitle>连接配置</FrameTitle>
             </FrameHeader>
-            <FramePanel fit={undefined} className="flex flex-col gap-5" aria-busy={loading || undefined}>
-              <div className="grid gap-2">
+            <FramePanel className="grid min-w-0 gap-3" aria-busy={loading || undefined}>
+              <div className="integration-form-row">
                 <label htmlFor="frankfurter-api-url">公开 API 地址</label>
                 {loading ? (
                   <Skeleton className="h-8 w-full" />
                 ) : (
-                  <Input id="frankfurter-api-url" type="url" value={apiUrl} readOnly />
+                  <WorkspaceInput
+                    appearance="surface"
+                    className="h-8 px-2.5"
+                    id="frankfurter-api-url"
+                    type="url"
+                    title={apiUrl}
+                    value={apiUrl}
+                    readOnly
+                  />
                 )}
               </div>
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-medium text-muted-foreground">基准货币</label>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    aria-label={`基准货币：${baseLabel}`}
-                    render={
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="w-full justify-between font-normal"
-                        disabled={loading || loadFailed || !!busy}
-                      />
-                    }
-                  >
-                    <span className="truncate">{baseLabel}</span>
-                    <ChevronDown aria-hidden="true" />
-                  </DropdownMenuTrigger>
-                  <WorkspaceMenuContent
-                    align="start"
-                    className="w-(--anchor-width) min-w-56"
-                    aria-label="基准货币"
-                  >
-                    <DropdownMenuRadioGroup
-                      value={baseCurrency}
-                      onValueChange={(value: string) => {
-                        if (value) {
-                          setBaseCurrency(value);
-                          clearFeedback();
-                        }
-                      }}
-                    >
-                      {setup.baseCurrencies.map(({ code, label }) => (
-                        <WorkspaceMenuItem
-                          key={code}
-                          kind="radio"
-                          closeOnClick
-                          rowId={code}
-                          value={code}
-                          label={label}
+              <div className="integration-form-row">
+                <label htmlFor="frankfurter-base-currency">基准货币</label>
+                {loading ? (
+                  <Skeleton className="h-8 w-full" />
+                ) : (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      id="frankfurter-base-currency"
+                      aria-label={`基准货币：${baseLabel}`}
+                      render={
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className={cn(
+                            workspaceFieldSurface,
+                            'h-8 w-full min-w-0 justify-between font-normal',
+                          )}
+                          disabled={loading || loadFailed || !!busy}
                         />
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </WorkspaceMenuContent>
-                </DropdownMenu>
+                      }
+                    >
+                      <span className="truncate">{baseLabel}</span>
+                      <ChevronDown aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <WorkspaceMenuContent
+                      align="start"
+                      className="w-(--anchor-width) min-w-56"
+                      aria-label="基准货币"
+                    >
+                      <DropdownMenuRadioGroup
+                        value={baseCurrency}
+                        onValueChange={(value: string) => {
+                          if (value) {
+                            setBaseCurrency(value);
+                            clearFeedback();
+                          }
+                        }}
+                      >
+                        {setup.baseCurrencies.map(({ code, label }) => (
+                          <WorkspaceMenuItem
+                            key={code}
+                            kind="radio"
+                            closeOnClick
+                            rowId={code}
+                            value={code}
+                            label={label}
+                          />
+                        ))}
+                      </DropdownMenuRadioGroup>
+                    </WorkspaceMenuContent>
+                  </DropdownMenu>
+                )}
                 <small className="text-muted-foreground">
                   所有选定资产的参考价格统一以该货币计价。
                 </small>
               </div>
 
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-medium text-muted-foreground">参考资产</label>
+              <div className="integration-form-row">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <label htmlFor="frankfurter-assets">参考资产</label>
                   <Button
                     type="button"
                     variant="ghost"
                     size="xs"
-                    className={undefined}
                     disabled={loading || loadFailed || !!busy}
                     onClick={() => updateAssets(allAssetsSelected ? [] : allAssetCodes)}
                   >
                     {allAssetsSelected ? '清空' : '全选'}
                   </Button>
                 </div>
-                <Combobox
-                  multiple
-                  autoHighlight
-                  disabled={loading || loadFailed || !!busy}
-                  items={allAssetCodes}
-                  filteredItems={filteredCodes}
-                  value={selectedAssets}
-                  inputValue={assetQuery}
-                  onInputValueChange={(next: string, details: { reason: string }) => {
-                    if (details.reason === 'input-change') setAssetQuery(next);
-                  }}
-                  onValueChange={(next: string[], details: { reason: string }) => {
-                    updateAssets(next);
-                    if (details.reason === 'item-press') setAssetQuery('');
-                  }}
-                >
-                  {loading ? <Skeleton className="h-9 w-full" /> : (
-                    <ComboboxChips
-                      ref={anchor}
-                      aria-label="已选参考资产"
-                      className="h-9 w-full flex-nowrap gap-1.5 px-2.5 has-data-[slot=combobox-chip]:px-2"
-                    >
-                      <ComboboxValue>
-                        {([code, ...remaining]: string[]) => {
-                          if (!code) return null;
-                          const item = assetMap.get(code);
-                          const label = item ? `${item.name} ${code}` : code;
-                          return (
-                            <>
-                              <ComboboxChip
-                                key={code}
-                                className="h-6 min-w-0 max-w-1/2 rounded-full bg-muted px-2.5 text-xs font-medium text-foreground"
-                                aria-description="按退格键或删除键移除"
-                                removeLabel={`移除 ${label}`}
-                              >
-                                <span className="truncate">{label}</span>
-                              </ComboboxChip>
-                              {remaining.length > 0 && (
-                                <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">另 {remaining.length} 项</span>
-                              )}
-                            </>
-                          );
-                        }}
-                      </ComboboxValue>
-                      <ComboboxChipsInput
-                        className="min-w-0"
-                        aria-label="参考资产"
-                        aria-description="搜索并选择或取消参考资产"
-                        placeholder="搜索资产"
-                        disabled={loadFailed || !!busy}
-                        onKeyDown={(
-                          event: KeyboardEvent<HTMLInputElement> & {
-                            preventBaseUIHandler?: () => void;
-                          },
-                        ) => {
-                          if (event.nativeEvent.isComposing) event.preventBaseUIHandler?.();
-                        }}
-                      />
-                      <ComboboxTrigger
-                        aria-label="展开参考资产"
-                        render={<Button type="button" size="icon-xs" variant="ghost" />}
-                        disabled={loadFailed || !!busy}
-                      />
-                    </ComboboxChips>
-                  )}
-                  <ComboboxContent anchor={anchor} className={undefined}>
-                    <ComboboxEmpty className={undefined}>没有匹配的货币或资产</ComboboxEmpty>
-                    <ComboboxList className={undefined}>
-                      {filteredGroups.map((group, index) => (
-                        <Fragment key={group.id}>
-                          {index > 0 && <ComboboxSeparator className={undefined} />}
-                          <ComboboxGroup className={undefined}>
-                            <ComboboxLabel className={undefined}>{group.label}</ComboboxLabel>
-                            {group.items.map((item) => (
-                              <ComboboxItem key={item.code} value={item.code} className={undefined}>
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className="truncate">{item.name}</span>
-                                  <small className="text-muted-foreground">{item.code}</small>
-                                </span>
-                              </ComboboxItem>
-                            ))}
-                          </ComboboxGroup>
-                        </Fragment>
-                      ))}
-                    </ComboboxList>
-                  </ComboboxContent>
-                </Combobox>
+                <div className="min-w-0">
+                  <Combobox
+                    multiple
+                    autoHighlight
+                    disabled={loading || loadFailed || !!busy}
+                    items={allAssetCodes}
+                    filteredItems={filteredCodes}
+                    value={selectedAssets}
+                    inputValue={assetQuery}
+                    onInputValueChange={(next: string, details: { reason: string }) => {
+                      if (details.reason === 'input-change') setAssetQuery(next);
+                    }}
+                    onValueChange={(next: string[], details: { reason: string }) => {
+                      updateAssets(next);
+                      if (details.reason === 'item-press') setAssetQuery('');
+                    }}
+                  >
+                    {loading ? (
+                      <Skeleton className="h-8 w-full" />
+                    ) : (
+                      <ComboboxChips
+                        ref={anchor}
+                        aria-label="已选参考资产"
+                        className={cn(
+                          workspaceFieldSurface,
+                          'h-8 min-h-8 w-full min-w-0 flex-nowrap gap-1.5 px-2.5 py-0',
+                        )}
+                      >
+                        <ComboboxValue>
+                          {([code, ...remaining]: string[]) => {
+                            if (!code) return null;
+                            const item = assetMap.get(code);
+                            const label = item ? `${item.name} ${code}` : code;
+                            return (
+                              <>
+                                <ComboboxChip
+                                  key={code}
+                                  className="h-6 min-w-0 max-w-1/2 rounded-full bg-muted px-2.5 text-xs font-medium text-foreground"
+                                  aria-description="按退格键或删除键移除"
+                                  removeLabel={`移除 ${label}`}
+                                >
+                                  <span className="truncate">{label}</span>
+                                </ComboboxChip>
+                                {remaining.length > 0 && (
+                                  <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+                                    另 {remaining.length} 项
+                                  </span>
+                                )}
+                              </>
+                            );
+                          }}
+                        </ComboboxValue>
+                        <ComboboxChipsInput
+                          id="frankfurter-assets"
+                          className="min-w-0"
+                          aria-label="参考资产"
+                          aria-description="搜索并选择或取消参考资产"
+                          placeholder="搜索资产"
+                          disabled={loadFailed || !!busy}
+                          onKeyDown={(
+                            event: KeyboardEvent<HTMLInputElement> & {
+                              preventBaseUIHandler?: () => void;
+                            },
+                          ) => {
+                            if (event.nativeEvent.isComposing) event.preventBaseUIHandler?.();
+                          }}
+                        />
+                        <ComboboxTrigger
+                          aria-label="展开参考资产"
+                          render={<Button type="button" size="icon-xs" variant="ghost" />}
+                          disabled={loadFailed || !!busy}
+                        />
+                      </ComboboxChips>
+                    )}
+                    <ComboboxContent anchor={anchor} className={undefined}>
+                      <ComboboxEmpty className={undefined}>没有匹配的货币或资产</ComboboxEmpty>
+                      <ComboboxList className={undefined}>
+                        {filteredGroups.map((group, index) => (
+                          <Fragment key={group.id}>
+                            {index > 0 && <ComboboxSeparator className={undefined} />}
+                            <ComboboxGroup className={undefined}>
+                              <ComboboxLabel className={undefined}>{group.label}</ComboboxLabel>
+                              {group.items.map((item) => (
+                                <ComboboxItem
+                                  key={item.code}
+                                  value={item.code}
+                                  className={undefined}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <span className="truncate">{item.name}</span>
+                                    <small className="text-muted-foreground">{item.code}</small>
+                                  </span>
+                                </ComboboxItem>
+                              ))}
+                            </ComboboxGroup>
+                          </Fragment>
+                        ))}
+                      </ComboboxList>
+                    </ComboboxContent>
+                  </Combobox>
+                </div>
               </div>
             </FramePanel>
           </Frame>
 
-          <Frame
-            variant={undefined}
-            spacing="sm"
-            stacked={undefined}
-            dense={undefined}
-            className="min-w-0"
-          >
-            <FramePanel fit={undefined} className="flex flex-col gap-2">
+          <Frame spacing="sm">
+            <FramePanel className="grid min-w-0 gap-2">
               <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="text-muted-foreground">当前选择</span>
-                {loading ? <Skeleton className="h-4 w-12" /> : (
+                {loading ? (
+                  <Skeleton className="h-4 w-12" />
+                ) : (
                   <span className="font-medium tabular-nums">{selectedAssets.length} 项</span>
                 )}
               </div>
               <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="text-muted-foreground">验证状态</span>
-                {loading ? <Skeleton className="h-4 w-12" /> : <span
-                  className={cn(
-                    'font-medium',
-                    lastStatus === 'healthy'
-                      ? 'text-success-foreground'
-                      : lastStatus === 'error'
-                        ? 'text-destructive-foreground'
-                        : 'text-muted-foreground',
-                  )}
-                >
-                  {frankfurterStatusLabels[lastStatus] ?? '待检测'}
-                </span>}
+                {loading ? (
+                  <Skeleton className="h-4 w-12" />
+                ) : (
+                  <span
+                    className={cn(
+                      'font-medium',
+                      lastStatus === 'healthy'
+                        ? 'text-success-foreground'
+                        : lastStatus === 'error'
+                          ? 'text-destructive-foreground'
+                          : 'text-muted-foreground',
+                    )}
+                  >
+                    {frankfurterStatusLabels[lastStatus] ?? '待检测'}
+                  </span>
+                )}
               </div>
               {testResult?.sampleDate ? (
                 <div className="flex items-center justify-between gap-2 text-sm">
@@ -409,9 +443,13 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
               ) : (
                 <div className="flex items-center justify-between gap-2 text-sm">
                   <span className="text-muted-foreground">上次验证</span>
-                  {loading ? <Skeleton className="h-4 w-16" /> : savedMatches && saved?.lastCheckedAt ? (
+                  {loading ? (
+                    <Skeleton className="h-4 w-16" />
+                  ) : savedMatches && saved?.lastCheckedAt ? (
                     <DateTimeText value={saved.lastCheckedAt} mode="relative" />
-                  ) : <span>—</span>}
+                  ) : (
+                    <span>—</span>
+                  )}
                 </div>
               )}
             </FramePanel>
@@ -436,28 +474,31 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
               <AlertDescription className={undefined}>{testResult.message}</AlertDescription>
             </Alert>
           ) : null}
+          {!live && (
+            <small className="text-muted-foreground">当前为示例模式，切换真实数据后可保存</small>
+          )}
         </div>
       </div>
-      <footer className={integrationDialogFooter}>
-        <p className="min-w-0 text-xs text-muted-foreground">
-          {live ? '测试不会改动已保存的配置。' : '当前为示例模式，切换真实数据后可保存'}
-        </p>
-        <div className="ms-auto flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className={undefined}
-            disabled={!live || loading || loadFailed || !!busy || !selectedAssets.length}
-            onClick={handleTest}
-          >
-            {busy === 'test' ? (
-              <Spinner aria-hidden="true" className={undefined} />
-            ) : (
-              <PlugZap data-icon="inline-start" aria-hidden="true" />
-            )}
-            测试连接
-          </Button>
+      <DialogFooter className={integrationDialogFooter}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          title="测试不会改动已保存的配置"
+          disabled={!live || loading || loadFailed || !!busy || !selectedAssets.length}
+          onClick={handleTest}
+        >
+          {busy === 'test' ? (
+            <Spinner aria-hidden="true" className={undefined} />
+          ) : (
+            <PlugZap data-icon="inline-start" aria-hidden="true" />
+          )}
+          测试连接
+        </Button>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <DialogClose render={<Button type="button" size="sm" variant="ghost" />}>
+            关闭
+          </DialogClose>
           <Button
             type="button"
             size="sm"
@@ -465,10 +506,17 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
             disabled={!live || loading || loadFailed || !!busy || !selectedAssets.length}
             onClick={handleSave}
           >
-            {busy === 'save' ? <><Spinner aria-hidden="true" />保存中…</> : '保存配置'}
+            {busy === 'save' ? (
+              <>
+                <Spinner aria-hidden="true" />
+                保存中…
+              </>
+            ) : (
+              '保存配置'
+            )}
           </Button>
         </div>
-      </footer>
+      </DialogFooter>
     </>
   );
 }

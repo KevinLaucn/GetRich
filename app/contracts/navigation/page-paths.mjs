@@ -11,13 +11,13 @@ export const workspacePaths = Object.freeze({
   chat: `${workspaceRoot}/chat`,
   contacts: `${workspaceRoot}/contacts`,
   tasks: `${workspaceRoot}/tasks`,
-  vault: `${workspaceRoot}/vault`,
   tools: `${workspaceRoot}/tools`,
   settings: `${workspaceRoot}/settings`,
 });
 export const toolPaths = Object.freeze({
   shippingRates: `${workspacePaths.tools}/shipping-rates`,
   webdav: `${workspacePaths.tools}/webdav`,
+  vault: `${workspacePaths.tools}/vault`,
 });
 export const isToolPath = (path) => Object.values(toolPaths).includes(path);
 export const taskDetailPath = (taskId) =>

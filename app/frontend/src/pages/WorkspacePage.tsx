@@ -10,6 +10,7 @@ import { readLocation, subscribeToPath } from '@/lib/browser-navigation';
 import {
   contactDetailFromPath,
   normalizeContactDetailTab,
+  toolPaths,
   type ContactDetailTab,
 } from '@/config/page-paths';
 
@@ -42,7 +43,6 @@ const pages: Record<Exclude<WorkspaceRoute, 'tools'>, ComponentType<WorkspacePag
   ),
   mail: lazy(() => import('./mail/MailPage').then(({ MailPage }) => ({ default: MailPage }))),
   chat: lazy(() => import('./chat/ChatPage').then(({ ChatPage }) => ({ default: ChatPage }))),
-  vault: lazy(() => import('./vault/VaultPage').then(({ VaultPage }) => ({ default: VaultPage }))),
   settings: lazy(() =>
     import('./settings/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })),
   ),
@@ -52,7 +52,7 @@ const ContactDetailPage = lazy(() =>
     default: ContactDetailPage,
   })),
 );
-const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'tasks', 'vault']);
+const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'tasks']);
 
 export function WorkspacePage({ tools, ...props }: WorkspacePageProps & { tools: WorkspaceTools }) {
   const { route } = props;
@@ -65,7 +65,8 @@ export function WorkspacePage({ tools, ...props }: WorkspacePageProps & { tools:
   const detailTab = normalizeContactDetailTab(
     new URLSearchParams(rawSearch).get('tab'),
   ) as ContactDetailTab;
-  const isSplit = splitRoutes.has(route) && !contactMatch;
+  const isSplit =
+    (splitRoutes.has(route) && !contactMatch) || (route === 'tools' && pathname === toolPaths.vault);
   const Page = route === 'tools' ? null : pages[route] ?? pages.home;
   const resetKey =
     route === 'tools'

@@ -3,7 +3,6 @@ import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useWorkspaceTools } from '@/pages/ToolsWorkspace';
-import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 import { AppShell } from '@/components/blocks/app-shell/components/app-shell';
 import { TitleBarNavigationHost } from './Providers';
 import { NotificationHost, notify } from '@/components/common/notifications';
@@ -165,7 +164,6 @@ function AssistantPanelModel({available,openAlert}:{
 
 function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: endSession }: AppProps) {
   const navigationHost = useContext(TitleBarNavigationHost);
-  const vaultEnabled = Boolean(useVaultwardenOrigin());
   const sendQueue = useMailSendQueue();
   function onSignOut(): Promise<void> | void {
     if (sendQueue.hasPending()) {
@@ -379,7 +377,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   useEffect(() => () => crmLookup.current?.abort(), [cacheScope]);
   const go = (requestedPage: string, record?: WorkspaceRecord | null): void => {
     crmLookup.current?.abort();
-    const page = isWorkspaceRoute(requestedPage) && isRouteAvailable(requestedPage, vaultEnabled, tools.enabled)
+    const page = isWorkspaceRoute(requestedPage) && isRouteAvailable(requestedPage, tools.enabled)
       ? requestedPage
       : 'home';
     setSearch(false);
@@ -473,7 +471,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         <AppShell
           navigationHost={navigationHost}
           active={route}
-          vaultEnabled={vaultEnabled}
           toolsEnabled={tools.enabled}
           onActiveChange={go}
           onSearch={() => setSearch(true)}
@@ -527,7 +524,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         <OptionalFeatureBoundary label="全局搜索" onFailure={() => setSearch(false)}>
           <GlobalSearch
             records={[
-              ...availableNav(vaultEnabled, tools.enabled).map(([page, name]) => ({ name, page })),
+              ...availableNav(tools.enabled).map(([page, name]) => ({ name, page })),
             ]}
             crmScope={crmMode === 'live' ? formatCacheScopeKey(cacheScope) : null}
             localCrmKey={crmMode === 'live' ? null : localCrmKey}

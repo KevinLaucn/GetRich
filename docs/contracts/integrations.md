@@ -6,6 +6,8 @@ Facebook、Instagram 和 Threads 的管理员入口在聊天渠道设置。配�
 
 本文件定义职责和数据边界。Gmail 的接入与验收见 [运行说明](../gmail-mail.md)；其他服务暂不提前规定 URL 或运行栈。
 
+Gmail 配置读取和保存响应使用 `requiredScopes` 表示邮箱必需权限，`optionalScopes` 表示授权时一并请求、允许拒绝的联系人头像权限。两组权限均取自授权请求使用的同一组常量，不表示已授权。旧服务器未返回可选列表时仅展示已知的必需权限。只有 Client ID 未更改时才可留空保留已存的 Client Secret。
+
 | 位置                                                           | 职责                                                         |
 | -------------------------------------------------------------- | ------------------------------------------------------------ |
 | `app/frontend/src/pages/settings/sections/ConnectionsSettings.tsx` | 设置入口、分类与页面路由                                     |
@@ -51,7 +53,7 @@ Vaultwarden 是兼容 Bitwarden 客户端协议的 Rust 服务端。它独立部
 - 服务卡片通过统一 `GET /api/account/integrations/lifecycle` 与 `PATCH /api/account/integrations/vaultwarden/enabled` 读取和修改权威启停状态；必须提交当前修订号。启用时实际验证保存的地址；停用无需上游在线，原地址、账号归属、加密主密码全部保留并重新绑定修订号，同时撤销 GetRich 自动解锁挑战及导航能力。打开的原生保险库在本机变更时立即关闭 Worker，其他客户端在下次业务操作或开放页面 15 秒状态复查时关闭；不影响独立官方客户端的登录或容器本身。
 - 管理员启用时再次实际验证服务，成功后保存公开地址及版本和配置修订号。停用保留配置且不访问独立服务。自托管服务可在同一机器上独立启动，通过独立 HTTPS 域名或精确 `/vault/` 路由连接；不扫描 Docker socket，不自动控制容器生命周期。停用或解除集成不会删除独立数据。
 - 会话接口需要客户端主动发送 `x-getrich-vaultwarden: 1` 才返回已启用且已验证的可选 `vaultwardenOrigin`。普通旧客户端不会收到该新字段；关闭或未配置时不返回。Web 与桌面均按会话能力控制导航，按需加载页面。
-- 保险库入口固定为 GetRich 原生 /app/vault，不跳转到容器的 Web Vault、不使用 iframe。正式 Web 与桌面构建使用固定版本官方开源 @bitwarden/sdk-internal 0.2.0-main.1277 Worker，启用时按需加载；发布需保留对应源码、许可证与声明，禁止通过私有 SDK 替换，浏览器直接访问配置后的 HTTPS Vaultwarden API；Token、数据密钥和保险库完整明文不经过 GetRich 后端，也不持久化在浏览器存储；已明确开启服务器加密保存时，主密码通过独立 Worker 同源请求存储及经显式登录密码验证后的保存凭据解锁；重新打开页面不会静默释放主密码。详见 [原生开发验收](../integrations/vaultwarden-client.md)。
+- 保险库从「工具 → 保险箱」打开，使用 GetRich 原生页面 `/app/tools/vault`，不跳转到容器的 Web Vault、不使用 iframe。正式 Web 与桌面构建使用固定版本官方开源 @bitwarden/sdk-internal 0.2.0-main.1277 Worker，启用时按需加载；发布需保留对应源码、许可证与声明，禁止通过私有 SDK 替换，浏览器直接访问配置后的 HTTPS Vaultwarden API；Token、数据密钥和保险库完整明文不经过 GetRich 后端，也不持久化在浏览器存储；已明确开启服务器加密保存时，主密码通过独立 Worker 同源请求存储及经显式登录密码验证后的保存凭据解锁；重新打开页面不会静默释放主密码。详见 [原生开发验收](../integrations/vaultwarden-client.md)。
 
 - 「保险库解锁码」仅用于 GetRich 原生保险库。初次设置可与明确输入且已通过 Worker 实际 Vaultwarden 登录验证的主密码一起原子保存；不能只用已登录 GetRich 会话或既有配置的修订号设码。重置时 Worker 先用用户输入的 Vaultwarden 邮箱及主密码真实登录，再由服务器在 `POST /api/account/integrations/vaultwarden/pin` 独立比对同一已保存主密码、账号、服务地址、配置修订号及当前会话的短时一次性挑战；不信任客户端声明，不返回任何主密码。若上游主密码已更换，须先重新连接。服务器仅保存专用 HMAC 验证值，不保存或回显六位数字。普通解锁也使用当前会话绑定的 30 秒一次性挑战，独立设备各自解锁，最多 64 个待兑换挑战。五次连续 PIN 错误持久锁定，只有证明 Vaultwarden 主密码后才可恢复；恢复另有独立的五次/十五分钟数据库限流，不影响普通 PIN 解锁。Web 与桌面共享 API，其他集成的 GetRich 登录密码二次验证不变；历史客户端的原显式 GetRich 密码解锁 API 保留兼容，不作为新保险库 UI 入口。解锁码不能用于其他凭据回显，不写入客户端持久存储。
 
@@ -62,6 +64,7 @@ Vaultwarden 是兼容 Bitwarden 客户端协议的 Rust 服务端。它独立部
 ## 运费查询工具（可选工作区功能）
 
 - FedEx、UPS、云途的配置界面不再提供环境选择；未配置时返回 production，界面的测试、保存固定使用正式环境。已有沙盒配置不自动迁移、不复用其凭据尝试正式认证；重新配置时须填写正式账号及密钥。历史沙盒配置的报价仍明确标记。
+- 测试与保存仅在同环境、同账号范围沿用已存密钥。FedEx 比对账号编号，UPS 同时比对账号编号和 Client ID，云途比对 App ID。云途测试请求的 `sourceKey` 传空字符串表示清空，省略时可沿用同一应用的已存值。保存云途配置时，`sourceKey` 和 `originCode` 显式传 `null` 表示清空，省略才保留同一应用的值。
 
 - 管理员在「设置 → 功能」独立维护运费查询启用意图、发货国家/地区和可选邮编、城市、州/省。默认无配置且关闭；不从发货业务、语言或浏览器位置推断默认国家。配置修订号通过 PostgreSQL CAS 更新；不保存厂商凭据的副本，不增加后台任务。
 - 已登录工作区成员通过 `GET /api/account/tools/settings` 读取非敏感状态；仅同源管理员通过 `PATCH /api/account/tools/settings` 修改。启用必须存在至少一个已经配置并启用的 FedEx、UPS 或云途连接，且明确保存有效国家代码及至少一个连接需要的始发地址字段。连接健康状态不是实际报价成功的保证。

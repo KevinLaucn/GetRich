@@ -15,6 +15,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { DialogFooter } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
@@ -360,17 +361,23 @@ function WeChatBotDialog({
       : !!reauth || (name.trim().length > 0 && [...name.trim()].length <= 64);
   return (
     <Modal
-      title="配置微信 Bot"
+      title={
+        <IntegrationDialogIdentity
+          id={app.id}
+          name={app.name ?? '微信 Bot'}
+          badge={paused ? '已停用' : undefined}
+        />
+      }
       width="wide"
       bodyLayout="flush"
       close={close}
       dismissDisabled={Boolean(busy)}
       footer={
-        <div className={integrationDialogFooter}>
+        <DialogFooter className={integrationDialogFooter}>
           <Button type="button" size="sm" variant="ghost" disabled={Boolean(busy)} onClick={close}>
             关闭
           </Button>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {(login || reauth) && (
               <Button
                 size="sm"
@@ -412,20 +419,15 @@ function WeChatBotDialog({
               )
             )}
           </div>
-        </div>
+        </DialogFooter>
       }
     >
-      <div className="grid gap-4 px-5 py-4">
-        <IntegrationDialogIdentity
-          id={app.id}
-          name={app.name ?? '微信 Bot'}
-          badge={paused ? '已停用' : undefined}
-        />
-        <Frame>
+      <div className="integration-form">
+        <Frame spacing="sm" className="min-w-0">
           <FrameHeader>
             <FrameTitle>连接配置</FrameTitle>
           </FrameHeader>
-          <FramePanel className="grid gap-3">
+          <FramePanel className="grid min-w-0 gap-3">
             {!secure ? (
               <small role="alert">请使用 HTTPS 访问后再扫码。</small>
             ) : paused ? (
@@ -436,10 +438,12 @@ function WeChatBotDialog({
                 {!reauth.account.enabled && '重新授权后仍保持停用。'}
               </p>
             ) : (
-              <div className="grid gap-1.5">
+              <div className="integration-form-row">
                 <label htmlFor="wechat-bot-name">账号备注</label>
                 <WorkspaceInput
                   id="wechat-bot-name"
+                  appearance="surface"
+                  className="h-8 px-2.5"
                   value={name}
                   placeholder="例如，工作微信"
                   autoComplete="off"
@@ -455,7 +459,7 @@ function WeChatBotDialog({
               />
             )}
             {login && !paused && !changed && (
-              <div className="grid gap-2" aria-live="polite">
+              <div className="grid min-w-0 gap-2" aria-live="polite">
                 {login.state === 'waiting' &&
                   login.qrDataUrl?.startsWith('data:image/png;base64,') && (
                     <img
@@ -473,10 +477,11 @@ function WeChatBotDialog({
                   <small>{loginState[login.state]}</small>
                 )}
                 {needPin && (
-                  <div className="grid gap-1.5">
+                  <div className="integration-form-row">
                     <label htmlFor="wechat-bot-pin">微信验证码</label>
                     <IntegrationSecretInput
                       id="wechat-bot-pin"
+                      appearance="surface"
                       label="微信验证码"
                       value={pin}
                       disabled={!!busy}
@@ -509,7 +514,7 @@ function WeChatBotDialog({
             )}
           </FramePanel>
         </Frame>
-        <Frame>
+        <Frame spacing="sm" className="min-w-0">
           <FrameHeader>
             <FrameTitle>已绑定账号</FrameTitle>
           </FrameHeader>
@@ -521,7 +526,7 @@ function WeChatBotDialog({
           {status.accounts.map((account) => (
             <FramePanel
               key={account.connectionId}
-              className="flex flex-wrap items-center justify-between gap-2"
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2"
             >
               <div className="grid min-w-0 gap-1 wrap-anywhere">
                 <span>{account.displayName}</span>
@@ -529,7 +534,7 @@ function WeChatBotDialog({
                   {account.ownerHint} · {accountState[account.state] ?? '待核实'}
                 </small>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="ms-auto flex min-w-0 flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   variant="ghost"

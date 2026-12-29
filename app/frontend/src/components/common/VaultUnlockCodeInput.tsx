@@ -1,15 +1,16 @@
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import { cn } from '@/lib/utils';
 
 /** ReUI-style segmented input with one accessible, masked numeric field.
  * It supports paste and keyboard selection without creating six password fields.
  */
-export function VaultUnlockCodeInput({ id, label, value, onChange, disabled = false }: {
+export function VaultUnlockCodeInput({ ref, id, label, value, onChange, disabled = false }: {
+  ref?: Ref<HTMLInputElement>;
   id: string; label: string; value: string; onChange: (value: string) => void; disabled?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
   return <div className="relative grid w-full max-w-[17rem] grid-cols-6 gap-1.5">
-    <input id={id} aria-label={label} type="password" inputMode="numeric" pattern="[0-9]{6}"
+    <input ref={ref} id={id} aria-label={label} type="password" inputMode="numeric" pattern="[0-9]{6}"
       autoComplete="off" spellCheck={false} maxLength={6} value={value} disabled={disabled}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       onChange={event => onChange(event.target.value.replace(/[^0-9]/g, '').slice(0, 6))}

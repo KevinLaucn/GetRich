@@ -363,8 +363,10 @@ pub async fn test_fedex(
         .filter(|c| c.environment == req.environment);
     let account_number =
         normal_text(req.account_number).or_else(|| prev.map(|c| c.account_number.clone()));
-    let api_key = normal_text(req.api_key).or_else(|| prev.map(|c| c.api_key.clone()));
-    let secret_key = normal_text(req.secret_key).or_else(|| prev.map(|c| c.secret_key.clone()));
+    let same_scope = prev.filter(|c| account_number.as_ref() == Some(&c.account_number));
+    let api_key = normal_text(req.api_key).or_else(|| same_scope.map(|c| c.api_key.clone()));
+    let secret_key =
+        normal_text(req.secret_key).or_else(|| same_scope.map(|c| c.secret_key.clone()));
 
     let (Some(account_number), Some(api_key), Some(secret_key)) =
         (account_number, api_key, secret_key)
@@ -610,8 +612,12 @@ pub async fn test_ups(
     let account_number =
         normal_text(req.account_number).or_else(|| prev.map(|c| c.account_number.clone()));
     let client_id = normal_text(req.client_id).or_else(|| prev.map(|c| c.client_id.clone()));
+    let same_scope = prev.filter(|c| {
+        account_number.as_ref() == Some(&c.account_number)
+            && client_id.as_ref() == Some(&c.client_id)
+    });
     let client_secret =
-        normal_text(req.client_secret).or_else(|| prev.map(|c| c.client_secret.clone()));
+        normal_text(req.client_secret).or_else(|| same_scope.map(|c| c.client_secret.clone()));
 
     let (Some(account_number), Some(client_id), Some(client_secret)) =
         (account_number, client_id, client_secret)
@@ -887,9 +893,14 @@ pub async fn test_yuntu(
         .map(|(_, c)| c)
         .filter(|c| c.environment == req.environment);
     let app_id = normal_text(req.app_id).or_else(|| prev.map(|c| c.app_id.clone()));
-    let app_secret = normal_text(req.app_secret).or_else(|| prev.map(|c| c.app_secret.clone()));
-    let source_key =
-        normal_text(req.source_key).or_else(|| prev.and_then(|c| c.source_key.clone()));
+    let same_scope = prev.filter(|c| app_id.as_ref() == Some(&c.app_id));
+    let app_secret =
+        normal_text(req.app_secret).or_else(|| same_scope.map(|c| c.app_secret.clone()));
+    // A blank draft explicitly clears SourceKey. Only an omitted field inherits it.
+    let source_key = match req.source_key {
+        Some(value) => normal_text(Some(value)),
+        None => same_scope.and_then(|c| c.source_key.clone()),
+    };
 
     let (Some(app_id), Some(app_secret)) = (app_id, app_secret) else {
         return json_ok(

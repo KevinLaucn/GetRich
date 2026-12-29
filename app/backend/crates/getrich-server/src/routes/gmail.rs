@@ -9,6 +9,7 @@ use getrich_core::contracts::{
 };
 use getrich_db::gmail::GmailOAuthTokens;
 use getrich_db::integration_settings::Provider;
+use getrich_integrations::gmail::types::GMAIL_AVATAR_SCOPES;
 use getrich_integrations::gmail::{
     GMAIL_REQUIRED_SCOPES, RequestPriority, build_authorization_url, exchange_code, fetch_userinfo,
     generate_pkce_challenge,
@@ -56,11 +57,8 @@ fn valid_client_secret(secret: &str) -> bool {
     !t.is_empty() && t.len() <= 512 && !t.chars().any(char::is_control)
 }
 
-fn required_scopes_vec() -> Vec<String> {
-    GMAIL_REQUIRED_SCOPES
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+fn scope_names(scopes: &[&str]) -> Vec<String> {
+    scopes.iter().map(|s| (*s).to_string()).collect()
 }
 
 fn to_config_response(
@@ -90,7 +88,8 @@ fn to_config_response(
             tracking_available,
             callback_url: gmail_callback_url(origin),
             pubsub_webhook_url: gmail_pubsub_webhook_url(origin),
-            required_scopes: required_scopes_vec(),
+            required_scopes: scope_names(GMAIL_REQUIRED_SCOPES),
+            optional_scopes: scope_names(GMAIL_AVATAR_SCOPES),
         },
         None => GmailIntegrationConfigurationResponse {
             configured: false,
@@ -109,7 +108,8 @@ fn to_config_response(
             tracking_available,
             callback_url: gmail_callback_url(origin),
             pubsub_webhook_url: gmail_pubsub_webhook_url(origin),
-            required_scopes: required_scopes_vec(),
+            required_scopes: scope_names(GMAIL_REQUIRED_SCOPES),
+            optional_scopes: scope_names(GMAIL_AVATAR_SCOPES),
         },
     }
 }
