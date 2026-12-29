@@ -41,6 +41,8 @@ function scheduleNextMinuteTick() {
 
 function ensureLifecycleListeners() {
   if (listeners.size > 0 && sharedTimer === null) {
+    const currentMinute = Math.floor(Date.now() / 60_000) * 60_000;
+    if (snapshot.nowMs !== currentMinute) emit();
     scheduleNextMinuteTick();
   }
   if (!visibilityBound && typeof document !== 'undefined') {
