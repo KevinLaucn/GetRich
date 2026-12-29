@@ -1210,6 +1210,14 @@ async fn run_provider_fixture() {
     // Allow staged OAuth / Pub/Sub setup without enabling incomplete push.
     let (_, initial_gmail) = request(&app, "GET", GMAIL_CONFIG, cookie, ORIGIN, Value::Null).await;
     assert_eq!(
+        initial_gmail["requiredScopes"],
+        json!(getrich_integrations::gmail::types::GMAIL_REQUIRED_SCOPES)
+    );
+    assert_eq!(
+        initial_gmail["optionalScopes"],
+        json!(getrich_integrations::gmail::types::GMAIL_AVATAR_SCOPES)
+    );
+    assert_eq!(
         initial_gmail["pubsubAudience"],
         format!("{ORIGIN}/webhooks/gmail/pubsub")
     );
@@ -1231,6 +1239,17 @@ async fn run_provider_fixture() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{saved_gmail}");
+    assert_eq!(saved_gmail["optionalScopes"], initial_gmail["optionalScopes"]);
+    let (changed_id, _) = request(
+        &app,
+        "PUT",
+        GMAIL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision":saved_gmail["revision"],"clientId":"other.apps.googleusercontent.com"}),
+    )
+    .await;
+    assert_eq!(changed_id, StatusCode::BAD_REQUEST);
     assert_eq!(saved_gmail["hasClientSecret"], true);
     assert!(!saved_gmail.to_string().contains(GMAIL_CLIENT_SECRET));
     assert_eq!(saved_gmail["pubsubEnabled"], false);
