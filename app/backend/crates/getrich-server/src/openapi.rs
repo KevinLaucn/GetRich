@@ -151,6 +151,8 @@ use utoipa::OpenApi;
         MailAccountsResponse,
         MailContact,
         MailTrackingState,
+        MailTrackingQuery,
+        MailTrackingResponse,
         BaseThread,
         MailThread,
         MailInboxResponse,

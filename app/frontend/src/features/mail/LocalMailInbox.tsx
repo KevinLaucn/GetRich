@@ -512,9 +512,14 @@ export function LocalInbox({
     if (isMailThreadId(thread.id)) enterMailThread(thread.id);
   };
 
-  async function openMailDraft(row: Pick<MailDraftIndexRow, 'id' | 'updatedAt'>) {
+  async function openMailDraft(target: Pick<MailDraftIndexRow, 'id' | 'updatedAt'> | { reply: LiveMailComposerSpec }, stayInReader = false) {
     if (!mailboxId) return;
-    if (draftProjections[draftTombstone(mailboxId, row.id)]) {
+    const saving = 'reply' in target
+      ? Object.values(draftProjections).some(({ owner, mailbox, row }) =>
+        owner === accountEmail && mailbox === mailboxId && row?.kind === 'reply' &&
+        row.thread === target.reply.thread && row.sourceMessageId === target.reply.sourceMessageId)
+      : draftProjections[draftTombstone(mailboxId, target.id)];
+    if (saving) {
       notify.info({ title: '草稿正在保存，请稍候。' });
       return;
     }
@@ -523,13 +528,37 @@ export function LocalInbox({
     openDraftAttempt.current = attempt;
     const generation = getCacheSessionGeneration();
     const originRoute = readMailThreadRoute();
+    const scope = getMemoryCacheScope();
     const originFolder = readMailFolderFromUrl({ onlyLive: true });
     const current = () => !attempt.signal.aborted && generation === getCacheSessionGeneration()
+      && scope === getMemoryCacheScope() && connectedDraftMailboxes.current.includes(mailboxId)
       && activeDraftMailbox.current === mailboxId && currentDraftOwner.current === accountEmail
       && readMailThreadRoute() === originRoute && readMailFolderFromUrl({ onlyLive: true }) === originFolder;
     let latest: StoredMailDraft | undefined;
     try {
-      latest = await localMailDraftStore(accountEmail, mailboxId).get(row.id);
+      const store = localMailDraftStore(accountEmail, mailboxId);
+      if ('reply' in target) {
+        const { thread, sourceMessageId } = target.reply;
+        if (!thread || !sourceMessageId) return;
+        const found = await store.findReply(thread, sourceMessageId);
+        if (!current()) return;
+        if (found === 'multiple') {
+          setDraftRevision((revision) => revision + 1);
+          notify.info({ title: '这封邮件有多份回复草稿，请在草稿箱选择要继续编辑的一份。' });
+          return;
+        }
+        if (found === 'pending') {
+          notify.info({ title: '此草稿正在发送，请等待完成或撤销发送。' });
+          return;
+        }
+        if (!found) {
+          setComposer(active => active ?? target.reply);
+          return;
+        }
+        latest = found;
+      } else {
+        latest = await store.get(target.id);
+      }
     } catch {
       if (current()) notify.error({ title: '无法读取本机草稿，请重试。' });
       return;
@@ -540,7 +569,8 @@ export function LocalInbox({
       notify.info({ title: '此草稿正在发送，请等待完成或撤销发送。' });
       return;
     }
-    if (latest?.updatedAt !== row.updatedAt) {
+    if (!latest || ('id' in target && latest.updatedAt !== target.updatedAt) ||
+        deletedDraftIds.current.has(draftTombstone(mailboxId, latest.id))) {
       setDraftRevision((revision) => revision + 1);
       notify.warning({ title: '本机草稿已在别处更改，请重新打开。' });
       return;
@@ -548,6 +578,7 @@ export function LocalInbox({
     const item: LiveMailComposerSpec = {
       ...latest.composer,
       ...(sendIntent ? { temporary: undefined } : {}),
+      localDraftId: latest.id,
       localDraftMailbox: mailboxId,
       localDraftUpdatedAt: latest.updatedAt,
       remoteDraftConflict: false,
@@ -557,12 +588,13 @@ export function LocalInbox({
       notify.warning({ title: '原发件邮箱未连接，草稿仍保存在本机。' });
       return;
     }
-    const targetThread = item.thread && isMailThreadId(item.thread) ? item.thread : null;
+    // An automatic resume stays in the open conversation, even after a merge.
+    const targetThread = !stayInReader && !('reply' in target) && item.thread && isMailThreadId(item.thread) ? item.thread : null;
     draftReturn.current = inDrafts && targetThread
-      ? { owner: accountEmail, mailbox: mailboxId, draftId: row.id, thread: targetThread }
+      ? { owner: accountEmail, mailbox: mailboxId, draftId: latest.id, thread: targetThread }
       : null;
     if (targetThread && targetThread !== originRoute) enterMailThread(targetThread);
-    setDraftFeedback({ id: row.id, text: '已保存到本机' });
+    setDraftFeedback({ id: latest.id, text: '已保存到本机' });
     setComposer(active => active ?? item);
   }
 
@@ -1463,7 +1495,12 @@ export function LocalInbox({
           onContactChange={onContactChange}
           canWrite={account.canWrite}
           onCompose={(next) => {
-            setComposer({ ...next, accountId: account.id });
+            const spec = { ...next, accountId: account.id };
+            if (spec.kind === 'reply') void openMailDraft({ reply: spec });
+            else {
+              openDraftAttempt.current?.abort();
+              setComposer(spec);
+            }
           }}
           sendFailures={sendFailures}
           sentAttempts={localSentAttempts.filter((attempt) => attempt.accountId === account.id)}
@@ -1486,7 +1523,7 @@ export function LocalInbox({
           formalDrafts={formalDraftList}
           activeComposerDraftId={composer?.localDraftId ?? null}
           activeComposerThreadId={composer && composer.kind !== 'new' ? (composer.thread ?? null) : null}
-          onResumeDraft={(draft) => void openMailDraft(draft)}
+          onResumeDraft={(draft) => void openMailDraft(draft, true)}
           onDeleteDraft={(draft) => void removeLocalDraft(account.id, draft.id, draft.updatedAt)}
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => toggleSidebarCollapsed(false)}

@@ -3043,6 +3043,172 @@ async fn router_auth_pubsub_role_and_supervisor() {
     .unwrap();
     assert_eq!(error["error"], "mail_cursor_expired");
 
+    let receipts = getrich_db::mail_archive::MailArchiveStore::new(pool.clone());
+    let pixel_db = std::env::var("GETRICH_GMAIL_PIXEL_TEST_DB_URL").unwrap();
+    let pixel = getrich_db::mail_archive::MailArchiveStore::new(
+        getrich_db::pool::open_url_pool(&pixel_db, 1).await.unwrap(),
+    );
+    let digest = "ac".repeat(32);
+    let grant = "gmail:real@example.com";
+    let client = "router-client-id";
+    let (mid, tid) = gmail_store
+        .resolve_sent_mail_local_refs(client, "google", grant, "gm-search-53")
+        .await
+        .unwrap()
+        .unwrap();
+    let msg = format!("676574726963682d6172636869766501{}", mid.simple());
+    let refs = msg.clone();
+    let tracking_request = |account: &str, ids: &str| {
+        let mut req = search_request("sent", None, None);
+        *req.uri_mut() = format!("/api/mail/tracking?account={account}&refs={ids}")
+            .parse()
+            .unwrap();
+        req
+    };
+    let mut anonymous = tracking_request(&acct_opaque, &refs);
+    anonymous.headers_mut().remove(header::COOKIE);
+    assert_eq!(
+        app.clone().oneshot(anonymous).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for invalid in [
+        "bad".to_owned(),
+        format!("{tid}:1700000001"),
+        vec![msg.clone(); 51].join(","),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(tracking_request(&acct_opaque, &invalid))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+    assert!(
+        receipts
+            .prepare_receipt(client, "google", grant, &digest)
+            .await
+            .unwrap()
+    );
+    receipts
+        .confirm_receipt(
+            client,
+            "google",
+            grant,
+            &digest,
+            "gm-search-53",
+            Some("th-search-53"),
+        )
+        .await
+        .unwrap();
+    let pending = read_page(
+        app.clone()
+            .oneshot(tracking_request(&acct_opaque, &refs))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(pending, json!({"opened": {}, "pending": [msg]}));
+    let identity_list = || {
+        let mut req = search_request("sent", Some("archive-search-needle-sent"), None);
+        req.headers_mut()
+            .insert("x-getrich-mail-identity", "1".parse().unwrap());
+        req
+    };
+    let list = read_page(app.clone().oneshot(identity_list()).await.unwrap()).await;
+    assert_eq!(list["threads"][0]["trackingMessageId"], msg);
+    assert_eq!(list["threads"][0]["originalThreadIds"], json!([tid]));
+    assert_eq!(list["threads"][0]["tracking"], "pending");
+    let legacy = read_page(
+        app.clone()
+            .oneshot(search_request(
+                "sent",
+                Some("archive-search-needle-sent"),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(legacy["threads"][0].get("trackingMessageId").is_none());
+    assert!(legacy["threads"][0].get("originalThreadIds").is_none());
+    assert_eq!(legacy["threads"][0]["tracking"], "pending");
+    pixel.record_pixel(&digest).await.unwrap();
+    let opened = read_page(
+        app.clone()
+            .oneshot(tracking_request(&acct_opaque, &refs))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let timestamp = opened["opened"][&msg].as_str().unwrap();
+    let list = read_page(app.clone().oneshot(identity_list()).await.unwrap()).await;
+    assert_eq!(list["threads"][0]["trackingOpenedAt"], timestamp);
+    assert!(chrono::DateTime::parse_from_rfc3339(timestamp).is_ok());
+    let other = read_page(
+        app.clone()
+            .oneshot(tracking_request(&readonly_account, &refs))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(other, json!({"opened": {}, "pending": []}));
+
+    // A newer tracked message can replace the receipt even though the visible
+    // row (a filtered search match) still represents the same conversation.
+    gmail_store
+        .upsert_archived_message(
+            ws,
+            acct,
+            &json!({
+                "id":"gm-second","thread_id":"th-search-53","subject":"second receipt",
+                "date":1700000054,"direction":"outbound","label_ids":["SENT"],
+                "from":[{"email":"real@example.com"}],"to":[{"email":"fixture@example.test"}]
+            }),
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+    let untracked = read_page(app.clone().oneshot(identity_list()).await.unwrap()).await;
+    assert_eq!(untracked["threads"][0]["originalThreadIds"], json!([tid]));
+    for field in ["trackingMessageId", "tracking", "trackingOpenedAt"] {
+        assert!(untracked["threads"][0][field].is_null(), "{field}");
+    }
+    let digest2 = "bd".repeat(32);
+    assert!(
+        receipts
+            .prepare_receipt(client, "google", grant, &digest2)
+            .await
+            .unwrap()
+    );
+    receipts
+        .confirm_receipt(
+            client,
+            "google",
+            grant,
+            &digest2,
+            "gm-second",
+            Some("th-search-53"),
+        )
+        .await
+        .unwrap();
+    let next_list = read_page(app.clone().oneshot(identity_list()).await.unwrap()).await;
+    let next = &next_list["threads"][0];
+    assert_eq!(next["tracking"], "pending");
+    let second_ref = next["trackingMessageId"].as_str().unwrap();
+    assert_ne!(second_ref, msg);
+    let both = read_page(
+        app.clone()
+            .oneshot(tracking_request(
+                &acct_opaque,
+                &format!("{msg},{second_ref}"),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(both["opened"][&msg], timestamp);
+    assert_eq!(both["pending"], json!([second_ref]));
+
     // The prior local substring search treated SQL wildcard characters as
     // literal user input. Server search must preserve that expectation.
     for search in ["%25", "%5F", "%5C", "literal%25%5F%5C"] {

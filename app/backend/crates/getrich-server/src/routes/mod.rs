@@ -391,6 +391,7 @@ pub fn build_openapi_router(
             .routes(routes!(mail::get_accounts))
             .routes(routes!(mail::get_contact_picture))
             .routes(routes!(mail::get_inbox))
+            .routes(routes!(mail::get_tracking))
             .routes(routes!(mail::get_desktop_sync))
             .routes(routes!(mail::get_thread))
             .routes(routes!(mail::get_thread_route))

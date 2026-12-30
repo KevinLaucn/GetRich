@@ -46,6 +46,8 @@ import {
 import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 import { downloadLocalAttachment, type LocalMailAttachmentEntry } from './mail-local-attachments';
 import { DateTimeText } from '@/components/common/datetime';
+import { formatDateTime, parseDateTime, useDateTimeState } from '@/lib/datetime';
+import { useMailTracking } from './useMailTracking';
 import { Spinner } from '@/components/ui/spinner';
 import { notify } from '@/components/common/notifications';
 import type { MailExportAction } from './mail-thread-export';
@@ -822,19 +824,26 @@ export function MailTranslateButton({
   );
 }
 
-export function MailOpenTrackingIndicator({
-  tracking,
-  openedAt: _openedAt,
-  showLabel = false,
-}: {
+interface TrackingProps {
   tracking?: 'opened' | 'pending' | string | null;
   openedAt?: string | null;
   showLabel?: boolean;
-}) {
-  if (tracking !== 'pending' && tracking !== 'opened') return null;
-  const opened = tracking === 'opened';
+  account?: string;
+  receiptRef?: string;
+}
+
+export function MailOpenTrackingIndicator(props: TrackingProps) {
+  if (props.tracking !== 'pending' && props.tracking !== 'opened' && !props.receiptRef) return null;
+  return <TrackingStatus {...props} />;
+}
+
+function TrackingStatus({ tracking, openedAt, showLabel, account = '', receiptRef = '' }: TrackingProps) {
+  const { prefs } = useDateTimeState();
+  const { opened, pending, at, element } = useMailTracking(account, receiptRef, tracking, openedAt);
+  if (!opened && !pending) return <span ref={element} aria-hidden="true" className="sr-only" />;
+  const parsed = opened && at ? parseDateTime(at, prefs) : null;
   const tooltipLabel = opened
-    ? '检测到图片加载（已打开），不代表对方已阅读'
+    ? parsed?.hasTime ? `${parsed.dateKey} ${formatDateTime(parsed.date, 'time', prefs)} 已打开` : '已打开'
     : '已发送，尚未检测到图片加载';
   const statusText = opened ? '已打开' : '未打开';
   return (
@@ -842,7 +851,9 @@ export function MailOpenTrackingIndicator({
       label={tooltipLabel}
       trigger={
         <span
-          data-mail-tracking={tracking}
+          ref={element}
+          data-mail-tracking={opened ? 'opened' : 'pending'}
+          aria-description={opened ? '检测到图片加载，不代表对方已阅读' : undefined}
           role="img"
           aria-label={tooltipLabel}
           className={

@@ -17,9 +17,9 @@ use getrich_core::contracts::{
     MailStarRequest, MailStarResponse, MailSyncBatchItem, MailSyncBatchQuery,
     MailSyncBatchResponse, MailSyncStatus, MailThread, MailThreadActionRequest,
     MailThreadCacheMode, MailThreadQuery, MailThreadResponse, MailThreadRouteQuery,
-    MailThreadRouteResponse, MailTotalCountResponse, MailTrackingState, MailTrashRequest,
-    MailTrashResponse, MailUnreadCountResponse, MailUnreadRequest, MailUnreadResponse, MailView,
-    MailWebhookStatusResponse,
+    MailThreadRouteResponse, MailTotalCountResponse, MailTrackingQuery, MailTrackingResponse,
+    MailTrackingState, MailTrashRequest, MailTrashResponse, MailUnreadCountResponse,
+    MailUnreadRequest, MailUnreadResponse, MailView, MailWebhookStatusResponse,
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
@@ -1426,9 +1426,68 @@ fn archive_inbox_page_handle(
 
 #[utoipa::path(
     get,
+    path = "/api/mail/tracking",
+    operation_id = "mailTracking",
+    params(MailTrackingQuery),
+    responses((status = 200, description = "mailTracking", body = MailTrackingResponse))
+)]
+pub async fn get_tracking(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailTrackingQuery>,
+) -> Response {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !getrich_core::validation::is_opaque_id(&q.account) || q.refs.len() > 3249 {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let refs: Vec<_> = q.refs.split(',').collect();
+    if refs.len() > 50 {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let Some(ids) = refs
+        .iter()
+        .map(|r| archived_message_id(r))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    let (acc, _) = match resolve_scoped_account(&state, &mail, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(archive) = &mail.archive else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
+    };
+    match archive
+        .visible_receipts(&cfg.app_id, cfg.region, &acc.grant_id, &ids)
+        .await
+    {
+        Ok(rows) => {
+            let mut opened = std::collections::BTreeMap::new();
+            let mut pending = Vec::new();
+            for (id, at) in rows {
+                let reference = archived_message_ref(id);
+                if let Some(at) = at {
+                    opened.insert(reference, at.to_rfc3339());
+                } else {
+                    pending.push(reference);
+                }
+            }
+            json_ok(StatusCode::OK, &MailTrackingResponse { opened, pending })
+        }
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+#[utoipa::path(
+    get,
     path = "/api/mail/inbox",
     operation_id = "mailInbox",
-    params(MailInboxQuery),
+    params(MailInboxQuery, ("X-GetRich-Mail-Identity" = Option<String>, Header, description = "Send 1 for tracked message and original thread identities")),
     responses((status = 200, description = "mailInbox", body = MailInboxResponse))
 )]
 pub async fn get_inbox(
@@ -1582,8 +1641,28 @@ pub async fn get_inbox(
                             .map(ToString::to_string)
                     })
                     .collect();
-                let tracking_map =
-                    load_tracking_map(&mail, &cfg, &acc.grant_id, &thread_refs, true).await;
+                let identities = headers
+                    .get("x-getrich-mail-identity")
+                    .is_some_and(|v| v == "1");
+                let metadata = if identities && !thread_refs.is_empty() {
+                    match archive
+                        .list_metadata(&cfg.app_id, cfg.region, &acc.grant_id, &thread_refs)
+                        .await
+                    {
+                        Ok(rows) => rows,
+                        Err(err) => {
+                            tracing::warn!(error = %err, "Mail list metadata unavailable");
+                            HashMap::new()
+                        }
+                    }
+                } else {
+                    HashMap::new()
+                };
+                let tracking_map = if !identities {
+                    load_tracking_map(&mail, &cfg, &acc.grant_id, &thread_refs, true).await
+                } else {
+                    HashMap::new()
+                };
 
                 let threads: Vec<MailThread> = page_items
                     .into_iter()
@@ -1596,12 +1675,28 @@ pub async fn get_inbox(
                         } else {
                             parse_contacts(item.get("participants"), 8)
                         };
-                        let tracking_entry = item
-                            .get("providerId")
-                            .and_then(|v| v.as_str())
-                            .and_then(|pid| tracking_map.get(pid));
-                        let tracking = tracking_entry.map(|(state, _)| *state);
-                        let tracking_opened_at = tracking_entry.and_then(|(_, at)| at.clone());
+                        let provider = item.get("providerId").and_then(Value::as_str);
+                        let meta = provider.and_then(|pid| metadata.get(pid));
+                        let tracking_message_id =
+                            meta.and_then(|m| m.message_id).map(archived_message_ref);
+                        let original_thread_ids =
+                            meta.map(|m| m.members.iter().map(ToString::to_string).collect());
+                        let legacy = provider.and_then(|pid| tracking_map.get(pid));
+                        let tracking_opened_at = meta
+                            .filter(|m| m.message_id.is_some())
+                            .and_then(|m| m.opened_at)
+                            .map(|at| at.to_rfc3339())
+                            .or_else(|| legacy.and_then(|(_, at)| at.clone()));
+                        let tracking = tracking_message_id
+                            .as_ref()
+                            .map(|_| {
+                                if tracking_opened_at.is_some() {
+                                    MailTrackingState::Opened
+                                } else {
+                                    MailTrackingState::Pending
+                                }
+                            })
+                            .or_else(|| legacy.map(|(state, _)| *state));
                         MailThread {
                             id: item
                                 .get("localId")
@@ -1621,6 +1716,8 @@ pub async fn get_inbox(
                             count: item.get("count").and_then(|v| v.as_u64()),
                             tracking,
                             tracking_opened_at,
+                            tracking_message_id,
+                            original_thread_ids,
                             conversation_id: item
                                 .get("conversationId")
                                 .and_then(Value::as_str)

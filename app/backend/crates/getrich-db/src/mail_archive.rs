@@ -11,6 +11,12 @@ pub struct MailArchiveStore {
     pool: PgPool,
 }
 
+pub struct MailListMetadata {
+    pub members: Vec<Uuid>,
+    pub message_id: Option<Uuid>,
+    pub opened_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MailArchiveBodyFill {
     Available,
@@ -458,6 +464,53 @@ impl MailArchiveStore {
             out.insert(key, opened);
         }
         Ok(out)
+    }
+
+    pub async fn list_metadata(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        refs: &[String],
+    ) -> Result<HashMap<String, MailListMetadata>, DbError> {
+        let rows = sqlx::query("SELECT * FROM facai.mail_list_metadata($1,$2,$3,$4)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(refs)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.get("provider_ref"),
+                    MailListMetadata {
+                        members: row.get("members"),
+                        message_id: row.get("message_id"),
+                        opened_at: row.get("opened_at"),
+                    },
+                )
+            })
+            .collect())
+    }
+
+    pub async fn visible_receipts(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Option<DateTime<Utc>>)>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT message_id, opened_at FROM facai.visible_mail_receipts($1,$2,$3,$4)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn list_receipt_details(

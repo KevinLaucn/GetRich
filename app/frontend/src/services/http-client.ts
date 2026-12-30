@@ -256,6 +256,7 @@ function operationHeaders(id: string): Record<string, string> | undefined {
   if (id === 'mailSend') return { 'x-getrich-mail-send-protocol': '4' };
   if (id === 'mailSendStatus') return { 'x-getrich-mail-send-protocol': '3' };
   if (id === 'mailHealthSummary') return { 'x-getrich-mail-health': '2' };
+  if (id === 'mailInbox') return { 'x-getrich-mail-identity': '1' };
   return id === 'mailThread' || id === 'mailMessage'
     ? { 'x-getrich-mail-sent': '1', 'x-getrich-mail-assets': '1' }
     : undefined;

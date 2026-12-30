@@ -123,7 +123,11 @@ regression: try {
     : '';
   const accountId = 'a'.repeat(64);
   const threadId = '00000000-0000-4000-8000-000000000001';
-  const messageId = 'c'.repeat(64);
+  const trackingAudit = process.argv.includes('--tracking-only');
+  const trackingDesktop = trackingAudit && process.argv.includes('--desktop');
+  const messageId = trackingAudit ? '676574726963682d6172636869766501' + 'c'.repeat(32) : 'c'.repeat(64);
+  const earlierMessage = '676574726963682d6172636869766501' + 'b'.repeat(32);
+  if (trackingAudit) await call('Emulation.setTimezoneOverride', {timezoneId:'Asia/Shanghai'});
   const attachmentId = 'd'.repeat(64);
   const replyReconcile = process.argv.includes('--reply-reconcile-only');
   const optimisticSent = process.argv.includes('--sent-optimistic-only');
@@ -147,8 +151,9 @@ regression: try {
     source: `{
  const email='unread-qa@example.test';
  const account=${JSON.stringify(accountId)};
- const thread=${JSON.stringify(threadId)};
- const message=${JSON.stringify(messageId)};
+ const recovering = ${trackingDesktop} && sessionStorage.getItem('review-sqlite')==='yes';
+ const thread=recovering?'00000000-0000-4000-8000-000000000077':${JSON.stringify(threadId)};
+ const message=recovering?'676574726963682d6172636869766501'+'7'.repeat(32):${JSON.stringify(messageId)};
  const attachment=${JSON.stringify(attachmentId)};
  const picture='e'.repeat(64);
  const vector='f'.repeat(64);
@@ -181,6 +186,39 @@ regression: try {
  window.composeReads=0;
  window.signatureSends=[];
  window.threadActions=[];
+ window.receiptReads=[];
+ window.claims=[];
+ window.pageReads=0;
+ window.receipts={};
+ if (${trackingAudit}) document.hasFocus=()=>true;
+ if (${trackingDesktop}) {
+   const server='https://tracking.example.test';
+   window.trackingBridgeReads=0;
+   window.__TAURI_INTERNALS__ = {invoke:async (cmd,args)=>{
+     if(cmd==='desktop_bootstrap_state') return {activeServer:server,activeAccount:[server,email]};
+     if(cmd==='desktop_restore_session') return true;
+     if(cmd==='desktop_update_status') return {state:'idle',currentVersion:'0.0.0-fixture'};
+     if(cmd==='desktop_sync_status') return {phase:'completed',syncedThreads:0};
+     if(cmd==='desktop_mail_thread_local' && recovering) {
+       window.localThreadRead=true;
+       return {source:'sqlite',messages:[{id:message,originalThreadId:thread,subject:'SQLite receipt review',
+         snippet:'Offline',unread:false,from:[{name:'Fixture',email:'first@example.test'}],
+         to:[{name:'Contact',email:'recipient@example.test'}],cc:[],timestamp:1800000000,
+         body:'',bodyMissing:true,sent:true,files:[],attachments:[],inlineIds:[]}],nextCursor:null};
+     }
+     if(cmd==='desktop_http_request'){
+       if(args.serverUrl!==server) throw Error('Unexpected desktop server');
+       const {path,method,headers,body}=args.request;
+       if (path.startsWith('/api/mail/thread?') && recovering) {
+         return {status:503,body:JSON.stringify({error:'storage_error'}),headers:{'content-type':'application/json'}};
+       }
+       if (path.startsWith('/api/mail/tracking?')) window.trackingBridgeReads++;
+       const response=await window.fetch(new Request(new URL(path,location.origin),{method,headers,body}));
+       return {status:response.status,body:await response.text(),headers:Object.fromEntries(response.headers)};
+     }
+     return null;
+   }};
+ }
  window.mailReadChecks=[];
  const clickAnchor=HTMLAnchorElement.prototype.click;
  HTMLAnchorElement.prototype.click=function() {
@@ -197,6 +235,28 @@ regression: try {
 
    const readPayload=async () => init?.body ? JSON.parse(init.body) : uri.clone().json();
    const u=new URL(uri instanceof Request ? uri.url : uri,location.origin);
+   if (${trackingAudit}) {
+     if (u.pathname==='/api/account/notifications/wait') return new Promise(resolve=>{
+       window.offerOpen=()=>resolve(Response.json({event:{
+         id:'a'.repeat(32),receipt:'d097d005-b3b3-4416-8eed-d1b27d1c683c',kind:'mail_new',mailNotice:'opened',
+         workspaceScope:'local-preview',recipient:'local-preview:'+email,sourceAccountId:account,
+         createdAt:new Date().toISOString(),previewRedacted:false,title:'Fixture open',description:'Receipt',
+         target:{type:'mail_thread',threadId:thread},path:'/app/mail?thread='+thread
+       }}));
+     });
+     if (u.pathname==='/api/account/notifications/claim') {
+       window.claims.push(await readPayload());
+       return Response.json({accepted:false});
+     }
+     if (u.pathname==='/api/mail/inbox' || u.pathname==='/api/mail/thread') window.pageReads++;
+     if (u.pathname==='/api/mail/tracking') {
+       window.receiptReads.push([u.searchParams.get('account'),u.searchParams.get('refs')]);
+       const ids=u.searchParams.get('refs').split(',');
+       if (recovering && !window.reconnected) return Response.json({error:'storage_error'},{status:503});
+       return Response.json({opened:Object.fromEntries(ids.filter(id=>window.receipts[id]).map(id=>[id,window.receipts[id]])),
+         pending:ids.filter(id=>!window.receipts[id])});
+     }
+   }
    if (${process.argv.includes('--crm-link-on-demand')} && u.pathname.startsWith('/api/account/')) {
      const targetId = '00000000-0000-4000-8000-000000000099';
      const when='2026-01-01T12:00:00Z';
@@ -299,9 +359,9 @@ regression: try {
    if(u.pathname==='/api/integrations/gmail') return Promise.resolve(Response.json({trackingAvailable:false,callbackUrl:'',configured:{name:'Fixture',applicationId:'fixture',region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
    if(u.pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({
      mailRemoteImagesEnabled: sessionStorage.getItem('reader-images')==='on',
-     mailRemoteImagesMode:sessionStorage.getItem('reader-images')==='on'?'always':sessionStorage.getItem('reader-images')==='never'?'never':'manual',mailOpenTrackingEnabled:${threadHeaderAudit},mailBlockTrackersEnabled:true,
+     mailRemoteImagesMode:sessionStorage.getItem('reader-images')==='on'?'always':sessionStorage.getItem('reader-images')==='never'?'never':'manual',mailOpenTrackingEnabled:${threadHeaderAudit || trackingAudit},mailBlockTrackersEnabled:true,
      mailNotificationsEnabled:false,mailNotificationScope:'all',mailNotificationPreview:true,mailNotificationSound:false,
-     quietHoursEnabled:false,quietHoursStart:'22:00',quietHoursEnd:'08:00',browserNotificationsEnabled:false,
+     quietHoursEnabled:${trackingAudit},quietHoursStart:${trackingAudit}?'00:00':'22:00',quietHoursEnd:${trackingAudit}?'23:59':'08:00',browserNotificationsEnabled:false,
      mailDefaultSendAccount:'primary',mailDefaultReplyMode:'reply',mailUndoSendSeconds:0,mailAutoArchiveOnSend:false,mailBlockedSenders:[]
    }));
    if(u.pathname.endsWith('/mail/accounts'))
@@ -402,6 +462,19 @@ regression: try {
        await new Promise((resolve) => { window.releaseMailList = resolve; });
      }
      const row={id:thread,subject:'Fixture',unread:true,starred:window.starred===true,hasAttachments:true,snippet:'One thread only',timestamp:1800000000,participants:[{name:'Fixture',email:'fixture@example.test'}],count:1};
+     if (${trackingAudit}) {
+       const headers = new Headers(init?.headers ?? (uri instanceof Request ? uri.headers : undefined));
+       if(headers.get('x-getrich-mail-identity')!=='1') throw Error('Missing message identity opt-in');
+       row.trackingMessageId=window.changedReceipt ? message : '${earlierMessage}';
+       if(window.changedReceipt) row.snippet='New pending recipient';
+       if(!window.omitReceipt) row.tracking='pending';
+     }
+     if(sessionStorage.getItem('merged-reply')==='yes') {
+       row.originalThreadIds=[${JSON.stringify(deliveredThread)},'00000000-0000-4000-8000-000000000009'];
+       row.conversationId=thread;
+       row.isMerged=true;
+       row.providerThreadCount=2;
+     }
      const today = new Date();
      today.setHours(9, 7, 0, 0);
      const yesterday = new Date(today);
@@ -436,8 +509,12 @@ regression: try {
        '<div class="gmail_quote gmail_quote_container"><div class="gmail_attr">Author wrote:</div><blockquote class="gmail_quote">'.repeat(depth) +
        '<p>Oldest message</p>' + '</blockquote></div>'.repeat(depth));
    }
-   if (${threadHeaderAudit} && original.id===message) {
-     original.tracking='opened';
+   if (sessionStorage.getItem('merged-reply') === 'yes') {
+     original.originalThreadId = ${JSON.stringify(deliveredThread)};
+     original.conversationId = thread;
+   }
+   if (${threadHeaderAudit || trackingAudit} && original.id===message) {
+     if (!window.omitReceipt) original.tracking=${trackingAudit} ? 'pending' : 'opened';
      original.sent=true;
      original.from=[{email:'first@example.test',name:'Fixture'}];
      original.timestamp=Math.floor(Date.now()/1000);
@@ -648,6 +725,68 @@ regression: try {
     await check("[...document.querySelectorAll('.mx-thread-trigger')].some(el=>el.getAttribute('aria-expanded')==='true')");
     await check("[...document.querySelectorAll('.mx-provider-message')].some(el=>el.shadowRoot?.querySelector('img[alt=Logo]')?.naturalWidth===1)");
   };
+
+  if (trackingAudit) {
+    const label = "document.querySelector('[data-mail-tracking=opened]')?.getAttribute('aria-label')";
+    const reads = '[window.pageReads,window.mailBodyReads]';
+    await openPath('/app/mail?tab=sent');
+    await check("!!document.querySelector('.mx-row [data-mail-tracking=pending]') && window.receiptReads.length>0");
+    await check("typeof window.offerOpen==='function'");
+    assert.deepEqual(await evaluate('window.receiptReads[0]'),[accountId,earlierMessage]);
+    const listReads=await evaluate(reads);
+    await evaluate(`window.receipts['${earlierMessage}']='2026-12-30T05:15:20Z';window.offerOpen()`);
+    await check(label+"==='2026-12-30 13:15 已打开'");
+    await check("window.claims[0]?.accept===false");
+    assert.deepEqual(await evaluate(reads),listReads);
+    assert.equal(await evaluate("!!document.querySelector('[data-sonner-toast]')"),false);
+    // Same mailbox, conversation, seconds and count. Only the tracked
+    // message has changed, so the old open cannot apply.
+    await evaluate("window.changedReceipt=true;window.dispatchEvent(new Event('offline'))");
+    await evaluate("window.dispatchEvent(new Event('online'))");
+    await check("document.body.innerText.includes('New pending recipient') && !!document.querySelector('.mx-row [data-mail-tracking=pending]')");
+    await check(`window.receiptReads.at(-1)[1]==='${messageId}'`);
+    await click('.mx-row');
+    await check("!!document.querySelector('.mx-thread-header-meta [data-mail-tracking=pending]') && window.mailBodyReads>0");
+    await check(`window.receiptReads.at(-1)[1]==='${messageId}'`);
+    const threadReads=await evaluate(reads);
+    await evaluate(`window.receipts={'${messageId}':'2026-12-30T05:16:01Z'}`);
+    // No notification, focus change or manual refresh.
+    await wait(5000);
+    await check(label+"==='2026-12-30 13:16 已打开'");
+    const point = await evaluate("(()=>{const r=document.querySelector('[data-mail-tracking]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+    await check("document.querySelector('.mx-action-tip[data-open]')?.textContent==='2026-12-30 13:16 已打开'");
+    await evaluate(`window.receipts={'${messageId}':'2026-12-30T05:18:00Z'};window.dispatchEvent(new Event('online'))`);
+    await check(label+"==='2026-12-30 13:18 已打开'");
+    const count=await evaluate('window.receiptReads.length');
+    await evaluate(`window.receipts={'${messageId}':'2026-12-30T05:14:00Z'};window.dispatchEvent(new Event('focus'))`);
+    await check('window.receiptReads.length>'+count);
+    await wait(150);
+    assert.equal(await evaluate(label),'2026-12-30 13:18 已打开');
+    assert.deepEqual(await evaluate(reads),threadReads);
+    if (trackingDesktop) assert.equal(await evaluate('window.trackingBridgeReads===window.receiptReads.length'),true);
+    assert.equal(await evaluate("!!document.querySelector('[data-sonner-toast]')"),false);
+    await evaluate("window.omitReceipt=true;history.back()");
+    await check("!!document.querySelector('.mx-row') && location.search==='?tab=sent'");
+    await check(label+"==='2026-12-30 13:18 已打开'");
+    await click('.mx-row');
+    await check("!!document.querySelector('.mx-thread-header-meta') && "+label+"==='2026-12-30 13:18 已打开'");
+    if (trackingDesktop) {
+      await evaluate("sessionStorage.setItem('review-sqlite','yes')");
+      await openPath('/app/mail?tab=sent');
+      await check("!!document.querySelector('.mx-row')");
+      await click('.mx-row');
+      await check("window.localThreadRead && !!document.querySelector('.mx-thread-header-meta')");
+      await check("window.receiptReads.some(([,refs])=>refs.includes('676574726963682d6172636869766501'+'7'.repeat(32)))");
+      assert.equal(await evaluate("!!document.querySelector('.mx-thread-header-meta [data-mail-tracking]')"),false);
+      await evaluate("window.dispatchEvent(new Event('offline'))");
+      await evaluate(`window.reconnected=true;window.receipts['676574726963682d6172636869766501'+'7'.repeat(32)]='2026-12-30T05:20:00Z';window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));window.offerOpen?.()`);
+      await check("document.querySelector('.mx-thread-header-meta [data-mail-tracking]')?.getAttribute('aria-label')==='2026-12-30 13:20 已打开'");
+      assert.equal(await evaluate('window.trackingBridgeReads===window.receiptReads.length'),true);
+    }
+    console.log('Sent and reader tracking: muted offer, missed event, local tooltip, online/focus and stale receipts verified.');
+    break regression;
+  }
 
   if (contactAvatarsOnly) {
     await openLetter();
@@ -1534,6 +1673,18 @@ regression: try {
     await call('Input.insertText', {text:'Return to drafts fixture'});
     await click(modal + ' button[aria-label="关闭"]');
     await check(`!document.querySelector('${modal}') && !!document.querySelector('.mx-thread-trigger')`);
+    await check("document.querySelector('.mx-thread-draft-card')?.textContent.includes('Return to drafts fixture')");
+    for (const entry of ['toolbar','message']) {
+      if (entry === 'toolbar') await click('[data-mail-action=reply]:not(:disabled)');
+      else {
+        await click('.mx-thread-card button[aria-label^="更多操作"]');
+        await check("[...document.querySelectorAll('[role=menuitem]')].some(btn=>btn.textContent.trim()==='回复')");
+        await evaluate("[...document.querySelectorAll('[role=menuitem]')].find(btn=>btn.textContent.trim()==='回复').click()");
+      }
+      await check(`document.querySelector('${editor}')?.textContent.includes('Return to drafts fixture')`);
+      await click(modal + ' button[aria-label="关闭"]');
+      await check(`!document.querySelector('${modal}') && document.querySelectorAll('.mx-thread-draft-card').length===1`);
+    }
     await evaluate("[...document.querySelectorAll('.mx-folder')].find(el=>el.textContent.trim().startsWith('草稿')).click()");
     await check("document.querySelector('.mx-heading h1')?.textContent==='草稿' && document.querySelector('.mx-row')?.textContent.includes('Return to drafts fixture')");
     // Opening a saved reply navigates to its source conversation. Hold the
@@ -1551,7 +1702,90 @@ regression: try {
     await click(modal + ' button[aria-label="关闭"]');
     await check(`!document.querySelector('${modal}') && location.search==='?tab=drafts' && document.querySelector('.mx-heading h1')?.textContent==='草稿' && document.querySelector('.mx-row')?.textContent.includes('Return to drafts fixture')`);
     assert.equal(await evaluate('window.signatureSends.length'),0);
-    console.log('Saved reply draft returns to its list after close with both delayed and completed thread resolution; an ordinary thread reply stays in its thread.');
+    // Simulate a merge: the displayed conversation keeps its id but the
+    // selected message belongs to a different underlying provider thread.
+    await evaluate("sessionStorage.setItem('merged-reply','yes')");
+    await openLetter();
+    const savedId = await evaluate(`(async () => {
+      const {localMailDraftStore} = await import('/src/features/mail/local-mail-drafts.ts');
+      const mailbox = '${accountId}';
+      const store = localMailDraftStore('unread-qa@example.test',mailbox);
+      const rows = await store.listIndex();
+      if(rows.length!==1) throw Error('Reply created duplicate drafts');
+      const saved = await store.get(rows[0].id);
+      const original = saved.composer.original;
+      const thread = '${deliveredThread}';
+      const copy = (id,patch={}) => store.update(id,()=>({
+        ...saved,id,composer:{...saved.composer,thread,localDraftId:id,...patch}
+      }));
+      await copy('forward',{kind:'forward'});
+      await copy('other-message',{original:{...original,id:'e'.repeat(64)}});
+      await copy('other-mailbox',{accountId:'b'.repeat(64)});
+      await copy('temporary',{temporary:true});
+      if(await store.findReply(thread,original.id)) throw Error('Wrong reply identity');
+      await copy('submitting',{retryPayload:{requestKey:'synthetic'}});
+      if(await store.findReply(thread,original.id)!=='pending') throw Error('Send intent opened for editing');
+      for(const id of ['submitting','forward','other-message','other-mailbox','temporary']) await store.removeIf(id,()=>true);
+      const file=new File(['sample'],'draft-proof.txt',{type:'text/plain'});
+      await copy('merged',{replyMode:'replyAll',draftKind:'replyAll',draft:{...saved.composer.draft,
+        to:'edited@example.test',signature:'<p>Retained signature</p>',files:[file.name],
+        localAttachments:[{id:'proof',name:file.name,size:file.size,file}]}});
+      await store.removeIf(saved.id,()=>true);
+      return saved.id;
+    })()`);
+    assert.ok(savedId);
+    await openPath('/app/mail');
+    await check("!!document.querySelector('.mx-row .mx-list-draft-badge')");
+    await click('.mx-row');
+    await check("document.querySelectorAll('.mx-thread-draft-card').length===1 && document.querySelector('.mx-thread-draft-card').textContent.includes('Return to drafts fixture')");
+    assert.equal(await evaluate("!!document.querySelector('.mx-thread-reply-prompt')"),false);
+    await click('.mx-thread-draft-card');
+    await check(`document.querySelector('${editor}')?.textContent.includes('Return to drafts fixture')`);
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('thread')"),threadId);
+    await click(modal+' button[aria-label="关闭"]');
+    await check(`!document.querySelector('${modal}') && document.querySelectorAll('.mx-thread-draft-card').length===1`);
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await check(`document.querySelector('${editor}')?.textContent.includes('Return to drafts fixture')`);
+    await check(`document.querySelector('${modal} .mx-compose-addresses')?.textContent.includes('edited@example.test')`);
+    await check(`document.querySelector('${modal}')?.textContent.includes('draft-proof.txt')`);
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('thread')"),threadId);
+    await evaluate(`document.querySelector('${editor}').focus()`);
+    await call('Input.insertText',{text:'Stored edit'});
+    await click(modal+' button[aria-label="关闭"]');
+    await check(`!document.querySelector('${modal}')`);
+    await evaluate(`(async () => {
+      const {localMailDraftStore}=await import('/src/features/mail/local-mail-drafts.ts');
+      const store=localMailDraftStore('unread-qa@example.test','${accountId}');
+      const draft=await store.get('merged');
+      const spec=draft.composer;
+      if(!spec.draft.editorState.includes('Stored edit') || spec.replyMode!=='replyAll' ||
+          spec.draft.signature!=='<p>Retained signature</p>' ||
+          await spec.draft.localAttachments[0].file.text()!=='sample') throw Error('Draft fields lost');
+      await store.update('second',()=>({...draft,id:'second',composer:{...spec,localDraftId:'second'}}));
+    })()`);
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await check("document.body.innerText.includes('多份回复草稿')");
+    assert.equal(await evaluate(`!!document.querySelector('${modal}')`),false);
+    // Another window can save a draft after this reader rendered its quick reply.
+    await evaluate(`(async () => {
+      const {localMailDraftStore}=await import('/src/features/mail/local-mail-drafts.ts');
+      const store=localMailDraftStore('unread-qa@example.test','${accountId}');
+      await store.removeIf('second',()=>true);
+      const row=await store.get('merged');
+      await store.update('merged',()=>({...row,temporary:true}));
+    })()`);
+    await openLetter();
+    await check("!!document.querySelector('.mx-thread-reply-prompt')");
+    await evaluate(`(async () => {
+      const {localMailDraftStore}=await import('/src/features/mail/local-mail-drafts.ts');
+      const store=localMailDraftStore('unread-qa@example.test','${accountId}');
+      await store.update('merged',row=>({...row,temporary:false}));
+    })()`);
+    await click('.mx-thread-reply-prompt');
+    await check(`document.querySelector('${editor}')?.textContent.includes('Stored edit')`);
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('thread')"),threadId);
+    assert.equal(await evaluate('window.signatureSends.length'),0);
+    console.log('Reply drafts: toolbar, message menu, Drafts list, merged quick reply, identity, restored fields and duplicate protection passed.');
     break regression;
   }
 
@@ -1771,6 +2005,7 @@ regression: try {
     const detailDate = '.mx-thread-card[data-open] .mx-thread-meta:not([hidden]) time';
     const exp = (selector) => 'document.querySelector(' + JSON.stringify(selector) + ')';
     await check(`!!${exp('[data-mail-tracking=opened]')}`);
+    assert.equal(await evaluate(`${exp('[data-mail-tracking=opened]')}.getAttribute('aria-label')`), '已打开');
     await check(`/今天.*\\d+:\\d+/.test(${exp(header + ' .mx-thread-date time')}.textContent)`);
     const spacing = await evaluate(`(() => {
       const meta = ${exp(header + ' .mx-thread-header-meta')};

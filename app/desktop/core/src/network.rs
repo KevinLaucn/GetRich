@@ -948,6 +948,8 @@ impl DesktopHttpClient {
                 builder = builder.header("x-getrich-mail-sent", "1");
             } else if k.eq_ignore_ascii_case("x-getrich-mail-assets") && v == "1" {
                 builder = builder.header("x-getrich-mail-assets", "1");
+            } else if k.eq_ignore_ascii_case("x-getrich-mail-identity") && v == "1" {
+                builder = builder.header("x-getrich-mail-identity", "1");
             } else if k.eq_ignore_ascii_case("x-getrich-mail-send-protocol")
                 && matches!(v.as_str(), "2" | "3" | "4")
             {

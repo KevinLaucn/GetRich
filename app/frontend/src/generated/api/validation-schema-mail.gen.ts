@@ -573,6 +573,11 @@ export const zMailTotalCountResponse = z.strictObject({
     totalCount: z.int().gte(0).nullable()
 });
 
+export const zMailTrackingResponse = z.strictObject({
+    opened: z.record(z.string(), z.string()),
+    pending: z.array(z.string())
+});
+
 export const zMailMessageDetail = z.strictObject({
     attachments: z.array(zMailAttachmentMeta),
     body: z.string(),
@@ -973,6 +978,11 @@ export const zMailThreadRouteQuery2 = z.object({
 
 export const zMailTotalCountQuery = z.object({
     account: z.string().regex(/^[a-f0-9]{64}$/)
+});
+
+export const zMailTrackingQuery2 = z.object({
+    account: z.string().regex(/^[a-f0-9]{64}$/),
+    refs: z.string().min(1).max(3249)
 });
 
 export const zMailTrashBody = zMailTrashRequest;

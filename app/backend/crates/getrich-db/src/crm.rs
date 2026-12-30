@@ -1722,6 +1722,8 @@ impl CrmStore {
                         count: Some(msg_count.max(0) as u64),
                         tracking: None,
                         tracking_opened_at: None,
+                        tracking_message_id: None,
+                        original_thread_ids: None,
                         conversation_id: conversation_id.map(|id| id.to_string()),
                         is_merged: Some(providers > 1),
                         provider_thread_count: Some(providers as u32),

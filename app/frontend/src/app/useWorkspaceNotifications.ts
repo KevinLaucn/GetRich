@@ -36,6 +36,7 @@ import type {
 } from '@/services/http-client';
 import { usesAccountApi, usesWebAccountApi } from '@/services/auth/account-session';
 import { advanceNotificationPreview, type PreviewWatermark } from '@/features/mail/mail-notification-preview';
+import { refreshMailTracking } from '@/features/mail/useMailTracking';
 import { hasMailFeedback, markMailFeedback } from '@/features/mail/mail-feedback-receipts';
 
 const interval = 60_000;
@@ -393,6 +394,7 @@ export function useWorkspaceNotifications(active: boolean, profile: WorkspaceNot
       const mail = event.kind === 'mail_new';
       const chat = event.kind === 'chat_message';
       const opened = event.mailNotice === 'opened';
+      if (mail && opened) refreshMailTracking(scopeKey, event.sourceAccountId);
       const sendFailed = event.mailNotice === 'send_failed' ||
         (mail && event.mailNotice == null && event.path === mailSendFailedPath);
       const mutationFailed = event.mailNotice === 'mutation_failed';
@@ -462,7 +464,7 @@ export function useWorkspaceNotifications(active: boolean, profile: WorkspaceNot
         mutationFailed ? '请刷新邮件并核对实际状态。' : chat ? '您有一条新私信。' :
         mail ? '您有一封新邮件。' : '您有一条新的任务提醒。');
       const email = preview && mail && !alert && !opened ? event.senderEmail ?? undefined : undefined;
-      if (offered !== 'fallback' && mail && !alert) {
+      if (offered !== 'fallback' && mail && !alert && !opened) {
         invalidateAccountMail(event.sourceAccountId,
           event.target.type === 'mail_thread' && isMailThreadId(event.target.threadId) ? [event.target.threadId] : []);
       } else if (offered !== 'fallback' && chat) invalidateChatNotification(event.target);

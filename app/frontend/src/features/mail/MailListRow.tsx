@@ -17,6 +17,8 @@ export interface MailListRowMessage {
   folder: string;
   star?: boolean;
   tracking?: 'opened' | 'pending' | null;
+  trackingOpenedAt?: string | null;
+  trackingMessageId?: string | null;
   date?: string | null;
   clock?: string | null;
   time?: string | null;
@@ -44,6 +46,7 @@ export interface MailListRowProps {
   canSetStar?: boolean;
   canCopyThreadLink?: boolean;
   showTracking?: boolean;
+  trackingAccount?: string;
   sendFailure?: MailRowSendFailure;
   sendStatus?: string;
   showActions?: boolean;
@@ -82,6 +85,7 @@ export function MailListRow({
   canSetStar,
   canCopyThreadLink,
   showTracking,
+  trackingAccount,
   sendFailure,
   sendStatus,
   showActions = true,
@@ -157,7 +161,14 @@ export function MailListRow({
           )}
           {message.star && <Star className="size-3.25 mx-star" aria-label="已收藏" />}
           {hasAttachments && <Paperclip className="size-3.25" aria-label="有附件" />}
-          {showTracking && <MailOpenTrackingIndicator tracking={message.tracking} />}
+          {showTracking && (
+            <MailOpenTrackingIndicator
+              tracking={message.tracking}
+              openedAt={message.trackingOpenedAt}
+              account={trackingAccount}
+              receiptRef={message.trackingMessageId ?? undefined}
+            />
+          )}
           <MailDate message={message} list />
         </span>
       </span>

@@ -2179,6 +2179,20 @@ pub struct MailThread {
     )]
     pub tracking_opened_at: Option<String>,
     #[serde(
+        rename = "trackingMessageId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(pattern = r"^[a-f0-9]{64}$", nullable = false)]
+    pub tracking_message_id: Option<String>,
+    #[serde(
+        rename = "originalThreadIds",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub original_thread_ids: Option<Vec<String>>,
+    #[serde(
         rename = "conversationId",
         default,
         skip_serializing_if = "Option::is_none"
@@ -3477,6 +3491,26 @@ impl MailView {
             MailView::Trash => "trash",
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct MailTrackingQuery {
+    #[schema(pattern = r"^[a-f0-9]{64}$")]
+    #[param(pattern = r"^[a-f0-9]{64}$")]
+    pub account: String,
+    /// Up to 50 comma-separated archive message handles.
+    #[schema(min_length = 1, max_length = 3249)]
+    #[param(min_length = 1, max_length = 3249)]
+    pub refs: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailTrackingResponse {
+    pub pending: Vec<String>,
+    /// Only confirmed opens, keyed by the requested reference. Values are RFC 3339.
+    pub opened: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]

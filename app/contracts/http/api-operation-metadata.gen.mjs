@@ -1391,6 +1391,17 @@ export const apiOperationMetadata = {
       "account": "string"
     }
   },
+  "mailTracking": {
+    "method": "GET",
+    "path": "/api/mail/tracking",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": [],
+    "queryTypes": {
+      "account": "string",
+      "refs": "string"
+    }
+  },
   "mailTranslationMessageGet": {
     "method": "GET",
     "path": "/api/account/mail-translation/message",

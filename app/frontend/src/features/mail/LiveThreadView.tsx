@@ -34,7 +34,7 @@ import { hydrateThreadFromIdb, mailBodyQuery, mailMessageBodyRevision, mailThrea
 import { getMailReadProjection, mailReadObservations, subscribeMailReadProjection } from './mail-read-projection';
 import { useLiveContactPictures } from './useLiveContactPictures';
 import type { BaseThread, MailThreadResponse } from '@/services/http-client';
-import { type MailDraftIndexRow } from './local-mail-drafts';
+import { projectThreadDrafts, type MailDraftIndexRow } from './local-mail-drafts';
 import { type LiveMessageDetail, type BlockedSenderEntry, type OptimisticMailReply, type MailContactSelection, dateFields, subject, display, addressList, getErrorInfo, MailState, MailLoading, MailReadError, type OpenedThread, readMailBlockSender, readLatestMailSource } from './live-mail-workspace-shared';
 
 interface LiveThreadProps {
@@ -63,8 +63,10 @@ interface LiveThreadProps {
   onUnblockSender?: (sender: ResolvedBlockSender) => Promise<void>;
   optimisticReplies?: OptimisticMailReply[];
   onClearOptimisticReply?: (requestKey: string) => void;
-  threadDrafts?: readonly MailDraftIndexRow[];
-  isReplying?: boolean;
+  formalDrafts: readonly MailDraftIndexRow[];
+  originalThreadIds?: readonly string[];
+  activeComposerDraftId?: string | null;
+  activeComposerThreadId?: string | null;
   onResumeDraft?: (draft: MailDraftIndexRow) => void;
   onDeleteDraft?: (draft: MailDraftIndexRow) => void;
 }
@@ -92,8 +94,10 @@ export function LiveThread({
   onUnblockSender,
   optimisticReplies = [],
   onClearOptimisticReply,
-  threadDrafts = [],
-  isReplying = false,
+  formalDrafts,
+  originalThreadIds,
+  activeComposerDraftId,
+  activeComposerThreadId,
   onResumeDraft,
   onDeleteDraft,
 }: LiveThreadProps) {
@@ -300,6 +304,21 @@ export function LiveThread({
     readerMutation?.knownMessageIds?.has(message.id) && explicitUnread !== undefined ? { ...message, unread: explicitUnread } :
       message.unread && readObservations?.has(message.id) ? { ...message, unread: false } : message,
   ), [rawMessages, readObservations, explicitUnread, readerMutation]);
+  const draftThreadIds = useMemo(() => {
+    if (activeOriginalThreadId) return new Set([activeOriginalThreadId]);
+    const ids = new Set([thread.id]);
+    const members = convMetaQuery.data?.threads;
+    if (members?.length && !convMetaQuery.isError) {
+      for (const member of members) ids.add(member.threadId);
+    } else {
+      // Offline and older servers may only supply membership on messages.
+      for (const id of originalThreadIds ?? []) ids.add(id);
+      for (const message of messages) if (message.originalThreadId) ids.add(message.originalThreadId);
+    }
+    return ids;
+  }, [activeOriginalThreadId, thread.id, convMetaQuery.data, convMetaQuery.isError, originalThreadIds, messages]);
+  const threadDrafts = useMemo(() => projectThreadDrafts(formalDrafts, draftThreadIds, activeComposerDraftId),
+    [formalDrafts, draftThreadIds, activeComposerDraftId]);
   const latest = useMemo(
     () => messages.findLast((item) => !item.id.startsWith('optimistic:')),
     [messages],
@@ -645,6 +664,7 @@ export function LiveThread({
               sent: optimisticStatus ? false : message.sent,
               tracking: optimisticStatus ? null : message.tracking,
               trackingOpenedAt: optimisticStatus ? null : message.trackingOpenedAt,
+              trackingAccount: account,
               optimisticStatus,
               bodyMissing: optimisticStatus ? false : message.bodyMissing,
               bodyRevision: mailMessageBodyRevision(revision, message),
@@ -666,7 +686,7 @@ export function LiveThread({
           drafts={threadDrafts}
           replyIdentity={replyIdentity}
           canReply={canWrite && Boolean(latest) && folder !== '草稿' && folder !== '废纸篓'}
-          replying={isReplying}
+          replying={Boolean(activeComposerThreadId && draftThreadIds.has(activeComposerThreadId))}
           onQuickReply={() => void respond('reply')}
           onResume={onResumeDraft}
           onDelete={onDeleteDraft}

@@ -344,15 +344,35 @@ struct MailThreadProjection<'a> {
     json: String,
 }
 
+fn is_visible_sent(message: &DesktopMailSyncItemPayload) -> bool {
+    included_in_all_mail(message)
+        && message
+            .folders
+            .iter()
+            .any(|folder| canonical_mail_folder(folder) == "sent")
+}
+
 fn project_mail_thread<'a>(
     thread_id: &str,
     msgs: &[&'a DesktopMailSyncItemPayload],
+    sent_view: bool,
 ) -> Option<MailThreadProjection<'a>> {
-    let latest = msgs.last()?;
+    let latest = if sent_view {
+        msgs.iter().rev().find(|m| is_visible_sent(m))?
+    } else {
+        msgs.last()?
+    };
     let thread_unread = msgs.iter().any(|m| m.unread);
     let thread_starred = msgs.iter().any(|m| m.starred);
     let has_attachments = msgs.iter().any(|m| !m.attachments.is_empty());
-    let raw_threads: HashSet<&str> = msgs.iter().map(|m| m.thread_id.as_str()).collect();
+    let raw_threads: std::collections::BTreeSet<&str> =
+        msgs.iter().map(|m| m.thread_id.as_str()).collect();
+    // The SQLite mirror knows Sent membership, not whether a pixel was
+    // requested. Supply a candidate handle only, never infer an open.
+    let sent_candidate = msgs
+        .iter()
+        .rev()
+        .find(|m| m.thread_id == latest.thread_id && is_visible_sent(m));
     let provider_thread_count = raw_threads.len() as u32;
     let conv_id = msgs.iter().find_map(|m| m.conversation_id.clone());
     let custom_subject = msgs.iter().find_map(|m| m.custom_subject.clone());
@@ -424,6 +444,8 @@ fn project_mail_thread<'a>(
         "conversationId": conv_id,
         "isMerged": is_merged,
         "providerThreadCount": provider_thread_count,
+        "originalThreadIds": raw_threads,
+        "trackingMessageId": sent_candidate.map(|m| &m.message_id),
         "customSubject": custom_subject,
     })
     .to_string();
@@ -745,7 +767,7 @@ impl LocalDatabase {
                 for (account, id) in threads {
                     let msgs = read_projected_mail_messages(&tx, &account, &id, false)?;
                     let all: Vec<_> = msgs.iter().filter(|m| included_in_all_mail(m)).collect();
-                    if let Some(projection) = project_mail_thread(&id, &all) {
+                    if let Some(projection) = project_mail_thread(&id, &all, false) {
                         write_mail_thread_view(&tx, &account, "all", &id, &projection, &now)?;
                     }
                 }
@@ -790,7 +812,7 @@ impl LocalDatabase {
                 for (account, id) in threads {
                     let msgs = read_projected_mail_messages(&tx, &account, &id, false)?;
                     let all: Vec<_> = msgs.iter().filter(|m| included_in_all_mail(m)).collect();
-                    if let Some(projection) = project_mail_thread(&id, &all) {
+                    if let Some(projection) = project_mail_thread(&id, &all, false) {
                         write_mail_thread_view(&tx, &account, "all", &id, &projection, &now)?;
                     }
                 }
@@ -1529,7 +1551,7 @@ impl LocalDatabase {
                 }
             }
             let members: Vec<_> = msgs.iter().collect();
-            let Some(full) = project_mail_thread(&thread_id, &members) else {
+            let Some(full) = project_mail_thread(&thread_id, &members, false) else {
                 continue;
             };
             let all: Vec<_> = members
@@ -1539,7 +1561,7 @@ impl LocalDatabase {
                 .collect();
             if all.len() == members.len() {
                 write_mail_thread_view(&tx, mail_account_id, "all", &thread_id, &full, &now)?;
-            } else if let Some(projection) = project_mail_thread(&thread_id, &all) {
+            } else if let Some(projection) = project_mail_thread(&thread_id, &all, false) {
                 write_mail_thread_view(&tx, mail_account_id, "all", &thread_id, &projection, &now)?;
             }
             // The server's archive view excludes a conversation with any
@@ -1554,7 +1576,20 @@ impl LocalDatabase {
                 views.remove("archive");
             }
             for folder in views {
-                write_mail_thread_view(&tx, mail_account_id, &folder, &thread_id, &full, &now)?;
+                if folder == "sent" {
+                    if let Some(sent) = project_mail_thread(&thread_id, &members, true) {
+                        write_mail_thread_view(
+                            &tx,
+                            mail_account_id,
+                            &folder,
+                            &thread_id,
+                            &sent,
+                            &now,
+                        )?;
+                    }
+                } else {
+                    write_mail_thread_view(&tx, mail_account_id, &folder, &thread_id, &full, &now)?;
+                }
             }
         }
 
@@ -1728,10 +1763,30 @@ impl LocalDatabase {
             None
         };
 
-        let threads: Vec<Value> = page_rows
-            .iter()
-            .filter_map(|(_, _, raw)| serde_json::from_str::<Value>(raw).ok())
-            .collect();
+        let mut threads = Vec::with_capacity(page_rows.len());
+        for (_, id, raw) in page_rows {
+            let Ok(mut row) = serde_json::from_str::<Value>(raw) else {
+                continue;
+            };
+            // Pre-identity SQLite rows can remain untouched by incremental sync.
+            // Backfill just this page from metadata, without reading bodies or
+            // rewriting the user's cache and sync checkpoint.
+            if row.is_object()
+                && row.get("originalThreadIds").is_none()
+                && (folder == "sent" || row["conversationId"].is_string())
+            {
+                let messages = read_projected_mail_messages(&self.conn, mail_account_id, id, true)?;
+                let ids: std::collections::BTreeSet<_> =
+                    messages.iter().map(|m| &m.thread_id).collect();
+                row["originalThreadIds"] = json!(ids);
+                if folder == "sent"
+                    && let Some(sent) = messages.iter().rev().find(|m| is_visible_sent(m))
+                {
+                    row["trackingMessageId"] = json!(sent.message_id);
+                }
+            }
+            threads.push(row);
+        }
 
         Ok(Some(json!({
             "threads": threads,
@@ -3953,7 +4008,7 @@ mod tests {
         let db_path = temp.path().join("conv_mail.db");
         let mut db = LocalDatabase::open(&db_path).unwrap();
 
-        let m1 = base_msg(1, "m1", "thr-a", Some("conv-1"), 1_700_000_100, "Order #1");
+        let mut m1 = base_msg(1, "m1", "thr-a", Some("conv-1"), 1_700_000_100, "Order #1");
         let m2 = base_msg(
             2,
             "m2",
@@ -3962,6 +4017,7 @@ mod tests {
             1_700_000_200,
             "Updated Artwork",
         );
+        m1.folders.push("sent".into());
         db.apply_mail_sync_batch("acc-1", &[m1.clone(), m2.clone()], "acc-1:days90", None)
             .unwrap();
 
@@ -3975,6 +4031,23 @@ mod tests {
         assert_eq!(threads[0]["subject"], "Internal Topic");
         assert_eq!(threads[0]["isMerged"], true);
         assert_eq!(threads[0]["providerThreadCount"], 2);
+        assert_eq!(threads[0]["originalThreadIds"], json!(["thr-a", "thr-b"]));
+        assert!(threads[0]["trackingMessageId"].is_null());
+        let sent = db
+            .read_mail_inbox_local("acc-1", "sent", "days90", None, None, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent["threads"][0]["trackingMessageId"], "m1");
+        db.conn.execute("UPDATE mail_threads_cache SET payload_json = json_remove(payload_json,'$.originalThreadIds','$.trackingMessageId') WHERE folder='sent'", []).unwrap();
+        let old = db
+            .read_mail_inbox_local("acc-1", "sent", "days90", None, None, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            old["threads"][0]["originalThreadIds"],
+            json!(["thr-a", "thr-b"])
+        );
+        assert_eq!(old["threads"][0]["trackingMessageId"], "m1");
         assert_eq!(threads[0]["count"], 2);
 
         let detail = db
@@ -4004,6 +4077,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(inbox_split["threads"].as_array().unwrap().len(), 2);
+        for row in inbox_split["threads"].as_array().unwrap() {
+            assert_eq!(row["originalThreadIds"], json!([row["id"]]));
+        }
     }
 
     #[test]

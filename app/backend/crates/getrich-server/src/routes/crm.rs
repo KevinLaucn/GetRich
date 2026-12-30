@@ -1453,6 +1453,8 @@ mod tests {
                 count: Some(1),
                 tracking: None,
                 tracking_opened_at: None,
+                tracking_message_id: None,
+                original_thread_ids: None,
                 conversation_id: None,
                 is_merged: None,
                 provider_thread_count: None,

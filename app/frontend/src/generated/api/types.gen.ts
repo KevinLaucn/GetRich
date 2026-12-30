@@ -2095,6 +2095,7 @@ export type MailThread = {
     hasAttachments: boolean;
     id: string;
     isMerged?: boolean | null;
+    originalThreadIds?: Array<string>;
     participants: Array<MailContact>;
     providerThreadCount?: number | null;
     representativeFrom?: Array<MailContact>;
@@ -2104,6 +2105,7 @@ export type MailThread = {
     subject: string;
     timestamp: number | null;
     tracking?: null | MailTrackingState;
+    trackingMessageId?: string;
     trackingOpenedAt?: string | null;
     unread: boolean;
 };
@@ -2143,6 +2145,24 @@ export type MailThreadScopeMode = 'conversation' | 'original_thread';
 
 export type MailTotalCountResponse = {
     totalCount: number | null;
+};
+
+export type MailTrackingQuery = {
+    account: string;
+    /**
+     * Up to 50 comma-separated archive message handles.
+     */
+    refs: string;
+};
+
+export type MailTrackingResponse = {
+    /**
+     * Only confirmed opens, keyed by the requested reference. Values are RFC 3339.
+     */
+    opened: {
+        [key: string]: string;
+    };
+    pending: Array<string>;
 };
 
 export type MailTrackingState = 'opened' | 'pending';
@@ -9234,6 +9254,12 @@ export type MailHealthSummaryResponse2 = MailHealthSummaryResponses[keyof MailHe
 
 export type MailInboxData = {
     body?: never;
+    headers?: {
+        /**
+         * Send 1 for tracked message and original thread identities
+         */
+        'X-GetRich-Mail-Identity'?: string | null;
+    };
     path?: never;
     query: {
         account: string;
@@ -9756,6 +9782,28 @@ export type MailTotalCountResponses = {
 };
 
 export type MailTotalCountResponse2 = MailTotalCountResponses[keyof MailTotalCountResponses];
+
+export type MailTrackingData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        /**
+         * Up to 50 comma-separated archive message handles.
+         */
+        refs: string;
+    };
+    url: '/api/mail/tracking';
+};
+
+export type MailTrackingResponses = {
+    /**
+     * mailTracking
+     */
+    200: MailTrackingResponse;
+};
+
+export type MailTrackingResponse2 = MailTrackingResponses[keyof MailTrackingResponses];
 
 export type MailTrashData = {
     body: MailTrashRequest;

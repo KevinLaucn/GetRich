@@ -155,6 +155,7 @@ const groups: Record<string, readonly [keyof typeof load, boolean, readonly stri
   "mailThread": ['mail', false, []],
   "mailThreadRoute": ['mail', false, []],
   "mailTotalCount": ['mail', false, []],
+  "mailTracking": ['mail', false, []],
   "mailTranslationMessageGet": ['mail', false, []],
   "mailTranslationMessageRun": ['mail', false, []],
   "mailTranslationPreferencesGet": ['mail', true, []],

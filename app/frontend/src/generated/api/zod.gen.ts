@@ -1678,6 +1678,16 @@ export const zMailTotalCountResponse = z.object({
     totalCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullable()
 });
 
+export const zMailTrackingQuery = z.object({
+    account: z.string().regex(/^[a-f0-9]{64}$/),
+    refs: z.string().min(1).max(3249)
+});
+
+export const zMailTrackingResponse = z.object({
+    opened: z.record(z.string(), z.string()),
+    pending: z.array(z.string())
+});
+
 export const zMailTrackingState = z.enum(['opened', 'pending']);
 
 export const zMailMessageDetail = z.object({
@@ -1715,6 +1725,7 @@ export const zMailThread = z.object({
     hasAttachments: z.boolean(),
     id: z.string().regex(/^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$/),
     isMerged: z.boolean().nullish(),
+    originalThreadIds: z.array(z.string()).optional(),
     participants: z.array(zMailContact).max(8),
     providerThreadCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     representativeFrom: z.array(zMailContact).max(8).optional(),
@@ -1724,6 +1735,7 @@ export const zMailThread = z.object({
     subject: z.string(),
     timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullable(),
     tracking: zMailTrackingState.nullish(),
+    trackingMessageId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     trackingOpenedAt: z.string().nullish(),
     unread: z.boolean()
 });
@@ -5245,6 +5257,10 @@ export const zReadMailDraftVersionResponse = zDraftVersion;
  */
 export const zMailHealthSummaryResponse2 = zMailHealthSummaryResponse;
 
+export const zMailInboxHeaders = z.object({
+    'X-GetRich-Mail-Identity': z.string().nullish()
+});
+
 export const zMailInboxQuery2 = z.object({
     account: z.string().regex(/^[a-f0-9]{64}$/),
     cursor: z.string().regex(/^[a-f0-9]{64}$/).nullish(),
@@ -5503,6 +5519,16 @@ export const zMailTotalCountQuery = z.object({
  * mailTotalCount
  */
 export const zMailTotalCountResponse2 = zMailTotalCountResponse;
+
+export const zMailTrackingQuery2 = z.object({
+    account: z.string().regex(/^[a-f0-9]{64}$/),
+    refs: z.string().min(1).max(3249)
+});
+
+/**
+ * mailTracking
+ */
+export const zMailTrackingResponse2 = zMailTrackingResponse;
 
 export const zMailTrashBody = zMailTrashRequest;
 

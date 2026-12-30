@@ -420,6 +420,9 @@ export const mailSearchInputError = (value: string): string | null =>
     ? '搜索词太长，请缩短后重试'
     : /\p{Cc}/u.test(value) ? '搜索词包含无效字符' : null;
 
+export const readMailTracking = (account: string, refs: string[], signal: AbortSignal) =>
+  requestGeneratedOperation('mailTracking', { query: { account, refs: refs.join(',') }, signal });
+
 export const readMailInbox = (
   account: string,
   cursor?: string | null,

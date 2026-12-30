@@ -11476,6 +11476,18 @@
               ],
               "maxLength": 200
             }
+          },
+          {
+            "name": "X-GetRich-Mail-Identity",
+            "in": "header",
+            "description": "Send 1 for tracked message and original thread identities",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -12499,6 +12511,45 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MailTotalCountResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mail/tracking": {
+      "get": {
+        "operationId": "mailTracking",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          {
+            "name": "refs",
+            "in": "query",
+            "description": "Up to 50 comma-separated archive message handles.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 3249,
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailTracking",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailTrackingResponse"
                 }
               }
             }
@@ -21879,6 +21930,12 @@
               "null"
             ]
           },
+          "originalThreadIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "participants": {
             "type": "array",
             "items": {
@@ -21934,6 +21991,10 @@
                 "$ref": "#/components/schemas/MailTrackingState"
               }
             ]
+          },
+          "trackingMessageId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "trackingOpenedAt": {
             "type": [
@@ -22104,6 +22165,52 @@
             ],
             "format": "int64",
             "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailTrackingQuery": {
+        "type": "object",
+        "required": [
+          "account",
+          "refs"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "refs": {
+            "type": "string",
+            "description": "Up to 50 comma-separated archive message handles.",
+            "maxLength": 3249,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailTrackingResponse": {
+        "type": "object",
+        "required": [
+          "pending",
+          "opened"
+        ],
+        "properties": {
+          "opened": {
+            "type": "object",
+            "description": "Only confirmed opens, keyed by the requested reference. Values are RFC 3339.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false

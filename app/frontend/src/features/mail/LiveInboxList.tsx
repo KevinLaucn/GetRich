@@ -50,7 +50,7 @@ import { useLiveMailPage, type FetchLiveMailPage, type LiveMailPageResponse } fr
 import { mailThreadRevision } from './mail-read-queries';
 import { clearMailReadProjection, getMailReadProjection, mailReadSummary, subscribeMailReadProjection } from './mail-read-projection';
 import type { BaseThread } from '@/services/http-client';
-import { projectThreadDrafts, projectThreadDraftSummaries, type MailDraftIndexRow } from './local-mail-drafts';
+import { projectThreadDraftSummaries, type MailDraftIndexRow } from './local-mail-drafts';
 import { type LiveThreadItem, type BlockedSenderEntry, type OptimisticMailReply, type LocalSentAttempt, type MailContactSelection, liveViews, dateFields, subject, getErrorInfo, folderEmptyCopy, MailState, MailLoading, MailReadError, type OpenedThread, readMailBlockSender, readLatestMailSource } from './live-mail-workspace-shared';
 import { LiveThread } from './LiveThreadView';
 import type { MailAccountMenuOption } from './MailAccountMenu';
@@ -136,9 +136,6 @@ export function LiveInbox({
 }: LiveInboxProps) {
   const readerReplies = useMemo(() => opened
     ? optimisticReplies.filter((item) => item.threadId === opened.id) : [], [optimisticReplies, opened?.id]);
-  const readerDrafts = useMemo(() => opened
-    ? projectThreadDrafts(formalDrafts, opened.id, activeComposerDraftId) : [], [formalDrafts, opened?.id, activeComposerDraftId]);
-  const draftSummaries = useMemo(() => projectThreadDraftSummaries(formalDrafts), [formalDrafts]);
   const { changes: pendingMutations } = useMailMutations(account);
   const canBlockSender = typeof onUpdateBlockedSenders === 'function';
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -450,6 +447,7 @@ export function LiveInbox({
         ? row : mailReadSummary(readProjection, inboxScope, account, row, mailThreadRevision(row)))
       .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
   }, [account, inboxScope, page.entries, readProjection, pendingMutations, view, filterQuery, searchBlocked]);
+  const draftSummaries = useMemo(() => projectThreadDraftSummaries(formalDrafts, ordered), [formalDrafts, ordered]);
   const sentProjection = useMemo(() => projectOptimisticSentAttempts(
     view === 'sent' ? sentAttempts : [],
     new Set(page.entries.map(({ id }) => id)),
@@ -829,8 +827,10 @@ export function LiveInbox({
             onUnblockSender={canBlockSender ? handleUnblockSender : undefined}
             optimisticReplies={readerReplies}
             onClearOptimisticReply={onClearOptimisticReply}
-            threadDrafts={readerDrafts}
-            isReplying={activeComposerThreadId === opened.id}
+            formalDrafts={formalDrafts}
+            originalThreadIds={openedRow?.originalThreadIds}
+            activeComposerDraftId={activeComposerDraftId}
+            activeComposerThreadId={activeComposerThreadId}
             onResumeDraft={onResumeDraft}
             onDeleteDraft={onDeleteDraft}
           />
@@ -948,6 +948,7 @@ export function LiveInbox({
                   canSetStar={canWrite && !pendingMutations.has(item.id)}
                   canCopyThreadLink={isMailThreadId(item.id)}
                   showTracking={showTracking}
+                  trackingAccount={account}
                   sendFailure={view === 'sent' && sendFailures.bouncedThreadIds.has(item.id) ? '退信' : undefined}
                   message={{
                     ...item,

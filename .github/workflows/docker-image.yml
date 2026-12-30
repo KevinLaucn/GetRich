@@ -198,6 +198,8 @@ jobs:
           node scripts/browser/mail-reader.mjs --editor-compat-only
           node scripts/browser/mail-reader.mjs --signature-only
           node scripts/browser/mail-reader.mjs --quotes-only
+          node scripts/browser/mail-reader.mjs --draft-return-only
+          node scripts/browser/mail-reader.mjs --tracking-only --desktop
           node scripts/browser/mail-reader.mjs --reader-image-policy
           node scripts/browser/mail-reader.mjs --plain-translation-layout-only
           node scripts/browser/mail-reader.mjs --reply-reconcile-only --beforeinput-paste

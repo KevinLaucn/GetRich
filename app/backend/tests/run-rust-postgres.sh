@@ -124,6 +124,7 @@ GETRICH_PROVIDER_SETTINGS_OWNER_DB_URL="postgres://facai_owner:$owner_password@$
   GETRICH_INTEGRATIONS_E2E_OWNER_DB_URL="postgres://facai_owner:$owner_password@$e2e_address/integrations_e2e_fixture" \
   GETRICH_GMAIL_SYNC_SUPERVISOR_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$sync_supervisor_address/gmail_sync_supervisor_fixture" \
   GETRICH_GMAIL_SEND_SUPERVISOR_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$send_supervisor_address/gmail_send_supervisor_fixture" \
+  GETRICH_GMAIL_PIXEL_TEST_DB_URL="postgres://getrich_mail_pixel:$pixel_password@$send_supervisor_address/gmail_send_supervisor_fixture" \
   GETRICH_MAIL_R2_CACHE_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$mail_r2_cache_address/mail_r2_cache_fixture" \
   GETRICH_MAIL_R2_CACHE_OWNER_DB_URL="postgres://facai_owner:$owner_password@$mail_r2_cache_address/mail_r2_cache_fixture" \
   GETRICH_MAIL_TRANSLATION_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$translation_address/mail_translation_fixture" \

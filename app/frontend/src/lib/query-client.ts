@@ -471,6 +471,10 @@ function projectMailThreadItem(raw: unknown): Record<string, unknown> | null {
     projected.providerThreadCount = raw.providerThreadCount;
   }
   if (typeof raw.isMerged === 'boolean' || raw.isMerged === null) projected.isMerged = raw.isMerged;
+  if (Array.isArray(raw.originalThreadIds) && raw.originalThreadIds.every(id => typeof id === 'string')) {
+    projected.originalThreadIds = raw.originalThreadIds;
+  }
+  if (typeof raw.trackingMessageId === 'string') projected.trackingMessageId = raw.trackingMessageId;
   if (typeof raw.conversationId === 'string' || raw.conversationId === null) projected.conversationId = raw.conversationId;
   if (Array.isArray(raw.representativeFrom) || raw.representativeFrom === null) {
     projected.representativeFrom = raw.representativeFrom;
@@ -923,6 +927,8 @@ export const queryKeys = {
   mail: {
     all: ['mail'] as const,
     account: (accountId: string) => ['mail', accountId] as const,
+    receipt: (scope: string, accountId: string, message: string) =>
+      ['mail', accountId, 'receipt', scope, message] as const,
     lists: mailListPrefix,
     inbox: (
       accountId: string,

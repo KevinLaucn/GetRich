@@ -57,6 +57,7 @@ export const zMailThread = z.strictObject({
     hasAttachments: z.boolean(),
     id: z.string().regex(/^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$/),
     isMerged: z.boolean().nullish(),
+    originalThreadIds: z.array(z.string()).optional(),
     participants: z.array(zMailContact).max(8),
     providerThreadCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     representativeFrom: z.array(zMailContact).max(8).optional(),
@@ -66,6 +67,7 @@ export const zMailThread = z.strictObject({
     subject: z.string(),
     timestamp: z.int().gte(0).nullable(),
     tracking: zMailTrackingState.nullish(),
+    trackingMessageId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     trackingOpenedAt: z.string().nullish(),
     unread: z.boolean()
 });

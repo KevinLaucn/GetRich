@@ -182,6 +182,9 @@ BEGIN
     'subject', 'Third Thread', 'body', '<p>Third Thread</p>', 'folders', jsonb_build_array('INBOX')
   ), now_ts - interval '1 minute', NULL);
   meta_res := facai.merge_local_mail_conversations(app_id, reg, grant_a, ARRAY['thread-a', 'thread-b', 'thread-c'], NULL, NULL);
+  IF (SELECT cardinality(members) FROM facai.mail_list_metadata(app_id,reg,grant_a,ARRAY['thread-a'])) IS DISTINCT FROM 3
+     OR EXISTS (SELECT FROM facai.mail_list_metadata(app_id,reg,grant_b,ARRAY['thread-c']))
+  THEN RAISE EXCEPTION 'Merged draft members missing or not mailbox scoped'; END IF;
   conv_id := (meta_res->>'conversationId')::uuid;
   desktop_page := facai.list_desktop_mail_sync_batch(app_id, reg, grant_a, NULL, now_ts, NULL, NULL, 25);
   IF jsonb_array_length(desktop_page->'items') <> 4 OR EXISTS (
@@ -191,6 +194,9 @@ BEGIN
   SELECT r.thread_id INTO thread_c
   FROM facai.resolve_local_mail_conversation_target(app_id, reg, grant_a, 'thread-c') AS r;
   unlink_res := facai.unlink_local_mail_thread(app_id, reg, grant_a, conv_id, thread_c, NULL);
+  IF (SELECT cardinality(members) FROM facai.mail_list_metadata(app_id,reg,grant_a,ARRAY['thread-b'])) IS DISTINCT FROM 2
+     OR (SELECT members FROM facai.mail_list_metadata(app_id,reg,grant_a,ARRAY['thread-c'])) IS DISTINCT FROM ARRAY[thread_c]
+  THEN RAISE EXCEPTION 'Unlinked drafts must return to their own thread'; END IF;
   IF (unlink_res->>'dissolved')::boolean IS DISTINCT FROM false
   THEN RAISE EXCEPTION 'Unlinking one of three threads should retain the group'; END IF;
   desktop_page := facai.list_desktop_mail_sync_batch(app_id, reg, grant_a, NULL, now_ts, NULL, NULL, 25);

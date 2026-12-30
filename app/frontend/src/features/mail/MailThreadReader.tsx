@@ -79,6 +79,8 @@ export interface MailThreadReaderMessage extends MailThreadItem {
   taskAdded?: boolean | string | null;
   tracking?: 'opened' | 'pending' | null;
   trackingOpenedAt?: string | null;
+  trackingAccount?: string;
+  sent?: boolean | null;
   optimisticStatus?: 'sending' | 'unconfirmed' | 'sent_syncing' | null;
   translationZh?: string | null;
   quotedText?: string | null;
@@ -324,6 +326,8 @@ function MailThreadCard({
                 <MailOpenTrackingIndicator
                   tracking={message.tracking}
                   openedAt={message.trackingOpenedAt}
+                  account={message.trackingAccount}
+                  receiptRef={message.sent || message.tracking ? message.id : undefined}
                   showLabel
                 />
               )}

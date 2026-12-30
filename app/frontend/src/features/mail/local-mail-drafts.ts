@@ -1,4 +1,5 @@
 import type { LiveMailComposerSpec } from './LiveMailComposer';
+import type { MailThread } from '@/services/http-client';
 import { clearEmergencyDrafts, type EmergencyDraftIdentity } from '@/lib/mail-draft-emergency';
 import { getActiveCacheScopeKey } from '@/lib/query-client';
 import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
@@ -37,6 +38,7 @@ export interface MailDraftIndexRow {
   updatedAt: number;
   accountId?: string;
   thread?: string;
+  sourceMessageId?: string;
   kind: LiveMailComposerSpec['kind'];
   temporary?: boolean;
   subject: string;
@@ -55,6 +57,7 @@ function indexDraft(row: StoredMailDraft, scope: readonly string[]): MailDraftIn
   return {
     id: row.id, updatedAt: row.updatedAt,
     accountId: composer.accountId, thread: composer.thread, kind: composer.kind,
+    sourceMessageId: composer.original?.id ?? composer.sourceMessageId,
     temporary: row.temporary && !composer.retryPayload ? true : undefined, subject: draft?.name ?? '', to: draft?.to ?? '',
     recipientNames: draft?.recipientNames,
     bodyPreview: body.slice(0, previewLimit), bodyHasMore: body.length > previewLimit,
@@ -99,25 +102,39 @@ export function draftIndexMatches(row: MailDraftIndexRow, normalizedQuery: strin
 
 export function projectThreadDrafts(
   rows: readonly MailDraftIndexRow[],
-  threadId: string,
+  threadIds: ReadonlySet<string>,
   activeDraftId?: string | null,
 ): MailDraftIndexRow[] {
   return rows.filter(
     (row) =>
       isFormalMailDraft(row) &&
-      row.thread === threadId &&
+      row.thread !== undefined && threadIds.has(row.thread) &&
       row.kind !== 'new' &&
       row.id !== activeDraftId,
   );
 }
 
-export function projectThreadDraftSummaries(rows: readonly MailDraftIndexRow[]): Map<string, ThreadDraftSummary> {
+export function projectThreadDraftSummaries(
+  rows: readonly MailDraftIndexRow[],
+  threads: readonly Pick<MailThread, 'id' | 'originalThreadIds'>[],
+): Map<string, ThreadDraftSummary> {
   const summaries = new Map<string, ThreadDraftSummary>();
+  if (!rows.length) return summaries;
+  // Only project membership. The persisted draft and its reply target must
+  // still belong to the original thread after an unlink or split.
+  const logicalIds = new Map<string, string>();
+  for (const thread of threads) {
+    for (const original of thread.originalThreadIds ?? []) logicalIds.set(original, thread.id);
+  }
+  // A restored standalone row takes precedence over a stale page of members.
+  for (const thread of threads) logicalIds.set(thread.id, thread.id);
   for (const row of rows) {
     if (!row.thread || row.kind === 'new' || !isFormalMailDraft(row)) continue;
-    const summary = summaries.get(row.thread);
+    const id = logicalIds.get(row.thread);
+    if (!id) continue;
+    const summary = summaries.get(id);
     if (!summary || summary.latestUpdatedAt < row.updatedAt) {
-      summaries.set(row.thread, {
+      summaries.set(id, {
         count: (summary?.count ?? 0) + 1,
         latestSnippet: draftPreviewSnippet(row),
         latestUpdatedAt: row.updatedAt,
@@ -407,6 +424,39 @@ export function localMailDraftStore(owner: string, mailbox: string) {
       return transaction('readonly', storeName, (tx) => {
         const request = tx.objectStore(storeName).get(key(id)) as IDBRequest<StoredMailDraft | undefined>;
         return () => request.result;
+      });
+    },
+    async findReply(thread: string, message: string) {
+      // Inspect one mailbox snapshot, including drafts saved by another window.
+      // Older indexes lack a source id. Verify candidates against the saved original.
+      return transaction('readonly', [indexName, storeName], (tx) => {
+        let match: StoredMailDraft | 'multiple' | undefined;
+        let pending = false;
+        const rows = tx.objectStore(indexName).getAll(range()) as IDBRequest<MailDraftIndexRow[]>;
+        rows.onsuccess = () => {
+          for (const row of rows.result) {
+            if (row.kind !== 'reply' || row.thread !== thread || row.temporary ||
+                (row.accountId && row.accountId !== mailbox) ||
+                (row.sourceMessageId && row.sourceMessageId !== message)) continue;
+            const read = tx.objectStore(storeName).get(key(row.id)) as IDBRequest<StoredMailDraft | undefined>;
+            read.onsuccess = () => {
+              const saved = read.result;
+              if (!saved || saved.id !== row.id || saved.updatedAt !== row.updatedAt) {
+                tx.abort();
+                return;
+              }
+              const spec = saved.composer;
+              if (saved.temporary || spec.temporary || spec.kind !== 'reply' ||
+                  spec.accountId !== mailbox || spec.thread !== thread ||
+                  (spec.localDraftMailbox && spec.localDraftMailbox !== mailbox) ||
+                  (spec.localDraftId && spec.localDraftId !== row.id) ||
+                  spec.original?.id !== message || (spec.sourceMessageId && spec.sourceMessageId !== message)) return;
+              if (row.sendIntent || spec.retryPayload) pending = true;
+              else if (spec.draft) match = match ? 'multiple' : saved;
+            };
+          }
+        };
+        return (): StoredMailDraft | 'multiple' | 'pending' | undefined => match ?? (pending ? 'pending' : undefined);
       });
     },
     async update(id: string, apply: (previous?: StoredMailDraft) => StoredMailDraft | undefined): Promise<(MailDraftIndexRow & { cleanupPending?: boolean }) | undefined> {

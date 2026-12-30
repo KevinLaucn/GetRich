@@ -18,6 +18,8 @@ SELECT facai.record_mail_pixel(repeat('a', 64));
 DO $$
 BEGIN
   IF has_table_privilege(current_user, 'facai.mail_accounts', 'SELECT')
+     OR has_function_privilege(current_user, 'facai.visible_mail_receipts(text,text,text,uuid[])', 'EXECUTE')
+     OR has_function_privilege(current_user, 'facai.mail_list_metadata(text,text,text,text[])', 'EXECUTE')
      OR has_function_privilege(current_user, 'facai.list_local_mail_receipts(text,text,text,text[],boolean)', 'EXECUTE') THEN
     RAISE EXCEPTION 'Pixel service must not have mailbox read permissions';
   END IF;

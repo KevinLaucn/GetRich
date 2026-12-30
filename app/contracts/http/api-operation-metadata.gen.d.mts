@@ -140,6 +140,7 @@ export declare const apiOperationMetadata: {
   readonly "mailThread": ApiOperationMetadata;
   readonly "mailThreadRoute": ApiOperationMetadata;
   readonly "mailTotalCount": ApiOperationMetadata;
+  readonly "mailTracking": ApiOperationMetadata;
   readonly "mailTranslationMessageGet": ApiOperationMetadata;
   readonly "mailTranslationMessageRun": ApiOperationMetadata;
   readonly "mailTranslationPreferencesGet": ApiOperationMetadata;
