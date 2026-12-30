@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.102] - 2026-12-30
+
+仅发布服务端镜像，Windows 客户端保持 v0.1.101。
+
+### 修复
+
+- 修复 Linux 调试构建中邮件附件缩略图进程因地址空间不足而退出的问题，发布版仍保留 128 MiB 硬上限。
+- 修复运费查询与 WebDAV 配置响应顺序不同时，浏览器回归测试过早判断工具导航状态的问题。
+
 ## [0.1.101] - 2026-12-30
 
 ### 新增

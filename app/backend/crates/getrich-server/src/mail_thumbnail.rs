@@ -142,9 +142,21 @@ async fn render_worker(format: DesignFormat, bytes: &[u8]) -> Result<Vec<u8>, &'
 /// bytes over stdin. Never interpret PostScript or open document links.
 pub fn render_stdio() -> Option<()> {
     #[cfg(target_os = "linux")]
-    rlimit::Resource::AS
-        .set(MAX_MEMORY_BYTES as u64, MAX_MEMORY_BYTES as u64)
-        .ok()?;
+    {
+        // RLIMIT_AS includes the server executable already mapped at exec. On
+        // x86-64 the debug worker starts at ~131 MiB vs ~53 MiB in release.
+        // Allow for the larger mapping without raising the writable data limit.
+        let data = MAX_MEMORY_BYTES as u64;
+        let address_space = if cfg!(debug_assertions) {
+            data + 96 * 1024 * 1024
+        } else {
+            data
+        };
+        rlimit::Resource::DATA.set(data, data).ok()?;
+        rlimit::Resource::AS
+            .set(address_space, address_space)
+            .ok()?;
+    }
     #[cfg(unix)]
     rlimit::Resource::CORE.set(0, 0).ok()?;
     let format = match std::env::args().nth(2)?.as_str() {

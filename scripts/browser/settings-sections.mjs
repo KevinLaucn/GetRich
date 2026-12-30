@@ -411,6 +411,9 @@ try {
           return Response.json({ items: window.fixtureWebDavActivities, nextCursor: null, hasMore: false });
         }
       }
+      if (request.method === 'GET' && url.pathname === '/api/account/webdav/settings' && new URL(location.href).searchParams.has('hold-webdav')) {
+        await new Promise(resolve => { window.releaseWebDavSettings = resolve; });
+      }
       const { status, body } = fixtureFor(url.pathname);
       return Promise.resolve(Response.json(body, { status }));
     };
@@ -1011,8 +1014,13 @@ try {
     assert.ok(webAccountOnly, 'Shipping tools require authenticated web fixtures');
     const rail = "document.querySelector('button[aria-label=工具]')";
     const ratesLoaded = "performance.getEntriesByType('resource').some(r=>r.name.includes('/ShippingRatePage-') || new URL(r.name).pathname.endsWith('/ShippingRatePage.tsx'))";
-    await navigate('/app/tools/shipping-rates?fixture=1&webdav-enabled');
+    // Shipping can report disabled before the independent WebDAV query enables Tools.
+    await navigate('/app/tools/shipping-rates?fixture=1&webdav-enabled&hold-webdav');
     await until(txt('运费查询尚未启用。'));
+    await until("typeof window.releaseWebDavSettings === 'function'");
+    assert.equal(await evaluate(`!!${rail}`), false);
+    await evaluate('window.releaseWebDavSettings()');
+    await until(txt('返回工具'));
     assert.equal(await evaluate(ratesLoaded), false);
     assert.equal(await evaluate(`${rail}?.getAttribute('aria-current')`), 'page');
     await navigate('/app/tools/shipping-rates?fixture=1&carrier=all&shipping-enabled');
@@ -1253,7 +1261,9 @@ try {
     assert.equal(await evaluate(txt('远程文件同步与备份')), false);
     await navigate('/app/tools/webdav?fixture=1&carrier=all&shipping-enabled');
     await until(txt('WebDAV 服务尚未启用。'));
+    await until(txt('返回工具'));
     assert.equal(await evaluate(`!!${rail}`), true);
+    assert.equal(await evaluate(`${rail}?.getAttribute('aria-current')`), 'page');
     assert.equal(await evaluate(`!!${standalone}`), false);
     assert.equal(await evaluate(webdavLoaded), false);
 
