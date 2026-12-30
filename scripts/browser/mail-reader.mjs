@@ -16,6 +16,7 @@ const longMailFold = process.argv.includes('--long-mail-fold');
 const foldTruncated = process.argv.includes('--fold-truncated');
 const foldShort = process.argv.includes('--fold-short');
 const contactAvatarsOnly = process.argv.includes('--contact-avatars-only');
+const exportOnly = process.argv.includes('--mail-export-only');
 let cspServer;
 let cspDocuments = 0;
 if (readerCsp) {
@@ -163,6 +164,7 @@ regression: try {
  const key='fcj-account-profile:'+email;
  if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
  window.attachmentRequests=0;
+ window.designThumbnailRequests=[];
  window.legacyImageWrites=[];
  if (${readerCsp}) {
    const imageSrc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');
@@ -439,10 +441,23 @@ regression: try {
      original.attachments.push({id:'f'.repeat(64),filename:'second.pdf',contentType:'application/pdf',byteSize:4});
    }
 
+   if (${exportOnly}) {
+     original.originalThreadId=${JSON.stringify(deliveredThread)};
+     original.conversationId=thread;
+     Object.assign(original.attachments[0], {assetRef:'asset-first', sourceRevision:'rev1', authGeneration:1});
+   }
    if (attachmentAudit) original.attachments.push(
      {id:picture,filename:'design.png',contentType:'image/png',byteSize:68},
      {id:vector,filename:'brand.svg',contentType:'image/svg+xml',byteSize:svgFixture.length},
    );
+   if (attachmentAudit && sessionStorage.getItem('reader-design-samples')) {
+     original.attachments.push(
+       {id:'8'.repeat(64),filename:'layout.ai',contentType:'application/pdf',byteSize:512},
+       {id:'9'.repeat(64),filename:'art.eps',contentType:'application/postscript',byteSize:512},
+       {id:'a'.repeat(64),filename:'legacy.ai',contentType:'application/octet-stream',byteSize:512},
+       {id:'b'.repeat(64),filename:'oversize.pdf',contentType:'application/pdf',byteSize:9 * 1024 * 1024},
+     );
+   }
    if(u.pathname.endsWith('/mail/thread-route')) {
      if (window.holdDraftThreadRoute) {
        window.draftThreadRouteStarted = true;
@@ -462,6 +477,17 @@ regression: try {
      return Response.json(u.pathname.endsWith('-batch') ? {items:u.searchParams.get('accounts').split(',').map(account=>({outcome:'ok',account,status}))} : status);
    }
    if(u.pathname.endsWith('/mail/thread')) {
+     if (${exportOnly}) {
+       if (!u.searchParams.has('cursor')) return Response.json({source:'archive',messages:[original],nextCursor:'b'.repeat(64)});
+       window.exportTail = {source:'archive',messages:[{...original,id:'e'.repeat(64),originalThreadId:thread,
+         timestamp:1700000000,attachments:[{...original.attachments[0],assetRef:'asset-reply'}]}],nextCursor:null};
+       if (['cache','sqlite','missing'].includes(window.exportFault)) return Response.json({error:'mail_cursor_expired'}, {status:409});
+       if (window.exportFault === 'split') {
+         delete window.exportTail.messages[0].conversationId;
+         window.exportTail.messages[0].originalThreadId = original.originalThreadId;
+       }
+       return Response.json(window.exportTail);
+     }
      const visibilityAudit=${process.argv.includes('--visible-read-only')};
      const first={...original,body:'',bodyMissing:true,...(visibilityAudit?{unread:false}:${process.argv.includes('--optimistic-read-only')}?{unread:true}:{}),
        ...(${replyReconcile} ? {timestamp:Math.floor(Date.now()/1000)-60} : {})};
@@ -508,6 +534,28 @@ regression: try {
    }
    if(u.pathname.endsWith('/mail/attachment')){
      const file=u.searchParams.get('attachment');
+     if (u.searchParams.get('preview')==='thumb' &&
+         (file===attachment || ['8','9','a','b'].some(digit => file === digit.repeat(64)))) {
+       if (u.searchParams.get('account')!==account || u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message) throw Error('Design thumbnail scope mismatch');
+       window.designThumbnailRequests.push(file);
+       if (!attachmentAudit || file==='a'.repeat(64)) return Response.json({error:'attachment_preview_unavailable'}, {status:415});
+       const canvas = new OffscreenCanvas(32,16);
+       const context = canvas.getContext('2d');
+       context.fillStyle = '#da5328';
+       context.fillRect(0,0,32,16);
+       return new Response(await canvas.convertToBlob({type:'image/webp'}),{headers:{
+         'content-type':'image/webp','x-getrich-mail-variant':'thumbnail',
+       }});
+     }
+     if (attachmentAudit && ['8','9','a'].some(digit=>file===digit.repeat(64))) {
+       window.attachmentRequests++;
+       if (u.searchParams.has('preview') || u.searchParams.get('account')!==account ||
+           u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message) throw Error('Invalid design request');
+       if (file==='8'.repeat(64)) return new Response('%PDF-1.7',{headers:{'content-type':'application/pdf'}});
+       if (window.invalidDesign) return new Response('Unsupported design');
+       const bytes=Uint8Array.from(atob(window.designOriginal), c=>c.charCodeAt(0));
+       return new Response(bytes,{headers:{'content-type':'application/postscript'}});
+     }
      if (u.searchParams.get('account')!==account || u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message || ![attachment,picture,vector].includes(file)) throw Error('Attachment scope mismatch');
      window.attachmentRequests++;
      if (${process.argv.includes('--async-compose-source')} && window.holdForwardAttachment) {
@@ -2154,7 +2202,11 @@ regression: try {
       const artboard = await loadMailAttachmentPreview(
         async () => new Blob([atob(${JSON.stringify(sample)})]), 'art', 'ai', '', signal,
       );
-      const { readMailPdfPreview } = await import('/src/services/integrations/mail.ts');
+      const { readMailAttachmentWithVariant, readMailPdfPreview } = await import('/src/services/integrations/mail.ts');
+      const previewCanvas = new OffscreenCanvas(32,16);
+      const previewContext = previewCanvas.getContext('2d');
+      previewContext.fillRect(0,0,32,16);
+      const previewBytes = new Uint8Array(await (await previewCanvas.convertToBlob({type:'image/webp'})).arrayBuffer());
       const active = location.origin;
       const routed = [];
       const commands = [];
@@ -2166,8 +2218,13 @@ regression: try {
           if (mode === 'not-found') throw Error('attachment not found');
           if (mode === 'damaged') return new ArrayBuffer(2);
           routed.push(args);
-          const meta = new TextEncoder().encode(JSON.stringify({ status: mode === 'bad-status' ? '500' : 200, headers: {'Content-Type':'application/pdf'} }));
-          const bytes = Uint8Array.from(atob(${JSON.stringify(sample)}), c=>c.charCodeAt(0));
+          const headers = mode === 'thumbnail' ? {
+            'Content-Type':'image/webp','x-getrich-mail-variant':'thumbnail',
+          } : {'Content-Type':'application/pdf'};
+          const status = mode === 'bad-status' ? '500' : mode === 'unsupported-thumbnail' ? 415 : 200;
+          const meta = new TextEncoder().encode(JSON.stringify({status, headers}));
+          const bytes = mode === 'thumbnail' ? previewBytes
+            : Uint8Array.from(atob(${JSON.stringify(sample)}), c=>c.charCodeAt(0));
           const frame = new Uint8Array(4+meta.length+bytes.length);
           new DataView(frame.buffer).setUint32(0,meta.length,false);
           frame.set(meta,4); frame.set(bytes,4+meta.length); return frame.buffer;
@@ -2194,10 +2251,25 @@ regression: try {
         try { await desktopPlatform.httpBinaryRequest(active,{method:'GET',path:'/api/mail/attachment'}); } catch { failed=true; }
         invalidResults.push({mode,failed,commands:commands.slice(before)});
       }
+      const requestThumbnail = () => readMailAttachmentWithVariant(
+        ${JSON.stringify(accountId)},${JSON.stringify(threadId)},${JSON.stringify(messageId)},
+        ${JSON.stringify(attachmentId)},signal,4,'thumb',true,
+      );
+      const beforeThumbs = commands.length;
+      mode = 'thumbnail';
+      const {blob: derived, originalFallback} = await requestThumbnail();
+      const thumbnailResults = [];
+      for (mode of ['raw','unsupported-thumbnail']) {
+        const before = commands.length;
+        let failed = false;
+        try { await requestThumbnail(); } catch { failed = true; }
+        thumbnailResults.push({mode,failed,commands:commands.slice(before)});
+      }
       localStorage.removeItem('getrich.desktop.activeServer');
       return {decoded:decoded.kind, imageType:enlarged.type, limits, tiffBytes:tiff.size,
         artboard:artboard.kind, mime:pdf.type, signature:await pdf.text(), routed,
-        rawCommands, legacySignature:new TextDecoder().decode(legacy.bodyBytes), invalidResults};
+        rawCommands, legacySignature:new TextDecoder().decode(legacy.bodyBytes), invalidResults,
+        derivedType:derived.type, originalFallback, thumbnailResults, thumbCommands:commands.slice(beforeThumbs)};
     })()`);
     assert.equal(result.decoded, 'image');
     assert.equal(result.imageType, 'image/png');
@@ -2205,16 +2277,21 @@ regression: try {
     assert.equal(result.artboard, 'pdf-blob', 'AI PDF artboards are not passed to the image-only lightbox');
     assert.equal(result.mime, 'application/pdf');
     assert.ok(result.signature.startsWith('%PDF-'));
-    assert.equal(result.routed.length, 3);
+    assert.equal(result.routed.length, 6);
     assert.deepEqual(result.rawCommands, ['desktop_http_binary_request']);
     assert.ok(result.legacySignature.startsWith('%PDF-'));
     assert.ok(result.invalidResults.every(item=>item.failed && item.commands.join(',')==='desktop_http_binary_request'));
+    assert.equal(result.derivedType, 'image/webp');
+    assert.equal(result.originalFallback, false);
+    assert.deepEqual(result.thumbCommands, Array(3).fill('desktop_http_binary_request'));
+    assert.ok(result.thumbnailResults.every(item=>item.failed && item.commands.join(',')==='desktop_http_binary_request'));
+    assert.ok(result.routed.slice(-3).every(({request}) => new URL(request.path, origin).searchParams.get('preview') === 'thumb'));
     const url = new URL(result.routed[0].request.path, origin);
     assert.equal(url.pathname, '/api/mail/attachment');
     assert.deepEqual(Object.fromEntries(url.searchParams), {
       account: accountId, thread: threadId, message: messageId, attachment: attachmentId, preview: 'pdf',
     });
-    console.log('Bounded TIFF worker and desktop authenticated PDF binary request verified in Chromium.');
+    console.log('Bounded TIFF worker and desktop PDF and derived thumbnail IPC with no original fallback verified in Chromium.');
     break regression;
   }
   if (process.argv.includes('--reader-image-policy')) {
@@ -2293,6 +2370,97 @@ regression: try {
     break regression;
   }
 
+  if (exportOnly) {
+    await openPath('/app/mail');
+    await check('!!document.querySelector(".mx-row")');
+    await evaluate(`(() => {
+      Object.defineProperty(navigator,'userAgent',{ value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
+      localStorage.setItem('getrich.desktop.activeServer',location.origin);
+      const saved = new Set();
+      window.exports = []; window.originals = []; window.opened = 0;
+      window.__TAURI_INTERNALS__ = { invoke: async (cmd, args, options) => {
+        if (cmd === 'desktop_mail_export_session') return 'scope:1';
+        if (cmd === 'desktop_cache_get' && ['cache','sqlite'].includes(window.exportFault) && args.cacheKey.endsWith('b'.repeat(64))) {
+          return JSON.stringify({desktopCacheAt:Date.now(),data:window.exportFault === 'sqlite'
+            ? {...window.exportTail,source:'sqlite',nextCursor:'sqlite-thread:1700000000:m'} : window.exportTail});
+        }
+        if (cmd === 'desktop_mail_thread_local' && args.cursor === 'sqlite-thread:1700000000:m') {
+          window.localExportPage = true;
+          return {messages:[],nextCursor:null,source:'sqlite'};
+        }
+        if (cmd === 'desktop_export_mail_attachment') {
+          if (args.session !== 'scope:1') throw Error('wrong session');
+          if (args.openFolder) { window.opened++; return true; }
+          window.exports.push(args.target);
+          if (window.exportFault === 'limit' && args.target.assetId==='asset-reply') throw '会话文件夹容量不足。';
+          if (window.exportFault === 'writeLimit') return false;
+          return saved.has(args.target.assetId);
+        }
+        if (cmd === 'desktop_write_attachment_cache') {
+          if (window.exportFault === 'writeLimit') throw '附件缓存容量不足。';
+          const h = options.headers;
+          if (h['x-getrich-variant'] !== 'original' || h['x-getrich-export-session'] !== 'scope:1' ||
+              new TextDecoder().decode(args) !== 'test') throw Error('invalid original');
+          saved.add(h['x-getrich-asset-id']); return true;
+        }
+        if (cmd === 'desktop_http_binary_request') {
+          const url = new URL(args.request.path,location.origin);
+          if (url.searchParams.has('preview')) throw Error('no thumbnail');
+          window.originals.push(Object.fromEntries(url.searchParams));
+          const meta = new TextEncoder().encode(JSON.stringify({status:200,headers:{'content-type':'application/pdf'}}));
+          const frame = new Uint8Array(4+meta.length+4);
+          new DataView(frame.buffer).setUint32(0,meta.length,false);
+          frame.set(meta,4); frame.set(new TextEncoder().encode('test'),4+meta.length); return frame.buffer;
+        }
+        if (cmd === 'desktop_http_request') {
+          const res = await fetch(args.request.path,args.request);
+          return {status:res.status,headers:Object.fromEntries(res.headers),body:await res.text()};
+        }
+        return null;
+      }};
+    })()`);
+    await click('.mx-row');
+    const single = '[aria-label="保存到会话文件夹：proof.pdf"]';
+    await check('!!document.querySelector(' + JSON.stringify(single) + ')');
+    assert.deepEqual(await evaluate('window.originals'), []);
+    await click(single);
+    await check('window.exports.length===2');
+    const action = async (title) => {
+      const button = `[...document.querySelectorAll('.mail-attachment-gallery button')].find(b=>b.innerText.trim()==='${title}' && !b.disabled)`;
+      await check('!!' + button);
+      await evaluate(button + '.click()');
+    };
+    await action('保存会话附件');
+    await check("window.exports.filter(t=>t.assetId==='asset-reply').length===2");
+    await action('打开文件夹');
+    await check('window.opened===1');
+    assert.deepEqual(await evaluate('window.originals.map(o=>o.thread)'), [deliveredThread,threadId]);
+    assert.equal(await evaluate(`window.exports.every(t=>t.thread==='${threadId}' && t.mailbox==='${accountId}')`), true);
+    const firstDay = await evaluate("new Date(1700000000000).toLocaleDateString('sv-SE')");
+    assert.ok((await evaluate('window.exports.map(t=>t.date)')).every(day=>day===firstDay), 'oldest message sets the folder date even for a single file');
+    for (const fault of ['sqlite', 'cache', 'missing', 'limit']) {
+      await evaluate(`window.exports=[];window.exportFault=${JSON.stringify(fault)}`);
+      await action('保存会话附件');
+      await check("window.exports.length>0 && document.querySelector('.mail-attachment-gallery [role=alert]')?.textContent.includes('已保存')");
+      if (fault === 'limit') {
+        await check("document.querySelector('.mail-attachment-gallery [role=alert]').textContent.includes('会话文件夹容量不足')");
+      } else {
+        assert.deepEqual(await evaluate('window.exports.map(t=>t.date)'), fault === 'missing' ? [''] : ['', ''], fault);
+        if (fault === 'sqlite') assert.equal(await evaluate("window.localExportPage"), true);
+      }
+    }
+    await evaluate("window.exports=[];window.exportFault='split'");
+    await action('保存会话附件');
+    await check("document.querySelector('.mail-attachment-gallery [role=alert]')?.textContent.includes('会话已变更')");
+    assert.equal(await evaluate('window.exports.length'), 0, 'mismatched conversation must not mix folders');
+    await evaluate("window.exportFault='writeLimit'");
+    await click(single);
+    await check("document.querySelector('.mail-attachment-gallery [role=alert]')?.textContent.includes('附件缓存容量不足')");
+    await call('Emulation.setDeviceMetricsOverride', {width:960,height:640,deviceScaleFactor:1,mobile:false});
+    await check(`[...document.querySelectorAll('.mail-attachment-gallery')].some(el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth)`);
+    console.log('Windows mail export actions verified with simulated IPC, original thread identities and pagination.');
+    break regression;
+  }
   if (process.argv.includes('--attachments-only')) {
     await openLetter();
     await evaluate(`(() => {
@@ -2303,11 +2471,12 @@ regression: try {
     })()`);
     const lightbox = '[data-image-lightbox][data-open]';
     const preview = '[aria-label="预览图片：design.png"]';
-    await check("document.querySelector('.mail-attachment-gallery img')?.naturalWidth===1");
+    await check("Array.from(document.querySelectorAll('.mail-attachment-gallery img')).some(img=>img.naturalWidth===1)");
     await check("document.querySelector('.mail-attachment-gallery').textContent.includes('3 个附件 · 179 B')");
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.mail-attachment-gallery [data-slot=attachment-media]')).aspectRatio"), '3 / 2');
-    await check("Array.from(document.querySelectorAll('.mail-attachment-gallery img')).map(img=>img.naturalWidth).sort().join(',')==='1,2'");
-    assert.equal(await evaluate('window.attachmentRequests'), 2, 'raster and SVG thumbnails are fetched; PDF is not prefetched');
+    await check("Array.from(document.querySelectorAll('.mail-attachment-gallery img')).map(img=>img.naturalWidth).sort().join(',')==='1,2,32'");
+    assert.equal(await evaluate('window.attachmentRequests'), 2, 'only the raster and SVG use originals for automatic previews');
+    assert.deepEqual(await evaluate('window.designThumbnailRequests'), [attachmentId]);
     assert.deepEqual((await evaluate('window.attachmentLimits')).map((entry)=>entry[1]).sort(), ['107','68']);
     await click(preview);
     await check(`document.querySelector('${lightbox} img')?.naturalWidth===1`);
@@ -2357,7 +2526,7 @@ regression: try {
     }
     assert.ok(pdfTab, `opens the PDF URL in a separate browser tab: ${tabs?.map((tab) => tab.url).join(', ')}`);
     await fetch(devtools + '/json/close/' + pdfTab.id);
-    await call('Network.setBlockedURLs', { urls: ['*://*/api/*', 'https://*/*'] });
+    await call('Network.setBlockedURLs', { urls: [new URL('/api/*', origin).href, 'https://*/*'] });
     assert.equal(await evaluate('window.attachmentRequests'), 3, 'preview navigates directly instead of downloading in the web app');
     await click('[aria-label="下载附件：proof.pdf"]');
     await check("window.savedAttachment==='proof.pdf'");
@@ -2381,7 +2550,38 @@ regression: try {
     await click('[aria-label="全部下载"]');
     await check("!!document.querySelector('.mail-attachment-gallery [role=alert]')");
     assert.equal(await evaluate('window.savedAttachment'), null, 'no partial archive is silently saved');
-    console.log('3:2 thumbnail, summary, image lightbox, individual download, native PDF tab, ZIP and failure verified.');
+    await evaluate("sessionStorage.setItem('reader-design-samples','1')");
+    await call('Emulation.clearDeviceMetricsOverride');
+    await openLetter();
+    const card = name => `[...document.querySelectorAll('.mail-attachment-gallery [data-slot=attachment-title]')].find(el=>el.textContent===${JSON.stringify(name)})?.closest('[data-slot=attachment]')`;
+    for (const name of ['proof.pdf','layout.ai','art.eps']) {
+      await check(`${card(name)}?.querySelector('img')?.naturalWidth===32`);
+    }
+    await check(`window.designThumbnailRequests.includes('a'.repeat(64)) && !!${card('legacy.ai')}?.querySelector('svg')`);
+    assert.equal(await evaluate(`!!${card('legacy.ai')}?.querySelector('img') || !!${card('oversize.pdf')}?.querySelector('img')`), false);
+    assert.equal(await evaluate("window.designThumbnailRequests.includes('b'.repeat(64))"), false);
+    assert.equal(await evaluate('window.attachmentRequests'), 2, 'derived or unsupported previews never fetch originals');
+    const { default: utif } = await import('utif');
+    const tiff = Buffer.from(utif.encodeImage(new Uint8Array([0, 0, 0, 255]).buffer, 1, 1));
+    const envelope = Buffer.alloc(30);
+    envelope.set([0xc5, 0xd0, 0xd3, 0xc6]);
+    envelope.writeUInt32LE(envelope.length, 20);
+    envelope.writeUInt32LE(tiff.length, 24);
+    await evaluate(`window.designOriginal=${JSON.stringify(Buffer.concat([envelope,tiff]).toString('base64'))}`);
+    for (const label of ['预览图片：art.eps', '预览 AI 画板：legacy.ai']) {
+      await click(`[aria-label="${label}"]`);
+      await check(`document.querySelector('${lightbox} img')?.naturalWidth===1`);
+      await click(`${lightbox} [aria-label="关闭大图"]`);
+      await check(`!document.querySelector('${lightbox}')`);
+    }
+    assert.equal(await evaluate('window.attachmentRequests'), 4, 'manual design previews decode original TIFF data');
+    await evaluate('window.invalidDesign=true');
+    await click('[aria-label="预览 AI 画板：legacy.ai"]');
+    await check("document.querySelector('.mail-attachment-gallery [role=alert]')?.textContent.includes('请下载原件')");
+    await click('[aria-label="预览 AI 画板：layout.ai"]');
+    await check("document.querySelector('iframe[title=\"layout.ai\"]')?.src.startsWith('blob:')");
+    assert.equal(await evaluate('window.attachmentRequests'), 6);
+    console.log('PDF, AI, EPS derived thumbnail, unsupported fallback, image lightbox, download, native PDF tab and ZIP verified.');
     break regression;
   }
 

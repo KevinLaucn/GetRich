@@ -10,6 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 const desktopAccountOnly = process.argv.includes('--desktop-account-only');
 const desktopSyncOnly = process.argv.includes('--desktop-sync-only');
+const desktopStorageOnly = process.argv.includes('--desktop-storage-only');
 const webAccountOnly = process.argv.includes('--web-account-only');
 const startupOnly = process.argv.includes('--startup-only') || process.argv.includes('--signin-assets');
 const routeRecovery = process.argv.includes('--route-recovery');
@@ -109,7 +110,7 @@ try {
   if(assistantIsolation){await call('Runtime.enable');socket.addEventListener('message',({data})=>{const m=JSON.parse(data);if(m.method==='Runtime.exceptionThrown')console.info('BROWSER_FIXTURE_ERROR',m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);});}
   await call('Network.enable');
   await call('Network.setBlockedURLs', { urls: [origin + '/api/*', 'https://*/*'] });
-  if (accountOnly) {
+  if (accountOnly || desktopStorageOnly) {
     // Exercise Windows in both modes so browser sessions keep the regular navigation sizes.
     await call('Emulation.setUserAgentOverride', {
       userAgent: (await evaluate('navigator.userAgent')).replace(/\([^)]+\)/, '(Windows NT 10.0; Win64; x64)'),
@@ -143,9 +144,9 @@ try {
     const nativeReads = window.settingsNativeReads = [];
     const crmQueries = window.fixtureCrmQueries = [];
 
-    const fixtureSettings = {
+    const fixtureSettings = window.fixtureDesktopSettings = {
       launchAtStartup: false, minimizeToTrayOnClose: true, restoreWindowOnStartup: true,
-      syncMode: 'smart', syncHistoryRange: 'days90', updateChannel: 'stable',
+      syncMode: 'smart', syncHistoryRange: 'days90', updateChannel: 'stable', attachmentCacheLimitMb: 1024,
     };
     const isMember = new URL(location.href).searchParams.has('member');
     window.fixtureVaultwardenExternal = [];
@@ -506,10 +507,11 @@ try {
         }
         if (command === 'desktop_open_external_url') {window.fixtureVaultwardenExternal.push(args.url); return null;}
         nativeReads.push(command);
-        if (command === 'desktop_get_settings') return fixtureSettings;
+        if (command === 'desktop_get_settings') return { ...fixtureSettings };
         if (command === 'desktop_save_settings') {
-          return new Promise(resolve => {
-            window.releaseDesktopSave = () => {
+          return new Promise((resolve, reject) => {
+            window.releaseDesktopSave = (error) => {
+              if (error) return reject(Error(error));
               Object.assign(fixtureSettings, args.settings);
               resolve({ ...fixtureSettings });
             };
@@ -525,9 +527,9 @@ try {
         }
         if (command === 'desktop_storage_stats') {
           return new Promise(resolve => {
-            window.releaseStorageStats = () => resolve({
+            window.releaseStorageStats = (stats = {}) => resolve({
               installRoot: 'Fixture install', dataRoot: 'Fixture storage', databaseBytes: 1024,
-              attachmentsBytes: 1024, totalCacheBytes: 2048,
+              attachmentsBytes: 1024, savedAttachmentsBytes: 0, totalCacheBytes: 2048, ...stats,
             });
           });
         }
@@ -756,7 +758,65 @@ try {
     await until(`!${dialog}`);
     console.info('WORKSPACE_LABEL_DIALOG_COMPACT_OVERFLOW_PASS');
   }
-  if (desktopSyncOnly) {
+  if (desktopStorageOnly) {
+    const input = "document.querySelector('#attachment-cache-limit')";
+    const save = input + "?.closest('form').querySelector('button[type=submit]')";
+    const change = (value) => evaluate(`(() => {
+      const input = ${input};
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const stats = async (cachedMiB) => {
+      await until('typeof window.releaseStorageStats === "function"');
+      await evaluate(`releaseStorageStats({ attachmentsBytes: ${cachedMiB} * 1048576,
+        savedAttachmentsBytes: 2048 * 1048576, databaseBytes: 256 * 1048576,
+        totalCacheBytes: (${cachedMiB} + 256) * 1048576 }); window.releaseStorageStats = null;`);
+    };
+    await navigate('/app/settings/desktop-storage?desktop=1');
+    await until(`${input}?.value === '1024' && ${save}?.disabled`);
+    await stats(1536);
+    await until(txt('超出上限 2.50 GiB'));
+    assert.ok(await evaluate(txt('合计 3.50 GiB · 缓存 1.50 GiB · 长期保存 2.00 GiB')));
+    assert.ok(await evaluate(txt('数据缓存 1.75 GiB')));
+    for (const value of ['', '0', '-1', '1.5', '1e3', '4294967296']) {
+      await change(value);
+      await until(`${input}.getAttribute('aria-invalid') === 'true' && ${save}.disabled`);
+    }
+    assert.equal((await nativeReads()).includes('desktop_save_settings'), false);
+    for (const value of ['1', '4294967295', '512']) {
+      await change(value);
+      await until(`!${save}.disabled`);
+    }
+    await evaluate(`fixtureDesktopSettings.launchAtStartup = true; ${save}.click()`);
+    await until(`typeof window.releaseDesktopSave === 'function' && ${input}.disabled && ${save}.disabled`);
+    await evaluate("releaseDesktopSave('fixture-quota-error'); window.releaseDesktopSave = null");
+    await until(`${input}.value === '512' && !${save}.disabled`);
+    assert.equal(await evaluate('fixtureDesktopSettings.attachmentCacheLimitMb'), 1024);
+    await evaluate(`${save}.click()`);
+    await until('typeof window.releaseDesktopSave === "function"');
+    await evaluate('releaseDesktopSave(); window.releaseDesktopSave = null;');
+    await stats(0);
+    await until(`${input}.value === '512' && !${input}.disabled && ${save}.disabled`);
+    assert.equal(await evaluate('fixtureDesktopSettings.attachmentCacheLimitMb'), 512);
+    assert.equal(await evaluate('fixtureDesktopSettings.launchAtStartup'), true);
+    assert.ok(await evaluate(txt('合计 2.00 GiB · 缓存 0 B · 长期保存 2.00 GiB')));
+    assert.ok(await evaluate(txt('超出上限 1.50 GiB')));
+    assert.ok(await evaluate(txt('长期保存的文件已占满额度')));
+    await call('Emulation.setDeviceMetricsOverride', { width: 520, height: 680, deviceScaleFactor: 1, mobile: false });
+    await until(`${input}?.offsetWidth > 0 && innerWidth === 520`);
+    assert.ok(await evaluate(`(() => {
+      const section = document.querySelector('section[aria-labelledby=desktop-storage]');
+      return section.scrollWidth <= section.clientWidth + 1 && ${save}.getBoundingClientRect().right <= innerWidth;
+    })()`), 'the attachment limit and save control fit narrow windows');
+    await change('2048');
+    await evaluate(`${save}.click()`);
+    await until('typeof window.releaseDesktopSave === "function"');
+    await evaluate('releaseDesktopSave()');
+    await stats(0);
+    await until(`${input}.value === '2048' && !${input}.disabled && ${save}.disabled`);
+    assert.equal(await evaluate(txt('超出上限')), false);
+    console.info('Desktop attachment quota, retained originals, error recovery and narrow layout passed');
+  } else if (desktopSyncOnly) {
     const syncMode = "document.querySelector('[role=combobox][aria-label=同步模式]')";
     const syncHistory = "document.querySelector('[role=combobox][aria-label=历史同步范围]')";
     await navigate('/app/settings/desktop-sync?desktop=1');

@@ -493,6 +493,9 @@ export const readMailThread = (
       return page;
     });
   }
+  // A fallback cache entry can contain the previous server's "archive" source.
+  // It does not prove that the current thread has no older messages.
+  let receivedFromServer = false;
   return withDesktopCache({
     namespace: 'mail-thread',
     cacheKey: `mail:thread:${account}:${thread}:${scope ?? 'conversation'}:${cursor ?? 'first'}`,
@@ -511,8 +514,13 @@ export const readMailThread = (
             signal,
           }),
         signal,
-      ),
-  });
+      ).then((page) => {
+        receivedFromServer = true;
+        return page;
+      }),
+  }).then((page) => receivedFromServer || page.source === 'sqlite'
+    ? page
+    : { ...page, source: 'desktop-cache' });
 };
 
 export const readMailConversationMeta = (
@@ -700,6 +708,7 @@ export async function readMailAttachmentWithVariant(
   signal?: AbortSignal,
   maxBytes?: number,
   preview?: 'pdf' | 'thumb',
+  derivedOnly = false,
 ): Promise<{ blob: Blob; originalFallback: boolean }> {
   const { response, data } = await requestApi<MailErrorPayload>('mailAttachment', {
     query: {
@@ -712,7 +721,7 @@ export async function readMailAttachmentWithVariant(
     },
     signal,
   });
-  if (preview === 'thumb' && (response.status === 400 || response.status === 415)) {
+  if (!derivedOnly && preview === 'thumb' && (response.status === 400 || response.status === 415)) {
     signal?.throwIfAborted();
     const original = await readMailAttachmentWithVariant(account, thread, message, attachment, signal, maxBytes);
     return { ...original, originalFallback: true };
@@ -726,10 +735,22 @@ export async function readMailAttachmentWithVariant(
     ), { status: response.status, code: error });
   }
   const originalFallback = response.headers.get('x-getrich-mail-variant') === 'original-fallback';
-  if (maxBytes === undefined) return { blob: await response.blob(), originalFallback };
+  if (!preview && response.headers.get('x-getrich-mail-variant') === 'thumbnail') {
+    void response.body?.cancel().catch(() => {});
+    throw new Error('未能获取附件原件，请重试。');
+  }
+  if (derivedOnly && (
+    response.headers.get('x-getrich-mail-variant') !== 'thumbnail' ||
+    response.headers.get('Content-Type')?.split(';')[0] !== 'image/webp'
+  )) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error('该附件没有可用的缩略图。');
+  }
+  const responseLimit = derivedOnly ? 512 * 1024 : maxBytes;
+  if (responseLimit === undefined) return { blob: await response.blob(), originalFallback };
   const sizeError = '该附件超过当前操作的大小上限。';
   const declaredSize = response.headers.get('Content-Length');
-  if (declaredSize && Number(declaredSize) > maxBytes) {
+  if (declaredSize && Number(declaredSize) > responseLimit) {
     void response.body?.cancel().catch(() => {});
     throw new Error(sizeError);
   }
@@ -743,7 +764,7 @@ export async function readMailAttachmentWithVariant(
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > maxBytes) throw new Error(sizeError);
+      if (total > responseLimit) throw new Error(sizeError);
       chunks.push(new Uint8Array(value));
     }
   } catch (cause) {

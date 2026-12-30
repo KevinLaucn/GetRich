@@ -1,10 +1,12 @@
-import { useRef, useSyncExternalStore } from 'react';
+import { useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { HardDrive, Info, RefreshCw, Settings2, UploadCloud } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
+import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { Badge } from '@/components/reui/badge';
 import { openDesktopUpdateDialog } from '@/features/desktop/DesktopUpdateDialog';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { cachePolicies, getCacheSessionGeneration, subscribeCacheScope } from '@/lib/query-client';
@@ -30,25 +32,84 @@ const syncHistoryRangeLabels = {
   all: '全部历史',
 } satisfies Record<SyncHistoryRange, string>;
 
+const MIB = 1024 * 1024;
+const MAX_ATTACHMENT_LIMIT_MIB = 4_294_967_295; // Native DesktopSettings uses u32.
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes < MIB) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (bytes < MIB * 1024) return `${(bytes / MIB).toFixed(1)} MiB`;
+  return `${(bytes / (MIB * 1024)).toFixed(2)} GiB`;
+}
+
+function AttachmentCacheLimit({
+  limit, loading, disabled, saving, onSave,
+}: {
+  limit?: number;
+  loading: boolean;
+  disabled: boolean;
+  saving: boolean;
+  onSave: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(limit ?? ''));
+  const value = Number(draft);
+  const invalid = limit != null && (!/^\d+$/.test(draft) || value < 1 || value > MAX_ATTACHMENT_LIMIT_MIB);
+  const canSave = !disabled && limit != null && !invalid && value !== limit;
+
+  return (
+    <SettingsRow
+      title="附件存储上限"
+      labelFor="attachment-cache-limit"
+      loading={loading}
+      description={limit == null && !loading
+        ? '未能读取附件存储上限'
+        : '所有账号共用。缓存和长期保存的文件都计入上限，调低上限时仅回收缓存。'}
+    >
+      <form className="grid min-w-0 gap-1" onSubmit={(event) => {
+        event.preventDefault();
+        if (canSave) onSave(value);
+      }}>
+        <div className="flex min-w-0 flex-wrap items-center gap-2 @sm:justify-end">
+          <WorkspaceInput
+            id="attachment-cache-limit"
+            appearance="surface"
+            className="h-8 w-28 px-2.5 text-right tabular-nums"
+            inputMode="numeric"
+            autoComplete="off"
+            aria-invalid={invalid || undefined}
+            aria-describedby={invalid ? 'attachment-cache-unit attachment-cache-error' : 'attachment-cache-unit'}
+            disabled={disabled || limit == null}
+            value={draft}
+            onChange={(event) => setDraft(event.currentTarget.value)}
+          />
+          <span id="attachment-cache-unit" className="text-muted-foreground">MiB</span>
+          <Button type="submit" size="sm" disabled={!canSave}>
+            {saving && <Spinner aria-hidden="true" />}保存
+          </Button>
+        </div>
+        {invalid && (
+          <small id="attachment-cache-error" className="text-destructive" role="alert">
+            请输入 1 到 {MAX_ATTACHMENT_LIMIT_MIB} 之间的整数。
+          </small>
+        )}
+      </form>
+    </SettingsRow>
+  );
 }
 
 const operation = {
-  preferences: 1, channel: 2, syncConfig: 4, syncNow: 8, storage: 16, clearCache: 32, updates: 64,
+  preferences: 1, channel: 2, syncConfig: 4, syncNow: 8, storage: 16, clearCache: 32, updates: 64, attachmentLimit: 128,
 } as const;
 type Operation = keyof typeof operation;
-const preferenceWrites = operation.preferences | operation.channel | operation.syncConfig;
+const preferenceWrites = operation.preferences | operation.channel | operation.syncConfig | operation.attachmentLimit;
 const conflicts: Record<Operation, number> = {
   preferences: preferenceWrites,
   channel: preferenceWrites | operation.updates,
   syncConfig: preferenceWrites | operation.syncNow | operation.clearCache,
-  syncNow: operation.syncConfig | operation.syncNow | operation.clearCache,
-  storage: operation.storage | operation.clearCache,
-  clearCache: operation.storage | operation.clearCache | operation.syncConfig | operation.syncNow,
+  syncNow: operation.syncConfig | operation.syncNow | operation.clearCache | operation.attachmentLimit,
+  attachmentLimit: preferenceWrites | operation.storage | operation.clearCache | operation.syncNow,
+  storage: operation.storage | operation.clearCache | operation.attachmentLimit,
+  clearCache: operation.storage | operation.clearCache | operation.syncConfig | operation.syncNow | operation.attachmentLimit,
   updates: operation.updates | operation.channel,
 };
 // The native preferences file and operation state survive a section unmount.
@@ -84,7 +145,7 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
   const settingsQuery = useQuery({
     queryKey: settingsKey,
     queryFn: desktopPlatform.getSettings,
-    enabled: ['desktop-general', 'desktop-sync', 'desktop-updates'].includes(section),
+    enabled: ['desktop-general', 'desktop-storage', 'desktop-sync', 'desktop-updates'].includes(section),
     ...cachePolicies.userPreferences,
   });
   const storageQuery = useQuery({
@@ -142,7 +203,10 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
 
   async function patchSettings(patch: Partial<DesktopSettings>): Promise<void> {
     if (!settings) return;
-    await runOperation(patch.updateChannel === undefined ? 'preferences' : 'channel', '保存设置失败', async () => {
+    const action = patch.attachmentCacheLimitMb !== undefined
+      ? 'attachmentLimit'
+      : patch.updateChannel === undefined ? 'preferences' : 'channel';
+    await runOperation(action, '保存设置失败', async () => {
       await client.cancelQueries({ queryKey: settingsKey, exact: true });
       if (!isCurrentSession()) return;
       // saveSettings replaces the entire native file. Merge the field into
@@ -150,13 +214,19 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
       const before = await desktopPlatform.getSettings();
       if (!isCurrentSession()) return;
       const next = { ...before, ...patch };
-      client.setQueryData(settingsKey, next);
+      if (action !== 'attachmentLimit') client.setQueryData(settingsKey, next);
       try {
         const saved = await desktopPlatform.saveSettings(next);
-        if (isCurrentSession()) client.setQueryData(settingsKey, saved);
+        if (!isCurrentSession()) return;
+        client.setQueryData(settingsKey, saved);
       } catch (error) {
         if (isCurrentSession()) client.setQueryData(settingsKey, before);
         throw error;
+      }
+      if (action === 'attachmentLimit') {
+        notify.success({ title: '附件存储上限已保存' });
+        await client.cancelQueries({ queryKey: storageKey, exact: true });
+        await client.invalidateQueries({ queryKey: storageKey, exact: true });
       }
     });
   }
@@ -207,11 +277,15 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
   }
 
   if (section === 'desktop-storage') {
+    const limit = settings?.attachmentCacheLimitMb;
+    const savedBytes = stats?.savedAttachmentsBytes;
+    const totalBytes = stats && savedBytes != null ? stats.attachmentsBytes + savedBytes : undefined;
+    const excess = totalBytes != null && limit != null ? totalBytes - limit * MIB : 0;
     return (
       <SettingsGroup
         id="desktop-storage"
         title="数据与存储"
-        description="程序安装目录与本地数据目录相互独立；本地数据库、附件缓存、配置与日志均保存在数据存储目录。"
+        description="程序和本地数据分开存放。附件占用统计包含本机数据目录中的所有账号。"
         icon={HardDrive}
       >
         <SettingsRow title="安装目录" description={stats?.installRoot ?? (storageQuery.isError ? '未能读取目录' : '正在读取…')}>
@@ -228,7 +302,7 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
           title="磁盘占用统计"
           description={
             stats
-              ? `SQLite 数据库 ${formatBytes(stats.databaseBytes)} · 附件缓存 ${formatBytes(stats.attachmentsBytes)} · 总缓存 ${formatBytes(stats.totalCacheBytes)}`
+              ? `数据缓存 ${formatBytes(stats.totalCacheBytes)}，其中当前账号数据库 ${formatBytes(stats.databaseBytes)}。不含临时附件和长期保存的文件。`
               : storageQuery.isError ? '未能读取磁盘占用' : '正在统计…'
           }
         >
@@ -244,7 +318,46 @@ export function DesktopSettings({ section, accountEmail }: { section: string; ac
             备份数据库
           </Button>
         </SettingsRow>
-        <SettingsRow title="清理附件缓存" description="仅删除已下载的临时附件与缩略图缓存。">
+        <SettingsRow
+          title="附件占用"
+          description={
+            stats ? (
+              <>
+                {totalBytes != null && <>合计 {formatBytes(totalBytes)} · </>}
+                缓存 {formatBytes(stats.attachmentsBytes)} · 长期保存 {savedBytes != null ? formatBytes(savedBytes) : '未统计'}
+                {storageQuery.isError && <span role="alert"> · 刷新失败，显示上次统计</span>}
+                {excess > 0 && savedBytes != null && limit != null && savedBytes >= limit * MIB && (
+                  <span className="block">长期保存的文件已占满额度，可提高上限。</span>
+                )}
+              </>
+            ) : storageQuery.isError ? '未能读取附件占用' : '正在统计…'
+          }
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @sm:justify-end">
+            {excess > 0 && (
+              <Badge variant="warning-light" role="status">超出上限 {formatBytes(excess)}</Badge>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={storageQuery.isFetching || busy('storage')}
+              onClick={() => void storageQuery.refetch()}
+            >
+              {storageQuery.isFetching ? <Spinner aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+              刷新统计
+            </Button>
+          </div>
+        </SettingsRow>
+        <AttachmentCacheLimit
+          key={`${renderedScope}:${limit}`}
+          limit={limit}
+          loading={preferencesLoading}
+          disabled={busy('attachmentLimit')}
+          saving={Boolean(active & operation.attachmentLimit)}
+          onSave={(attachmentCacheLimitMb) => void patchSettings({ attachmentCacheLimitMb })}
+        />
+        <SettingsRow title="清理附件缓存" description="清理当前账号的受管原件缓存和缩略图，保留长期保存的文件。">
           <Button
             variant="outline"
             size="sm"

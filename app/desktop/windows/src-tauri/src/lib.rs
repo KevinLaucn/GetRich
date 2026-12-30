@@ -1582,9 +1582,11 @@ async fn desktop_storage_stats(
     }
     let paths = state.paths.clone();
     let scan_scope = scope.clone();
+    let _guard = state.cache_eviction_lock.read().await;
     let stats = tokio::task::spawn_blocking(move || paths.storage_stats(scan_scope.as_deref()))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "无法统计本地文件，请检查数据目录权限。")?;
     if state.active_scope() != scope {
         return Err("本地账号已切换，磁盘占用统计已失效".to_string());
     }
@@ -1652,6 +1654,51 @@ async fn desktop_read_attachment_cache(
 }
 
 #[tauri::command]
+fn desktop_mail_export_session(state: State<'_, Arc<DesktopRuntime>>) -> Result<String, String> {
+    let epoch = state.sync_trigger_epoch.load(Ordering::SeqCst);
+    state
+        .active_scope()
+        .map(|scope| format!("{scope}:{epoch}"))
+        .ok_or_else(|| "请先登录后保存附件。".into())
+}
+
+#[tauri::command]
+async fn desktop_export_mail_attachment(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntime>>,
+    session: String,
+    target: getrich_desktop_core::mail_exports::MailExport,
+    open_folder: bool,
+) -> Result<bool, String> {
+    let runtime = state.inner().clone();
+    let _guard = state.cache_eviction_lock.write().await;
+    tokio::task::spawn_blocking(move || {
+        let _commit = runtime.sync_commit.lock().unwrap();
+        let changed = "账号已切换，请重新打开邮件。";
+        let scope = runtime.active_scope().ok_or(changed)?;
+        let epoch = runtime.sync_trigger_epoch.load(Ordering::SeqCst);
+        if session != format!("{scope}:{epoch}") {
+            return Err(changed.to_string());
+        }
+        let paths = &runtime.paths;
+        let mut db = LocalDatabase::open(&paths.account_db_path(&scope))
+            .map_err(|_| "本地附件清单不可用。")?;
+        if open_folder {
+            let folder = target.open_folder(paths, &db, &scope)?;
+            app.opener()
+                .open_path(folder.display().to_string(), None::<&str>)
+                .map_err(|_| "无法打开附件文件夹。")?;
+            Ok(true)
+        } else {
+            let limit = runtime.settings.lock().unwrap().attachment_cache_limit_mb;
+            target.save(paths, &mut db, &scope, u64::from(limit) * 1024 * 1024)
+        }
+    })
+    .await
+    .map_err(|_| "保存附件时发生错误。")?
+}
+
+#[tauri::command]
 async fn desktop_write_attachment_cache(
     state: State<'_, Arc<DesktopRuntime>>,
     request: tauri::ipc::Request<'_>,
@@ -1673,6 +1720,16 @@ async fn desktop_write_attachment_cache(
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("missing header {name}"))
     };
+    let exporting = request.headers().contains_key("x-getrich-export-session");
+    if exporting
+        && header_str("x-getrich-export-session")?
+            != format!(
+                "{scope}:{}",
+                state.sync_trigger_epoch.load(Ordering::SeqCst)
+            )
+    {
+        return Ok(false);
+    }
     let mailbox = header_str("x-getrich-mailbox")?;
     let asset_id = header_str("x-getrich-asset-id")?;
     let source_revision = header_str("x-getrich-source-revision")?;
@@ -1711,22 +1768,27 @@ async fn desktop_write_attachment_cache(
         {
             return Ok::<bool, String>(false);
         }
-        db.put_attachment_cache_entry(
-            &paths,
-            &scope,
-            &mailbox,
-            &asset_id,
-            &source_revision,
-            &variant,
-            &part_kind,
-            &message_id,
-            auth_generation,
-            &mime_type,
-            &bytes,
-            limit_bytes,
-            now_secs,
-        )
-        .map_err(|e| e.to_string())
+        let stored = db
+            .put_attachment_cache_entry(
+                &paths,
+                &scope,
+                &mailbox,
+                &asset_id,
+                &source_revision,
+                &variant,
+                &part_kind,
+                &message_id,
+                auth_generation,
+                &mime_type,
+                &bytes,
+                limit_bytes,
+                now_secs,
+            )
+            .map_err(|_| "无法写入附件缓存，请检查数据目录和磁盘空间。")?;
+        if exporting && !stored {
+            return Err(getrich_desktop_core::attachment_quota::LIMIT_MESSAGE.to_owned());
+        }
+        Ok(stored)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1734,13 +1796,21 @@ async fn desktop_write_attachment_cache(
 
 #[tauri::command]
 async fn desktop_clear_attachments(state: State<'_, Arc<DesktopRuntime>>) -> Result<u64, String> {
+    let epoch = state.sync_trigger_epoch.load(Ordering::SeqCst);
     let Some(scope) = state.active_scope() else {
         return Ok(0);
     };
     let _eviction_guard = state.cache_eviction_lock.write().await;
     let paths = state.paths.clone();
     let db_path = paths.account_db_path(&scope);
+    let runtime = state.inner().clone();
     tokio::task::spawn_blocking(move || {
+        let _commit = runtime.sync_commit.lock().unwrap();
+        if runtime.sync_trigger_epoch.load(Ordering::SeqCst) != epoch
+            || runtime.active_scope().as_deref() != Some(&scope)
+        {
+            return Err("本地账号已切换，未清理附件缓存。".into());
+        }
         if db_path.exists() {
             let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
             return db
@@ -1867,11 +1937,26 @@ fn desktop_get_settings(state: State<'_, Arc<DesktopRuntime>>) -> DesktopSetting
 }
 
 #[tauri::command]
-fn desktop_save_settings(
+async fn desktop_save_settings(
     app: AppHandle,
     state: State<'_, Arc<DesktopRuntime>>,
     settings: DesktopSettings,
 ) -> Result<DesktopSettings, String> {
+    if settings.attachment_cache_limit_mb == 0 {
+        return Err("附件上限必须大于 0 MiB。".into());
+    }
+    let _guard = state.cache_eviction_lock.write().await;
+    let prior = state.settings.lock().unwrap().attachment_cache_limit_mb;
+    if prior != settings.attachment_cache_limit_mb {
+        let paths = state.paths.clone();
+        let limit = u64::from(settings.attachment_cache_limit_mb) * 1024 * 1024;
+        tokio::task::spawn_blocking(move || {
+            getrich_desktop_core::attachment_quota::enforce_limit(&paths, limit)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "无法更新附件上限，请检查数据目录权限。")?;
+    }
     let autostart = app.autolaunch();
     if settings.launch_at_startup {
         let _ = autostart.enable();
@@ -1897,11 +1982,12 @@ fn desktop_sync_status(state: State<'_, Arc<DesktopRuntime>>) -> SyncStatusSnaps
 }
 
 #[tauri::command]
-fn desktop_set_sync_mode(
+async fn desktop_set_sync_mode(
     state: State<'_, Arc<DesktopRuntime>>,
     mode: SyncMode,
     history_range: SyncHistoryRange,
 ) -> Result<SyncStatusSnapshot, String> {
+    let _guard = state.cache_eviction_lock.write().await;
     let mut settings = state.settings.lock().unwrap().clone();
     settings.sync_mode = mode;
     settings.sync_history_range = history_range;
@@ -2434,6 +2520,8 @@ pub fn run() {
             desktop_local_search,
             desktop_storage_stats,
             desktop_read_attachment_cache,
+            desktop_mail_export_session,
+            desktop_export_mail_attachment,
             desktop_write_attachment_cache,
             desktop_clear_attachments,
             desktop_clear_rebuildable_cache,

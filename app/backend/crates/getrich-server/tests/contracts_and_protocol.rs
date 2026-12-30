@@ -860,7 +860,22 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     }
 
     let detail_path = format!("/api/mail/thread?account={account_id}&thread={thread_handle}");
+    let thumbnail = format!(
+        "/api/mail/attachment?account={account_id}&thread={thread_handle}&message={thread_handle}&attachment={thread_handle}&preview=thumb&maxBytes=8388608"
+    );
     for (path, session, expected, code) in [
+        (
+            thumbnail.clone(),
+            "",
+            StatusCode::UNAUTHORIZED,
+            "login_required",
+        ),
+        (
+            thumbnail,
+            cookie.as_str(),
+            StatusCode::CONFLICT,
+            "integration_disabled",
+        ),
         (
             format!("{detail_path}&cache=archive"),
             cookie.as_str(),

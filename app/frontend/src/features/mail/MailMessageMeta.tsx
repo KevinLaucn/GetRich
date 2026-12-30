@@ -3,6 +3,8 @@ import { Popover } from '@base-ui/react/popover';
 import {
   CheckCheck,
   Download,
+  FolderDown,
+  FolderOpen,
   Languages,
   Paperclip,
   ScanEye,
@@ -31,16 +33,22 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { formatMailAttachmentSize, makeMailAttachmentZip } from './mail-attachment-download';
 import {
   automaticMailAttachmentIds,
+  loadDesignThumbnail,
   loadMailAttachmentImage,
   loadMailAttachmentPreview,
+  manualPreviewLimit,
   mailAttachmentPreview,
+  usesDerivedDesignThumbnail,
   type MailAttachmentLoader,
+  type MailThumbnailLoader,
   type ProviderAttachmentEntry,
 } from './mail-attachment-preview';
 import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 import { downloadLocalAttachment, type LocalMailAttachmentEntry } from './mail-local-attachments';
 import { DateTimeText } from '@/components/common/datetime';
 import { Spinner } from '@/components/ui/spinner';
+import { notify } from '@/components/common/notifications';
+import type { MailExportAction } from './mail-thread-export';
 import type { useMailTranslation } from './use-mail-translation';
 import { mailListTimestamp, mailTimestamp, type MailTimestampInput } from './mail-time';
 
@@ -49,7 +57,8 @@ export interface MailFilesProps {
   localAttachments?: LocalMailAttachmentEntry[];
   providerAttachments?: ProviderAttachmentEntry[];
   loadAttachment?: MailAttachmentLoader;
-  loadThumbnail?: MailAttachmentLoader;
+  exportFiles?: (action: MailExportAction, signal: AbortSignal) => Promise<number>;
+  loadThumbnail?: MailThumbnailLoader;
   isThumbnailCachedOriginal?: (id: string) => boolean;
   loadPdfPreview?: (id: string, signal: AbortSignal) => Promise<Blob>;
   pdfPreviewHref?: (id: string) => string;
@@ -62,6 +71,7 @@ export function MailFiles({
   files,
   localAttachments = [],
   providerAttachments,
+  exportFiles,
   loadAttachment,
   loadThumbnail,
   isThumbnailCachedOriginal,
@@ -102,6 +112,7 @@ export function MailFiles({
     return (
       <MailAttachmentGallery
         entries={entries}
+        exportFiles={exportFiles}
         loadAttachment={loadAttachment}
         loadThumbnail={loadThumbnail}
         isThumbnailCachedOriginal={isThumbnailCachedOriginal}
@@ -216,6 +227,7 @@ export function MailFiles({
 // Composition of installed attachment, separator and lightbox primitives for the reader.
 function MailAttachmentGallery({
   entries,
+  exportFiles,
   loadAttachment,
   loadThumbnail,
   isThumbnailCachedOriginal,
@@ -224,6 +236,7 @@ function MailAttachmentGallery({
   automaticPreviews,
 }: {
   entries: ProviderAttachmentEntry[];
+  exportFiles?: MailFilesProps['exportFiles'];
   loadAttachment: NonNullable<MailFilesProps['loadAttachment']>;
   loadThumbnail?: MailFilesProps['loadThumbnail'];
   isThumbnailCachedOriginal?: MailFilesProps['isThumbnailCachedOriginal'];
@@ -235,23 +248,37 @@ function MailAttachmentGallery({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   useEffect(() => () => request.current?.abort(), []);
-  const [pdf, setPdf] = useState<{ name: string; blob: Blob } | null>(null);
-  const [pdfUrl, setPdfUrl] = useState('');
+  const [preview, setPreview] = useState<{ name: string; blob: Blob; imageId?: string } | null>(null);
+  const [previewUrl, setPreviewUrl] = useState('');
   useEffect(() => {
-    if (!pdf) return;
-    const url = URL.createObjectURL(pdf.blob);
-    setPdfUrl(url);
+    if (!preview) return;
+    const url = URL.createObjectURL(preview.blob);
+    setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [pdf]);
-  async function previewPdf(id: string, name: string) {
-    if (!loadPdfPreview || request.current || pdf) return;
+  }, [preview]);
+  function closePreview(open: boolean) {
+    if (!open) { setPreview(null); setPreviewUrl(''); }
+  }
+  async function previewPdf(id: string, name: string, ai = false) {
+    if ((!ai && !loadPdfPreview) || request.current || preview) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(id);
     setError('');
     try {
-      const blob = await loadPdfPreview(id, controller.signal);
-      if (!controller.signal.aborted) setPdf({ name, blob });
+      let blob: Blob;
+      if (ai) {
+        const prepared = await loadMailAttachmentPreview(loadAttachment, id, 'ai', '', controller.signal);
+        if (prepared.kind === 'image') {
+          if (!controller.signal.aborted) setPreview({ name, blob: prepared.blob, imageId: id });
+          return;
+        }
+        if (prepared.kind !== 'pdf-blob') throw new Error('此 AI 文件没有可预览的画板，请下载原件查看。');
+        blob = prepared.blob;
+      } else {
+        blob = await loadPdfPreview!(id, controller.signal);
+      }
+      if (!controller.signal.aborted) setPreview({ name, blob });
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '无法预览此 PDF。');
     } finally {
@@ -265,14 +292,21 @@ function MailAttachmentGallery({
     ? entries.reduce((sum, entry) => sum + (entry.byteSize ?? 0), 0)
     : null;
 
-  async function save(id?: string, name?: string) {
+  async function save(selection?: string | MailExportAction, name?: string) {
     if (request.current) return;
+    const action = typeof selection === 'object' ? selection : undefined;
+    const id = typeof selection === 'string' ? selection : undefined;
     const controller = new AbortController();
     request.current = controller;
-    setBusy(id ?? 'all');
+    setBusy(action?.action === 'single' ? 'export-' + action.id : action?.action ?? id ?? 'all');
     setError('');
     try {
-      if (id) {
+      if (action && exportFiles) {
+        const count = await exportFiles(action, controller.signal);
+        if (!controller.signal.aborted && action.action !== 'open') {
+          notify.success({ title: `已保存 ${count} 个附件到会话文件夹` });
+        }
+      } else if (id) {
         const blob = await loadAttachment(id, controller.signal);
         if (!controller.signal.aborted) downloadAttachmentBlob(blob, name || '附件');
       } else {
@@ -302,19 +336,35 @@ function MailAttachmentGallery({
             {exactTotal !== null ? ' · ' + formatMailAttachmentSize(exactTotal) : ''}
           </span>
         </p>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          className="h-auto gap-1.5 px-1.5 py-0.5 text-xs font-normal text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-3.5"
-          aria-label="全部下载"
-          onClick={() => void save()}
-          disabled={busy !== null || entries.some(({ id }) => !id)}
-          aria-busy={busy === 'all' || undefined}
-        >
-          {busy === 'all' ? <Spinner aria-hidden="true" /> : <Download aria-hidden="true" />}
-          <span>全部下载</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-1">
+          {exportFiles && (
+            <>
+              <Button type="button" variant="ghost" size="xs" disabled={busy !== null}
+                aria-busy={busy === 'thread' || undefined} onClick={() => void save({ action: 'thread' })}>
+                {busy === 'thread' ? <Spinner aria-hidden="true" /> : <FolderDown aria-hidden="true" />}
+                保存会话附件
+              </Button>
+              <Button type="button" variant="ghost" size="xs" disabled={busy !== null}
+                aria-busy={busy === 'open' || undefined} onClick={() => void save({ action: 'open' })}>
+                {busy === 'open' ? <Spinner aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
+                打开文件夹
+              </Button>
+            </>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className={exportFiles ? undefined : "h-auto gap-1.5 px-1.5 py-0.5 text-xs font-normal text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-3.5"}
+            aria-label="全部下载"
+            onClick={() => void save()}
+            disabled={busy !== null || entries.some(({ id }) => !id)}
+            aria-busy={busy === 'all' || undefined}
+          >
+            {busy === 'all' ? <Spinner aria-hidden="true" /> : <Download aria-hidden="true" />}
+            <span>全部下载</span>
+          </Button>
+        </div>
       </div>
       <div className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,var(--spacing)*36),1fr))] gap-2">
         {entries.map((entry, index) => (
@@ -326,8 +376,10 @@ function MailAttachmentGallery({
             isThumbnailCachedOriginal={isThumbnailCachedOriginal}
             pdfPreviewHref={pdfPreviewHref}
             previewPdf={loadPdfPreview ? previewPdf : undefined}
+            previewAi={(id, name) => previewPdf(id, name, true)}
             automaticPreviewAllowed={Boolean(entry.id && previewIds?.has(entry.id))}
             busy={busy}
+            exportFile={exportFiles ? (id) => void save({ action: 'single', id }) : undefined}
             save={save}
           />
         ))}
@@ -337,16 +389,22 @@ function MailAttachmentGallery({
           {error}
         </p>
       )}
-      {pdf && (
-        <Dialog open onOpenChange={(open: boolean) => {
-          if (!open) { setPdf(null); setPdfUrl(''); }
-        }}>
+      {preview?.imageId ? (
+        <ImageLightbox
+          open
+          onOpenChange={closePreview}
+          src={previewUrl || undefined}
+          name={preview.name}
+          onDownloadOriginal={() => void save(preview.imageId, preview.name)}
+        />
+      ) : preview && (
+        <Dialog open onOpenChange={closePreview}>
           <DialogContent className="w-[min(92vw,68rem)] sm:max-w-none">
-            <DialogHeader><DialogTitle className="truncate">{pdf.name}</DialogTitle></DialogHeader>
-            {pdfUrl && <iframe title={pdf.name} src={pdfUrl} referrerPolicy="no-referrer" className="h-[72vh] w-full border-0" />}
+            <DialogHeader><DialogTitle className="truncate">{preview.name}</DialogTitle></DialogHeader>
+            {previewUrl && <iframe title={preview.name} src={previewUrl} referrerPolicy="no-referrer" className="h-[72vh] w-full border-0" />}
             <Button type="button" variant="outline" className="justify-self-end"
-              onClick={() => downloadAttachmentBlob(pdf.blob, pdf.name)}>
-              下载 PDF
+              onClick={() => downloadAttachmentBlob(preview.blob, preview.name)}>
+              下载原件
             </Button>
           </DialogContent>
         </Dialog>
@@ -362,7 +420,9 @@ function MailAttachmentTile({
   isThumbnailCachedOriginal,
   pdfPreviewHref,
   previewPdf,
+  previewAi,
   automaticPreviewAllowed,
+  exportFile,
   busy,
   save,
 }: {
@@ -372,35 +432,30 @@ function MailAttachmentTile({
   isThumbnailCachedOriginal?: MailFilesProps['isThumbnailCachedOriginal'];
   pdfPreviewHref?: MailFilesProps['pdfPreviewHref'];
   previewPdf?: (id: string, filename: string) => Promise<void>;
+  previewAi: (id: string, filename: string) => Promise<void>;
   automaticPreviewAllowed: boolean;
+  exportFile?: (id: string) => void;
   busy: string | null;
   save: (id: string, filename: string) => Promise<void>;
 }) {
   const { id, filename, byteSize } = entry;
   const media = useRef<HTMLDivElement | null>(null);
-  const loader = useRef(loadAttachment);
-  const thumbLoader = useRef(loadThumbnail ?? loadAttachment);
+  const loader = useRef({ loadAttachment, loadThumbnail });
   const { mime: previewType, kind: previewKind, directImage, thumbnailBytes } = mailAttachmentPreview(entry);
   const supportsServerThumb =
     previewKind === 'raster' &&
     ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(previewType);
   const usesThumbEndpoint = Boolean(loadThumbnail && supportsServerThumb);
   useEffect(() => {
-    loader.current = loadAttachment;
-    if (usesThumbEndpoint && loadThumbnail) {
-      // Only explicit unsupported-preview responses may fall back; the
-      // service handles that compatibility. Do not repeat failed/limited reads.
-      thumbLoader.current = loadThumbnail;
-    } else {
-      thumbLoader.current = loadAttachment;
-    }
-  }, [loadAttachment, loadThumbnail, usesThumbEndpoint]);
+    loader.current = { loadAttachment, loadThumbnail };
+  }, [loadAttachment, loadThumbnail]);
   const pdfHref = id && previewKind === 'pdf' ? pdfPreviewHref?.(id) : undefined;
   // Automatic previews use a shared queue and stricter batch budget;
   // larger originals remain independently downloadable.
-  const automaticPreview = automaticPreviewAllowed && thumbnailBytes !== null;
+  const derivedOnly = usesDerivedDesignThumbnail(previewKind);
+  const automaticPreview = automaticPreviewAllowed && thumbnailBytes !== null &&
+    (!derivedOnly || Boolean(loadThumbnail));
   const [thumb, setThumb] = useState<{ url: string; blob: Blob; badge?: string; isThumbnail?: boolean } | null>(null);
-  const [aiPdfBlob, setAiPdfBlob] = useState<Blob | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const thumbUrlRef = useRef<string | undefined>(undefined);
   const loadedIdentityRef = useRef(false);
@@ -412,7 +467,6 @@ function MailAttachmentTile({
       thumbUrlRef.current = undefined;
     }
     setThumb(null);
-    setAiPdfBlob(null);
     setUnavailable(false);
     return () => {
       if (thumbUrlRef.current) {
@@ -426,9 +480,19 @@ function MailAttachmentTile({
     if (loadedIdentityRef.current || !automaticPreview || thumbnailBytes === null || !id || !media.current) return;
     const controller = new AbortController();
     const load = () => {
-      void queueMailPreview(controller.signal, () =>
-        loadMailAttachmentPreview(thumbLoader.current, id, previewKind, previewType, controller.signal, thumbnailBytes),
-      ).then(
+      void queueMailPreview(controller.signal, () => {
+        const { loadAttachment: loadOriginal, loadThumbnail: loadThumb } = loader.current;
+        const signal = controller.signal;
+        if (derivedOnly) {
+          return loadThumb
+            ? loadDesignThumbnail(loadThumb, id, previewKind, signal, thumbnailBytes)
+            : Promise.resolve({ kind: 'unsupported' } as const);
+        }
+        const load: MailAttachmentLoader = usesThumbEndpoint && loadThumb
+          ? (id, signal, maxBytes) => loadThumb(id, signal, maxBytes ?? thumbnailBytes, false)
+          : loadOriginal;
+        return loadMailAttachmentPreview(load, id, previewKind, previewType, signal, thumbnailBytes);
+      }).then(
         (prepared) => {
           if (controller.signal.aborted) return;
           loadedIdentityRef.current = true;
@@ -440,11 +504,8 @@ function MailAttachmentTile({
               blob: prepared.blob,
               url,
               badge: prepared.badge,
-              isThumbnail: usesThumbEndpoint && previewKind === 'raster' && !isFullOriginal,
+              isThumbnail: derivedOnly || (usesThumbEndpoint && !isFullOriginal),
             });
-          } else if (prepared.kind === 'pdf-blob') {
-            setAiPdfBlob(prepared.blob);
-            setUnavailable(true);
           } else {
             setUnavailable(true);
           }
@@ -473,13 +534,7 @@ function MailAttachmentTile({
       observer?.disconnect();
       controller.abort();
     };
-  }, [automaticPreview, id, thumbnailBytes, previewKind, previewType]);
-
-  function openPdfBlobInNewTab(blob: Blob) {
-    const url = URL.createObjectURL(blob);
-    window.open(url, '_blank', 'noopener,noreferrer');
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  }
+  }, [automaticPreview, derivedOnly, id, thumbnailBytes, previewKind, previewType, usesThumbEndpoint]);
 
   return (
     <Attachment
@@ -513,7 +568,7 @@ function MailAttachmentTile({
             {thumb.badge}
           </span>
         ) : null}
-        {id && (directImage || thumb) && !aiPdfBlob && (
+        {id && directImage && (
           <ImageLightbox
             name={filename}
             originRef={media}
@@ -538,12 +593,13 @@ function MailAttachmentTile({
             }
           />
         )}
-        {aiPdfBlob && (
+        {id && previewKind === 'ai' && (byteSize ?? 0) <= manualPreviewLimit && (
           <AttachmentTrigger
             type="button"
-            className="cursor-pointer"
-            aria-label={`在新标签页预览 AI 画板：${filename}`}
-            onClick={() => openPdfBlobInNewTab(aiPdfBlob)}
+            className="cursor-zoom-in"
+            disabled={busy !== null}
+            aria-label={`预览 AI 画板：${filename}`}
+            onClick={() => void previewAi(id, filename)}
             render={undefined}
           />
         )}
@@ -583,6 +639,22 @@ function MailAttachmentTile({
         </AttachmentContent>
         {id && (
           <AttachmentActions className="relative! top-auto! right-auto! shrink-0">
+            {exportFile && (
+              <ActionTooltip label="保存到会话文件夹" trigger={
+                <AttachmentAction
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label={`保存到会话文件夹：${filename}`}
+                  aria-busy={busy === 'export-' + id || undefined}
+                  disabled={busy !== null}
+                  onClick={() => exportFile(id)}
+                >
+                  {busy === 'export-' + id ? <Spinner aria-hidden="true" /> : <FolderDown aria-hidden="true" />}
+                </AttachmentAction>
+              } />
+            )}
             <AttachmentAction
               type="button"
               size="icon-xs"

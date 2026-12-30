@@ -278,7 +278,7 @@ function responseMetadata(id, status, response) {
   }
   assert(
     contentTypes.every((media) =>
-      ['application/octet-stream', 'application/pdf', 'message/rfc822'].includes(media),
+      ['application/octet-stream', 'application/pdf', 'image/webp', 'message/rfc822'].includes(media),
     ),
     id + ': unsupported response media ' + contentTypes.join(','),
   );

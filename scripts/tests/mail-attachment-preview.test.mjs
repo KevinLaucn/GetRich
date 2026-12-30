@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   automaticMailAttachmentIds,
+  loadDesignThumbnail,
   loadMailAttachmentImage,
   loadMailAttachmentPreview,
   mailAttachmentPreview,
@@ -43,10 +44,35 @@ test('one policy distinguishes directly previewable images, AI artboards and dow
   }
   assert.equal(mailAttachmentPreview(entry('logo.ai', 4)).directImage, false);
   assert.equal(mailAttachmentPreview(entry('logo.ai', 4)).thumbnailBytes, 4);
-  assert.equal(mailAttachmentPreview(entry('proof.pdf', 4)).thumbnailBytes, null);
+  assert.equal(mailAttachmentPreview(entry('proof.pdf', 4)).thumbnailBytes, 4);
+  assert.equal(mailAttachmentPreview(entry('large.pdf', 8 * MiB + 1)).thumbnailBytes, null);
   assert.equal(mailAttachmentPreview(entry('large.png', 16 * MiB + 1)).directImage, false);
   assert.equal(mailAttachmentPreview(entry('manual.png', null)).directImage, true);
   assert.equal(mailAttachmentPreview(entry('manual.png', null)).thumbnailBytes, null);
+});
+
+test('design previews request derived images and refuse original attachment bytes', async () => {
+  const signal = new AbortController().signal;
+  const result = await loadDesignThumbnail(async (...args) => {
+    assert.deepEqual(args, ['proof', signal, 200, true]);
+    return new Blob(['%PDF-1.7'], { type: 'application/pdf' });
+  }, 'proof', 'pdf', signal, 200);
+  assert.deepEqual(result, { kind: 'unsupported' });
+});
+
+test('AI and EPS manual previews never substitute a derived WebP for a design original', async () => {
+  const signal = new AbortController().signal;
+  const derived = new Blob(['thumbnail'], { type: 'image/webp' });
+  const requests = [];
+  const load = async (id, _signal, maxBytes) => {
+    requests.push([id, maxBytes]);
+    return new Blob([id === 'illustration' ? '%PDF-1.7' : '%!PS'], { type: 'application/postscript' });
+  };
+  await assert.rejects(loadMailAttachmentImage(load, 'vector', 'eps', '', signal, derived), /不支持/);
+  const artboard = await loadMailAttachmentPreview(load, 'illustration', 'ai', '', signal);
+  assert.equal(artboard.kind, 'pdf-blob');
+  assert.equal(artboard.blob.type, 'application/pdf');
+  assert.deepEqual(requests, [['vector', 16 * MiB], ['illustration', 16 * MiB]]);
 });
 
 test('automatic previews respect per-format, total-byte and unique-item budgets', () => {
@@ -68,6 +94,8 @@ test('automatic previews respect per-format, total-byte and unique-item budgets'
     [...automaticMailAttachmentIds(many)],
     many.slice(0, 8).map(({ id }) => id),
   );
+  const pdfs = Array.from({ length: 8 }, (_, i) => entry(`${i}.pdf`, 128));
+  assert.equal(automaticMailAttachmentIds([...pdfs, entry('keep.png', 68)]).has('keep.png'), true);
 });
 
 test('manual previews pass the byte limit and reuse prepared thumbnails without a second fetch', async () => {

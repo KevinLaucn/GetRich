@@ -28,6 +28,10 @@ use tokio::sync::{Mutex, watch};
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
+#[cfg(not(target_os = "linux"))]
+#[global_allocator]
+static ALLOCATOR: cap::Cap<std::alloc::System> = cap::Cap::new(std::alloc::System, usize::MAX);
+
 fn merge_credential_key_env(
     canonical: Result<String, std::env::VarError>,
     legacy: Result<String, std::env::VarError>,
@@ -41,8 +45,28 @@ fn merge_credential_key_env(
     }
 }
 
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--render-mail-thumbnail") {
+        #[cfg(not(target_os = "linux"))]
+        if ALLOCATOR
+            .set_limit(getrich_server::mail_thumbnail::MAX_MEMORY_BYTES)
+            .is_err()
+        {
+            std::process::exit(1);
+        }
+        std::process::exit(
+            if getrich_server::mail_thumbnail::render_stdio().is_some() {
+                0
+            } else {
+                1
+            },
+        );
+    }
+    serve();
+}
+
 #[tokio::main]
-async fn main() {
+async fn serve() {
     if std::env::args().any(|arg| arg == "--generate-deployment-secrets") {
         let mut key = [0u8; 32];
         rand::rng().fill_bytes(&mut key);

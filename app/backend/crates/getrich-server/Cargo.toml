@@ -27,7 +27,9 @@ getrich-infra = { path = "../getrich-infra" }
 getrich-integrations = { path = "../getrich-integrations" }
 hex.workspace = true
 hmac.workspace = true
+hayro = "0.10.0"
 http.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["tiff", "webp"] }
 mime_guess.workspace = true
 rand.workspace = true
 regex.workspace = true
@@ -49,6 +51,12 @@ url.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rlimit = "0.12.0"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cap = "0.1.2"
 
 [[bin]]
 name = "getrich-app"

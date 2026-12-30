@@ -74,7 +74,7 @@ test('generated runtime validators cover every operation and exact declared stat
   assert.equal((await loader('mailDraftAttachmentUpload').load()).body, undefined);
   assert.deepEqual(
     (await loader('mailAttachment').load()).responses['200'].contentTypes.sort(),
-    ['application/octet-stream', 'application/pdf'].sort(),
+    ['application/octet-stream', 'application/pdf', 'image/webp'].sort(),
   );
   assert.equal((await loader('postWebsiteHeartbeat').load()).responses['204'].transport, 'empty');
   assert(loader('pushAck').specificErrorStatuses.includes('409'));

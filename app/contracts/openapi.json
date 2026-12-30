@@ -10390,10 +10390,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Original attachment, or inline PDF when requested",
+            "description": "Original attachment, inline PDF, or derived design thumbnail when requested",
             "content": {
               "application/octet-stream": {},
-              "application/pdf": {}
+              "application/pdf": {},
+              "image/webp": {}
             }
           }
         }

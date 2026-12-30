@@ -193,6 +193,8 @@ jobs:
           node scripts/browser/mail-reader.mjs --compose-staged-preparation --paste-tiff
           node scripts/browser/mail-reader.mjs --compose-staged-sender
           node scripts/browser/mail-reader.mjs --attachment-runtime-only
+          node scripts/browser/mail-reader.mjs --mail-export-only
+          node scripts/browser/settings-sections.mjs --desktop-storage-only
           node scripts/browser/mail-reader.mjs --editor-compat-only
           node scripts/browser/mail-reader.mjs --reader-image-policy
           node scripts/browser/mail-reader.mjs --plain-translation-layout-only

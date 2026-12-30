@@ -83,16 +83,33 @@ impl DesktopSettingsStore {
         let Ok(raw) = fs::read_to_string(&self.settings_path) else {
             return DesktopSettings::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let mut settings: DesktopSettings = serde_json::from_str(&raw).unwrap_or_default();
+        if settings.attachment_cache_limit_mb == 0 {
+            settings.attachment_cache_limit_mb =
+                DesktopSettings::default().attachment_cache_limit_mb;
+        }
+        settings
     }
 
     pub fn save_settings(&self, settings: &DesktopSettings) -> Result<(), PathError> {
+        if settings.attachment_cache_limit_mb == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "附件上限必须大于 0 MiB",
+            )
+            .into());
+        }
         if let Some(parent) = self.settings_path.parent() {
             fs::create_dir_all(parent)?;
         }
         let body = serde_json::to_string_pretty(settings)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        fs::write(&self.settings_path, body)?;
+        let parent = self.settings_path.parent().ok_or(PathError::EmptyPath)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::Write::write_all(&mut temp, body.as_bytes())?;
+        temp.as_file().sync_all()?;
+        temp.persist(&self.settings_path)
+            .map_err(|error| error.error)?;
         Ok(())
     }
 

@@ -95,6 +95,8 @@ pub fn mail_error_status(code: &'static str) -> StatusCode {
         "provider_auth" => StatusCode::UNAUTHORIZED,
         "mail_size_limit" => StatusCode::PAYLOAD_TOO_LARGE,
         "attachment_preview_unavailable" => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "attachment_preview_timeout" => StatusCode::GATEWAY_TIMEOUT,
+        "attachment_preview_busy" | "attachment_preview_failed" => StatusCode::SERVICE_UNAVAILABLE,
         "invalid_response" => StatusCode::BAD_GATEWAY,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     }
@@ -2393,8 +2395,8 @@ pub async fn get_raw_message(
     path = "/api/mail/attachment",
     operation_id = "mailAttachment",
     params(MailAttachmentQuery),
-    responses((status = 200, description = "Original attachment, or inline PDF when requested",
-        content(("application/octet-stream"), ("application/pdf"))))
+    responses((status = 200, description = "Original attachment, inline PDF, or derived design thumbnail when requested",
+        content(("application/octet-stream"), ("application/pdf"), ("image/webp"))))
 )]
 pub async fn get_attachment(
     State(state): State<Arc<AppState>>,
@@ -2474,13 +2476,26 @@ pub async fn get_attachment(
     } else {
         None
     };
-    if preview_thumb && effective_thumb_mime.is_none() {
-        return json_error(
+    let design_thumbnail = if preview_thumb && effective_thumb_mime.is_none() {
+        crate::mail_thumbnail::DesignFormat::from_metadata(&file.content_type, &lower_name)
+    } else {
+        None
+    };
+    let preview_unavailable = || {
+        json_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "attachment_preview_unavailable",
-        );
+        )
+    };
+    if preview_thumb && effective_thumb_mime.is_none() && design_thumbnail.is_none() {
+        return preview_unavailable();
     }
     let limit = q.max_bytes.map_or(32 * 1024 * 1024, |limit| limit as usize);
+    let limit = if design_thumbnail.is_some() {
+        limit.min(crate::mail_thumbnail::MAX_SOURCE_BYTES)
+    } else {
+        limit
+    };
     if file.byte_size.unwrap_or(0) > limit as u64 {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
     }
@@ -2494,7 +2509,7 @@ pub async fn get_attachment(
     };
     let purpose = if preview_pdf {
         crate::mail_asset_reader::AssetReadPurpose::PdfPreview
-    } else if preview_thumb {
+    } else if preview_thumb && design_thumbnail.is_none() {
         crate::mail_asset_reader::AssetReadPurpose::Thumbnail
     } else {
         crate::mail_asset_reader::AssetReadPurpose::AttachmentDownload
@@ -2506,7 +2521,7 @@ pub async fn get_attachment(
         file.cid,
     );
     let asset_mime = effective_thumb_mime.unwrap_or(file.content_type.as_str());
-    let bytes = match crate::mail_asset_reader::read_mail_asset_bytes(
+    let source = crate::mail_asset_reader::read_mail_asset_bytes(
         &state,
         &acc,
         ws,
@@ -2520,10 +2535,24 @@ pub async fn get_attachment(
         file.inline_only,
         purpose,
         limit,
-    )
-    .await
-    {
-        Ok(b) => b,
+    );
+    if let Some(format) = design_thumbnail {
+        let thumbnail = match crate::mail_thumbnail::render(format, source).await {
+            Ok(thumbnail) => thumbnail,
+            Err(code) => return json_error(mail_error_status(code), code),
+        };
+        let mut response = Response::new(Body::from(thumbnail));
+        let headers = response.headers_mut();
+        apply_api_headers(headers);
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+        headers.insert(
+            header::HeaderName::from_static("x-getrich-mail-variant"),
+            HeaderValue::from_static("thumbnail"),
+        );
+        return response;
+    }
+    let bytes = match source.await {
+        Ok(bytes) => bytes,
         Err(e) => return json_error(mail_error_status(e.code), e.code),
     };
     let safe_name: String = {

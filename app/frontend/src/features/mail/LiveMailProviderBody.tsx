@@ -40,6 +40,7 @@ import type { MailThreadReaderMessage } from './MailThreadReader';
 import { MailReaderDocument } from './MailReaderDocument';
 import { queueMailInlineImage } from './mail-preview-queue';
 import { MailFiles } from './MailMessageMeta';
+import { exportMailFiles, type ThreadExportContext } from './mail-thread-export';
 import { mailBodyQuery, mailComposeOriginalQuery, previousMailReaderBody, transientMailReadError } from './mail-read-queries';
 import { MailState, MailLoading, MailReadError } from './live-mail-workspace-shared';
 
@@ -65,6 +66,7 @@ export function LiveProviderBody({
   account,
   thread,
   message,
+  exportContext,
   remoteImages,
   blockTrackers,
   translationText,
@@ -74,6 +76,7 @@ export function LiveProviderBody({
   account: string;
   thread: string;
   message: LiveReaderMessageExtra;
+  exportContext?: ThreadExportContext;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   blockTrackers?: boolean;
   translationText?: string | null;
@@ -278,6 +281,7 @@ export function LiveProviderBody({
     signal: AbortSignal,
     maxBytes?: number,
     preview?: 'thumb',
+    derivedOnly = false,
   ): Promise<Blob> => {
     const meta = activeAttachments?.find((item) => item.id === id);
     const metaGen = meta?.authGeneration;
@@ -293,9 +297,12 @@ export function LiveProviderBody({
         const thumbnail = preview === 'thumb'
           ? await desktopPlatform.readAttachmentCache({ ...identity, variant: 'thumb' })
           : null;
-        const cached = thumbnail ?? await desktopPlatform.readAttachmentCache({ ...identity, variant: 'original' });
+        const cached = thumbnail ?? (derivedOnly
+          ? null
+          : await desktopPlatform.readAttachmentCache({ ...identity, variant: 'original' }));
         signal.throwIfAborted();
-        if (cached && (maxBytes === undefined || cached.byteLength <= maxBytes)) {
+        const cacheLimit = derivedOnly ? 512 * 1024 : maxBytes;
+        if (cached && (cacheLimit === undefined || cached.byteLength <= cacheLimit)) {
           if (thumbnail) fullOriginalIds.delete(id);
           else fullOriginalIds.add(id);
           return new Blob([cached.buffer as ArrayBuffer], { type: thumbnail ? 'image/webp' : meta.contentType || 'application/octet-stream' });
@@ -313,6 +320,7 @@ export function LiveProviderBody({
       signal,
       maxBytes,
       preview,
+      derivedOnly,
     ).catch(async (reason: unknown) => {
       const error = reason as { status?: number; code?: string };
       if (
@@ -366,7 +374,7 @@ export function LiveProviderBody({
           partKind: 'att',
           messageId: message.id,
           authGeneration: metaGen,
-          mimeType: meta.contentType || 'application/octet-stream',
+          mimeType: targetVariant === 'thumb' ? 'image/webp' : meta.contentType || 'application/octet-stream',
           bytes: new Uint8Array(buf),
         });
       }).catch(() => {});
@@ -380,8 +388,12 @@ export function LiveProviderBody({
       automaticPreviews={mediaEnabled && (!message.bodyMissing || Boolean(loaded && !loaded.bodyMissing))}
       files={loaded?.files ?? message.files}
       providerAttachments={activeAttachments}
+      exportFiles={exportContext && activeAttachments ? (request, signal) =>
+        exportMailFiles(exportContext, scope, account, message.id, activeAttachments, request, signal) : undefined}
       loadAttachment={(id, signal, maxBytes) => loadManagedAttachment(id, signal, maxBytes)}
-      loadThumbnail={(id, signal, maxBytes) => loadManagedAttachment(id, signal, maxBytes, 'thumb')}
+      loadThumbnail={(id, signal, maxBytes, derivedOnly) =>
+        loadManagedAttachment(id, signal, maxBytes, 'thumb', derivedOnly)
+      }
       isThumbnailCachedOriginal={(id) => fullOriginalIds.has(id)}
       pdfPreviewHref={isDesktopRuntime() ? undefined : (id) => mailPdfPreviewHref(account, thread, message.id, id)}
       loadPdfPreview={isDesktopRuntime() ? (id, signal) => readMailPdfPreview(account, thread, message.id, id, signal) : undefined}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { notify } from '@/components/common/notifications';
+import { isWindowsDesktopRuntime } from '@/lib/platform';
 import { QuickTaskDialog, type QuickTaskDraft } from '@/components/common/QuickTaskDialog';
 import { batchLookupTaskLinks, createTaskAndRefresh } from '@/services/tasks';
 import { appQueryClient, cachePolicies, getMemoryCacheScope, subscribeCacheScope, queryKeys } from '@/lib/query-client';
@@ -22,6 +23,7 @@ import { MailDetailActions, MailThreadHeader } from './MailDetailActions';
 import { MailConversationPopover } from './MailConversationPopover';
 import { MailConversationMergeDialog } from './MailConversationMergeDialog';
 import { LiveProviderBody, type LiveReaderMessageExtra } from './LiveMailProviderBody';
+import { isExportArchivePage } from './mail-thread-export';
 import { type LiveMailComposerSpec } from './LiveMailComposer';
 import { liveMailConversationTitle } from './mail-threads';
 import { mailExternalContacts } from './mail-list-correspondent';
@@ -31,7 +33,7 @@ import { useLiveMailPage, type FetchLiveMailPage } from './useLiveMailPage';
 import { hydrateThreadFromIdb, mailBodyQuery, mailMessageBodyRevision, mailThreadQuery, previousThreadReaderPages, transientMailReadError, mailThreadRevision, prefetchThreadMessageBodies } from './mail-read-queries';
 import { getMailReadProjection, mailReadObservations, subscribeMailReadProjection } from './mail-read-projection';
 import { useLiveContactPictures } from './useLiveContactPictures';
-import type { BaseThread } from '@/services/http-client';
+import type { BaseThread, MailThreadResponse } from '@/services/http-client';
 import { type MailDraftIndexRow } from './local-mail-drafts';
 import { type LiveMessageDetail, type BlockedSenderEntry, type OptimisticMailReply, type MailContactSelection, dateFields, subject, display, addressList, getErrorInfo, MailState, MailLoading, MailReadError, type OpenedThread, readMailBlockSender, readLatestMailSource } from './live-mail-workspace-shared';
 
@@ -353,11 +355,13 @@ export function LiveThread({
       controller.abort();
     };
   }, [account, latest?.id, messages, revision, scope, thread.id]);
+  const loadedPages = appQueryClient.getQueryData<{
+    pages: Array<MailThreadResponse & { isDiskSnapshot?: boolean }>;
+  }>(activeThreadQuery.queryKey)?.pages;
   const isDiskSnapshot =
     Boolean(previousPages) || (page.pages === 1 &&
-    (appQueryClient.getQueryData<{ pages?: Array<{ isDiskSnapshot?: boolean }> }>(
-      activeThreadQuery.queryKey,
-    )?.pages?.[0]?.isDiskSnapshot === true));
+    loadedPages?.[0]?.isDiskSnapshot === true);
+  const incompleteExport = isDiskSnapshot || !loadedPages?.length || !loadedPages.every(isExportArchivePage);
   const { readRoot, effectiveUnread, toggleThreadUnread } = useMailVisibleReadAck({
     account, address, aliases, scope, thread, revision, canWrite, page,
     rawMessages, messages, isDiskSnapshot, activeOriginalThreadId,
@@ -598,6 +602,14 @@ export function LiveThread({
               account={account}
               thread={(message as LiveReaderMessageExtra).originalThreadId ?? thread.id}
               message={message as LiveReaderMessageExtra}
+              exportContext={isWindowsDesktopRuntime() ? {
+                target: effectiveThreadTarget,
+                originalOnly: Boolean(activeOriginalThreadId),
+                subject: liveConversationTitle,
+                messages,
+                cursor: page.cursor,
+                incomplete: incompleteExport,
+              } : undefined}
               translationText={translationText}
               active={active}
               remoteImages={remoteImages}

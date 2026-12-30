@@ -8786,7 +8786,7 @@ export type MailAttachmentData = {
 
 export type MailAttachmentResponses = {
     /**
-     * Original attachment, or inline PDF when requested
+     * Original attachment, inline PDF, or derived design thumbnail when requested
      */
     200: Blob | File;
 };

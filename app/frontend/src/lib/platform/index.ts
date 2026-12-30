@@ -411,7 +411,23 @@ export const desktopPlatform = {
         }).then((buf) => (buf && buf.byteLength > 0 ? new Uint8Array(buf) : null))
       : Promise.resolve(null),
 
+  mailExportSession: () => invokeDesktop<string>('desktop_mail_export_session'),
+
+  exportMailAttachment: (session: string, target: {
+    mailbox: string;
+    thread: string;
+    date: string;
+    subject: string;
+    messageId: string;
+    assetId: string;
+    sourceRevision: string;
+    authGeneration: number;
+    filename: string;
+  }, openFolder = false) =>
+    invokeDesktop<boolean>('desktop_export_mail_attachment', { session, target, openFolder }),
+
   writeAttachmentCache: (params: {
+    exportSession?: string;
     mailbox: string;
     assetId: string;
     sourceRevision: string;
@@ -430,6 +446,7 @@ export const desktopPlatform = {
             'x-getrich-source-revision': params.sourceRevision,
             'x-getrich-variant': params.variant,
             'x-getrich-part-kind': params.partKind,
+            ...(params.exportSession ? { 'x-getrich-export-session': params.exportSession } : {}),
             'x-getrich-message-id': params.messageId,
             'x-getrich-auth-generation': String(params.authGeneration),
             'x-getrich-mime-type': params.mimeType,

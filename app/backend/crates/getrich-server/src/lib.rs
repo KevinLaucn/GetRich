@@ -14,6 +14,7 @@ mod mail_avatar_cache;
 pub mod mail_notifications;
 mod mail_open_notices;
 pub mod mail_r2_cache;
+pub mod mail_thumbnail;
 pub mod mail_translation;
 pub mod notifications;
 pub mod openapi;

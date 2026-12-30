@@ -40,6 +40,16 @@ COPY --from=rust-plan /recipe /recipe
 RUN cargo build --manifest-path /recipe/Cargo.toml --target-dir /app/target --locked --release --bin getrich-app --bin getrich-bootstrap \
   && cargo clean --manifest-path /recipe/Cargo.toml --target-dir /app/target --locked --release --workspace
 
+# Keep server crate notices with the binaries. Hayro also embeds separately
+# licensed PDFium fonts, Adobe CMaps and ICC profiles below the crate roots.
+RUN cd "$CARGO_HOME/registry/src" \
+  && mkdir /app/server-licenses \
+  && find . -mindepth 3 -maxdepth 3 -type f \( -iname 'license*' -o -iname 'notice*' -o -iname 'copying*' \) \
+       -exec cp --parents -t /app/server-licenses {} + \
+  && cp --parents -t /app/server-licenses */hayro-*/assets/README.md \
+       */hayro-font-*/assets/LICENSE_FOXIT */hayro-cmap-*/assets/LICENSE.txt \
+       */hayro-interpret-*/assets/CGATS_LICENSE.txt */hayro-jpeg2000-*/assets/LICENSE.txt
+
 COPY Cargo.toml Cargo.lock ./
 COPY app/backend/crates ./app/backend/crates
 COPY app/backend/migrations ./app/backend/migrations
@@ -68,6 +78,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=rust-builder /app/target/release/getrich-app /usr/local/bin/getrich-app
 COPY --from=rust-builder /app/target/release/getrich-bootstrap /usr/local/bin/getrich-bootstrap
+COPY --from=rust-builder /app/server-licenses /usr/share/doc/getrich-server/licenses
 COPY --from=codex-fetch /tmp/codex-bin/codex /usr/local/bin/codex
 RUN /usr/local/bin/codex --version
 COPY --from=frontend-build /app/dist ./dist

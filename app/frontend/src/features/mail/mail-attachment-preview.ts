@@ -17,10 +17,21 @@ export type MailAttachmentLoader = (
   maxBytes?: number,
 ) => Promise<Blob>;
 
+export type MailThumbnailLoader = (
+  id: string,
+  signal: AbortSignal,
+  maxSourceBytes: number,
+  derivedOnly: boolean,
+) => Promise<Blob>;
+
 const MiB = 1024 * 1024;
-const manualPreviewLimit = 16 * MiB;
+export const manualPreviewLimit = 16 * MiB;
 const automaticBatchLimit = 12 * MiB;
 const automaticCountLimit = 8;
+
+export function usesDerivedDesignThumbnail(kind: AttachmentPreviewKind) {
+  return kind === 'pdf' || kind === 'eps' || kind === 'ai';
+}
 
 export function mailAttachmentPreview(entry: ProviderAttachmentEntry) {
   const mime = entry.contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
@@ -36,16 +47,42 @@ export function mailAttachmentPreview(entry: ProviderAttachmentEntry) {
     kind !== 'other';
   const automaticLimit = (kind === 'raster' ? 4 : kind === 'svg' ? 1 : 8) * MiB;
   const thumbnailBytes =
-    (directImage || (entry.id && kind === 'ai')) && size > 0 && size <= automaticLimit
+    (directImage || (entry.id && usesDerivedDesignThumbnail(kind))) && size > 0 && size <= automaticLimit
       ? size
       : null;
   return { kind, mime, directImage, thumbnailBytes };
 }
 
+export async function loadDesignThumbnail(
+  load: MailThumbnailLoader,
+  id: string,
+  kind: AttachmentPreviewKind,
+  signal: AbortSignal,
+  maxSourceBytes: number,
+) {
+  signal.throwIfAborted();
+  const thumbnail = await load(id, signal, maxSourceBytes, true);
+  signal.throwIfAborted();
+  if (thumbnail.type !== 'image/webp' || thumbnail.size > 512 * 1024) {
+    return { kind: 'unsupported' } as const;
+  }
+  const prepared = await prepareAttachmentPreview(thumbnail, 'raster', 'image/webp', signal);
+  signal.throwIfAborted();
+  return prepared.kind === 'image'
+    ? { ...prepared, badge: kind.toUpperCase() }
+    : prepared;
+}
 export function automaticMailAttachmentIds(entries: ProviderAttachmentEntry[]) {
   const ids = new Set<string>();
   let remaining = automaticBatchLimit;
+  // Adding PDF cards must not crowd out the previously eligible previews.
+  const existingPreviews: ProviderAttachmentEntry[] = [];
+  const pdfPreviews: ProviderAttachmentEntry[] = [];
   for (const entry of entries) {
+    const { kind } = mailAttachmentPreview(entry);
+    (kind === 'pdf' ? pdfPreviews : existingPreviews).push(entry);
+  }
+  for (const entry of [...existingPreviews, ...pdfPreviews]) {
     if (ids.size === automaticCountLimit) break;
     if (!entry.id || ids.has(entry.id)) continue;
     const { thumbnailBytes } = mailAttachmentPreview(entry);
@@ -82,7 +119,9 @@ export async function loadMailAttachmentImage(
   cached?: Blob,
 ) {
   signal.throwIfAborted();
-  if (cached) return cached;
+  // Design cards carry only a server-derived WebP. An explicit preview must
+  // decode the original, even if the card has already been painted.
+  if (cached && !usesDerivedDesignThumbnail(kind)) return cached;
   const prepared = await loadMailAttachmentPreview(load, id, kind, mime, signal);
   if (prepared.kind === 'image') return prepared.blob;
   throw new Error('不支持直接预览该格式');

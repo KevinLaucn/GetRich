@@ -5034,7 +5034,7 @@ export const zMailAttachmentQuery2 = z.object({
 });
 
 /**
- * Original attachment, or inline PDF when requested
+ * Original attachment, inline PDF, or derived design thumbnail when requested
  */
 export const zMailAttachmentResponse = z.string();
 

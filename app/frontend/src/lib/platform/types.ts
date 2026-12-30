@@ -125,7 +125,11 @@ export interface StorageStats {
   dataDir: string;
   databasePath: string;
   databaseBytes: number;
+  /** Managed attachment cache across all accounts in the data root. */
   attachmentsBytes: number;
+  /** Long-term files count toward the attachment quota but are never evicted. */
+  savedAttachmentsBytes: number;
+  /** Size of data/, excluding temporary attachments and long-term files. */
   totalCacheBytes: number;
   freeDiskBytes?: number | null;
 }
