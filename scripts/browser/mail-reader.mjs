@@ -1687,6 +1687,39 @@ regression: try {
     }
     await evaluate("[...document.querySelectorAll('.mx-folder')].find(el=>el.textContent.trim().startsWith('草稿')).click()");
     await check("document.querySelector('.mx-heading h1')?.textContent==='草稿' && document.querySelector('.mx-row')?.textContent.includes('Return to drafts fixture')");
+    // Delay only delivery of the draft read result. A newer compose action
+    // must keep both its editor and its route when that result arrives.
+    await evaluate(`(() => {
+      const prototype = IDBDatabase.prototype;
+      const transaction = prototype.transaction;
+      prototype.transaction = function(stores, mode, ...options) {
+        const tx = transaction.call(this, stores, mode, ...options);
+        if (stores === 'drafts' && mode === 'readonly') {
+          prototype.transaction = transaction;
+          Object.defineProperty(tx, 'oncomplete', {
+            set(handler) {
+              tx.addEventListener('complete', event => {
+                window.releaseDraftRead = () => handler.call(tx, event);
+              }, { once: true });
+            }
+          });
+        }
+        return tx;
+      };
+    })()`);
+    await click('.mx-row');
+    await check("typeof window.releaseDraftRead === 'function'");
+    await click('.mx-toolbar button[aria-label="写邮件"]:not(:disabled)');
+    await check(`!!document.querySelector('${editor}')`);
+    const routeAfterRead = await evaluate(`(async () => {
+      window.releaseDraftRead();
+      await Promise.resolve();
+      return location.pathname + location.search;
+    })()`);
+    assert.equal(routeAfterRead, '/app/mail?tab=drafts');
+    assert.doesNotMatch(await evaluate(`document.querySelector('${editor}').textContent`), /Return to drafts fixture/);
+    await click(modal + ' button[aria-label="关闭"]');
+    await check(`!document.querySelector('${modal}') && location.search==='?tab=drafts'`);
     // Opening a saved reply navigates to its source conversation. Hold the
     // route lookup to reproduce a draft dialog over the detail skeleton.
     await evaluate('window.holdDraftThreadRoute=true');
