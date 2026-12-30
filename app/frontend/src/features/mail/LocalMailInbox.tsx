@@ -195,7 +195,7 @@ export function LocalInbox({
     );
     const composeToolbarButton = (
     <MailToolbarComposeButton
-      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      onClick={composeNew}
       disabled={!account}
       title={!account ? '暂无可用发件账号' : undefined}
     />
@@ -308,7 +308,7 @@ export function LocalInbox({
     const timer = setInterval(run, 60_000);
     const composeToolbarButton = (
     <MailToolbarComposeButton
-      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      onClick={composeNew}
       disabled={!account}
       title={!account ? '暂无可用发件账号' : undefined}
     />
@@ -511,6 +511,13 @@ export function LocalInbox({
     setOpened({ ...thread, account: account.id });
     if (isMailThreadId(thread.id)) enterMailThread(thread.id);
   };
+
+  function composeNew() {
+    const sender = preferredSender ?? account;
+    if (!sender) return;
+    openDraftAttempt.current?.abort();
+    setComposer({ kind: 'new', accountId: sender.id });
+  }
 
   async function openMailDraft(target: Pick<MailDraftIndexRow, 'id' | 'updatedAt'> | { reply: LiveMailComposerSpec }, stayInReader = false) {
     if (!mailboxId) return;
@@ -1056,7 +1063,7 @@ export function LocalInbox({
     void recover();
     const composeToolbarButton = (
     <MailToolbarComposeButton
-      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      onClick={composeNew}
       disabled={!account}
       title={!account ? '暂无可用发件账号' : undefined}
     />
@@ -1172,7 +1179,7 @@ export function LocalInbox({
     if (accountsQuery.isPending) {
       const composeToolbarButton = (
     <MailToolbarComposeButton
-      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      onClick={composeNew}
       disabled={!account}
       title={!account ? '暂无可用发件账号' : undefined}
     />
@@ -1216,7 +1223,7 @@ export function LocalInbox({
     if (accountsQuery.error != null && getErrorInfo(accountsQuery.error).code !== 'mail_not_connected') {
       const composeToolbarButton = (
     <MailToolbarComposeButton
-      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      onClick={composeNew}
       disabled={!account}
       title={!account ? '暂无可用发件账号' : undefined}
     />
@@ -1229,7 +1236,7 @@ export function LocalInbox({
     }
     const composeToolbarButton = (
     <MailToolbarComposeButton
-      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      onClick={composeNew}
       disabled={!account}
       title={!account ? '暂无可用发件账号' : undefined}
     />
@@ -1268,7 +1275,7 @@ export function LocalInbox({
   );
   const composeToolbarButton = (
     <MailToolbarComposeButton
-      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      onClick={composeNew}
       disabled={!account}
       title={!account ? '暂无可用发件账号' : undefined}
     />
@@ -1289,9 +1296,7 @@ export function LocalInbox({
           onOpenOutbox={() => openOutboxHistory()}
           canCompose={Boolean(account)}
           onCollapseSidebar={() => toggleSidebarCollapsed(true)}
-          onCompose={() => {
-            setComposer({ kind: 'new', accountId: (preferredSender ?? account).id });
-          }}
+          onCompose={composeNew}
           folder={workflow ? null : folder}
           workflowView={workflow ? view : undefined}
           onWorkflowChange={selectView}
@@ -1421,7 +1426,7 @@ export function LocalInbox({
                     const canSelect = !row.sendIntent && !saving;
                     const composeToolbarButton = (
     <MailToolbarComposeButton
-      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+      onClick={composeNew}
       disabled={!account}
       title={!account ? '暂无可用发件账号' : undefined}
     />
@@ -1527,7 +1532,7 @@ export function LocalInbox({
           onDeleteDraft={(draft) => void removeLocalDraft(account.id, draft.id, draft.updatedAt)}
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => toggleSidebarCollapsed(false)}
-          onComposeNew={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
+          onComposeNew={composeNew}
         />
       )}
       {composer && composerAccount && (
