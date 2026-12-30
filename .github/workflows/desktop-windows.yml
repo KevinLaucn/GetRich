@@ -67,6 +67,8 @@ jobs:
       - run: node scripts/release/check-native-vault-bundle.mjs dist
       - name: Verify final embedded frontend account settings with a simulated native bridge
         run: node scripts/browser/settings-sections.mjs --desktop-account-only
+      - name: Verify desktop startup, offline restore and expired credentials
+        run: node scripts/browser/settings-sections.mjs --desktop-startup-only
       - name: Verify update notes and responsive dialog with a simulated native bridge
         run: node scripts/browser/desktop-update-dialog.mjs
       - name: Launch installer and check collapsed and expanded windows

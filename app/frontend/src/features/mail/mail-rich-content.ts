@@ -110,13 +110,21 @@ export function buildCidContent(
     root.append(wrapGmailQuote(nodes));
   }
   if (cleanQuotedHtml) {
-    const imported = Array.from(cleanQuotedHtml.childNodes, (node) =>
+    const isContainer = cleanQuotedHtml.matches('div.gmail_quote, div.gmail_quote_container');
+    const source = isContainer ? [cleanQuotedHtml] : Array.from(cleanQuotedHtml.childNodes);
+    const imported = source.map((node) =>
       root.ownerDocument.importNode(node, true),
     );
-    const hasGmailQuoteContainer =
-      cleanQuotedHtml.classList.contains('gmail_quote') ||
-      cleanQuotedHtml.classList.contains('gmail_quote_container') ||
-      Boolean(cleanQuotedHtml.querySelector('.gmail_quote, .gmail_quote_container'));
+    const container = isContainer ? cleanQuotedHtml : cleanQuotedHtml.firstElementChild;
+    const hasGmailQuoteContainer = container?.matches('div.gmail_quote, div.gmail_quote_container');
+    if (hasGmailQuoteContainer && container?.querySelector(':scope > .gmail_attr + blockquote.gmail_quote')) {
+      // Keep this reply and its signature together. All earlier messages belong
+      // to the single trailing quote, including their own nested history.
+      const current = root.ownerDocument.createElement('div');
+      current.dir = 'ltr';
+      current.append(...Array.from(root.childNodes));
+      root.append(current, root.ownerDocument.createElement('br'));
+    }
     root.append(...(hasGmailQuoteContainer ? imported : [wrapGmailQuote(imported)]));
   }
   function extractText(node: Node): string {

@@ -94,6 +94,7 @@ function preserveMailQuoteSemantics(source: Element, element: HTMLElement) {
 }
 
 export interface CleanMailHtmlOptions {
+  forExport?: boolean;
   imageSource?: (src: string, source: Element) => string | null | undefined;
   blockTrackers?: boolean;
   unavailableImage?: (source: Element) => HTMLElement | null;
@@ -117,12 +118,13 @@ export function cleanMailHtml(
   html: string | RichHtmlSource,
   {
     imageSource, blockTrackers = true, decorateMailElement, unavailableImage, fullDocument = false,
-    rootNodes, skipSourceNode,
+    rootNodes, skipSourceNode, forExport,
   }: CleanMailHtmlOptions = {},
 ): CleanMailHtmlResult {
   const preserveAlignment = Boolean(decorateMailElement);
   let blockedTrackers = 0;
   const result = cleanRichHtml(html, {
+    forExport,
     imageSource,
     fullDocument,
     rootNodes,

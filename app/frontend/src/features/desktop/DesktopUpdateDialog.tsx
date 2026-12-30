@@ -13,7 +13,7 @@ import {
 import { Progress } from '@/components/ui/progress';
 import { Spinner } from '@/components/ui/spinner';
 import { parseDesktopReleaseNotes, releaseNoteBlocks } from './desktop-release-notes';
-import { desktopPlatform, isDesktopRuntime, type UpdateStatusSnapshot } from '@/lib/platform';
+import { desktopPlatform, isDesktopRuntime, type DesktopBootstrapState, type UpdateStatusSnapshot } from '@/lib/platform';
 
 const OPEN_UPDATE_DIALOG_EVENT = 'getrich:open-desktop-update-dialog';
 const updateNoticeId = 'desktop-update-available';
@@ -107,7 +107,9 @@ export function DesktopUpdateFooterButton({ className }: { className?: string })
   );
 }
 
-export function DesktopUpdateDialog() {
+export function DesktopUpdateDialog({ startup }: {
+  startup?: Pick<DesktopBootstrapState, 'settings' | 'updateStatus'>;
+}) {
   const desktopMode = isDesktopRuntime();
   const [status, setStatus] = useState<UpdateStatusSnapshot | null>(null);
   const [open, setOpen] = useState(false);
@@ -163,7 +165,7 @@ export function DesktopUpdateDialog() {
 
     async function initAndCheck() {
       try {
-        const boot = await desktopPlatform.bootstrapState();
+        const boot = startup ?? await desktopPlatform.bootstrapState();
         if (!active) return;
         setStatus(boot.updateStatus);
         if (!boot.settings.autoCheckUpdates) return;
@@ -194,7 +196,7 @@ export function DesktopUpdateDialog() {
       window.removeEventListener(OPEN_UPDATE_DIALOG_EVENT, onOpenRequest);
       window.clearInterval(timer);
     };
-  }, [desktopMode]);
+  }, [desktopMode, startup]);
 
   // The native coordinator emits every transition and byte count. Do not poll
   // over those events: an older poll response can visually roll progress back.

@@ -430,6 +430,12 @@ regression: try {
      return Response.json({url});
    }
    const original={id:message,sent:sessionStorage.getItem('reader-sent')==='yes',bodyMissing:false,truncated:${foldTruncated},from:[{email:sessionStorage.getItem('reader-from-self')?'first@example.test':'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:${sendAsAliases}?'alias@example.test':'first@example.test',name:''}],cc:${process.argv.includes('--signature-only')} ? [{email:'cc@example.test',name:'CC Fixture'}] : ${contactAvatarsOnly} ? [{email:'absent@example.test',name:'Absent Avatar'}] : [],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:${JSON.stringify(['logo@example.test', ...extraCidIds, ...(readerImagePolicy ? ['quoted@fixture.test'] : [])])},body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:attachment,filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
+   if (${process.argv.includes('--signature-only')}) {
+     const depth = Number(sessionStorage.getItem('quote-depth'));
+     if (depth) original.body = original.body.replace('<p>Full content</p>', '<p>Full content</p>' +
+       '<div class="gmail_quote gmail_quote_container"><div class="gmail_attr">Author wrote:</div><blockquote class="gmail_quote">'.repeat(depth) +
+       '<p>Oldest message</p>' + '</blockquote></div>'.repeat(depth));
+   }
    if (${threadHeaderAudit} && original.id===message) {
      original.tracking='opened';
      original.sent=true;
@@ -2821,7 +2827,8 @@ regression: try {
     await click('.mx-write');
     await fillRecipient();
     await setBody();
-    await send(1, 'new', 1);
+    const newMail = await send(1, 'new', 1);
+    assert.doesNotMatch(newMail.body, /gmail_quote/);
 
     await openLetter();
     await check(
@@ -2833,7 +2840,47 @@ regression: try {
     await check(`document.querySelector('${modal} .mx-provider-message')?.innerText.includes("Full content")`);
     await setBody();
     const standardReply = await send(1, 'reply', 0);
-    assert.match(standardReply.body, /<div class="gmail_attr"[^>]*>[\s\S]*Sender &lt;sender@example.test&gt; wrote:[\s\S]*<blockquote class="gmail_quote"[^>]*>[\s\S]*Full content/);
+    const replyTree = await evaluate(`(async () => {
+      const {buildMailOriginalQuote} = await import('/src/features/mail/mail-original-quote.ts');
+      const {buildCidContent} = await import('/src/features/mail/mail-rich-content.ts');
+      const {prepareMailReaderDocument} = await import('/src/features/mail/mail-reader-document.ts');
+      const first = window.signatureSends[0].body;
+      const reply = (body, text, email='author@example.test') => {
+        const quote = buildMailOriginalQuote({body,timestamp:1800000000,from:[{name:'Author',email}]},'reply');
+        return buildCidContent({body:text,signature:'<p>Current signature</p>',cleanQuotedHtml:quote.body},'fixture').html;
+      };
+      const second = reply(first, 'Newest response');
+      const third = reply(second, 'Another message');
+      const inspect = html => {
+        const doc = new DOMParser().parseFromString(html,'text/html');
+        const top = doc.body.querySelectorAll(':scope > div.gmail_quote.gmail_quote_container');
+        const header = top[0]?.querySelector(':scope > div.gmail_attr');
+        const previous = top[0]?.querySelector(':scope > blockquote.gmail_quote');
+        const {content,history} = prepareMailReaderDocument(html);
+        return {top:top.length,tags:[...doc.body.children].map(n=>n.tagName),header:header?.textContent,
+          address:header?.querySelector('a')?.getAttribute('href'),previous:previous?.textContent,
+          visible:content.textContent,hidden:history?.textContent,nested:previous?.querySelectorAll('div.gmail_quote_container').length};
+      };
+      const overBudget = [
+        'x'.repeat(1_500_001), '<br>'.repeat(12_001), '<table><tr>'+'<td></td>'.repeat(4_001)+'</tr></table>',
+      ].map(body=>buildMailOriginalQuote({body,from:[]},'reply')===null);
+      return {first:inspect(first),second:inspect(second),third:inspect(third),overBudget,
+        unsafe:inspect(reply('<blockquote>Editorial</blockquote>','Body','test@example.test?bcc=other@example.test')).address};
+    })()`);
+    for (const part of [replyTree.first,replyTree.second,replyTree.third]) {
+      assert.equal(part.top,1);
+      assert.deepEqual(part.tags,['DIV','BR','DIV']);
+      assert.match(part.header,/^On [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}, \d{4} at \d{1,2}:\d{2} [AP]M .+ <[^>]+> wrote:$/);
+      assert.ok(part.hidden.includes(part.header) && part.hidden.includes('Full content'));
+      assert.doesNotMatch(part.visible,/wrote:|Full content/);
+    }
+    assert.deepEqual(replyTree.overBudget,[true,true,true]);
+    assert.equal(replyTree.first.address,'mailto:sender@example.test');
+    assert.match(replyTree.first.previous,/Full content/);
+    assert.match(replyTree.second.visible,/Newest response[\s\S]*Current signature/);
+    assert.match(replyTree.third.hidden,/Newest response[\s\S]*Current signature/);
+    assert.equal(replyTree.third.nested,replyTree.first.nested+2);
+    assert.equal(replyTree.unsafe,undefined);
     assert.doesNotMatch(standardReply.body, /mail-open|beacon\.png|cid:logo|javascript:|Unsafe fixture/);
     assert.deepEqual(standardReply.files, []);
     assert.equal(standardReply.thread, threadId);
@@ -2881,6 +2928,29 @@ regression: try {
     await fillRecipient();
     await setBody();
     await send(2, 'new', 0);
+    await evaluate("sessionStorage.setItem('quote-depth','25')");
+    await openLetter();
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await setBody();
+    const deepReply = await send(1, 'reply', 1);
+    assert.ok(deepReply.body.includes('Oldest message'),'the full history must survive the reader depth limit');
+    assert.doesNotMatch(deepReply.body,/已按安全渲染预算截断/);
+
+    await evaluate("sessionStorage.setItem('quote-depth','100')");
+    await openLetter();
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await setBody();
+    await check(`document.querySelector('${modal}')?.innerText.includes('可取消附加引用')`);
+    await check(`document.querySelector('${modal} button[type=submit]')?.disabled`);
+    await byText('不附加原文');
+    const unquoted = await send(1, 'reply', 1);
+    assert.doesNotMatch(unquoted.body,/gmail_quote|已按安全渲染预算截断/);
+    await click('[data-mail-action=forward]:not(:disabled)');
+    await fillRecipient();
+    await setBody();
+    await check(`document.querySelector('${modal}')?.innerText.includes('暂不能转发')`);
+    await check(`document.querySelector('${modal} button[type=submit]')?.disabled`);
+    assert.equal(await evaluate('window.signatureSends.length'),1);
     console.log(
       'Verified reply quotes and opt-out; English forward headers, scoped original attachment/CID payload and no send on fetch failure; signature HTML exactly once. Provider mocked.',
     );

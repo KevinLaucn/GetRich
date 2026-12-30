@@ -14,10 +14,12 @@ import {
   getActiveDesktopServer,
   isDesktopRuntime,
   type CapabilityCheckResult,
+  type DesktopBootstrapState,
 } from '@/lib/platform';
 import { AppleLogo, GoogleLogo } from './components/ProviderLogos';
 
 export interface SignInPageProps {
+  startup?: DesktopBootstrapState;
   authenticate: (email: string, password: string) => Promise<boolean>;
   loading?: boolean;
 }
@@ -35,9 +37,10 @@ const publicDocuments = [
 
 const controlSkeleton = 'h-9 rounded-full motion-reduce:animate-none';
 
-export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
+export function SignInPage({ authenticate, loading = false, startup }: SignInPageProps) {
   const desktopMode = isDesktopRuntime();
   const submitting = useRef<boolean>(false);
+  const initialCheck = useRef<Promise<CapabilityCheckResult | null> | null>(null);
   const [shown, setShown] = useState<boolean>(false);
   const [pending, setPending] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
@@ -48,21 +51,22 @@ export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
   useEffect(() => {
     if (!desktopMode) return;
     let active = true;
-    void desktopPlatform.bootstrapState().then((boot) => {
-      if (!active) return;
+    const check = (startup ? Promise.resolve(startup) : desktopPlatform.bootstrapState()).then((boot) => {
+      if (!active) return null;
+      if (boot.accounts[0]?.email) setDefaultEmail(boot.accounts[0].email);
       const initialServer = boot.defaultServer ?? boot.activeServer ?? boot.servers[0]?.origin ?? '';
-      if (initialServer) {
-        setTargetServer(initialServer);
-        void checkServerConnection(initialServer);
-      }
-      if (boot.accounts[0]?.email) {
-        setDefaultEmail(boot.accounts[0].email);
-      }
-    }).catch(() => {});
+      if (!initialServer) return null;
+      setTargetServer(initialServer);
+      return checkServerConnection(initialServer);
+    }).catch(() => null);
+    initialCheck.current = check;
+    void check.finally(() => {
+      if (active) initialCheck.current = null;
+    });
     return () => {
       active = false;
     };
-  }, [desktopMode]);
+  }, [desktopMode, startup]);
 
   async function checkServerConnection(target: string): Promise<CapabilityCheckResult | null> {
     if (!target.trim()) {
@@ -98,20 +102,20 @@ export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (submitting.current) return;
-    if (desktopMode) {
-      const check = serverStatus?.compatible
-        ? serverStatus
-        : await checkServerConnection(targetServer);
-      if (!check || !check.compatible) return;
-    }
+    // React releases currentTarget after this event. Capture fields before
+    // awaiting the native check or disabling the form controls.
     const form = event.currentTarget;
     const fields = new FormData(form);
     const email = String(fields.get('email') ?? '');
     const password = String(fields.get('password') ?? '');
     submitting.current = true;
     setPending(true);
-    setError('');
     try {
+      if (desktopMode && !serverStatus?.compatible) {
+        const check = await (initialCheck.current ?? checkServerConnection(targetServer));
+        if (!check?.compatible || !form.isConnected) return;
+      }
+      setError('');
       if (!(await authenticate(email, password))) {
         setError('邮箱或密码不正确。');
       }

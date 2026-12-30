@@ -200,7 +200,13 @@ async fn send_admitted_does_not_retry_or_redirect_and_preserves_uncertain_submis
         ok_body.len()
     );
     for draft_id in [None, Some("draft-fixture")] {
-        for status in [Some(200), Some(307), Some(503), None] {
+        for (status, thread_id) in [
+            (Some(200), None),
+            (Some(200), Some("thread-fixture")),
+            (Some(307), None),
+            (Some(503), None),
+            (None, None),
+        ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -223,6 +229,14 @@ async fn send_admitted_does_not_retry_or_redirect_and_preserves_uncertain_submis
                 assert!(request.lines().next().unwrap().starts_with("POST "));
                 assert!(request.lines().next().unwrap().contains(expected_path));
                 assert!(request.contains(r#""raw":"fixture-mime""#));
+                let (_, body) = request.split_once("\r\n\r\n").unwrap();
+                let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+                let message = if draft_id.is_some() {
+                    &payload["message"]
+                } else {
+                    &payload
+                };
+                assert_eq!(message["threadId"].as_str(), thread_id);
                 if let Some(response) = response {
                     peer.write_all(response.as_bytes()).await.unwrap();
                 }
@@ -249,7 +263,7 @@ async fn send_admitted_does_not_retry_or_redirect_and_preserves_uncertain_submis
                     "fixture-token",
                     draft_id,
                     "fixture-mime",
-                    None,
+                    thread_id,
                     generation,
                 ),
             )

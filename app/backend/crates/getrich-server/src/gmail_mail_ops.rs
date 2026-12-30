@@ -2173,6 +2173,60 @@ fn normalized_send_recipients(
     Ok((to, cc, bcc))
 }
 
+// The legacy plain fallback flattens all whitespace. Mirror the reply's HTML
+// nesting in text/plain without interpreting ordinary editorial blockquotes.
+fn reply_text(html: &str) -> Option<String> {
+    // Bound DOM and repeated formatting work on arbitrary submitted HTML. On
+    // larger messages keep the original MIME fallback, never truncate the HTML.
+    if html.len() > 1024 * 1024 || !html.contains("gmail_attr") {
+        return None;
+    }
+    let doc = dom_query::Document::from(html);
+    doc.select("script,style,template,head").remove();
+    if !doc
+        .select("body > div.gmail_quote > .gmail_attr + blockquote.gmail_quote")
+        .exists()
+    {
+        return None;
+    }
+    let quotes = doc.select("blockquote.gmail_quote");
+    // Convert inside-out. A text node under pre preserves the already-prefixed
+    // lines when the enclosing quotation is formatted. Never reparse that text.
+    let mut remaining = 4 * 1024 * 1024_usize;
+    // Charge every quote (including empty ones) to the same work budget.
+    // Formatting only a prefix silently changes the depth of later siblings.
+    for quote in quotes.nodes().iter().rev() {
+        remaining = remaining.checked_sub(1)?;
+        let mut lines = String::new();
+        for line in quote.formatted_text().lines() {
+            remaining = remaining.checked_sub(line.len() + 3)?;
+            lines.push_str("> ");
+            lines.push_str(line);
+            lines.push('\n');
+        }
+        quote.rename("pre");
+        quote.set_text(lines.trim_end());
+    }
+    Some(
+        doc.select("body")
+            .formatted_text()
+            .trim()
+            .replace('\n', "\r\n"),
+    )
+}
+
+fn insert_tracking_pixel(html: &mut String, pixel: &str, reply: bool) {
+    const REPLY_START: &str = "<div dir=\"ltr\">";
+    if reply && html.starts_with(REPLY_START) {
+        // Keep the history container last, outside the newly authored content.
+        html.insert_str(REPLY_START.len(), pixel);
+    } else if let Some(idx) = html.rfind("</body>") {
+        html.insert_str(idx, pixel);
+    } else {
+        html.push_str(pixel);
+    }
+}
+
 pub async fn enqueue_gmail_send(
     state: &AppState,
     account: &StoredGmailAccount,
@@ -2458,6 +2512,7 @@ pub async fn enqueue_gmail_send(
         &account.reply_to,
     );
 
+    let reply = req.kind == getrich_core::contracts::MailSendKind::Reply;
     let mut body_html = req.body.clone();
     let mut tracking_token_digest: Option<String> = None;
     if req.tracking == Some(true) {
@@ -2491,11 +2546,7 @@ pub async fn enqueue_gmail_send(
             origin.trim_end_matches('/'),
             token
         );
-        if let Some(idx) = body_html.rfind("</body>") {
-            body_html.insert_str(idx, &img_tag);
-        } else {
-            body_html.push_str(&img_tag);
-        }
+        insert_tracking_pixel(&mut body_html, &img_tag, reply);
         tracking_token_digest = Some(digest);
     }
 
@@ -2523,7 +2574,7 @@ pub async fn enqueue_gmail_send(
         reply_to,
         subject: req.subject.clone(),
         body_html,
-        body_text: None,
+        body_text: if reply { reply_text(&req.body) } else { None },
         rfc_message_id: rfc_message_id.clone(),
         in_reply_to,
         references,
@@ -2677,6 +2728,118 @@ pub async fn enqueue_gmail_send(
     }
 
     Ok((outcome.job, outcome.created))
+}
+
+#[cfg(test)]
+#[test]
+fn outbound_reply_mime_preserves_attribution_and_quote_depth() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut previous = String::new();
+    for depth in 0..=2 {
+        let mut html =
+            format!("<div dir=\"ltr\"><p>Message {depth}</p><div>Signature {depth}</div></div>");
+        if depth > 0 {
+            html.push_str(&format!(r#"<br><div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On Tue, Jan 5, 2027 at 9:15 AM Sender &lt;<a href="mailto:s@example.test">s@example.test</a>&gt; wrote:<br></div><blockquote class="gmail_quote">{previous}</blockquote></div>"#));
+        }
+        previous = html.clone();
+        let text = reply_text(&html);
+        insert_tracking_pixel(
+            &mut html,
+            r#"<img src="https://example.test/pixel">"#,
+            depth > 0,
+        );
+        let parent = (depth > 0).then(|| format!("<m{}@example.test>", depth - 1));
+        let refs = (depth > 0).then(|| {
+            (0..depth)
+                .map(|i| format!("<m{i}@example.test>"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let (raw, encoded) = build_outbound_mime(&OutboundMimeSpec {
+            from_email: "s@example.test".into(),
+            from_name: None,
+            to: vec![(None, "t@example.test".into())],
+            cc: vec![],
+            bcc: vec![],
+            reply_to: None,
+            subject: "Fixture".into(),
+            body_html: html.clone(),
+            body_text: text,
+            rfc_message_id: format!("m{depth}@example.test"),
+            in_reply_to: parent.clone(),
+            references: refs.clone(),
+            attachments: vec![],
+        })
+        .unwrap();
+        assert_eq!(decode_base64url(&encoded).unwrap(), raw);
+        let mime = String::from_utf8(raw).unwrap();
+        let part = |kind| {
+            let encoded = mime
+                .split_once(&format!("Content-Type: text/{kind};"))
+                .unwrap()
+                .1
+                .split_once("\r\n\r\n")
+                .unwrap()
+                .1
+                .split_once("\r\n--")
+                .unwrap()
+                .0;
+            String::from_utf8(STANDARD.decode(encoded.replace("\r\n", "")).unwrap()).unwrap()
+        };
+        assert_eq!(part("html"), html);
+        let plain = part("plain");
+        assert!(plain.starts_with(&format!("Message {depth}")));
+        assert!(!plain.contains("pixel"));
+        if let Some(parent) = parent {
+            assert!(mime.contains(&format!("In-Reply-To: {parent}\r\n")));
+            assert!(mime.contains(&format!("References: {}\r\n", refs.unwrap())));
+            assert!(html.ends_with("</blockquote></div>"));
+            assert!(
+                plain.contains("\r\nOn Tue, Jan 5, 2027 at 9:15 AM Sender <s@example.test> wrote:")
+            );
+            for i in 0..depth {
+                let prefix = "> ".repeat(depth - i);
+                assert!(
+                    plain.contains(&format!("\r\n{prefix}Message {i}")),
+                    "{plain}"
+                );
+                assert!(
+                    plain.contains(&format!("\r\n{prefix}Signature {i}")),
+                    "{plain}"
+                );
+            }
+        } else {
+            assert!(!mime.contains("In-Reply-To:") && !mime.contains("References:"));
+        }
+    }
+    assert_eq!(reply_text("<blockquote>Editorial</blockquote>"), None);
+}
+
+#[cfg(test)]
+#[test]
+fn reply_text_preserves_sibling_and_deep_quotes_beyond_32() {
+    let wrap = |text: &str| {
+        format!(
+            r#"<div class="gmail_quote"><div class="gmail_attr">Sender wrote:</div><blockquote class="gmail_quote">{text}</blockquote></div>"#
+        )
+    };
+    let siblings = (0..40)
+        .map(|n| wrap(&format!("item-{n}")))
+        .collect::<String>();
+    let plain = reply_text(&wrap(&siblings)).unwrap();
+    assert_eq!(
+        plain.lines().filter(|s| s.starts_with("> > item-")).count(),
+        40
+    );
+    let deep = (0..40).fold("oldest".to_owned(), |body, _| wrap(&body));
+    assert!(
+        reply_text(&deep)
+            .unwrap()
+            .ends_with(&format!("{}oldest", "> ".repeat(40)))
+    );
+    let over_budget = (0..8).fold("x".repeat(600_000), |body, _| wrap(&body));
+    assert!(reply_text(&over_budget).is_none());
+    assert!(reply_text(&wrap(&"x".repeat(1024 * 1024))).is_none());
 }
 
 #[cfg(test)]

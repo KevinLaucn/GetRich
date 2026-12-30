@@ -25,7 +25,7 @@ import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { contactDetailPath, workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
 import { formatCacheScopeKey, getActiveCacheScopeKey, getMemoryCacheScope, setActiveCacheScope, subscribeCacheScope } from '@/lib/query-client';
-import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
+import { getActiveDesktopServer, isDesktopRuntime, type DesktopBootstrapState } from '@/lib/platform';
 import { navigateTo, readPath } from '@/lib/browser-navigation';
 import { resolveCrmMode, searchCrmRecords } from '@/services/crm';
 import { workspaceBindings } from '@/lib/shortcuts/bindings';
@@ -105,6 +105,7 @@ interface AlertTarget {
 }
 
 export interface AppProps {
+  startup?: Pick<DesktopBootstrapState, 'settings' | 'updateStatus'>;
   route: WorkspaceRoute;
   accountEmail: string;
   isSuperAdmin: boolean;
@@ -162,7 +163,7 @@ function AssistantPanelModel({available,openAlert}:{
   return model?<WorkbenchAssistantContent model={model} available={available} openAlert={openAlert}/>:null;
 }
 
-function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: endSession }: AppProps) {
+function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: endSession, startup }: AppProps) {
   const navigationHost = useContext(TitleBarNavigationHost);
   const sendQueue = useMailSendQueue();
   function onSignOut(): Promise<void> | void {
@@ -534,7 +535,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         </OptionalFeatureBoundary>
       )}
       {isDesktopRuntime() && (
-        <OptionalFeatureBoundary label="桌面更新"><DesktopUpdateDialog /></OptionalFeatureBoundary>
+        <OptionalFeatureBoundary label="桌面更新"><DesktopUpdateDialog startup={startup} /></OptionalFeatureBoundary>
       )}
     </div>
       </ContextPanelProvider>

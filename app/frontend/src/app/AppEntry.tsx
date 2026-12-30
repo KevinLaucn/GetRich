@@ -1,4 +1,6 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react';
+import type { AppProps } from './App';
+import { ReuiGlyph } from '@/components/blocks/app-shell/components/reui-mark';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { WorkspaceRouteBoundary } from '@/components/common/WorkspaceRouteBoundary';
 import { PageLoading } from '@/components/ui/spinner';
@@ -40,12 +42,18 @@ import {
   getActiveDesktopServer,
   isDesktopRuntime,
   setActiveDesktopServer,
+  type DesktopBootstrapState,
 } from '@/lib/platform';
 
 const loadWorkspace = () => import('./App').then(({ App }) => ({ default: App }));
 const App = lazy(loadWorkspace);
 
 const workspaceLoading = <PageLoading fullScreen label="正在加载工作台" />;
+const desktopLoading = (
+  <PageLoading fullScreen label="正在启动搞钱办">
+    <ReuiGlyph className="size-14" />
+  </PageLoading>
+);
 
 interface AccountSession {
   email: string;
@@ -84,16 +92,27 @@ export function AppEntry() {
     useRemoteAccount ? null : (readDemoSession() as AccountSession | null),
   );
   const [sessionPending, setSessionPending] = useState<boolean>(useRemoteAccount);
+  const [startup, setStartup] = useState<DesktopBootstrapState>();
+  const [desktopShell, setDesktopShell] = useState<ComponentType<AppProps> | null>(null);
   const path = useSyncExternalStore(subscribeToPath, readPath);
   const sessionServerOrigin = desktopMode ? getActiveDesktopServer() || 'desktop' : window.location.origin;
   useEffect(() => {
     // On a direct workspace refresh, fetch the static shell concurrently with
     // session validation. Do not mount private pages or read account data until
     // the session has been verified.
-    if (useRemoteAccount && isWorkspacePath(path)) void loadWorkspace().catch(() => {
+    if (!desktopMode && useRemoteAccount && isWorkspacePath(path)) void loadWorkspace().catch(() => {
       // The lazy boundary owns the load error when an authenticated user enters.
     });
-  }, [path, useRemoteAccount]);
+  }, [desktopMode, path, useRemoteAccount]);
+  useEffect(() => {
+    if (!desktopMode) return;
+    // Load only the static shell in parallel with native restore. Keep the same
+    // startup node until both are ready, even when the initial URL is "/".
+    void loadWorkspace().then(
+      ({ default: Shell }) => setDesktopShell(() => Shell),
+      () => setDesktopShell(() => App), // Let the authenticated route boundary handle import errors.
+    );
+  }, [desktopMode]);
   const resume = useRef<string | null>(null);
   const sessionCheck = useRef<AbortController | null>(null);
   const previousIdentity = useRef<string | null>(null);
@@ -203,6 +222,7 @@ export function AppEntry() {
           const boot = await desktopPlatform.bootstrapState();
           if (cancelled) return;
           if (boot.activeServer) setActiveDesktopServer(boot.activeServer);
+          setStartup(boot);
           if (boot.activeAccount) {
             const [server, email] = boot.activeAccount;
             const restored = await desktopPlatform.restoreSession(server, email);
@@ -295,6 +315,10 @@ export function AppEntry() {
     }
   }, [path, session, sessionPending]);
 
+  // Resolve landing preferences and legacy paths before mounting any workspace.
+  if (desktopMode && (!session ? sessionPending : !desktopShell || !isWorkspacePath(path))) {
+    return desktopLoading;
+  }
   if (sessionPending && !session && path !== '/' && path !== signInPath) {
     return workspaceLoading;
   }
@@ -302,6 +326,7 @@ export function AppEntry() {
   if (!session) {
     return (
       <SignInPage
+        startup={startup}
         loading={sessionPending}
         authenticate={async (email: string, password: string): Promise<boolean> => {
           const next = (useRemoteAccount
@@ -317,6 +342,7 @@ export function AppEntry() {
           }
           sessionCheck.current?.abort();
           sessionCheck.current = null;
+          setStartup(undefined);
           setSessionPending(false);
           setSession(next);
           replaceRoute(resume.current ?? landingPath(next.email));
@@ -327,13 +353,15 @@ export function AppEntry() {
     );
   }
 
+  const Workspace = desktopShell ?? App;
   return (
     <VaultwardenOwnerContext.Provider value={sessionServerOrigin+'::'+session.email.toLowerCase()}>
     <VaultwardenOriginContext.Provider value={session.vaultwardenOrigin ?? null}>
     <QueryClientProvider client={appQueryClient}>
       <WorkspaceRouteBoundary resetKey={sessionServerOrigin+'::'+session.email.toLowerCase()} label="工作台">
-      <Suspense fallback={workspaceLoading}>
-        <App
+      <Suspense fallback={desktopMode ? desktopLoading : workspaceLoading}>
+        <Workspace
+          startup={startup}
           key={sessionServerOrigin+'::'+session.email.toLowerCase()}
           route={path === toolPaths.vault && !session.vaultwardenOrigin ? 'home' : routeFromPath(path)}
           accountEmail={session.email}
@@ -345,6 +373,7 @@ export function AppEntry() {
             if (desktopMode) {
               restoredDesktopIdentity.current = null;
               await desktopPlatform.signOut(getActiveDesktopServer(), session.email).catch(() => {});
+              setStartup(undefined);
             }
             sessionCheck.current?.abort();
             sessionCheck.current = null;

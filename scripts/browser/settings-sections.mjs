@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { assertCenteredContent } from './workspace-content-layout.mjs';
 import { isNavigationContextError, navigateDocument } from './document-ready.mjs';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const desktopAccountOnly = process.argv.includes('--desktop-account-only');
+const desktopStartup = process.argv.includes('--desktop-startup-only');
 const desktopSyncOnly = process.argv.includes('--desktop-sync-only');
 const desktopStorageOnly = process.argv.includes('--desktop-storage-only');
 const webAccountOnly = process.argv.includes('--web-account-only');
@@ -24,7 +25,7 @@ const webdavOnly = process.argv.includes('--webdav-only');
 const vaultwardenOnly = process.argv.includes('--vaultwarden-only');
 const vaultwardenDialogOnly = process.argv.includes('--vaultwarden-dialog-only');
 const labelsDialogOnly = process.argv.includes('--labels-dialog-only');
-const accountOnly = desktopAccountOnly || webAccountOnly;
+const accountOnly = desktopAccountOnly || desktopStartup || webAccountOnly;
 const testDesktopDefault = desktopAccountOnly && process.env.GETRICH_DESKTOP_UNFLAGGED !== '1';
 let suppliedUrl = process.env.GETRICH_PREVIEW_URL;
 let embeddedPreview;
@@ -142,6 +143,17 @@ try {
     const requests = window.settingsRequests = [];
     const preferenceWrites = window.settingsPreferenceWrites = [];
     const nativeReads = window.settingsNativeReads = [];
+    const startup = new URL(location.href).searchParams.get('startup');
+    if (${desktopStartup}) {
+      localStorage.setItem('fcj-account-profile:' + email, JSON.stringify({ dataSource:'live', landing:'tasks' }));
+      const trace = window.startupTrace = [];
+      new MutationObserver(() => {
+        const view = document.querySelector('[data-slot="sign-in"]') ? 'login'
+          : document.querySelector('[data-slot="sidebar-wrapper"]') ? 'workspace'
+          : document.querySelector('main[data-slot="page-loading"]') ? 'loading' : null;
+        if (view && trace.at(-1)?.view !== view) trace.push({view, ms:Math.round(performance.now()), path:location.pathname});
+      }).observe(document,{childList:true,subtree:true});
+    }
     const crmQueries = window.fixtureCrmQueries = [];
 
     const fixtureSettings = window.fixtureDesktopSettings = {
@@ -443,6 +455,24 @@ try {
         handlers.delete(id);
         clickHandlers.delete(id);
       }, invoke: async (command, args) => {
+        if (${desktopStartup}) {
+          if (command === 'desktop_bootstrap_state') {
+            nativeReads.push(command);
+            if (startup === 'slow') await new Promise(resolve => { window.releaseBoot = resolve; });
+            return {activeServer:server, activeAccount:startup==='first' ? null : [server,email],
+              servers:[], accounts:[], settings:fixtureSettings, updateStatus:{state:'idle'}};
+          }
+          if (command === 'desktop_restore_session') {
+            nativeReads.push(command);
+            if (startup === 'slow') await new Promise(resolve => { window.releaseRestore = resolve; });
+            return startup !== 'missing';
+          }
+          if (command === 'desktop_connect_server') {
+            nativeReads.push(command);
+            if (startup === 'first') await new Promise(resolve => { window.releaseConnect = resolve; });
+            return {compatible:startup!=='missing', serverOrigin:server, capabilities:{minDesktopVersion:'9.9.9'}};
+          }
+        }
         if(command === 'plugin:event|listen'){
           // Tauri allocates separate JS callbacks and Rust subscriptions.
           const subscription = ++subscriptionId;
@@ -471,6 +501,17 @@ try {
           if (args.serverUrl !== server) throw Error('Unexpected desktop target');
           const pathname = new URL(args.request.path, server).pathname;
           requests.push(pathname);
+          if (${desktopStartup} && pathname === '/api/account/login') {
+            const form = JSON.parse(args.request.body);
+            if (form.email !== email || form.password !== 'fixture-password') throw Error('Missing login fields');
+            return {status:200,body:JSON.stringify({email,isSuperAdmin:false}),headers:{'content-type':'application/json'}};
+          }
+          if (${desktopStartup} && pathname === '/api/account/session') {
+            if (startup === 'slow') await new Promise(resolve => { window.releaseSession = resolve; });
+            if (startup === 'expired' || window.expired || (startup === 'offline' && !window.reconnected)) {
+              return {status:startup==='expired'||window.expired?401:503,body:JSON.stringify({error:'unavailable'}),headers:{'content-type':'application/json'}};
+            }
+          }
           if (${desktopAccountOnly} && pathname.startsWith('/api/account/notifications/')) {
             const payload = JSON.parse(args.request.body);
             const reply = body => ({ status:200,body:JSON.stringify(body),headers:{'content-type':'application/json'} });
@@ -761,7 +802,104 @@ try {
     await until(`!${dialog}`);
     console.info('WORKSPACE_LABEL_DIALOG_COMPACT_OVERFLOW_PASS');
   }
-  if (desktopStorageOnly) {
+  if (desktopStartup) {
+    const loader = 'document.querySelector(\'main[data-slot="page-loading"]\')';
+    const workspace = 'document.querySelector(\'[data-slot="sidebar-wrapper"]\')';
+    const login = 'document.querySelector(\'[data-slot="sign-in"] input[type="password"]\')';
+    const capture = async name => {
+      const dir = process.env.GETRICH_STARTUP_CAPTURES;
+      if (!dir) return;
+      const {data} = await call('Page.captureScreenshot', {format:'png'});
+      await writeFile(join(dir,name+'.png'),Buffer.from(data,'base64'));
+    };
+    const count = async command => (await nativeReads()).filter(value => value === command).length;
+    const trace = async () => evaluate('window.startupTrace');
+    const paused = [];
+    socket.addEventListener('message', ({data}) => {
+      const msg = JSON.parse(data);
+      if (msg.method === 'Fetch.requestPaused') paused.push(msg.params.requestId);
+    });
+    const screens = [[1100,'light','/'],[640,'dark','/sign-in'],[390,'light','/app/settings/mail']];
+    if (process.env.GETRICH_STARTUP_CAPTURES) {
+      screens.push(...screens.map(([width,theme,path])=>[width,theme==='light'?'dark':'light',path]));
+    }
+    for (const [width,theme,path] of screens) {
+      await call('Emulation.setDeviceMetricsOverride', {width,height:720,deviceScaleFactor:1,mobile:false});
+      await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:width===390?'reduce':'no-preference'}]});
+      const holdShell = width === 1100 && theme === 'light';
+      if (holdShell) await call('Fetch.enable',{patterns:[{urlPattern:origin+'/assets/App-*.js'}]});
+      await navigate(path+'?desktop&startup=slow&label-theme='+theme);
+      await until('typeof window.releaseBoot==="function"');
+      await until(`!!${loader}?.querySelector('img')?.naturalWidth`);
+      await capture('startup-'+width+'-'+theme);
+      console.info('bootstrap',width,await trace(),await count('desktop_bootstrap_state'));
+      assert.equal(await evaluate(`!!${loader}?.querySelector('img') && !document.querySelector('[data-slot=sign-in]')`),true);
+      assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight'),true);
+      if(width===390) assert.equal(await evaluate(`getComputedStyle(${loader}.querySelector('[data-slot=spinner] span')).animationName`),'none');
+      await evaluate(`window.initialLoader=${loader}; window.releaseBoot()`);
+      await until('typeof window.releaseRestore==="function"');
+      assert.deepEqual(await applicationRequests(),[]);
+      await evaluate('window.releaseRestore()');
+      await until('typeof window.releaseSession==="function"');
+      assert.deepEqual(await applicationRequests(),['/api/account/session']);
+      assert.equal(await evaluate(`window.initialLoader===${loader} && !${workspace}`),true);
+      if (holdShell) assert.ok(paused.length, 'shell must load concurrently with verification');
+      await evaluate('window.releaseSession()');
+      await until(`location.pathname==='${path.startsWith('/app/') ? path : '/app/tasks'}'`);
+      if (holdShell) {
+        assert.equal(await evaluate(`window.initialLoader===${loader} && !${workspace}`),true);
+        await call('Fetch.disable');
+      }
+      await until(`!!${workspace} && !document.querySelector('[data-slot=page-loading]')`);
+      if (path.startsWith('/app/')) await until(heading('发送设置'));
+      assert.deepEqual((await trace()).map(x=>x.view),['loading','workspace']);
+      assert.equal(await count('desktop_bootstrap_state'),1);
+      assert.equal(await count('desktop_restore_session'),1);
+      assert.equal(await count('desktop_connect_server'),0);
+      console.info('desktop',width,await trace());
+    }
+    for (const mode of ['first','missing','expired']) {
+      await navigate('/?desktop&startup='+mode);
+      await until(`!!${login}`);
+      if(mode==='missing') await until(txt('客户端版本过低'));
+      assert.equal(await count('desktop_bootstrap_state'),1);
+      assert.equal(await count('desktop_connect_server'),1);
+      assert.equal(await count('desktop_restore_session'),mode==='first'?0:1);
+      assert.deepEqual(await applicationRequests(),mode==='expired'?['/api/account/session']:[]);
+      assert.equal((await trace()).some(x=>x.view==='workspace'),false);
+      if (mode === 'first' || mode === 'missing') {
+        if (mode === 'first') await until('typeof window.releaseConnect==="function"');
+        await evaluate(`(() => {
+          const form = document.querySelector('[data-slot="sign-in"] form');
+          form.elements.email.value = 'settings-sections@example.test';
+          form.elements.password.value = 'fixture-password';
+          form.requestSubmit();
+          form.requestSubmit();
+        })()`);
+        if (mode === 'missing') {
+          await until(`${login}?.value==='' && !${login}?.disabled && ${txt('客户端版本过低')}`);
+          assert.deepEqual(await applicationRequests(),[], 'incompatible clients must not submit credentials');
+          continue;
+        }
+        assert.equal(await count('desktop_connect_server'),1,'submit must join the initial capability check');
+        assert.deepEqual(await applicationRequests(),[]);
+        await evaluate('window.releaseConnect()');
+        await until(`!!${workspace} && location.pathname==='/app/tasks'`);
+        assert.equal((await applicationRequests()).filter(path=>path==='/api/account/login').length,1);
+        assert.equal(await count('desktop_sign_in_complete'),1);
+      }
+    }
+    await navigate('/?desktop&startup=offline');
+    await until(`!!${workspace} && location.pathname==='/app/tasks'`);
+    await evaluate("window.reconnected=true; window.dispatchEvent(new Event('online'))");
+    await until("settingsRequests.filter(p=>p==='/api/account/session').length>=2");
+    assert.equal((await trace()).some(x=>x.view==='login'),false);
+    await until("settingsNativeReads.includes('desktop_trigger_mail_sync')");
+    await evaluate("window.expired=true; window.dispatchEvent(new Event('focus'))");
+    await until(`!!${login} && !${workspace}`);
+    assert.equal(await count('desktop_sign_out'),1);
+    console.info('DESKTOP_STARTUP_PASS');
+  } else if (desktopStorageOnly) {
     const input = "document.querySelector('#attachment-cache-limit')";
     const save = input + "?.closest('form').querySelector('button[type=submit]')";
     const change = (value) => evaluate(`(() => {

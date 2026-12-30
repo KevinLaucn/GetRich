@@ -1,4 +1,6 @@
-import { formatDateTime } from '@/lib/datetime';
+import {
+  formatDateTime, getCachedDateTimeFormat, getDateTimePreferences, parseDateTime, resolveEffectiveTimeZone,
+} from '@/lib/datetime';
 import type { MailAttachmentMeta, MailContact } from '@/services/http-client';
 import { cleanMailHtml } from './clean-mail-html';
 import { inlineKey } from './mail-reader-document';
@@ -27,6 +29,39 @@ function names(contacts: readonly MailContact[]): string {
   }).filter(Boolean).join(', ');
 }
 
+// The reply attribution travels with the message. Keep it separate from the
+// detailed date/time and timezone shown in a forwarded message.
+function appendReplyAttribution(header: HTMLElement, original: LiveMailOriginalMessage) {
+  const from = names(original.from);
+  if (!from) {
+    header.append('Original message:');
+    return;
+  }
+  const timeZone = resolveEffectiveTimeZone(getDateTimePreferences().timeZone);
+  const instant = parseDateTime(original.timestamp)?.date;
+  if (instant) {
+    const date = getCachedDateTimeFormat('en-US', {
+      timeZone, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+    }).format(instant);
+    const time = getCachedDateTimeFormat('en-US', {
+      timeZone, hour: 'numeric', minute: '2-digit', hour12: true,
+    }).format(instant).replace(/\s+/g, ' ');
+    header.append(`On ${date} at ${time} `);
+  }
+  const sender = original.from[0];
+  // Never interpret untrusted header text as HTML or mailto parameters.
+  if (original.from.length === 1 && /^[a-z0-9._+-]+@[a-z0-9.-]+$/i.test(sender.email)) {
+    const address = header.ownerDocument.createElement('a');
+    address.setAttribute('href', 'mailto:' + sender.email);
+    address.textContent = sender.email;
+    if (sender.name && sender.name !== sender.email) header.append(sender.name + ' ');
+    header.append('<', address, '>');
+  } else {
+    header.append(from);
+  }
+  header.append(' wrote:');
+}
+
 export function buildMailOriginalQuote(
   original: LiveMailOriginalMessage,
   mode: 'reply' | 'forward',
@@ -35,7 +70,8 @@ export function buildMailOriginalQuote(
   const inlineCids = new Set<string>();
   const unavailableCids = new Set<string>();
   let unsupportedEmbeddedImage = false;
-  const { clean } = cleanMailHtml(original.body || '', {
+  const { clean, truncated } = cleanMailHtml(original.body || '', {
+    forExport: true,
     // Never forward a remote resource or replay an old tracking pixel. CID
     // resources are kept only for forwards, where the bytes also travel.
     imageSource: (source) => {
@@ -51,24 +87,22 @@ export function buildMailOriginalQuote(
       return 'cid:' + cid;
     },
   });
+  // The composer already blocks incomplete forwards and offers reply without history.
+  if (truncated) return null;
   if (!clean.body.hasChildNodes() && original.snippet) clean.body.append(original.snippet);
   if (original.truncated || original.bodyMissing) {
     clean.body.append(clean.createElement('br'), '[Original excerpt]');
   }
-  const from = names(original.from);
-  // This is part of the outgoing email, not the localized GetRich UI.
-  const date = formatDateTime(original.timestamp, 'full', {
-    locale: 'en-US',
-    timeFormat: '12h',
-    timeZone: 'UTC',
-  });
   const header = clean.createElement('div');
-  header.className = 'gmail_attr';
   header.setAttribute('dir', 'ltr');
+  header.className = 'gmail_attr';
   if (forwarded) {
+    const date = formatDateTime(original.timestamp, 'full', {
+      locale: 'en-US', timeFormat: '12h', timeZone: 'UTC',
+    });
     header.append('---------- Forwarded message ---------', clean.createElement('br'));
     const headings = [
-      ['From', from], ['Date', date], ['Subject', original.subject],
+      ['From', names(original.from)], ['Date', date], ['Subject', original.subject],
       ['To', names(original.to)], ['Cc', names(original.cc)],
     ];
     for (const [label, value] of headings) {
@@ -78,9 +112,7 @@ export function buildMailOriginalQuote(
       header.append(heading, ' ' + value, clean.createElement('br'));
     }
   } else {
-    header.append(
-      date && from ? `On ${date}, ${from} wrote:` : from ? `${from} wrote:` : 'Original message:',
-    );
+    appendReplyAttribution(header, original);
   }
   header.append(clean.createElement('br'));
 

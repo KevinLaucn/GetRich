@@ -21,7 +21,7 @@ function Spinner({ className, size = 'inline', ...props }) {
 }
 
 // The workspace content pane is relative; fill only that pane, leaving navigation usable.
-function PageLoading({ label = '正在加载页面', fullScreen = false }) {
+function PageLoading({ label = '正在加载页面', fullScreen = false, children = null }) {
   const Container = fullScreen ? 'main' : 'div';
   return (
     <Container
@@ -31,7 +31,14 @@ function PageLoading({ label = '正在加载页面', fullScreen = false }) {
       aria-busy="true"
       className={cn('grid place-items-center', fullScreen ? 'min-h-svh' : 'absolute inset-0')}
     >
-      <Spinner size="page" aria-hidden="true" />
+      {children ? (
+        <div aria-hidden="true" className="flex flex-col items-center gap-4">
+          {children}
+          <Spinner size="page" />
+        </div>
+      ) : (
+        <Spinner size="page" aria-hidden="true" />
+      )}
     </Container>
   );
 }

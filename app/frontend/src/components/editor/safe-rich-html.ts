@@ -10,6 +10,7 @@ export interface RichHtmlLayout {
 }
 
 export interface CleanRichHtmlOptions {
+  forExport?: boolean;
   imageSource?: RichHtmlImageSource;
   keepChecklist?: boolean;
   layout?: RichHtmlLayout;
@@ -20,6 +21,7 @@ export interface CleanRichHtmlOptions {
 
 export interface CleanRichHtmlResult {
   clean: Document;
+  truncated: boolean;
   omittedImage: boolean;
   source: DocumentFragment;
   sourceDocument?: Document;
@@ -64,6 +66,9 @@ export function safeRichLink(value: string): string | null {
 const MAX_RICH_HTML_BYTES = 1_500_000;
 export const MAX_RICH_DOM_NODES = 12_000;
 export const MAX_RICH_DOM_DEPTH = 48;
+// An inert export can preserve deeper mail history (two wrappers per reply).
+// Keep the same size, node and table limits; never export a display notice.
+const MAX_EXPORT_DOM_DEPTH = 128;
 const MAX_RICH_TABLE_CELLS = 4_000;
 
 export function isSkippedRichHtmlElement(element: Element): boolean {
@@ -95,11 +100,12 @@ export function parseRichHtmlSource(html: string, fullDocument = false): RichHtm
 
 export function cleanRichHtml(
   html: string | RichHtmlSource,
-  { imageSource, keepChecklist = false, layout, fullDocument = false, rootNodes, skipSourceNode }: CleanRichHtmlOptions = {},
+  { imageSource, keepChecklist = false, layout, fullDocument = false, rootNodes, skipSourceNode, forExport = false }: CleanRichHtmlOptions = {},
 ): CleanRichHtmlResult {
   const { fragment: sourceFragment, document: sourceDocument, truncated } =
     typeof html === 'string' ? parseRichHtmlSource(html, fullDocument) : html;
   let truncatedByBudget = truncated && rootNodes === undefined;
+  const depthLimit = forExport ? MAX_EXPORT_DOM_DEPTH : MAX_RICH_DOM_DEPTH;
   const clean = document.implementation.createHTMLDocument('');
   if (sourceDocument?.body) {
     layout?.decorateElement(sourceDocument.body, clean.body);
@@ -113,7 +119,7 @@ export function cleanRichHtml(
       truncatedByBudget = true;
       return;
     }
-    if (depth > MAX_RICH_DOM_DEPTH) {
+    if (depth > depthLimit) {
       truncatedByBudget = true;
       return;
     }
@@ -199,10 +205,10 @@ export function cleanRichHtml(
   }
   const rootChildren = rootNodes ?? sourceDocument?.body?.childNodes ?? sourceFragment.childNodes;
   for (const child of rootChildren) append(clean.body, child, 0);
-  if (truncatedByBudget) {
+  if (truncatedByBudget && !forExport) {
     const notice = clean.createElement('p');
     notice.textContent = '邮件正文过大，已按安全渲染预算截断后续内容。';
     clean.body.append(notice);
   }
-  return { clean, omittedImage, source: sourceFragment, sourceDocument };
+  return { clean, truncated: truncatedByBudget, omittedImage, source: sourceFragment, sourceDocument };
 }
