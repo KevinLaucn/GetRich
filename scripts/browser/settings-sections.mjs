@@ -1013,6 +1013,8 @@ try {
     const ratesLoaded = "performance.getEntriesByType('resource').some(r=>r.name.includes('/ShippingRatePage-') || new URL(r.name).pathname.endsWith('/ShippingRatePage.tsx'))";
     await navigate('/app/tools/shipping-rates?fixture=1&webdav-enabled');
     await until(txt('运费查询尚未启用。'));
+    // The shipping state can settle before WebDAV enables the shared Tools rail.
+    await until(`!!${rail}`);
     assert.equal(await evaluate(ratesLoaded), false);
     assert.equal(await evaluate(`${rail}?.getAttribute('aria-current')`), 'page');
     await navigate('/app/tools/shipping-rates?fixture=1&carrier=all&shipping-enabled');
