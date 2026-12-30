@@ -1713,7 +1713,7 @@ regression: try {
     await check(`!!document.querySelector('${editor}')`);
     const routeAfterRead = await evaluate(`(async () => {
       window.releaseDraftRead();
-      await Promise.resolve();
+      await new Promise(requestAnimationFrame);
       return location.pathname + location.search;
     })()`);
     assert.equal(routeAfterRead, '/app/mail?tab=drafts');
