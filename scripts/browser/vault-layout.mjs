@@ -124,6 +124,11 @@ try {
     // The full browser gate keeps its own Vite server alive during this test.
     // Sharing optimized modules can load a second React in that server.
     cacheDir: join(directory, 'vite-cache'),
+    // The SDK is discovered through the worker after the first navigation.
+    // Optimize both entries up front so subsequent pages keep one React graph.
+    optimizeDeps: {
+      include: ['@bitwarden/sdk-internal', '@bitwarden/sdk-internal/bitwarden_wasm_internal_bg.js'],
+    },
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false,
       https: { key: await readFile(key), cert: await readFile(cert) } },
     plugins: [{

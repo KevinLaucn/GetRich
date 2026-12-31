@@ -4879,6 +4879,7 @@ async fn gmail_second_round_closure_e2e() {
                 "authGeneration": 1,
                 "requestKey": "closure-req-a",
                 "rfcMessageId": "closure-a@getrich.mail",
+                "rawMimeB64": "dGVzdA==",
                 "submissionPhase": "pending"
             })),
         )
@@ -4887,15 +4888,18 @@ async fn gmail_second_round_closure_e2e() {
         .job
         .id;
 
-    // Disconnect subA -> freezes pending job and preserves google_sub on mail_accounts.
+    // An unclaimed send is cancelled, unlike an interrupted submission.
+    // Rebinding the same address must not revive the old delivery.
     assert!(store.disconnect_account(grant).await.unwrap());
-    let job_a_after: String =
-        sqlx::query_scalar("SELECT status FROM facai.background_jobs WHERE id = $1")
-            .bind(job_a)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(job_a_after, "blocked");
+    let job_a_after = queue
+        .find_mail_send(Some(job_a), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job_a_after.status, "cancelled");
+    assert_eq!(job_a_after.attempts, 0);
+    assert_ne!(job_a_after.mail_submission_started, Some(true));
+    assert!(job_a_after.payload.unwrap().get("rawMimeB64").is_none());
 
     // subB binds the same email address -> must get a brand-new account_id UUID.
     let (ws_b, acct_b) = store
@@ -4926,6 +4930,14 @@ async fn gmail_second_round_closure_e2e() {
         .expect("find subB account")
         .grant_id;
     assert_ne!(grant_b, grant, "subB must receive isolated grant_id");
+    let original = queue
+        .find_mail_send(None, Some("closure-req-a"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.id, job_a);
+    assert_eq!(original.status, "cancelled");
+    assert_eq!(original.payload.unwrap()["accountUuid"], json!(acct_a));
 
     // A second OAuth callback still supplies the bare email-derived selector.
     // Concurrent reconsents of B must return the same canonical UUID/grant;
