@@ -48,7 +48,14 @@ try {
   await call('Network.enable');
   await call('Network.setBlockedURLs', { urls: [origin + '/api/*', 'https://*/*'] });
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `{
-    const email = 'tasks-search@example.test';
+    const rollover = new URL(location.href).searchParams.has('rollover');
+    const email = rollover ? 'tasks-rollover@example.test' : 'tasks-search@example.test';
+    if (rollover) {
+      window.fixtureTaskTime = Date.parse('2026-12-31T23:59:40Z');
+      Date.now = () => window.fixtureTaskTime;
+    }
+    const summaryDays = window.fixtureSummaryDays = [];
+    const day = () => new Date(Date.now()).toISOString().slice(0, 10);
     localStorage.setItem('fcj-account-profile:' + email, JSON.stringify({ dataSource: 'live' }));
     const realFetch = window.fetch;
     const calls = window.fixtureTaskRequests = [];
@@ -71,15 +78,18 @@ try {
       const url = new URL(request.url);
       if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) return realFetch(input, init);
       if (url.pathname === '/api/account/session') return Promise.resolve(Response.json({ email, isSuperAdmin: true }));
-      if (url.pathname === '/api/account/tasks/summary') return Promise.resolve(Response.json({
+      if (url.pathname === '/api/account/tasks/summary') {
+        summaryDays.push(day());
+        return Promise.resolve(Response.json({
         homeTasks: [], total: 4, openCount: 4, dueTodayCount: 0, overdueCount: 0,
-        notStartedCount: 1, inProgressCount: 1, waitingCount: 1, completedCount: 1, cancelledCount: 0,
-      }));
+          notStartedCount: 1, inProgressCount: 1, waitingCount: 1, completedCount: 1, cancelledCount: 0,
+        }));
+      }
       if (url.pathname === '/api/account/tasks' && request.method === 'GET') {
         const search = url.searchParams.get('search') ?? '';
         const view = url.searchParams.get('status') ?? 'list';
         const status = statuses.includes(view) ? view : 'not_started';
-        const entry = { search, view, aborted: false };
+        const entry = { search, view, aborted: false, dueToday: url.searchParams.get('dueToday') === 'true', day: day() };
         calls.push(entry);
         if (!search) return Promise.resolve(tasks(search, status));
         return new Promise((resolve, reject) => {
@@ -179,6 +189,21 @@ try {
   assert.equal(await evaluate(known('Fixture new term not_started')), false, 'a new status filter must never reuse mismatched rows');
   await release('new term');
   await until(known('Fixture new term in_progress'));
+  await call('Emulation.setTimezoneOverride', { timezoneId: 'UTC' });
+  await navigateDocument(call, evaluate, origin + '/app/tasks?rollover');
+  await until(known('Fixture initial not_started'));
+  const today = "document.querySelector('nav button[data-workspace-row=due_today]')";
+  await until(`!!${today}`);
+  await evaluate(`${today}.click()`);
+  const dueOn = (day) => `fixtureTaskRequests.some(call => call.dueToday && call.view === 'list' && call.day === '${day}')`;
+  await until(dueOn('2026-12-31'));
+  await until("fixtureSummaryDays.includes('2026-12-31')");
+  // Advance just 30 seconds, shorter than the cache's stale time. A foreground
+  // notification alone cannot refetch a still-fresh previous day's query.
+  await evaluate("window.fixtureTaskTime=Date.parse('2027-01-01T00:00:10Z');document.dispatchEvent(new Event('visibilitychange'))");
+  await until(dueOn('2027-01-01'));
+  await until("fixtureSummaryDays.includes('2027-01-01')");
+  assert.equal(await evaluate(`${today}.getAttribute('aria-current')`), 'page');
   console.log('Tasks search: four characters → four board GETs, zero IME preedit GETs, four old GETs aborted, scoped rows kept and isolated by view/filter.');
 } finally {
   await browser?.close();

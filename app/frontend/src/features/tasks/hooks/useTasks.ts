@@ -1,3 +1,4 @@
+import { useDateTimeState } from '@/lib/datetime';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import {
   cachePolicies,
@@ -26,9 +27,19 @@ import {
   type UpsertTaskReminderInput,
 } from '@/services/tasks';
 
+// Keep date-sensitive server snapshots on the device calendar used by the API.
+function useTaskCalendarKey(enabled: boolean) {
+  const { nowMs } = useDateTimeState();
+  if (!enabled) return undefined;
+  const now = new Date(nowMs);
+  const offset = now.getTimezoneOffset();
+  return [now.setHours(0, 0, 0, 0), offset] as const;
+}
+
 export function useTaskSummary(scope: string, enabled: boolean) {
+  const day = useTaskCalendarKey(enabled);
   return useQuery({
-    queryKey: queryKeys.tasks.summary(scope),
+    queryKey: [...queryKeys.tasks.summary(scope), day],
     queryFn: () => getTasksSummary(),
     enabled,
     staleTime: cachePolicies.tasks.staleTime,
@@ -48,7 +59,8 @@ export function useTaskList(
   enabled: boolean,
 ) {
   const { search, ...filters } = params;
-  const queryKey = queryKeys.tasks.list(scope, JSON.stringify(filters), search);
+  const day = useTaskCalendarKey(enabled && Boolean(filters.dueToday || filters.overdue));
+  const queryKey = queryKeys.tasks.list(scope, JSON.stringify({ ...filters, day }), search);
   return useInfiniteQuery({
     queryKey,
     initialPageParam: undefined as string | undefined,
@@ -73,7 +85,8 @@ export function useTaskBoardColumn(
   enabled: boolean,
   dueToday = false,
 ) {
-  const queryKey = queryKeys.tasks.board(scope, JSON.stringify({ status, dueToday }), search);
+  const day = useTaskCalendarKey(enabled && dueToday);
+  const queryKey = queryKeys.tasks.board(scope, JSON.stringify({ status, dueToday, day }), search);
   return useInfiniteQuery({
     queryKey,
     initialPageParam: undefined as string | undefined,
