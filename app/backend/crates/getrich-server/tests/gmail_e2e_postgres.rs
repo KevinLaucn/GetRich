@@ -34,6 +34,7 @@ struct MockGmailState {
     other_contacts_calls: AtomicUsize,
     people_search_fail_once: AtomicBool,
     send_calls: AtomicUsize,
+    last_submit_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     fail_send_500_once: AtomicBool,
     reject_send_401_count: AtomicUsize,
     reject_sent_read_401_count: AtomicUsize,
@@ -156,10 +157,10 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
                     ).is_ok() {
                         return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"message":"expired"}})));
                     }
-                    if id == "msg-sent-1" {
+                    if id.starts_with("msg-sent-") {
                         let last_msgid = s.last_query_msgid.lock().await.clone();
                         let sent = s.sent_messages.lock().await;
-                        if let Some(m) = sent.iter().find(|x| x["id"] == "msg-sent-1") {
+                        if let Some(m) = sent.iter().find(|x| x["id"] == id) {
                             let mut out = m.clone();
                             let hdr_msgid = if out["rfc_message_id"].as_str() == Some("dynamic") {
                                 last_msgid.unwrap_or_else(|| "dynamic@getrich.mail".to_string())
@@ -226,6 +227,7 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
         .route(
             "/gmail/v1/users/me/messages/send",
             post(|State(s): State<Arc<MockGmailState>>, Json(body): Json<Value>| async move {
+                *s.last_submit_at.lock().await = Some(chrono::Utc::now());
                 s.send_calls.fetch_add(1, Ordering::SeqCst);
                 if s.reject_send_401_count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"message":"expired access token"}})));
@@ -249,8 +251,9 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
                     "unique-send-1@getrich.mail".to_string()
                 };
                 let mut sent = s.sent_messages.lock().await;
+                let id = format!("msg-sent-{}", sent.len() + 1);
                 sent.push(json!({
-                    "id": "msg-sent-1",
+                    "id": id,
                     "threadId": "th-1",
                     "labelIds": ["SENT"],
                     "rfc_message_id": rfc_id,
@@ -264,7 +267,7 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
                 }
                 (
                     StatusCode::OK,
-                    Json(json!({ "id": "msg-sent-1", "threadId": "th-1", "labelIds": ["SENT"] })),
+                    Json(json!({ "id": id, "threadId": "th-1", "labelIds": ["SENT"] })),
                 )
             }).layer(axum::extract::DefaultBodyLimit::max(36_000_000)),
         )
@@ -2056,6 +2059,20 @@ async fn router_auth_pubsub_role_and_supervisor() {
             ORIGIN,
         ),
         (
+            "GET",
+            &format!("/api/mail/scheduled?account={acct_opaque}"),
+            None,
+            false,
+            ORIGIN,
+        ),
+        (
+            "POST",
+            &format!("/api/mail/scheduled?account={acct_opaque}"),
+            Some("{}"),
+            true,
+            "https://evil.example.test",
+        ),
+        (
             "POST",
             &format!("/api/mail/unread?account={acct_opaque}"),
             Some("{}"),
@@ -2750,20 +2767,25 @@ async fn router_auth_pubsub_role_and_supervisor() {
     assert_eq!(mock.send_calls.load(Ordering::SeqCst), 0);
 
     // Start real supervise_gmail_send worker (claims "mail.send", NO manual SQL status updates).
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let sup_processor = Arc::new(GmailSendProcessor::new(
-        pool.clone(),
-        gmail_store.clone(),
-        GmailClient::new(),
-        GmailTokenManager::new(),
-    ));
-    let sup_settings = tokio::sync::watch::channel(Some(saved.clone())).1;
-    let sup_handle = tokio::spawn(getrich_server::gmail_send::supervise_gmail_send(
-        sup_processor,
-        sup_settings,
-        Some(base_url.clone()),
-        stop_rx,
-    ));
+    let (settings_tx, _) = tokio::sync::watch::channel(Some(saved.clone()));
+    let start_worker = |owner: &str| {
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let processor = GmailSendProcessor::new(
+            pool.clone(),
+            gmail_store.clone(),
+            GmailClient::new(),
+            GmailTokenManager::new(),
+        )
+        .with_sender_authority(&crypto, Some(owner));
+        let handle = tokio::spawn(getrich_server::gmail_send::supervise_gmail_send(
+            Arc::new(processor),
+            settings_tx.subscribe(),
+            Some(base_url.clone()),
+            stop_rx,
+        ));
+        (stop_tx, handle)
+    };
+    let (stop_tx, sup_handle) = start_worker(EMAIL);
 
     let status_json = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
@@ -2793,9 +2815,6 @@ async fn router_auth_pubsub_role_and_supervisor() {
     .await
     .expect("supervise_gmail_send did not complete mail.send job");
 
-    let _ = stop_tx.send(true);
-    let _ = sup_handle.await;
-
     assert_eq!(mock.send_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         mock.last_sent_raw_sha.lock().await.as_deref(),
@@ -2824,6 +2843,59 @@ async fn router_auth_pubsub_role_and_supervisor() {
             .await
             .unwrap();
     assert!(persisted_payload.get("rawMimeB64").is_none());
+
+    Box::pin(scheduled_mail_lifecycle(
+        &app,
+        &pool,
+        &mock,
+        &cookie,
+        &acct_opaque,
+        &readonly_account,
+    ))
+    .await;
+    let _ = stop_tx.send(true);
+    sup_handle.await.unwrap();
+
+    // Restart with another administrator after scheduling. A still-valid
+    // mailbox grant alone must not authorize the previous owner's delivery.
+    let calls = mock.send_calls.load(Ordering::SeqCst);
+    let after_restart = json!({
+        "kind":"new","to":[{"email":"dest@example.test"}],
+        "subject":"old owner","body":"<p>old owner fixture</p>",
+        "requestKey":"scheduled-owner-change",
+        "scheduledAt":(chrono::Utc::now()+chrono::Duration::seconds(2)).to_rfc3339()
+    });
+    let res = app
+        .clone()
+        .oneshot(protocol_send(&acct_opaque, &after_restart, "4"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let admitted: Value =
+        serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(admitted["state"], "pending");
+    let id = Uuid::parse_str(admitted["jobId"].as_str().unwrap()).unwrap();
+    let (stop_tx, handle) = start_worker("replacement@example.test");
+    let queue = BackgroundJobQueue::new(pool.clone(), SYSTEM_WORKSPACE_ID, "mail_send").unwrap();
+    let rejected = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let job = queue.find_mail_send(Some(id), None).await.unwrap().unwrap();
+            if !matches!(job.status.as_str(), "pending" | "running") {
+                break job;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("revoked owner did not reach a terminal state");
+    stop_tx.send(true).unwrap();
+    handle.await.unwrap();
+    assert_eq!(rejected.status, "failed");
+    assert_eq!(
+        queue.latest_error_code(id).await.unwrap().as_deref(),
+        Some("identity_changed_reauth_required")
+    );
+    assert_eq!(mock.send_calls.load(Ordering::SeqCst), calls);
 
     // Search must filter the full mailbox before pagination, not only the
     // newest 50 messages. All reads and fixture writes use the app role.
@@ -3227,6 +3299,466 @@ async fn router_auth_pubsub_role_and_supervisor() {
         assert_eq!(result["threads"][0]["subject"], "literal%_\\marker");
         assert!(result["nextCursor"].is_null());
     }
+    Box::pin(scheduled_mail_disconnect(
+        &app,
+        &pool,
+        &gmail_store,
+        &crypto,
+        &cookie,
+    ))
+    .await;
+    assert_eq!(mock.send_calls.load(Ordering::SeqCst), calls);
+}
+
+async fn scheduled_http(
+    app: &Router,
+    cookie: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (StatusCode, Value) {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, header},
+    };
+    use tower::ServiceExt;
+    let request = Request::builder()
+        .method(if body.is_some() { "POST" } else { "GET" })
+        .uri(path)
+        .header(header::HOST, "desk.example.test")
+        .header(header::ORIGIN, "https://desk.example.test")
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+}
+
+async fn scheduled_file(app: &Router, cookie: &str, account: &str, local_id: Uuid) -> Value {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, header},
+    };
+    use tower::ServiceExt;
+    let staged = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/mail/drafts/attachments?account={account}&draftLocalId={local_id}&filename=staged.txt&clientUploadKey=scheduled-test"))
+                .header(header::HOST, "desk.example.test")
+                .header(header::ORIGIN, "https://desk.example.test")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from("scheduled fixture file"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(staged.status(), StatusCode::OK);
+    let file: Value =
+        serde_json::from_slice(&to_bytes(staged.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    json!({"id":file["id"], "sha256":file["sha256"], "byteSize":file["byteSize"]})
+}
+
+// This fixture runs after the worker stops. Distinguish an untouched future
+// delivery from a crash after the durable fence but before the provider reply.
+async fn scheduled_mail_disconnect(
+    app: &Router,
+    pool: &PgPool,
+    store: &PostgresGmailStore,
+    crypto: &CredentialCrypto,
+    cookie: &str,
+) {
+    use chrono::{Duration, Utc};
+    use getrich_db::jobs::GmailSubmissionFence;
+    let client = "router-client-id";
+    let grant = "gmail:scheduled-disconnect@example.test";
+    let email = "scheduled-disconnect@example.test";
+    let connect = async || {
+        store
+            .upsert_account_with_tokens(
+                client,
+                grant,
+                email,
+                Some("sub-scheduled-disconnect"),
+                None,
+                &GmailOAuthTokens {
+                    access_token: "fixture-token".into(),
+                    refresh_token: "fixture-refresh".into(),
+                    expires_at_ms: Utc::now().timestamp_millis() + 3_600_000,
+                    scopes: vec!["https://www.googleapis.com/auth/gmail.modify".into()],
+                    token_type: "Bearer".into(),
+                },
+            )
+            .await
+            .unwrap()
+    };
+    let (ws, mailbox) = connect().await;
+    let generation = store
+        .resolve_account_identity(grant)
+        .await
+        .unwrap()
+        .unwrap()
+        .5;
+    let account = getrich_server::gmail_mail_ops::gmail_account_opaque_id(Some(crypto), grant);
+    let http =
+        async |path: &str, body: Option<&Value>| scheduled_http(app, cookie, path, body).await;
+    let queue = BackgroundJobQueue::new(pool.clone(), SYSTEM_WORKSPACE_ID, "mail_send").unwrap();
+    let send = format!("/api/mail/send?account={account}");
+    let draft = Uuid::new_v4();
+    let file = scheduled_file(app, cookie, &account, draft).await;
+    let mut body = json!({
+        "kind":"new","subject":"disconnect fixture","body":"<p>private scheduled text</p>",
+        "requestKey":"disconnect-awaiting","to":[{"email":"dest@example.test"}],
+        "draft":{"mailbox":account,"localId":draft},"stagedAttachments":[file],
+        "scheduledAt":(Utc::now()+Duration::days(2)).to_rfc3339()
+    });
+    let (status, pending) = http(&send, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    let job = Uuid::parse_str(pending["jobId"].as_str().unwrap()).unwrap();
+    let source = queue.draft_source_for_mail_job(job).await.unwrap().unwrap();
+    let held = async || {
+        queue
+            .mail_draft_send_states(&source.owner_scope, client, "google", grant, &[draft], &[])
+            .await
+            .unwrap()
+    };
+    assert_eq!(held().await[0].status, "pending");
+
+    let immediate = json!({
+        "kind":"new","subject":"interrupted","body":"<p>no acknowledgement</p>",
+        "requestKey":"disconnect-submitting","to":[{"email":"dest@example.test"}],"delaySeconds":0
+    });
+    let (status, started) = http(&send, Some(&immediate)).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let leased = queue.claim_mail_send(60_000).await.unwrap().unwrap();
+    assert_eq!(started["jobId"], leased.id.to_string());
+    assert_eq!(
+        queue
+            .begin_gmail_submission(
+                leased.id,
+                leased.lease_token.unwrap(),
+                ws,
+                mailbox,
+                generation,
+                grant,
+                client
+            )
+            .await
+            .unwrap(),
+        GmailSubmissionFence::Started
+    );
+    let (status, result) = http(
+        &format!("/api/mail/disconnect?account={account}"),
+        Some(&json!({"confirmEmail":email})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["disconnected"], true);
+    let interrupted = queue
+        .find_mail_send(Some(leased.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(interrupted.status, "blocked");
+    assert_eq!(interrupted.mail_submission_started, Some(true));
+    let cancelled = queue
+        .find_mail_send(Some(job), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    assert_eq!(cancelled.attempts, 0);
+    assert!(cancelled.payload.unwrap().get("rawMimeB64").is_none());
+    assert!(
+        held().await.is_empty(),
+        "draft must be editable after disconnect"
+    );
+
+    connect().await;
+    let (status, previous) = http(&format!("/api/mail/send/{job}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{previous}");
+    assert_eq!(previous["state"], "cancelled");
+    let (status, attachments) = http(
+        &format!("/api/mail/drafts/attachments?account={account}&draftLocalId={draft}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(attachments["attachments"], json!([]));
+    body["requestKey"] = json!("after-disconnect-edited");
+    body["stagedAttachments"] = json!([scheduled_file(app, cookie, &account, draft).await]);
+    assert_ne!(body["stagedAttachments"][0]["id"], file["id"]);
+    let (status, edited) = http(&send, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    let scheduled = format!("/api/mail/scheduled?account={account}");
+    let (_, listed) = http(&scheduled, None).await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["jobId"], edited["jobId"]);
+    let cancel = json!({"jobId":edited["jobId"],"action":"cancel","revision":listed["items"][0]["revision"]});
+    assert_eq!(http(&scheduled, Some(&cancel)).await.0, StatusCode::OK);
+    assert!(queue.claim_mail_send(60_000).await.unwrap().is_none());
+
+    // Confirm this request really reached the mailbox lock before its
+    // deadline. Holding it across expiry must not turn it into "send now".
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(
+        jsonb_build_array($1::uuid,$2::text,$3::text,$4::text)::text, 2350826))",
+    )
+    .bind(SYSTEM_WORKSPACE_ID)
+    .bind(client)
+    .bind("google")
+    .bind(grant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let deadline = queue.database_time().await.unwrap() + Duration::seconds(2);
+    body["requestKey"] = json!("scheduled-expire-on-lock");
+    body["scheduledAt"] = json!(deadline.to_rfc3339());
+    let unlock = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted
+                 AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("admission did not wait on the mailbox lock");
+        assert!(queue.database_time().await.unwrap() < deadline);
+        sqlx::query("SELECT pg_sleep(greatest(extract(epoch FROM ($1::timestamptz-clock_timestamp())),0)+0.01)")
+            .bind(deadline).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+    let ((status, rejected), ()) = tokio::join!(http(&send, Some(&body)), unlock);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(rejected["error"], "invalid_mail_input");
+    assert!(
+        queue
+            .find_mail_send(None, Some("scheduled-expire-on-lock"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(held().await.is_empty());
+    assert!(queue.claim_mail_send(60_000).await.unwrap().is_none());
+}
+
+// Run with the preceding authenticated app and its live supervisor. No direct
+// SQL changes to leases, submission phase, or the database clock are needed.
+async fn scheduled_mail_lifecycle(
+    app: &Router,
+    pool: &PgPool,
+    mock: &MockGmailState,
+    cookie: &str,
+    account: &str,
+    other_account: &str,
+) {
+    use chrono::{Duration, Utc};
+    use sha2::{Digest, Sha256};
+
+    let http =
+        async |path: &str, body: Option<&Value>| scheduled_http(app, cookie, path, body).await;
+    let send = format!("/api/mail/send?account={account}");
+    let scheduled = format!("/api/mail/scheduled?account={account}");
+    let other = format!("/api/mail/scheduled?account={other_account}");
+    let list = async || {
+        let (status, data) = http(&scheduled, None).await;
+        assert_eq!(status, StatusCode::OK, "{data}");
+        data["items"].as_array().unwrap().clone()
+    };
+    let envelope = async |job: &Value| {
+        sqlx::query_as::<_, (Value, Option<Value>)>(
+            "SELECT payload, scheduled_send FROM facai.background_jobs WHERE id=$1::uuid",
+        )
+        .bind(job["jobId"].as_str().unwrap())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let assert_scrubbed = async |job: &Value| {
+        let (terminal, schedule) = envelope(job).await;
+        assert!(
+            schedule.is_none(),
+            "retained scheduled summary after terminal state"
+        );
+        for field in ["scheduledSend", "rawMimeB64"] {
+            assert!(
+                terminal.get(field).is_none(),
+                "retained {field} after terminal state"
+            );
+        }
+        assert!(!terminal.to_string().contains("scheduled-fixture-subject"));
+    };
+    let wait_sent = async |job: &Value| {
+        let path = format!("/api/mail/send/{}", job["jobId"].as_str().unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let (status, data) = http(&path, None).await;
+                assert_eq!(status, StatusCode::OK, "{data}");
+                if data["state"] == "sent" && data["messageId"].is_string() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("scheduled send never reached SENT");
+        assert_scrubbed(job).await;
+    };
+    let before = mock.send_calls.load(Ordering::SeqCst);
+    let later = (Utc::now() + Duration::days(3)).to_rfc3339();
+    let local_id = Uuid::new_v4();
+    let file = scheduled_file(app, cookie, account, local_id).await;
+    let mut body = json!({
+        "kind": "new", "to": [{"email":"dest@example.test"}],
+        "subject":"scheduled-fixture-subject", "body":"<p>scheduled-fixture-body</p>",
+        "stagedAttachments":[file],
+        "requestKey":"scheduled-cancel-1", "scheduledAt":later,
+        "draft":{"mailbox":account, "localId":local_id}
+    });
+    for (index, at) in [
+        (Utc::now() - Duration::minutes(1)).to_rfc3339(),
+        (Utc::now() + Duration::days(366)).to_rfc3339(),
+        "2028-06-21T12:00:00".to_owned(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut invalid = body.clone();
+        invalid["scheduledAt"] = json!(at);
+        invalid["requestKey"] = json!(format!("scheduled-invalid-{index}"));
+        assert_eq!(http(&send, Some(&invalid)).await.0, StatusCode::BAD_REQUEST);
+    }
+    let mut ambiguous = body.clone();
+    ambiguous["requestKey"] = json!("scheduled-with-delay");
+    ambiguous["delaySeconds"] = json!(5);
+    assert_eq!(
+        http(&send, Some(&ambiguous)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(list().await.is_empty());
+
+    let (status, first) = http(&send, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["sent"], false);
+    assert_eq!(http(&send, Some(&body)).await.1["jobId"], first["jobId"]);
+    let mut changed = body.clone();
+    changed["scheduledAt"] = json!((Utc::now() + Duration::days(4)).to_rfc3339());
+    assert_eq!(http(&send, Some(&changed)).await.0, StatusCode::CONFLICT);
+    let items = list().await;
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item["jobId"], first["jobId"]);
+    assert_eq!(item["requestKey"], body["requestKey"]);
+    assert_eq!(item["subject"], body["subject"]);
+    assert_eq!(item["fileCount"], 1);
+    assert_eq!(item["to"], json!(["dest@example.test"]));
+    assert!(!item["revision"].is_null());
+    assert!(!item.to_string().contains("scheduled-fixture-body"));
+    let (status, history) = http(&format!("/api/mail/send-history?account={account}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        history["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["jobId"] != item["jobId"])
+    );
+    let action = |item: &Value, name: &str| json!({"jobId":item["jobId"],"revision":item["revision"],"action":name});
+    let stale_cancel = action(item, "cancel");
+    let (status, data) = http(&other, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(data["items"], json!([]));
+    assert!(matches!(
+        http(&other, Some(&stale_cancel)).await.0,
+        StatusCode::NOT_FOUND | StatusCode::CONFLICT
+    ));
+    let legacy_cancel = format!("/api/mail/send/{}/cancel", item["jobId"].as_str().unwrap());
+    assert_eq!(
+        http(&legacy_cancel, Some(&json!({}))).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let mut edit = action(item, "reschedule");
+    edit["scheduledAt"] = changed["scheduledAt"].clone();
+    let (left, right) = tokio::join!(http(&scheduled, Some(&edit)), http(&scheduled, Some(&edit)));
+    assert!(
+        matches!(
+            (left.0, right.0),
+            (StatusCode::OK, StatusCode::CONFLICT) | (StatusCode::CONFLICT, StatusCode::OK)
+        ),
+        "only one change may win: {left:?} {right:?}"
+    );
+    assert_eq!(
+        http(&scheduled, Some(&stale_cancel)).await.0,
+        StatusCode::CONFLICT
+    );
+    let moved = list().await.pop().unwrap();
+    assert_ne!(moved["revision"], item["revision"]);
+    assert_ne!(moved["scheduledAt"], item["scheduledAt"]);
+    assert_eq!(
+        http(&scheduled, Some(&action(&moved, "cancel"))).await.0,
+        StatusCode::OK
+    );
+    assert_scrubbed(item).await;
+    assert!(list().await.is_empty());
+    assert_eq!(mock.send_calls.load(Ordering::SeqCst), before);
+
+    // A cancelled draft may be edited and resubmitted with a new intent.
+    body["requestKey"] = json!("scheduled-immediate-2");
+    body["subject"] = json!("scheduled-fixture-subject-edited");
+    let (status, now_job) = http(&send, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{now_job}");
+    let now_item = list().await.pop().unwrap();
+    let now_action = action(&now_item, "sendNow");
+    assert_eq!(http(&scheduled, Some(&now_action)).await.0, StatusCode::OK);
+    assert_eq!(
+        http(&scheduled, Some(&now_action)).await.0,
+        StatusCode::CONFLICT
+    );
+    wait_sent(&now_job).await;
+    assert_eq!(mock.send_calls.load(Ordering::SeqCst), before + 1);
+
+    // No client intervention after admission. Check the actual MIME posted
+    // to the provider, including the attachment, and the time it arrived.
+    body["requestKey"] = json!("scheduled-due-3");
+    body["draft"]["localId"] = json!(Uuid::new_v4());
+    body.as_object_mut().unwrap().remove("stagedAttachments");
+    body["files"] = json!([{"filename":"scheduled.txt","content":"SGVsbG8="}]);
+    let due = Utc::now() + Duration::seconds(2);
+    body["scheduledAt"] = json!(due.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+    let (status, due_job) = http(&send, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{due_job}");
+    let (job, schedule) = envelope(&due_job).await;
+    let schedule = schedule.expect("pending summary in a separate column");
+    assert!(schedule["summary"].get("subject").is_some());
+    assert!(schedule.get("rawMimeB64").is_none());
+    assert!(job.get("scheduledSend").is_none());
+    let raw = job["rawMimeB64"].as_str().unwrap();
+    let mime = String::from_utf8(URL_SAFE_NO_PAD.decode(raw).unwrap()).unwrap();
+    assert!(mime.contains("scheduled.txt") && mime.contains("SGVsbG8="));
+    wait_sent(&due_job).await;
+    assert!(mock.last_submit_at.lock().await.unwrap() >= due);
+    let expected = hex::encode(Sha256::digest(raw.as_bytes()));
+    assert_eq!(
+        mock.last_sent_raw_sha.lock().await.as_ref(),
+        Some(&expected)
+    );
+    assert_eq!(http(&send, Some(&body)).await.1["jobId"], due_job["jobId"]);
+    assert_eq!(mock.send_calls.load(Ordering::SeqCst), before + 2);
+    assert!(list().await.is_empty());
 }
 
 #[test]

@@ -1198,6 +1198,29 @@ export const apiOperationMetadata = {
       "account": "string"
     }
   },
+  "mailScheduledChange": {
+    "method": "POST",
+    "path": "/api/mail/scheduled",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ],
+    "queryTypes": {
+      "account": "string"
+    }
+  },
+  "mailScheduledList": {
+    "method": "GET",
+    "path": "/api/mail/scheduled",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": [],
+    "queryTypes": {
+      "account": "string",
+      "cursor": "string"
+    }
+  },
   "mailSend": {
     "method": "POST",
     "path": "/api/mail/send",

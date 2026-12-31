@@ -162,6 +162,7 @@ jobs:
           node scripts/browser/mail-query-cache-and-send.mjs --no-undo
           node scripts/browser/mail-local-drafts.mjs
           node scripts/browser/mail-local-drafts.mjs --checkpoint
+          node scripts/browser/mail-local-drafts.mjs --scheduled
           node scripts/browser/mail-local-drafts.mjs --emergency-reload
           node scripts/browser/mail-thread-preload.mjs
           node scripts/browser/mail-thread-preload.mjs --deep-list-only
@@ -200,6 +201,8 @@ jobs:
           node scripts/browser/mail-reader.mjs --quotes-only
           node scripts/browser/mail-reader.mjs --draft-return-only
           node scripts/browser/mail-reader.mjs --tracking-only --desktop
+          node scripts/browser/mail-reader.mjs --scheduled-send-only --desktop
+          node scripts/browser/mail-reader.mjs --scheduled-send-only --scheduled-response-loss
           node scripts/browser/mail-reader.mjs --reader-image-policy
           node scripts/browser/mail-reader.mjs --plain-translation-layout-only
           node scripts/browser/mail-reader.mjs --reply-reconcile-only --beforeinput-paste
@@ -222,7 +225,7 @@ jobs:
           node scripts/browser/integration-oauth-cookies.mjs
           node scripts/browser/settings-sections.mjs --web-account-only --shipping-tools-only
           node scripts/browser/vault-layout.mjs
-          node scripts/browser/vault-layout.mjs --mouse
+          node scripts/browser/vault-layout.mjs --mouse --desktop-icons
           node scripts/browser/shipping-tools.mjs
           node scripts/browser/shipping-trial.mjs
           node scripts/browser/focus-audit.mjs

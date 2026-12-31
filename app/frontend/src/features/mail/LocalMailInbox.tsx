@@ -40,6 +40,9 @@ import type { MailComposeDraft } from './MailComposeForm';
 import { type LiveThreadItem, type LiveMessageDetail, type LiveMailbox, type OptimisticMailReply, type LocalSentAttempt, pendingSentAttempt, optimisticReplySnippet, type LiveMailWorkspaceProps, dateFields, subject, getErrorInfo, folderEmptyCopy, MailState, MailLoading, MailReadError, type OpenedThread } from './live-mail-workspace-shared';
 import { LiveInbox } from './LiveInboxList';
 import { useMailDraftProjections } from './useMailDraftProjections';
+import { changeScheduledMail, type ScheduledMailItem } from '@/services/mail-scheduled';
+import { invalidateScheduledMail, useScheduledMail } from './useScheduledMail';
+import { ScheduledMailList, type ScheduleAction } from './ScheduledMailList';
 import { hasMailFeedback, markMailFeedback } from './mail-feedback-receipts';
 import { consumeMailTarget, openMailTarget, useMailTarget } from './mail-feedback-navigation';
 
@@ -275,12 +278,16 @@ export function LocalInbox({
   const [draftFeedback, setDraftFeedback] = useState<{ id: string; text: string }>();
   const openDraftAttempt = useRef<AbortController | null>(null);
   const inDrafts = folder === '草稿' && !workflow && !opened && !routeId;
+  const inScheduled = folder === '定时发送' && !workflow && !opened && !routeId;
+  const recoveryMailboxes = JSON.stringify(accounts.map(({ id }) => id).sort());
+  const scheduledMail = useScheduledMail(accountEmail, recoveryMailboxes, inScheduled ? mailboxId : undefined);
+  const refreshScheduled = scheduledMail.refresh;
   const {
     setDraftRevision, deletedDraftIds, draftTombstone, draftProjections, stageDraftPreview,
     updateDraftIndex, currentDrafts, formalDraftList, draftRows, visibleDrafts,
     draftSelection, draftSelectionScope, selectedDrafts, selectingDrafts, setDraftSelection,
     toggleDraftSelection, stillSearchingDraftBodies, groupedDrafts,
-  } = useMailDraftProjections({ accountEmail, mailboxId, inDrafts, query });
+  } = useMailDraftProjections({ accountEmail, mailboxId, inDrafts, query, scheduled: scheduledMail.scheduled });
   const currentDraftOwner = useRef(accountEmail);
   currentDraftOwner.current = accountEmail;
   const activeDraftMailbox = useRef(mailboxId);
@@ -460,10 +467,14 @@ export function LocalInbox({
     }
   }, [accountEmail, draftTombstone, updateDraftIndex]);
 
+  const missingCheckpoints = scheduledMail.missing;
+  const departures = useRef(missingCheckpoints);
+  departures.current = missingCheckpoints;
   const reconcileSentDrafts = useCallback((sender: string, jobs: ReadonlySet<string>, signal: AbortSignal) => {
     const generation = getCacheSessionGeneration();
     const active = () => !signal.aborted && generation === getCacheSessionGeneration() &&
       accountEmail === currentDraftOwner.current;
+    const eligible = new Set<string>(JSON.parse(departures.current));
     void (async () => {
       for (const mailbox of connectedDraftMailboxes.current) {
         if (!active()) return;
@@ -472,15 +483,19 @@ export function LocalInbox({
         for (const row of rows) {
           if (!active()) return;
           const intent = row.sendIntent;
-          if (!intent || row.accountId !== sender) continue;
+          // Avoid polling each future job. Late sent proof can still settle
+          // an unconfirmed checkpoint once it leaves the scheduled list.
+          if (!intent || row.accountId !== sender ||
+              (row.scheduledAt && (!eligible.has(intent) || sendQueue.hasPending(intent)))) continue;
           const status = await readMailSendStatus(intent, signal).catch(() => null);
           if (active() && status?.state === 'sent' && jobs.has(status.jobId)) {
             await removeSentDraft(mailbox, row.id, intent);
+            if (row.scheduledAt && active()) refreshScheduled();
           }
         }
       }
     })();
-  }, [accountEmail, removeSentDraft]);
+  }, [accountEmail, refreshScheduled, removeSentDraft, sendQueue]);
 
   const archiveCompletedAt = useMailLastCompletedAt(account?.id ?? '');
   const sidebarCounts = useLiveMailTotal(
@@ -540,14 +555,27 @@ export function LocalInbox({
       if ('reply' in target) {
         const { thread, sourceMessageId } = target.reply;
         if (!thread || !sourceMessageId) return;
-        const found = await store.findReply(thread, sourceMessageId);
+        let found = await store.findReply(thread, sourceMessageId);
+        if (!current()) return;
+        if (found === 'check-reservation') {
+          const reservations = await scheduledMail.verifyReservations(mailboxId);
+          if (!current()) return;
+          if (!reservations) {
+            notify.info({ title: '暂时无法确认预约状态，请稍后重试。' });
+            return;
+          }
+          // Re-read the same mailbox snapshot after the network boundary.
+          // A peer may have cancelled and edited this draft in the meantime.
+          found = await store.findReply(thread, sourceMessageId,
+            key => reservations.some(row => row.requestKey === key && Date.parse(row.scheduledAt) > Date.now()));
+        }
         if (!current()) return;
         if (found === 'multiple') {
           setDraftRevision((revision) => revision + 1);
           notify.info({ title: '这封邮件有多份回复草稿，请在草稿箱选择要继续编辑的一份。' });
           return;
         }
-        if (found === 'pending') {
+        if (found === 'pending' || found === 'check-reservation') {
           notify.info({ title: '此草稿正在发送，请等待完成或撤销发送。' });
           return;
         }
@@ -621,7 +649,7 @@ export function LocalInbox({
     if (target.folder === '已发送') openOutboxHistory(target.jobId);
     else {
       setOutboxSelection(null);
-      void openMailDraft(target);
+      if (target.folder === '草稿') void openMailDraft(target);
     }
   }, [target, accountsQuery.isPending, accountsQuery.error, accounts, mailboxId, folder, opened, workflow, composer, selectView, openOutboxHistory]);
 
@@ -713,14 +741,15 @@ export function LocalInbox({
   ) => {
     const editableDraft = { ...pendingComposer, temporary: undefined, accountId, retryPayload: undefined, sendError: undefined };
     let jobId = initial.jobId;
-    addSentAttempt(payload, accountId, jobId);
+    const scheduled = Boolean(payload.scheduledAt);
+    if (!scheduled) addSentAttempt(payload, accountId, jobId);
     const scope = getMemoryCacheScope();
     const generation = getCacheSessionGeneration();
     const sameSession = () => generation === getCacheSessionGeneration() &&
       accountEmail === currentDraftOwner.current;
     let id = `mail-outbox:${jobId ?? payload.requestKey}`;
     const undoUntil = Date.parse(initial.undoUntil ?? '') || 0;
-    const remainingMs = Math.max(0, undoUntil - Date.now());
+    const remainingMs = scheduled ? 0 : Math.max(0, undoUntil - Date.now());
     let cancellation: Promise<void> | undefined;
     const controller = new AbortController();
     const identifyJob = (confirmedJobId?: string | null) => {
@@ -740,6 +769,7 @@ export function LocalInbox({
     const restoreReleasedDraft = async () => {
       const restoredAt = await persistDraft(editableDraft, payload.requestKey);
       if (restoredAt !== undefined && sameSession()) {
+        if (scheduled) refreshScheduled();
         editableDraft.localDraftUpdatedAt = restoredAt;
         // An already open check-only composer must become an editable draft
         // using this exact persisted version, not a stale retry payload.
@@ -767,11 +797,13 @@ export function LocalInbox({
           title: archived ? '发送已受理，原邮件已归档' : copy.title });
       }
       if (payload.kind === 'new') {
+        if (scheduled) addSentAttempt(payload, accountId, jobId);
         const receipt = pendingSentAttempt(payload, accountId);
         recordMailSentReceipt({ ...receipt, jobId, ...(threadId ? { threadId } : {}) },
           getActiveCacheScopeKey(), getCacheSessionGeneration());
       }
-      void removeSentDraft(pendingComposer.localDraftMailbox, pendingComposer.localDraftId, payload.requestKey);
+      void removeSentDraft(pendingComposer.localDraftMailbox, pendingComposer.localDraftId, payload.requestKey)
+        .then(() => { if (scheduled && sameSession()) refreshScheduled(); });
       updateSentAttempt(payload.requestKey, { status: 'sent_syncing', jobId, ...(threadId ? { threadId } : {}) });
       if (archived) {
         clearOptimisticReply(payload.requestKey);
@@ -784,7 +816,7 @@ export function LocalInbox({
       void finishSent({ accountId, thread: pendingComposer.thread, archived });
     };
 
-    if (pendingComposer.thread) {
+    if (!scheduled && pendingComposer.thread) {
       setOptimisticReplies((current) => {
         const existing = current.find((item) => item.requestKey === payload.requestKey);
         if (existing) {
@@ -800,6 +832,7 @@ export function LocalInbox({
     }
 
     const confirmation = createMailConfirmation({
+      scheduled,
       read: async () => {
         const status = await readMailSendStatus(jobId ?? payload.requestKey, controller.signal);
         // A recovered request may acquire its canonical job ID on the first GET.
@@ -864,17 +897,22 @@ export function LocalInbox({
         // A timely cancel may still be in flight at the deadline. Let its
         // authoritative answer settle before polling or restoring the draft.
         if (cancellation) await cancellation;
-        return confirmation.run(background, initial.recovered === true);
+        return confirmation.run(background, !scheduled && initial.recovered === true);
       },
       wake: confirmation.wake,
       adoptExisting: true,
       onBackground: showCheckAgain,
       onStart: () => {
-        if (!sameSession() || cancellation || hasMailFeedback(id, scope)) return;
+        if (scheduled || !sameSession() || cancellation || hasMailFeedback(id, scope)) return;
         notify.loading({ id, event: 'mailSending', source: 'mail', placement: 'top', title: '正在确认发送状态' });
       },
       onSuccess: (status) => {
         if (!sameSession() || !status) return;
+        if (scheduled && status.state === 'pending') {
+          refreshScheduled();
+          invalidateScheduledMail(accountId);
+          return;
+        }
         if (status.state === 'not_admitted') {
           invalidateOutboxHistory();
           clearOptimisticReply(payload.requestKey);
@@ -989,6 +1027,7 @@ export function LocalInbox({
     clearOptimisticReply,
     finishSent,
     persistDraft,
+    refreshScheduled,
     removeSentDraft,
     sendQueue,
     settleSentAttempts,
@@ -1001,7 +1040,58 @@ export function LocalInbox({
   const watchRecoveredDraft = useRef(watchSend);
   watchRecoveredDraft.current = watchSend;
   const sendRecoveryScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
-  const recoveryMailboxes = JSON.stringify(accounts.map(({ id }) => id).sort());
+  // The server list is authoritative for pending reservations only. Resolve
+  // departures with the original request key, never submit the message again.
+  const checkpointIndex = useRef(scheduledMail.byKey);
+  checkpointIndex.current = scheduledMail.byKey;
+  useEffect(() => {
+    if (missingCheckpoints === '[]') return;
+    const generation = getCacheSessionGeneration();
+    let stopped = false;
+    const current = () => !stopped && generation === getCacheSessionGeneration()
+      && sendRecoveryScope === getMemoryCacheScope() && accountEmail === currentDraftOwner.current;
+    const unresolved = new Set<string>(JSON.parse(missingCheckpoints));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    let failures = 0;
+    const resolveMissing = async () => {
+      if (!current() || running || !unresolved.size) return;
+      running = true;
+      clearTimeout(timer);
+      for (const key of unresolved) {
+        const pointer = checkpointIndex.current.get(key);
+        if (!current()) return;
+        if (!pointer || sendQueue.hasPending(key)) {
+          unresolved.delete(key);
+          continue;
+        }
+        let saved: StoredMailDraft | undefined;
+        try {
+          saved = await localMailDraftStore(accountEmail, pointer.mailbox).get(pointer.id);
+        } catch {
+          // A transient IndexedDB failure must not orphan the checkpoint.
+          continue;
+        }
+        unresolved.delete(key);
+        const spec = saved?.composer;
+        const payload = spec?.retryPayload;
+        if (!current() || !spec || !payload?.scheduledAt || payload.requestKey !== key || spec.accountId !== pointer.accountId) continue;
+        watchRecoveredDraft.current(spec, payload, pointer.accountId, { recovered: true });
+      }
+      running = false;
+      if (current() && unresolved.size && failures < 3) {
+        timer = setTimeout(resolveMissing, 1000 * 4 ** failures++);
+      }
+    };
+    const resume = () => { failures = 0; void resolveMissing(); };
+    void resolveMissing();
+    window.addEventListener('online', resume);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      window.removeEventListener('online', resume);
+    };
+  }, [missingCheckpoints, accountEmail, sendRecoveryScope, sendQueue]);
   useEffect(() => {
     if (!accountEmail || recoveryMailboxes === '[]') return;
     const controller = new AbortController();
@@ -1023,7 +1113,7 @@ export function LocalInbox({
           const drafts = await store.listPending().catch(() => { retryNeeded = true; return []; });
           for (const row of drafts) {
             if (!active()) return;
-            if (!row.sendIntent || !row.accountId || recovered.has(row.sendIntent)) continue;
+            if (!row.sendIntent || !row.accountId || row.scheduledAt || recovered.has(row.sendIntent)) continue;
             // Adopt the app-owned watcher on re-entry; do not restart its GET loop.
             const draft = await store.get(row.id).catch(() => { retryNeeded = true; return undefined; });
             if (!active() || !draft || draft.composer.retryPayload?.requestKey !== row.sendIntent) continue;
@@ -1054,19 +1144,59 @@ export function LocalInbox({
     const resume = () => { if (navigator.onLine) void recover(); };
     window.addEventListener('online', resume);
     void recover();
-    const composeToolbarButton = (
-    <MailToolbarComposeButton
-      onClick={() => setComposer({ kind: 'new', accountId: (preferredSender ?? account).id })}
-      disabled={!account}
-      title={!account ? '暂无可用发件账号' : undefined}
-    />
-  );
-  return () => {
+    return () => {
       controller.abort();
       clearTimeout(timer);
       window.removeEventListener('online', resume);
     };
   }, [accountEmail, recoveryMailboxes, sendRecoveryScope]);
+
+  async function changeSchedule(item: ScheduledMailItem, action: ScheduleAction, at?: string) {
+    const generation = getCacheSessionGeneration();
+    const current = () => generation === getCacheSessionGeneration() && getMemoryCacheScope() === sendRecoveryScope &&
+      currentDraftOwner.current === accountEmail && connectedDraftMailboxes.current.includes(mailboxId);
+    const pointer = scheduledMail.byKey.get(item.requestKey);
+    const cancelling = action === 'edit' || action === 'cancel';
+    let original: LiveMailComposerSpec | undefined;
+    if (cancelling && pointer?.accountId === mailboxId) {
+      const local = await localMailDraftStore(accountEmail, pointer.mailbox).get(pointer.id).catch(() => undefined);
+      const spec = local?.composer;
+      if (spec?.draft && spec.retryPayload?.scheduledAt && spec.accountId === mailboxId &&
+          spec.retryPayload.requestKey === item.requestKey && spec.localDraftId === pointer.id &&
+          spec.localDraftMailbox === pointer.mailbox) original = spec;
+    }
+    if (action === 'edit' && !original) throw new Error('未找到完整的本机草稿，预约未取消。请回到原设备编辑。');
+    if (!current() || activeDraftMailbox.current !== mailboxId) return;
+    try {
+      await changeScheduledMail(mailboxId, item, action === 'edit' ? 'cancel' : action, at);
+    } catch (error) {
+      if (!current()) return;
+      invalidateScheduledMail(mailboxId);
+      const conflict = error && typeof error === 'object' && 'status' in error && error.status === 409;
+      throw new Error(conflict ? '预约已变更或已开始发送，请关闭后查看最新状态。' : '操作未确认，请刷新后查看最新状态。');
+    }
+    if (!current()) return;
+    if (cancelling) {
+      sendQueue.retire(item.requestKey);
+      if (original) {
+        const released = await persistDraft({ ...original, retryPayload: undefined, sendError: undefined }, item.requestKey)
+          .catch(() => undefined);
+        if (!current()) return;
+        if (released !== undefined && action === 'edit' && activeDraftMailbox.current === mailboxId &&
+            readMailFolderFromUrl({ onlyLive: true }) === '定时发送') {
+          const draft = { ...original, retryPayload: undefined, sendError: undefined, localDraftUpdatedAt: released };
+          setComposer(active => active ?? draft);
+        }
+        if (released === undefined) notify.warning({ source: 'mail', title: '已取消预约，请刷新后核对本机草稿。' });
+        else if (action === 'cancel') notify.success({ source: 'mail', title: '已取消定时发送，邮件已恢复到草稿' });
+      } else notify.success({ source: 'mail', title: '已取消定时发送' });
+    } else {
+      notify.success({ source: 'mail', title: action === 'sendNow' ? '已提交发送任务' : '已修改发送时间' });
+    }
+    invalidateOutboxHistory();
+    invalidateScheduledMail(mailboxId);
+    refreshScheduled();
+  }
 
   async function scheduleSend({
     accountId,
@@ -1102,14 +1232,20 @@ export function LocalInbox({
       invalidateOutboxHistory();
       draftReturn.current = null;
       setComposer(null);
+      if (payload.scheduledAt && accepted.state === 'pending' && Date.parse(accepted.undoUntil ?? '') > Date.now()) {
+        refreshScheduled();
+        invalidateScheduledMail(accountId);
+        openMailTarget({ folder: '定时发送', mailbox: accountId }, sendRecoveryScope);
+        return undefined;
+      }
       watchSend(spec, payload, accountId, { ...accepted, jobId: accepted.jobId });
       sendQueue.wake(payload.requestKey);
       return undefined;
     }
 
     const notifyId = `mail-send:${payload.requestKey}`;
-    addSentAttempt(payload, accountId);
-    if (pendingComposer.thread) {
+    if (!payload.scheduledAt) addSentAttempt(payload, accountId);
+    if (!payload.scheduledAt && pendingComposer.thread) {
       const immediate = buildOptimisticReply(pendingComposer, payload, accountId);
       if (immediate) upsertOptimisticReply(immediate);
     }
@@ -1121,10 +1257,10 @@ export function LocalInbox({
       source: 'mail',
       placement: 'top',
       loadingDelayMs: NOTIFICATION_INTERACTION_POLICY.loadingDelayMs,
-      title: '正在提交邮件',
+      title: payload.scheduledAt ? '正在安排定时发送' : '正在提交邮件',
     });
 
-    void sendMailMessage(accountId, { ...payload, delaySeconds: seconds })
+    void sendMailMessage(accountId, payload.scheduledAt ? payload : { ...payload, delaySeconds: seconds })
       .then(async (accepted) => {
         if (!sameSession()) return;
         if (isRejectedMailAdmission(accepted, payload.requestKey)) {
@@ -1154,6 +1290,15 @@ export function LocalInbox({
         if (!accepted.jobId || ('admissionRejected' in accepted && accepted.admissionRejected === true)) throw new Error('无法读取发送任务。');
         invalidateOutboxHistory();
         notify.dismiss(notifyId);
+        if (payload.scheduledAt && accepted.state === 'pending') {
+          refreshScheduled();
+          invalidateScheduledMail(accountId);
+          notify.success({
+            id: notifyId, source: 'mail', title: '已安排定时发送',
+            action: { label: '查看', onClick: () => openMailTarget({ folder: '定时发送', mailbox: accountId }, sendRecoveryScope) },
+          });
+          return;
+        }
         watchSend(spec, payload, accountId, { ...accepted, jobId: accepted.jobId });
       })
       .catch(async (_cause: unknown) => {
@@ -1250,7 +1395,7 @@ export function LocalInbox({
     );
   }
 
-  const searchLabel = inDrafts ? '搜索草稿' : '搜索邮件';
+  const searchLabel = inDrafts ? '搜索草稿' : inScheduled ? '搜索定时邮件' : '搜索邮件';
   const changeSearch = (value: string) => { setQuery(value); closeThread(); };
   const searchControl = (
     <MailToolbarSearch
@@ -1368,6 +1513,11 @@ export function LocalInbox({
             />
           </div>
         </WorkspaceSplitMain>
+      ) : inScheduled ? (
+        <ScheduledMailList key={JSON.stringify([accountEmail, account.id, sendRecoveryScope])}
+          state={scheduledMail} mailbox={account.id} query={query} change={changeSchedule}
+          heading={sidebarCollapsed && <MailSidebarToggleButton collapsed onToggle={() => toggleSidebarCollapsed(false)} />}
+          toolbar={<>{composeToolbarButton}{searchControl}</>} />
       ) : inDrafts ? (
         <WorkspaceSplitMain className="mx-main" aria-label="草稿">
           <header className="mx-toolbar workspace-split-toolbar">

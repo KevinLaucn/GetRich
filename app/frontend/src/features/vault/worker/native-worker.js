@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only. GetRich native client. The worker alone owns
- * the SDK, access token, cryptographic state, encrypted snapshots and full
- * decrypted item models. No persistent storage, telemetry or backend relay. */
+ * the SDK, access token, cryptographic state and full decrypted item models.
+ * The page can persist only the separately sealed icon snapshot. */
 import {initSdk,VaultSession} from './sdk.js';
 import {installVaultFetch} from './auth-diagnostics.js';
 import {accountTransport,receiveDesktopTransport} from './desktop-transport.js';
@@ -155,6 +155,7 @@ self.onmessage=e=>{
     if(kind==='lock'){verifiedOrigin=null;forgetCredential();clear();await session.lock();result=true;}
     else if(kind==='unlock'){await session.unlock(args[0]);result=applyDataset(await session.items());}
     else if(kind==='list'){result=applyDataset(await session.items());}
+    else if(kind==='iconScope'||kind==='iconOpen'||kind==='iconSeal'){result=await session.icons(kind,args[0]);}
     else if(kind==='detail'){result=selected(find(args[0]));}
     else if(kind==='copyValue'){result=copyValue(find(args[0]),args[1]);}
     else if(kind==='beginEdit'){result=focusEdit(args[0]);}

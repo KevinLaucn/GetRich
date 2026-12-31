@@ -1,5 +1,5 @@
 import type { VaultItem } from './vault-item-model.ts';
-import { vaultPlatformGroup, type VaultPlatformGroup } from './vault-platform-brand.ts';
+import { vaultPlatformGroup, vaultPlatformPresentation, type VaultPlatformGroup } from './vault-platform-brand.ts';
 import { vaultLoginWebsite } from './vault-web-url.ts';
 
 export function vaultCategories(item: VaultItem, platform = vaultPlatformGroup(item)) {
@@ -19,14 +19,21 @@ export function vaultCategories(item: VaultItem, platform = vaultPlatformGroup(i
 export function indexVaultItems(items: readonly VaultItem[]) {
   const buckets = new Map<string, VaultItem[]>();
   const platforms = new Map<string, VaultPlatformGroup>();
-  const links = new Map<VaultItem, { platform: VaultPlatformGroup | null; website: string | null }>();
+  const links = new Map<VaultItem, { platform: VaultPlatformGroup | null; website: string | null; iconHost: string | null }>();
   for (const item of items) {
-    const platform = vaultPlatformGroup(item);
+    const { platform, iconHost, groupIconHost } = vaultPlatformPresentation(item);
     const website = !item.restricted && !item.reprompt && item.type === 1
       ? vaultLoginWebsite(item.uris ?? (item.uri ? [{ uri: item.uri }] : []))
       : null;
-    links.set(item, { platform, website });
-    if (platform && !item.deletedDate && !item.archivedDate) platforms.set(platform.id, platform);
+    links.set(item, { platform, website, iconHost });
+    if (platform && !item.deletedDate && !item.archivedDate) {
+      const previous = platforms.get(platform.id);
+      // A mixed group must not promote one website's icon to unrelated rows.
+      platforms.set(platform.id, {
+        ...platform,
+        iconHost: previous && previous.iconHost !== groupIconHost ? null : groupIconHost,
+      });
+    }
     for (const id of vaultCategories(item, platform)) {
       const bucket = buckets.get(id);
       if (bucket) bucket.push(item);

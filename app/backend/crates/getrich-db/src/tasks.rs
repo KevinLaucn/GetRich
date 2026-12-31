@@ -16,7 +16,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction};
 use uuid::Uuid;
 
-use crate::jobs::{BackgroundJobQueue, INSERT_BACKGROUND_JOB_SQL, SYSTEM_WORKSPACE_ID};
+use crate::jobs::{BackgroundJobQueue, SYSTEM_WORKSPACE_ID, insert_job};
 use crate::notifications::{NewNotificationEvent, UnifiedNotificationStore};
 use crate::pool::DbError;
 
@@ -1579,17 +1579,17 @@ async fn upsert_reminder_tx(
         format!("task-reminder:{workspace_id}:{task_id}:{reminder_id}:{revision}:{recipient}");
     let subject_ref = task_id.to_string();
 
-    let job_id = sqlx::query_scalar::<_, Uuid>(INSERT_BACKGROUND_JOB_SQL)
+    let job_id: Uuid = insert_job(remind_at)
         .bind(SYSTEM_WORKSPACE_ID)
         .bind(TASK_REMINDER_QUEUE)
         .bind(TASK_REMINDER_JOB_TYPE)
         .bind(&subject_ref)
         .bind(&dedupe_key)
-        .bind(remind_at)
         .bind(5_i16)
         .bind(&job_payload)
         .fetch_one(&mut **tx)
-        .await?;
+        .await?
+        .try_get("id")?;
 
     sqlx::query(
         "UPDATE facai.task_reminders

@@ -559,7 +559,7 @@ export function MailSidebar({
           icon: folderIcons[slug] ?? Mail,
           compact: slug !== 'all' && index < 6,
           className: 'mx-folder',
-          disabled: isPlannedMailFolder(slug) || (readOnly && !liveView && slug !== 'drafts'),
+          disabled: isPlannedMailFolder(slug) || (readOnly && !liveView && slug !== 'drafts' && slug !== 'scheduled'),
           title: isPlannedMailFolder(slug)
             ? '暂未开放'
             : slug === 'inbox' && inboxUnreadCount !== null && inboxUnreadCount > 0 ? '收件箱未读邮件数'

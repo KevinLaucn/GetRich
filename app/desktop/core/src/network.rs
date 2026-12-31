@@ -94,6 +94,15 @@ pub struct DesktopHttpClient {
     attachment_uploads: std::sync::Mutex<HashMap<Uuid, AttachmentUpload>>,
 }
 
+// Created at native ticket reservation. Never accept a session generation or
+// a different owner from the webview when the batch is dispatched.
+#[derive(PartialEq, Eq)]
+pub struct VaultIconSession {
+    origin: String,
+    owner_email: String,
+    generation: u64,
+}
+
 struct AttachmentUpload {
     origin: String,
     generation: u64,
@@ -268,21 +277,22 @@ impl DesktopHttpClient {
         self.send_vault_request(origin, req, generation).await
     }
 
-    pub async fn execute_vault_icons(
+    pub fn vault_icon_session(
         &self,
         server_url: &str,
         owner_email: &str,
-        paths: Vec<String>,
-    ) -> Result<Vec<Option<DesktopHttpResponse>>, NetworkError> {
+    ) -> Result<VaultIconSession, NetworkError> {
         let origin = vault_server_origin(server_url)?;
-        self.execute_vault_icons_checked(&origin, owner_email, paths)
-            .await
+        Ok(VaultIconSession {
+            generation: self.vault_generation(&origin)?,
+            origin,
+            owner_email: owner_email.to_owned(),
+        })
     }
 
-    async fn execute_vault_icons_checked(
+    pub async fn execute_vault_icons(
         &self,
-        origin: &str,
-        owner_email: &str,
+        session: &VaultIconSession,
         paths: Vec<String>,
     ) -> Result<Vec<Option<DesktopHttpResponse>>, NetworkError> {
         if paths.is_empty()
@@ -291,9 +301,11 @@ impl DesktopHttpClient {
         {
             return Err(vault_error("保险库图标请求不受支持"));
         }
-        let generation = self.vault_generation(origin)?;
+        let origin = session.origin.as_str();
+        let generation = session.generation;
+        self.ensure_vault_generation(origin, generation)?;
         let config = self
-            .checked_vault_config(origin, owner_email, generation)
+            .checked_vault_config(origin, &session.owner_email, generation)
             .await?;
         if !config.permits_write(origin) {
             return Err(vault_error("保险库配置已更改或未启用"));
@@ -1638,23 +1650,20 @@ mod tests {
         client.restore_session_cookie(&origin, "getrich_session_fixture=test");
         let first = "/vault/icons/first.example.test/icon.png";
         let second = "/vault/icons/second.example.test/icon.png";
+        let session = VaultIconSession {
+            origin: origin.clone(),
+            owner_email: "owner@example.test".into(),
+            generation: client.vault_generation(&origin).unwrap(),
+        };
         assert!(
             client
-                .execute_vault_icons_checked(
-                    &origin,
-                    "owner@example.test",
-                    vec![first.into(); VAULT_ICON_BATCH_MAX + 1]
-                )
+                .execute_vault_icons(&session, vec![first.into(); VAULT_ICON_BATCH_MAX + 1])
                 .await
                 .is_err()
         );
         assert!(
             client
-                .execute_vault_icons_checked(
-                    &origin,
-                    "owner@example.test",
-                    vec!["/vault/api/sync".into()]
-                )
+                .execute_vault_icons(&session, vec!["/vault/api/sync".into()])
                 .await
                 .is_err()
         );
@@ -1713,11 +1722,7 @@ mod tests {
         let (seen, responses) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
                 fixture,
-                client.execute_vault_icons_checked(
-                    &origin,
-                    "owner@example.test",
-                    vec![first.into(), second.into()]
-                )
+                client.execute_vault_icons(&session, vec![first.into(), second.into()])
             )
         })
         .await
@@ -1726,6 +1731,14 @@ mod tests {
         for (response, path) in responses.unwrap().into_iter().zip([first, second]) {
             let encoded = response.unwrap().body_base64.unwrap();
             assert_eq!(BASE64.decode(encoded).unwrap(), path.as_bytes());
+        }
+        // Session changed between claiming the ticket and polling the HTTP future.
+        client.restore_session_cookie(&origin, "getrich_session_fixture=next");
+        tokio::select! {
+            result = client.execute_vault_icons(&session, vec![first.into()]) => {
+                assert!(result.unwrap_err().to_string().contains("已切换登录会话"));
+            }
+            _ = listener.accept() => panic!("old ticket reached HTTP after login change"),
         }
     }
 

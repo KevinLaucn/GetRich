@@ -1,5 +1,6 @@
 import { PageLoading, Spinner } from '@/components/ui/spinner';
 import { VaultUnlockCodeInput } from '@/components/common/VaultUnlockCodeInput';
+import { getMemoryCacheScope } from '@/lib/query-client';
 import { getVaultwardenConfig } from '@/services/integrations/vaultwarden';
 import { VaultPinResetDialog } from '@/components/common/VaultPinResetDialog';
 import type { VaultwardenConfigurationResponse } from '@/services/http-client';
@@ -29,6 +30,7 @@ import {indexVaultItems,vaultCategories} from './vault-category-index';
 import {VaultOfficialWebLink} from './VaultOfficialWebLink';
 import {VaultPlatformIcon} from './VaultPlatformIcon';
 import {VaultSiteIconSession} from './vault-site-icons';
+import {VaultIconStore} from './vault-icon-store';
 import {VaultItemForm} from './VaultItemForm';
 import {cardFields,identityFields,makeVaultDraft,typeNames,matchNames,type VaultDataset,type VaultDetail,type VaultItem,type VaultCopyField,type VaultDraft,type VaultKind} from './vault-item-model';
 
@@ -99,9 +101,11 @@ function DetailRows({detail,code,onShowTotp}:{detail:VaultDetail;code?:TotpState
 type VaultError=Error&{conflict?:boolean;uncertain?:boolean;workerClosed?:boolean;status?:number};
 export function NativeVaultPage({origin}:{origin:string}){
   const owner=useVaultwardenOwner(),worker=useRef<VaultClient|null>(null),generation=useRef(0),active=useRef(false),busyRef=useRef(false);
-  const lockKey='getrich-vault-manual-lock:'+owner+'::'+origin;
   const [mode,setMode]=useState<'login'|'locked'|'open'|'loading'>('loading');
   const iconSessionRef=useRef<VaultSiteIconSession|null>(null);
+  const iconStore = useRef<VaultIconStore | null>(null);
+  const lockAt = useRef(0);
+  const [iconsReady, setIconsReady] = useState(false);
   const [iconSession,setIconSession]=useState<VaultSiteIconSession|null>(null);
   const [config,setConfig]=useState<VaultwardenConfigurationResponse|null>(null),[pin,setPin]=useState(''),[resetOpen,setResetOpen]=useState(false);
   const [configIssue, setConfigIssue] = useState<{ message: string; retry?: boolean } | null>(null);
@@ -135,27 +139,74 @@ export function NativeVaultPage({origin}:{origin:string}){
       (sort === 'recent' && (b.revisionDate ?? '').localeCompare(a.revisionDate ?? '')) ||
       a.name.localeCompare(b.name));
   }, [buckets, filter, query, sort]);
-  const manualLocked=()=>{try{return sessionStorage.getItem(lockKey)==='1'}catch{return false}};
-  const markLocked=(value:boolean)=>{try{if(value)sessionStorage.setItem(lockKey,'1');else sessionStorage.removeItem(lockKey)}catch{}};
-  function setRemoteIcons(enabled: boolean) {
+  function stopIcons() {
     iconSessionRef.current?.close();
-    const session = enabled && mode === 'open' ? new VaultSiteIconSession(origin) : null;
+    iconSessionRef.current = null;
+    setIconSession(null);
+  }
+  async function authorizeIcons(revalidate: boolean) {
+    const current = worker.current;
+    if (!current || Date.now() >= lockAt.current) throw Error();
+    await (revalidate ? current.checkLifecycle() : current.pendingLifecycleCheck);
+    if (current !== worker.current || Date.now() >= lockAt.current) throw Error();
+  }
+  function setRemoteIcons(enabled: boolean) {
+    if (mode !== 'open' || !iconsReady) return;
+    stopIcons();
+    const store = iconStore.current;
+    if (!enabled) {
+      void store?.disable().catch(() => {
+        if (iconStore.current === store) notify.error({ title: '本次已关闭图标，但未能清除本机设置。' });
+      });
+      return;
+    }
+    const session = new VaultSiteIconSession(origin, store, [], authorizeIcons);
     iconSessionRef.current = session;
     setIconSession(session);
+    void store?.enable().catch(() => {
+      if (iconSessionRef.current === session) notify.error({ title: '图标设置未能保存到本机。' });
+    });
   }
-  function clear(){generation.current++;setRemoteIcons(false);setPendingReconcile(false);setReadbackWarning('');setPin('');setResetOpen(false);setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
+  useEffect(() => {
+    const client = worker.current;
+    if (mode !== 'open' || !client) return;
+    let cancelled = false;
+    const scope = getMemoryCacheScope();
+    const current = () => !cancelled && worker.current === client && scope === getMemoryCacheScope();
+    void (async () => {
+      try {
+        const store = await VaultIconStore.connect(client, owner, () => { if (current()) stopIcons(); });
+        if (!current()) { store.close(); return; }
+        iconStore.current = store;
+        const rows = await store.restore();
+        if (current() && rows) {
+          iconSessionRef.current = new VaultSiteIconSession(origin, store, rows, authorizeIcons);
+          setIconSession(iconSessionRef.current);
+        }
+      } catch { /* Missing storage or invalid ciphertext never implies consent. */ }
+      finally { if (current()) setIconsReady(true); }
+    })();
+    return () => {
+      cancelled = true;
+      iconStore.current?.close();
+      iconStore.current = null;
+    };
+  }, [mode, owner, origin]);
+  function clear(){generation.current++;stopIcons();setIconsReady(false);setPendingReconcile(false);setReadbackWarning('');setPin('');setResetOpen(false);setData(empty);setDetail(null);setDraft(null);setEditing(null);setConflict(false);setCodes({});setQuery('');targetTrash.current=null;editingFromList.current=false;setConfirmTrash(false);setConfirmDiscard(false);setFolderOpen(false);setFolderName('');}
   function watchWorker(w:VaultClient){w.bindLifecycle(origin,owner);w.onUnexpectedClose=reason=>{if(active.current&&worker.current===w)reset(true,reason+' 如有提交，请重新解锁后核对结果。');};return w;}
   function reset(lock=false,message=''){
-    worker.current?.close();clear();worker.current=watchWorker(new VaultClient());setError(message);setMode(lock?'locked':'login');if(lock)markLocked(true);
+    worker.current?.close();clear();worker.current=watchWorker(new VaultClient());setError(message);setMode(lock?'locked':'login');
   }
   useEffect(()=>{
     active.current=true;clear();setMode('loading');setError('');
     const handed=claimVaultHandoff(owner,origin),w=handed??new VaultClient();worker.current=watchWorker(w);const g=generation.current;
-    if(!handed)setMode(manualLocked()?'locked':'login');
+    // A fresh visit without a verified handoff always needs the PIN.
+    try { sessionStorage.removeItem('getrich-vault-manual-lock:'+owner+'::'+origin); } catch {}
+    if(!handed)setMode('login');
     else void w.rpc<VaultDataset>('list').then(result=>{
-      if(active.current&&g===generation.current){setData(result);setMode('open');markLocked(false);}
+      if(active.current&&g===generation.current){setData(result);setMode('open');}
     },e=>{if(active.current&&g===generation.current){setMode('login');setError((e as VaultError)?.status===404?'':e instanceof Error?e.message:'保险库登录失败。');}});
-    const onSessionClear=()=>{markLocked(false);reset(false);};
+    const onSessionClear=()=>reset(false);
     const onPageHide=()=>{worker.current?.close();clear();setMode('login');};
     window.addEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.addEventListener('pagehide',onPageHide);
     return()=>{active.current=false;generation.current++;iconSessionRef.current?.close();iconSessionRef.current=null;worker.current?.close();worker.current=null;window.removeEventListener(VAULTWARDEN_SESSION_CLEAR,onSessionClear);window.removeEventListener('pagehide',onPageHide);};
@@ -213,12 +264,12 @@ export function NativeVaultPage({origin}:{origin:string}){
     if(pinValue.length!==6||!hasPin)return;
     await perform(async g=>{
       const result=await rpc<VaultDataset>('autoLogin',origin,'',pinValue,true);
-      if(active.current&&g===generation.current){setData(result);markLocked(false);setMode('open');}
+      if(active.current&&g===generation.current){setData(result);setMode('open');}
     });
   }
 
   function lock(){reset(true);}
-  function logout(){markLocked(true);reset(true);}
+  function logout(){reset(true);}
   useEffect(()=>{
     if(mode!=='open')return;
     const check=()=>{if(!document.hidden)void worker.current?.checkLifecycle().catch(()=>{});};
@@ -226,7 +277,32 @@ export function NativeVaultPage({origin}:{origin:string}){
     document.addEventListener('visibilitychange',check);
     return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',check);};
   },[mode,origin]);
-  useEffect(()=>{if(mode!=='open')return;let timer:ReturnType<typeof setTimeout>;let latest=Date.now();const schedule=()=>{clearTimeout(timer);timer=setTimeout(lock,Math.max(0,5*60_000-(Date.now()-latest)));};const resetIdle=()=>{latest=Date.now();schedule();};const visible=()=>{if(document.visibilityState==='visible')schedule();};schedule();window.addEventListener('pointerdown',resetIdle);window.addEventListener('keydown',resetIdle);document.addEventListener('visibilitychange',visible);return()=>{clearTimeout(timer);window.removeEventListener('pointerdown',resetIdle);window.removeEventListener('keydown',resetIdle);document.removeEventListener('visibilitychange',visible);};},[mode]);
+  useEffect(() => {
+    if (mode !== 'open') return;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      clearTimeout(timer);
+      const remaining = lockAt.current - Date.now();
+      if (remaining <= 0) lock();
+      else timer = setTimeout(lock, remaining);
+    };
+    const resetIdle = () => {
+      if (Date.now() < lockAt.current) lockAt.current = Date.now() + 5 * 60_000;
+      schedule();
+    };
+    const visible = () => { if (!document.hidden) schedule(); };
+    lockAt.current = Date.now() + 5 * 60_000;
+    schedule();
+    window.addEventListener('pointerdown', resetIdle);
+    window.addEventListener('keydown', resetIdle);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointerdown', resetIdle);
+      window.removeEventListener('keydown', resetIdle);
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, [mode]);
   useEffect(()=>{
     if(mode!=='open'||draft)return;
     const ids=filter==='totp'?(buckets.get('totp')??[]).map(i=>i.id):detail?.hasTotp?[detail.id]:[];
@@ -324,9 +400,9 @@ export function NativeVaultPage({origin}:{origin:string}){
       <div className="grid gap-1 px-2 py-2">
         <label className="flex items-center justify-between gap-2" htmlFor="vault-remote-icons">
           远程网站图标
-          <Switch id="vault-remote-icons" aria-label="远程网站图标" aria-describedby="vault-remote-icons-description" checked={Boolean(iconSession)} onCheckedChange={setRemoteIcons}/>
+          <Switch id="vault-remote-icons" aria-label="远程网站图标" aria-describedby="vault-remote-icons-description" disabled={!iconsReady} checked={Boolean(iconSession)} onCheckedChange={setRemoteIcons}/>
         </label>
-        <small id="vault-remote-icons-description" className="text-muted-foreground">仅本次解锁有效。开启后，网站域名会发送给保险库服务。</small>
+        <small id="vault-remote-icons-description" className="text-muted-foreground">开启后，网站域名会发送给保险库服务。{iconsReady && !iconStore.current ? '仅本次解锁有效。' : '图标和设置在本机加密保存。'}</small>
       </div>
       <div className="mt-auto flex flex-col items-start gap-1 border-t pt-2"><Button variant="ghost" onClick={lock}><LockKeyhole/>锁定保险库</Button><Button variant="ghost" onClick={logout}>退出登录</Button></div>
     </WorkspaceSplitSidebar>}
@@ -349,7 +425,7 @@ export function NativeVaultPage({origin}:{origin:string}){
             <WorkspaceListHeader actions={<DropdownMenu><DropdownMenuTrigger render={<Button type="button" variant="ghost" size="sm" />} aria-label="排序">{sort==='recent'?'最近更新':'名称'}<ChevronDown aria-hidden="true"/></DropdownMenuTrigger><WorkspaceMenuContent align="end" className="w-36" aria-label="排序方式"><DropdownMenuRadioGroup value={sort} onValueChange={(v:string)=>{if(v==='recent'||v==='name')setSort(v);}}><WorkspaceMenuItem kind="radio" value="recent" label="最近更新" closeOnClick/><WorkspaceMenuItem kind="radio" value="name" label="名称" closeOnClick/></DropdownMenuRadioGroup></WorkspaceMenuContent></DropdownMenu>}>{filtered.length} 项</WorkspaceListHeader>
             <div className="workspace-row-list">
             {filtered.map(i=>{const Icon=typeIcons[i.type]??FileText;return <div key={i.id} className="vault-list-row flex min-w-0 items-center" data-workspace-row={i.id} data-disabled={busy?'':undefined} aria-current={detail?.id===i.id?'true':undefined}><WorkspaceAction data-vault-row-button="" aria-current={detail?.id===i.id?'true':undefined} className="vault-item-row flex min-w-0 flex-1 items-center text-start" disabled={busy} onClick={()=>select(i.id)} aria-label={i.name}>
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted"><VaultPlatformIcon group={links.get(i)?.platform} iconSession={iconSession} fallback={Icon}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{i.name}</span><small className="block truncate text-xs text-muted-foreground">{i.username||i.uri||typeNames[i.type]||'项目'}</small></span>{filter==='totp'&&<strong className="font-mono text-lg">{codes[i.id]?.code??'——'}</strong>}{i.favorite&&<Star className="size-4"/>}
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted"><VaultPlatformIcon group={links.get(i)?.platform} iconHost={links.get(i)?.iconHost} iconSession={iconSession} fallback={Icon}/></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{i.name}</span><small className="block truncate text-xs text-muted-foreground">{i.username||i.uri||typeNames[i.type]||'项目'}</small></span>{filter==='totp'&&<strong className="font-mono text-lg">{codes[i.id]?.code??'——'}</strong>}{i.favorite&&<Star className="size-4"/>}
             </WorkspaceAction>{rowActions(i)}{filter!=='totp'&&<small className="vault-type-tag">{i.hasApiKey?'API 密钥':i.hasTotp&&i.type===1?'双重验证':typeNames[i.type]??'项目'}</small>}</div>})}{!filtered.length&&<p className="p-4 text-center text-sm text-muted-foreground">没有匹配的项目</p>}</div>
           </section>
         </div>

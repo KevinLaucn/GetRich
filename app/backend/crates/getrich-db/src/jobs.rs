@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 use crate::pool::DbError;
 
+pub mod scheduled;
+
 static NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_.-]{0,63}$").unwrap());
 static REF_RE: LazyLock<Regex> =
@@ -17,11 +19,34 @@ static REF_RE: LazyLock<Regex> =
 
 pub const SYSTEM_WORKSPACE_ID: Uuid = Uuid::from_u128(1);
 
-// Shared with transactional producers that persist a domain event before enqueuing.
-pub(crate) const INSERT_BACKGROUND_JOB_SQL: &str = "INSERT INTO facai.background_jobs (workspace_id, queue, job_type, subject_ref, dedupe_key, next_run_at, max_attempts, payload)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+/// External deadlines are absolute. Relative waits (including zero) must
+/// start on the same database clock that decides whether a job is due.
+pub enum JobTime {
+    At(DateTime<Utc>),
+    AfterSeconds(u32),
+}
+
+impl From<DateTime<Utc>> for JobTime {
+    fn from(value: DateTime<Utc>) -> Self {
+        Self::At(value)
+    }
+}
+
+pub(crate) fn insert_job<'q>(
+    time: impl Into<JobTime>,
+) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    let (at, seconds) = match time.into() {
+        JobTime::At(at) => (Some(at), 0),
+        JobTime::AfterSeconds(seconds) => (None, seconds),
+    };
+    sqlx::query("INSERT INTO facai.background_jobs (workspace_id, queue, job_type, subject_ref, dedupe_key, next_run_at, max_attempts, payload)
+             VALUES ($3, $4, $5, $6, $7, COALESCE($1, statement_timestamp() + make_interval(secs => $2)), $8, $9)
              ON CONFLICT (workspace_id, queue, job_type, dedupe_key) DO NOTHING
-             RETURNING id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until, payload";
+             RETURNING id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until, payload,
+                       next_run_at > clock_timestamp() AS run_at_in_future")
+        .bind(at)
+        .bind(f64::from(seconds))
+}
 
 #[derive(Debug, Clone)]
 pub struct BackgroundJob {
@@ -34,6 +59,8 @@ pub struct BackgroundJob {
     pub attempts: i32,
     pub max_attempts: i16,
     pub run_at: DateTime<Utc>,
+    /// Database observation for send receipts only. Never authorizes cancellation.
+    pub run_at_in_future: bool,
     pub lease_token: Option<Uuid>,
     pub lease_until: Option<DateTime<Utc>>,
     pub mail_submission_started: Option<bool>,
@@ -89,6 +116,7 @@ pub struct MailSendHistoryRow {
     pub status: String,
     pub attempts: i32,
     pub run_at: DateTime<Utc>,
+    pub run_at_in_future: bool,
     pub lease_until: Option<DateTime<Utc>>,
     pub mail_submission_started: Option<bool>,
     pub created_at: DateTime<Utc>,
@@ -150,7 +178,7 @@ impl BackgroundJobQueue {
         kind: &str,
         subject_ref: &str,
         dedupe_key: &str,
-        run_at: DateTime<Utc>,
+        run_at: impl Into<JobTime>,
         max_attempts: i16,
         payload: Option<&serde_json::Value>,
     ) -> Result<EnqueueResult, DbError> {
@@ -164,13 +192,12 @@ impl BackgroundJobQueue {
             return Err(DbError::InvalidInput("max_attempts".to_string()));
         }
 
-        let created = sqlx::query(INSERT_BACKGROUND_JOB_SQL)
+        let created = insert_job(run_at)
             .bind(self.workspace_id)
             .bind(&self.queue)
             .bind(kind)
             .bind(subject_ref)
             .bind(dedupe_key)
-            .bind(run_at)
             .bind(max_attempts)
             .bind(payload)
             .fetch_optional(&self.pool)
@@ -184,7 +211,8 @@ impl BackgroundJobQueue {
         }
 
         let existing = sqlx::query(
-            "SELECT id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until, payload
+            "SELECT id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until, payload,
+                    next_run_at > clock_timestamp() AS run_at_in_future
              FROM facai.background_jobs
              WHERE workspace_id = $1 AND queue = $2 AND job_type = $3 AND dedupe_key = $4",
         )
@@ -236,7 +264,7 @@ impl BackgroundJobQueue {
         source: &MailDraftSendSource,
         subject_ref: &str,
         dedupe_key: &str,
-        run_at: DateTime<Utc>,
+        run_at: impl Into<JobTime>,
         payload: &serde_json::Value,
         staged: Option<&MailDraftStagedBinding>,
     ) -> Result<Option<EnqueueResult>, DbError> {
@@ -280,13 +308,12 @@ impl BackgroundJobQueue {
         if held {
             return Ok(None);
         }
-        let row = sqlx::query(INSERT_BACKGROUND_JOB_SQL)
+        let row = insert_job(run_at)
             .bind(self.workspace_id)
             .bind(&self.queue)
             .bind("mail.send")
             .bind(subject_ref)
             .bind(dedupe_key)
-            .bind(run_at)
             .bind(12_i16)
             .bind(payload)
             .fetch_optional(&mut *tx)
@@ -909,13 +936,12 @@ impl BackgroundJobQueue {
         let job = if let Some(row) = existing {
             row_to_job(&row)
         } else {
-            let row = sqlx::query(INSERT_BACKGROUND_JOB_SQL)
+            let row = insert_job(JobTime::AfterSeconds(0))
                 .bind(self.workspace_id)
                 .bind(&self.queue)
                 .bind("mail.mutate")
                 .bind(subject)
                 .bind(key)
-                .bind(Utc::now())
                 .bind(8_i16)
                 .bind(payload)
                 .fetch_one(&mut *tx)
@@ -1343,7 +1369,11 @@ impl BackgroundJobQueue {
     ) -> Result<Option<BackgroundJob>, DbError> {
         let row = sqlx::query(
             "SELECT id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts,
-                 next_run_at, lease_token, lease_until, mail_submission_started, payload - 'payload' AS payload
+                 next_run_at, lease_token, lease_until, mail_submission_started,
+                 next_run_at > clock_timestamp() AS run_at_in_future,
+                 CASE WHEN scheduled_send IS NOT NULL THEN
+                    (payload - 'payload' - 'rawMimeB64') || jsonb_build_object('scheduledSend', true)
+                    ELSE payload - 'payload' END AS payload
              FROM facai.background_jobs
              WHERE workspace_id = $1 AND queue = $2 AND job_type = 'mail.send'
                AND (id = $3 OR dedupe_key = $4)",
@@ -1388,6 +1418,8 @@ impl BackgroundJobQueue {
                WHERE j.workspace_id = $1 AND j.queue = 'mail_send' AND j.job_type = 'mail.send'
                  AND j.payload ? 'owner_scope' AND j.payload->>'owner_scope' = $2
                  AND COALESCE(j.payload->>'not_admitted','false') <> 'true'
+                 AND NOT (j.attempts=0 AND j.status='pending' AND j.next_run_at>statement_timestamp()
+                          AND j.scheduled_send IS NOT NULL)
                  AND j.payload->>'app_id' = $3 AND j.payload->>'region' = $4
                  AND j.payload->>'account_id' = $5
                  AND (j.status IN ('pending','running','blocked','failed')
@@ -1402,7 +1434,8 @@ impl BackgroundJobQueue {
                              THEN 0 ELSE 1 END,priority,activity_at DESC,id DESC
                LIMIT $6
              )
-             SELECT v.*, r.error_code, failure.smtp_code, failure.reported_at,
+             SELECT v.*, v.next_run_at > clock_timestamp() AS run_at_in_future,
+                    r.error_code, failure.smtp_code, failure.reported_at,
                     target.conversation_id AS bounce_conversation_id, target.thread_id AS bounce_thread_id
              FROM visible v
              LEFT JOIN facai.background_job_runs r
@@ -1433,6 +1466,7 @@ impl BackgroundJobQueue {
                 status: row.get("status"),
                 attempts: row.get("attempts"),
                 run_at: row.get("next_run_at"),
+                run_at_in_future: row.get("run_at_in_future"),
                 lease_until: row.get("lease_until"),
                 mail_submission_started: row.get("mail_submission_started"),
                 created_at: row.get("created_at"),
@@ -1451,12 +1485,19 @@ impl BackgroundJobQueue {
 
     pub async fn cancel_unsent_mail(&self, id: Uuid) -> Result<Option<BackgroundJob>, DbError> {
         let row = sqlx::query(
-            "WITH cancelled AS (
-               UPDATE facai.background_jobs SET status = 'cancelled', payload = payload - 'rawMimeB64' - 'payload' - 'archive_snapshot',
-                 updated_at = clock_timestamp()
+            "WITH owned AS MATERIALIZED (
+               SELECT id, next_run_at FROM facai.background_jobs
                WHERE workspace_id = $1 AND queue = $2 AND id = $3 AND job_type = 'mail.send'
-                 AND status = 'pending' AND attempts = 0 AND next_run_at > clock_timestamp()
-               RETURNING *
+                 AND status = 'pending' AND attempts = 0 AND scheduled_send IS NULL FOR UPDATE
+             ), checked AS MATERIALIZED (
+               SELECT id, next_run_at, clock_timestamp() AS checked_at FROM owned
+             ), cancelled AS (
+               UPDATE facai.background_jobs j SET status = 'cancelled',
+                 payload = j.payload - 'rawMimeB64' - 'payload' - 'archive_snapshot',
+                 updated_at = checked.checked_at
+               FROM checked WHERE j.id = checked.id AND j.workspace_id = $1
+                 AND checked.next_run_at > checked.checked_at
+               RETURNING j.*
              ), unlinked AS (
                SELECT facai.cancel_mail_send_intent(payload->>'app_id', payload->>'region',
                  payload->>'account_id', payload->>'request_key')
@@ -1478,6 +1519,7 @@ impl BackgroundJobQueue {
         let row = sqlx::query(
             "UPDATE facai.background_jobs SET status = 'cancelled', updated_at = clock_timestamp()
              WHERE workspace_id = $1 AND queue = $2 AND id = $3 AND status = 'pending'
+               AND scheduled_send IS NULL
              RETURNING id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until",
         )
         .bind(self.workspace_id)
@@ -1733,6 +1775,7 @@ fn row_to_job(row: &sqlx::postgres::PgRow) -> BackgroundJob {
         attempts: row.get("attempts"),
         max_attempts: row.get("max_attempts"),
         run_at: row.get("next_run_at"),
+        run_at_in_future: row.try_get("run_at_in_future").unwrap_or(false),
         lease_token: row.try_get("lease_token").ok().flatten(),
         lease_until: row.try_get("lease_until").ok().flatten(),
         mail_submission_started: row.try_get("mail_submission_started").ok().flatten(),

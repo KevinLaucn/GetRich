@@ -6,11 +6,12 @@ import { draftIndexMatches, filterFormalMailDrafts, localMailDraftStore, type Ma
 
 /** Owns the scoped local draft index, optimistic previews and bounded body
  * search, separately from submission/confirmation and authoring controls. */
-export function useMailDraftProjections({ accountEmail, mailboxId, inDrafts, query }: {
+export function useMailDraftProjections({ accountEmail, mailboxId, inDrafts, query, scheduled }: {
   accountEmail: string;
   mailboxId: string;
   inDrafts: boolean;
   query: string;
+  scheduled: ReadonlySet<string>;
 }) {
   const [draftList, setDraftList] = useState<{
     mailbox: string; owner: string; rows?: MailDraftIndexRow[]; error?: boolean;
@@ -48,7 +49,7 @@ export function useMailDraftProjections({ accountEmail, mailboxId, inDrafts, que
       () => { if (current()) setDraftList({ mailbox: mailboxId, owner: accountEmail, error: true }); },
     );
     return () => { active = false; };
-  }, [accountEmail, mailboxId, draftRevision]);
+  }, [accountEmail, mailboxId, draftRevision, scheduled]);
 
   const updateDraftIndex = useCallback((mailbox: string, id: string, row?: MailDraftIndexRow) => {
     setDraftList((current) => {
@@ -75,8 +76,9 @@ export function useMailDraftProjections({ accountEmail, mailboxId, inDrafts, que
       if (item.row) rows.set(item.id, item.row);
       else rows.delete(item.id);
     }
-    return [...rows.values()].sort((first, second) => second.updatedAt - first.updatedAt);
-  }, [currentDrafts?.rows, draftProjections, accountEmail, mailboxId, draftTombstone]);
+    return [...rows.values()].filter(row => !row.sendIntent || !scheduled.has(row.sendIntent))
+      .sort((first, second) => second.updatedAt - first.updatedAt);
+  }, [currentDrafts?.rows, draftProjections, accountEmail, mailboxId, draftTombstone, scheduled]);
   const draftRows = formalDraftList;
   const deferredDraftQuery = useDeferredValue(query);
   const draftQuery = deferredDraftQuery.trim().toLowerCase();

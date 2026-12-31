@@ -138,6 +138,8 @@ const groups: Record<string, readonly [keyof typeof load, boolean, readonly stri
   "mailNotificationPreview": ['mail', false, []],
   "mailRawMessage": ['mail', false, []],
   "mailResync": ['mail', false, []],
+  "mailScheduledChange": ['mail', false, []],
+  "mailScheduledList": ['mail', false, []],
   "mailSend": ['mail', false, []],
   "mailSendCancel": ['mail', false, []],
   "mailSendHistory": ['mail', false, []],

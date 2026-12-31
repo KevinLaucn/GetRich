@@ -503,6 +503,7 @@ export const zMailSendRequest = z.strictObject({
     kind: zMailSendKind,
     message: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     requestKey: z.string(),
+    scheduledAt: z.string().max(40).optional(),
     stagedAttachments: z.array(zMailStagedAttachmentRef).max(40).optional(),
     subject: z.string().max(998),
     thread: z.string().regex(/^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$/).optional(),
@@ -726,6 +727,39 @@ export const zMailWebhookStatusResponse = z.strictObject({
     state: z.string()
 });
 
+export const zScheduledMailItem = z.object({
+    fileCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    jobId: z.string(),
+    kind: zMailSendKind,
+    requestKey: z.string(),
+    revision: z.string(),
+    scheduledAt: z.string(),
+    subject: z.string(),
+    to: z.array(z.string())
+});
+
+export const zScheduledMailList = z.object({
+    items: z.array(zScheduledMailItem),
+    nextCursor: z.string().optional()
+});
+
+export const zScheduledSendAction = z.enum([
+    'cancel',
+    'sendNow',
+    'reschedule'
+]);
+
+export const zScheduledSendChange = z.strictObject({
+    action: zScheduledSendAction,
+    jobId: z.string(),
+    revision: z.string(),
+    scheduledAt: z.string().max(40).optional()
+});
+
+export const zScheduledSendChanged = z.object({
+    ok: z.boolean()
+});
+
 export const zMailTranslationMessageGetQuery = z.object({
     accountId: z.string(),
     threadId: z.string(),
@@ -886,6 +920,17 @@ export const zMailNotificationPreviewQuery = z.object({
 export const zMailResyncBody = zEmptyObject.nullable();
 
 export const zMailResyncQuery = z.object({
+    account: z.string().regex(/^[a-f0-9]{64}$/)
+});
+
+export const zMailScheduledListQuery = z.object({
+    account: z.string().regex(/^[a-f0-9]{64}$/),
+    cursor: z.string().max(100).nullish()
+});
+
+export const zMailScheduledChangeBody = zScheduledSendChange;
+
+export const zMailScheduledChangeQuery = z.object({
     account: z.string().regex(/^[a-f0-9]{64}$/)
 });
 

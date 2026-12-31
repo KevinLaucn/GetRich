@@ -1596,6 +1596,7 @@ export const zMailSendRequest = z.object({
     kind: zMailSendKind,
     message: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     requestKey: z.string(),
+    scheduledAt: z.string().max(40).optional(),
     stagedAttachments: z.array(zMailStagedAttachmentRef).max(40).optional(),
     subject: z.string().max(998),
     thread: z.string().regex(/^(?:[a-f0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$/).optional(),
@@ -2422,6 +2423,39 @@ export const zChatConnectionMessagesResponse = z.object({
     items: z.array(zChatMessage),
     nextCursor: z.string().nullish(),
     replyWindow: zReplyWindow.nullish()
+});
+
+export const zScheduledMailItem = z.object({
+    fileCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    jobId: z.string(),
+    kind: zMailSendKind,
+    requestKey: z.string(),
+    revision: z.string(),
+    scheduledAt: z.string(),
+    subject: z.string(),
+    to: z.array(z.string())
+});
+
+export const zScheduledMailList = z.object({
+    items: z.array(zScheduledMailItem),
+    nextCursor: z.string().optional()
+});
+
+export const zScheduledSendAction = z.enum([
+    'cancel',
+    'sendNow',
+    'reschedule'
+]);
+
+export const zScheduledSendChange = z.object({
+    action: zScheduledSendAction,
+    jobId: z.string(),
+    revision: z.string(),
+    scheduledAt: z.string().max(40).optional()
+});
+
+export const zScheduledSendChanged = z.object({
+    ok: z.boolean()
 });
 
 export const zSessionResponse = z.object({
@@ -5338,6 +5372,27 @@ export const zMailResyncQuery = z.object({
  * mailResync
  */
 export const zMailResyncResponse = zMailSyncStatus;
+
+export const zMailScheduledListQuery = z.object({
+    account: z.string().regex(/^[a-f0-9]{64}$/),
+    cursor: z.string().max(100).nullish()
+});
+
+/**
+ * Pending scheduled mail for this owner and mailbox
+ */
+export const zMailScheduledListResponse = zScheduledMailList;
+
+export const zMailScheduledChangeBody = zScheduledSendChange;
+
+export const zMailScheduledChangeQuery = z.object({
+    account: z.string().regex(/^[a-f0-9]{64}$/)
+});
+
+/**
+ * Applied to the original pending job
+ */
+export const zMailScheduledChangeResponse = zScheduledSendChanged;
 
 export const zMailSendBody = zMailSendRequest;
 

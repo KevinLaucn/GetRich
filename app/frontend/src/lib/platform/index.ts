@@ -296,8 +296,18 @@ export const desktopPlatform = {
     request: { method: string; path: string; headers?: Record<string, string>; body?: string },
   ): Promise<DesktopHttpResponse> => invokeDesktop('desktop_vault_http_request', { serverUrl, request }),
 
-  vaultSiteIcons: (serverUrl: string, paths: string[]): Promise<Array<DesktopHttpResponse | null>> =>
-    invokeDesktop('desktop_vault_site_icons', { serverUrl, paths }),
+  async vaultSiteIcons(serverUrl: string, paths: string[], signal: AbortSignal): Promise<Array<DesktopHttpResponse | null>> {
+    signal.throwIfAborted();
+    const ticket = await invokeDesktop<string>('desktop_begin_vault_icons', { serverUrl });
+    const cancel = () => { void invokeDesktop('desktop_cancel_vault_icons', { ticket }).catch(() => {}); };
+    if (signal.aborted) { cancel(); signal.throwIfAborted(); }
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      return await invokeDesktop('desktop_vault_site_icons', { serverUrl, paths, ticket });
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  },
 
   putLocalCache: (namespace: string, cacheKey: string, payload: unknown): Promise<void> =>
     invokeDesktop<void>('desktop_cache_put', {

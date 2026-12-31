@@ -513,6 +513,7 @@ async fn serve() {
                         gmail_client.clone(),
                         gmail_token_manager.clone(),
                     )
+                    .with_sender_authority(c, config.admin_email.as_deref())
                     .with_infra(state.infra.clone())
                     .with_archive_lifecycle(admin.gmail_write.clone()),
                 );

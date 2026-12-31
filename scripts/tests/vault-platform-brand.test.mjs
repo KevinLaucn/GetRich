@@ -1,9 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizedVaultWebsiteHost, resolveVaultPlatform, vaultPlatformGroup } from '../../app/frontend/src/features/vault/vault-platform-brand.ts';
+import { normalizedVaultWebsiteHost, resolveVaultPlatform, vaultPlatformGroup, vaultPlatformPresentation } from '../../app/frontend/src/features/vault/vault-platform-brand.ts';
 
 const login = overrides => ({ type: 1, name: 'Example item', ...overrides });
 const id = overrides => resolveVaultPlatform(login(overrides))?.id ?? null;
+
+test('remote icon hosts only come from eligible literal HTTP(S) login URIs', () => {
+  const host = overrides => vaultPlatformPresentation(login({ username: 'owner@provider.test', name: 'Gmail', ...overrides })).iconHost;
+  const uri = 'https://Accounts.Google.com.:443/path?account=secret#hidden';
+  assert.equal(host({ uri }), 'accounts.google.com');
+  assert.equal(host({ uri, uris: [{ uri: 'androidapp://app.id' }, { uri, match: 4 }, { uri: 'http://real.example.test', match: 2 }] }), 'real.example.test');
+  for (const bad of ['', 'gmail.com', 'https://user@google.com', 'https://google.com:8888',
+    'https://127.0.0.1', 'https://localhost', 'https://%67mail.com', 'https://google.com/path x',
+    'https://example.test-', 'https://example.' + 'a'.repeat(64),
+    'https:///google.com', 'https://google.com\\@evil.test', 'mailto:name@gmail.com']) {
+    assert.equal(host({ uri: bad }), null, bad);
+  }
+  assert.equal(host({}), null);
+  for (const override of [{ restricted: true }, { reprompt: 1 }, { type: 2, hasApiKey: true }]) {
+    assert.equal(host({ uri, ...override }), null);
+  }
+  for (const match of [4, 5, 6, '4']) assert.equal(host({ uri, uris: [{ uri, match }] }), null);
+});
 
 test('recognizes actual Gmail and Google account URIs independently of title or username', () => {
   for (const uri of ['gmail.com', 'www.gmail.com', 'https://gmail.com/', 'https://MAIL.GOOGLE.COM/mail/u/0/', 'https://gmail.com.:443/mail']) {

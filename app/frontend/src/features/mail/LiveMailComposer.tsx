@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope } from '@/lib/query-client';
+import { canScheduleAt } from '@/lib/scheduled-send';
 import { emergencyDraftKey, readEmergencyDraft, type EmergencyDraftRecord } from '@/lib/mail-draft-emergency';
 import { readMailboxAliases } from '@/services/integrations/mail';
 import type { MailSendAsProfile } from '@/generated/api/types.gen';
@@ -847,10 +848,11 @@ export function LiveMailComposer({
     }
   };
 
-  async function deliver(mode: 'send' | 'draft' | 'schedule', archiveAfterSend = false): Promise<void> {
+  async function deliver(mode: 'send' | 'draft' | 'schedule', at?: number, archiveAfterSend = false): Promise<void> {
     if (
       sourceNeeded ||
-      mode !== 'send' ||
+      mode === 'draft' ||
+      (mode === 'schedule' && uncertain) ||
       inFlight.current ||
       closing.current ||
       (!uncertain && (sender?.canWrite !== true || !aliasVerified))
@@ -1133,9 +1135,17 @@ export function LiveMailComposer({
           await prepareMailDraftAttachments(accountId, preparation.draftId, preparation.key, true);
           preparation = undefined;
         }
+        // Preparing large attachments may have taken us past the selected
+        // minute. A stale schedule must never fall back to immediate delivery.
+        let scheduledAt: string | undefined;
+        if (mode === 'schedule') {
+          if (!canScheduleAt(at)) throw new Error('请选择未来 365 天内的有效发送时间。');
+          scheduledAt = new Date(at).toISOString();
+        }
         const payload: MailSendRequest & { draft?: MailDraftSendSource } = {
           kind,
           requestKey,
+          ...(scheduledAt ? { scheduledAt } : {}),
           draft: sourceDraft,
           ...(effectiveFromEmail ? { fromEmail: effectiveFromEmail } : {}),
           subject: draft.name,
@@ -1181,7 +1191,7 @@ export function LiveMailComposer({
         payload: previous.current,
         draft,
         composer: { ...spec, temporary: undefined },
-        seconds: uncertain ? 0 : undoSendSeconds,
+        seconds: uncertain || mode === 'schedule' ? 0 : undoSendSeconds,
         checkOnly: uncertain,
       });
       if (releasedAt !== undefined) {
@@ -1352,7 +1362,7 @@ export function LiveMailComposer({
         canArchiveReply={kind === 'reply' && Boolean(thread && original) && !previous.current}
         defaultSendArchive={kind === 'reply' && Boolean(thread && original) &&
           (previous.current ? previous.current.archiveAfterSend === true : defaultSendArchive)}
-        onDeliver={(mode, _at, archiveAfterSend) => void deliver(mode, archiveAfterSend)}
+        onDeliver={(mode, at, archiveAfterSend) => void deliver(mode, at, archiveAfterSend)}
         preparationStatus={forwardProgress && forwardProgress.total > 0 ? (
           <div className="flex items-center gap-2">
             <p role="status">正在准备附件（{forwardProgress.done}/{forwardProgress.total}）</p>

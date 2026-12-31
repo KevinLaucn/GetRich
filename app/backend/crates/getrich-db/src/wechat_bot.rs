@@ -1,6 +1,6 @@
 //! WeChat-specific storage. Neither credentials nor message text enter the job payload.
 use crate::chat::{ChatConnectionStore, UpsertChatConnection};
-use crate::jobs::INSERT_BACKGROUND_JOB_SQL;
+use crate::jobs::{JobTime, insert_job};
 use getrich_core::crypto::EncryptionContext;
 use getrich_core::{
     chat::{
@@ -53,13 +53,12 @@ pub async fn enqueue_command(
     message: Uuid,
     generation: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(INSERT_BACKGROUND_JOB_SQL)
+    insert_job(JobTime::AfterSeconds(0))
         .bind(workspace)
         .bind(QUEUE)
         .bind(COMMAND)
         .bind(message.to_string())
         .bind(message.to_string())
-        .bind(chrono::Utc::now())
         .bind(3_i16)
         .bind(serde_json::json!({"generation": generation}))
         .execute(&mut **tx)

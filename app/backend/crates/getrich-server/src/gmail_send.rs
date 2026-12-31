@@ -105,6 +105,8 @@ pub struct GmailSendProcessor {
     pub client: GmailClient,
     pub token_manager: GmailTokenManager,
     pub infra: Option<Arc<getrich_infra::InfraRuntime>>,
+    // Bound at runtime boot. Queued work can outlive an administrator change.
+    sender_scope: Option<String>,
     // Same lock as OAuth callback, settings writes, Watch and unlink.
     // None is for isolated processors/fixtures without integration admin.
     archive_configuration_lifecycle: Option<Arc<tokio::sync::Mutex<()>>>,
@@ -123,12 +125,25 @@ impl GmailSendProcessor {
             client,
             token_manager,
             infra: None,
+            sender_scope: None,
             archive_configuration_lifecycle: None,
         }
     }
 
     pub fn with_infra(mut self, infra: Arc<getrich_infra::InfraRuntime>) -> Self {
         self.infra = Some(infra);
+        self
+    }
+
+    pub fn with_sender_authority(
+        mut self,
+        crypto: &getrich_core::crypto::CredentialCrypto,
+        admin: Option<&str>,
+    ) -> Self {
+        self.sender_scope = Some(crate::notifications::mail_send_owner_scope(
+            crypto,
+            &admin.unwrap_or_default().trim().to_ascii_lowercase(),
+        ));
         self
     }
 
@@ -252,6 +267,18 @@ impl GmailSendProcessor {
                 payload.submission_phase.as_str(),
                 "submitting" | "submitted_uncertain" | "accepted"
             );
+        // Never turn an already submitted job into a definite rejection.
+        // After admission the only allowed operation is receipt reconciliation.
+        if !post_submission
+            && !payload.owner_scope.is_empty()
+            && self
+                .sender_scope
+                .as_ref()
+                .is_some_and(|owner| owner != &payload.owner_scope)
+        {
+            finish_send_job(queue, job_id, lease_token, &identity_changed_outcome(false)).await;
+            return;
+        }
         if post_submission
             && !matches!(
                 payload.submission_phase.as_str(),

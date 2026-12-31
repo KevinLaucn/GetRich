@@ -1,5 +1,5 @@
-import { lazy, Suspense, useState } from 'react';
-import { Archive, CalendarClock, ChevronDown, Clock, FileText, Send, Trash2 } from 'lucide-react';
+import { Archive, ChevronDown, FileText, Send, Trash2 } from 'lucide-react';
+import { ScheduleSendMenu } from '@/components/common/ScheduleSendMenu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { ComposerTools } from '@/components/common/ComposerTools';
 import { Button } from '@/components/ui/button';
@@ -9,22 +9,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { Skeleton } from '@/components/ui/skeleton';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
-import { mailScheduleChoices } from './mail-schedule';
-
-const MailScheduleDialog = lazy(() =>
-  import('./MailScheduleDialog').then(({ MailScheduleDialog: Component }) => ({
-    default: Component,
-  })),
-);
 
 export interface MailComposeFooterProps {
   canSend: boolean;
@@ -38,7 +23,7 @@ export interface MailComposeFooterProps {
   onDiscardDraft?: () => void;
   discardDisabled?: boolean;
   onDraft?: () => void;
-  onSchedule?: (at?: number) => void;
+  onSchedule?: (at: number) => void;
   onFiles: (files: File[]) => void;
   formatting: boolean;
   formatId: string;
@@ -65,7 +50,6 @@ export function MailComposeFooter({
   onFormatting,
   live = false,
 }: MailComposeFooterProps) {
-  const [custom, setCustom] = useState(false);
   const sendLabel = checkSendStatus ? '查看发送状态' : defaultSendArchive ? '发送并归档' : '发送';
   const alternateLabel = defaultSendArchive ? '发送' : '发送并归档';
   const showSplitSend = Boolean(onAlternateSend && !checkSendStatus);
@@ -86,63 +70,10 @@ export function MailComposeFooter({
   );
   return (
     <>
-      {error && !custom && (
+      {error && (
         <p role="alert" className="mx-compose-save-error">
           {error}
         </p>
-      )}
-      {custom && (
-        <Dialog
-          open
-          onOpenChange={(open: boolean) => {
-            if (!open && !busy) setCustom(false);
-          }}
-        >
-          <DialogContent
-            closeDisabled={busy}
-            className="max-h-[85svh] overflow-y-auto sm:max-w-md"
-            data-mail-schedule-dialog=""
-          >
-            <DialogHeader>
-              <DialogTitle>自选发送时间</DialogTitle>
-              <DialogDescription>
-                按这台设备的时区安排。仅在本地演示，不会实际发信。
-              </DialogDescription>
-            </DialogHeader>
-            <Suspense
-              fallback={
-                <div
-                  aria-busy="true"
-                  aria-label="正在加载发送时间"
-                  role="status"
-                  className="grid gap-4"
-                >
-                  <div className="flex flex-col items-center gap-4 sm:grid sm:grid-cols-[3fr_2fr]">
-                    <Skeleton
-                      className="h-64 w-full max-w-xs motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                    <Skeleton
-                      className="h-52 w-full max-w-xs motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                  </div>
-                  <Skeleton
-                    className="h-8 w-2/3 justify-self-end motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                </div>
-              }
-            >
-              <MailScheduleDialog
-                canSend={canSend}
-                busy={busy}
-                error={error}
-                onSchedule={(at) => onSchedule?.(at)}
-              />
-            </Suspense>
-          </DialogContent>
-        </Dialog>
       )}
       <div className="mx-compose-footer">
         {showSplitSend ? (
@@ -175,50 +106,21 @@ export function MailComposeFooter({
             </DropdownMenu>
           </ButtonGroup>
         ) : sendButton}
-        {!live && (
-          <DropdownMenu>
-            <ActionTooltip
-              label="稍后发送"
-              trigger={
-                <DropdownMenuTrigger
-                  type="button"
-                  className="mx-detail-action mx-thread-action"
-                  aria-label="稍后发送"
-                >
-                  <Clock className="size-4" aria-hidden="true" />
-                </DropdownMenuTrigger>
-              }
-            />
-            <WorkspaceMenuContent align="start" side="top" aria-label="稍后发送" className="w-52">
-              {mailScheduleChoices().map(({ key, label }) => (
+        {onSchedule && !checkSendStatus && (
+          <ScheduleSendMenu canSend={canSend} busy={busy} demo={!live} onSchedule={onSchedule}>
+            {!live && (
+              <>
+                <DropdownMenuSeparator />
                 <WorkspaceMenuItem
-                  key={key}
-                  rowId={key}
-                  label={label}
-                  icon={Clock}
-                  disabled={!canSend || busy}
-                  onClick={() =>
-                    onSchedule?.(mailScheduleChoices().find((choice) => choice.key === key)?.at)
-                  }
+                  rowId="draft"
+                  label="保存本地草稿"
+                  icon={FileText}
+                  disabled={!canSave || busy}
+                  onClick={onDraft}
                 />
-              ))}
-              <WorkspaceMenuItem
-                rowId="custom"
-                label="自选时间…"
-                icon={CalendarClock}
-                disabled={busy}
-                onClick={() => requestAnimationFrame(() => setCustom(true))}
-              />
-              <DropdownMenuSeparator />
-              <WorkspaceMenuItem
-                rowId="draft"
-                label="保存本地草稿"
-                icon={FileText}
-                disabled={!canSave || busy}
-                onClick={onDraft}
-              />
-            </WorkspaceMenuContent>
-          </DropdownMenu>
+              </>
+            )}
+          </ScheduleSendMenu>
         )}
         <ComposerTools
           busy={busy}

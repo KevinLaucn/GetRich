@@ -28,7 +28,7 @@ export type VaultPlatformItem = {
   hasApiKey?: boolean;
 };
 export type VaultPlatform = { id: VaultPlatformBrand; label: string };
-export type VaultPlatformGroup = { id: string; label: string; brand?: VaultPlatformBrand };
+export type VaultPlatformGroup = { id: string; label: string; brand?: VaultPlatformBrand; iconHost?: string | null };
 const entries = Object.entries(brands) as [VaultPlatformBrand, (typeof brands)[VaultPlatformBrand]][];
 const hostBrands = new Map<string, VaultPlatformBrand>();
 const nameBrands = new Map<string, VaultPlatformBrand>();
@@ -64,11 +64,29 @@ function itemUris(item: VaultPlatformItem): readonly { uri?: string; match?: num
   return item.uris?.length ? item.uris : [{ uri: item.uri }];
 }
 
-/** Primary URI is the first literal website candidate. A regexp and blank entry is not a URL. */
+/** Parse each candidate only once. Local grouping keeps the primary URI;
+ * only a literal HTTP(S) login URI may leave the device as an icon host. */
+function loginHosts(item: VaultPlatformItem) {
+  if (item.restricted || item.reprompt || item.type !== 1) return { host: null, iconHost: null };
+  const uris = itemUris(item);
+  const primary = uris.find(record => record.uri?.trim() && record.match !== 4 && record.match !== 5);
+  const host = primary?.uri ? normalizedVaultWebsiteHost(primary.uri) : null;
+  for (const { uri, match } of uris) {
+    if (!uri || !/^https?:\/\//i.test(uri) || /\s/.test(uri)) continue;
+    if (match != null && ![0, 1, 2, 3].includes(match)) continue;
+    const iconHost = uri === primary?.uri ? host : normalizedVaultWebsiteHost(uri);
+    if (iconHost && /\.[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(iconHost)) return { host, iconHost };
+  }
+  return { host, iconHost: null };
+}
+
 export function vaultWebsiteHost(item: VaultPlatformItem): string | null {
-  if (item.restricted || item.reprompt || item.type !== 1) return null;
-  const primary = itemUris(item).find(record => record.uri?.trim() && record.match !== 4 && record.match !== 5);
-  return primary?.uri ? normalizedVaultWebsiteHost(primary.uri) : null;
+  return loginHosts(item).host;
+}
+
+export function vaultPlatformPresentation(item: VaultPlatformItem) {
+  const { host, iconHost } = loginHosts(item);
+  return { platform: groupFor(item, host), iconHost, groupIconHost: iconHost === host ? iconHost : null };
 }
 
 export function resolveVaultPlatform(item: VaultPlatformItem): VaultPlatform | null {
@@ -78,8 +96,11 @@ export function resolveVaultPlatform(item: VaultPlatformItem): VaultPlatform | n
 
 /** Stable grouping key: recognized product, otherwise the normalized actual website. */
 export function vaultPlatformGroup(item: VaultPlatformItem): VaultPlatformGroup | null {
+  return groupFor(item, vaultWebsiteHost(item));
+}
+
+function groupFor(item: VaultPlatformItem, host: string | null): VaultPlatformGroup | null {
   if (item.restricted || item.reprompt || (item.type !== 1 && !(item.type === 2 && item.hasApiKey))) return null;
-  const host = vaultWebsiteHost(item);
   let id = host ? hostBrands.get(host) : undefined;
   // Never override an explicitly supplied unknown or deceptive website with a familiar title,
   // nor infer a service from the sign-in email's provider (many unrelated sites use Gmail accounts).

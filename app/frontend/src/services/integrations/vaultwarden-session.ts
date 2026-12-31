@@ -19,6 +19,7 @@ export class VaultClient {
   private lifecycleOrigin: string | null = null;
   private lifecycleOwner: string | null = null;
   private lifecycleCheck: Promise<void> | null = null;
+  get pendingLifecycleCheck() { return this.lifecycleCheck; }
   /** Only an active GetRich vault session is gated; explicit setup/test
    * candidates can still verify credentials before committing configuration. */
   bindLifecycle(origin:string, owner:string){this.lifecycleOrigin=origin.replace(/\/$/,'');this.lifecycleOwner=owner.slice(owner.lastIndexOf('::')+2).toLowerCase();return this;}
@@ -79,7 +80,11 @@ export class VaultClient {
   async rpc<T>(kind:string,...args:unknown[]):Promise<T>{
     // TOTP is local-only and must not make one network request per second.
     // The open page separately revalidates the capability periodically.
-    if(kind!=='totpBatch')await this.checkLifecycle();
+    if(kind==='iconScope'||kind==='iconOpen'||kind==='iconSeal'){
+      // Local SDK operations only. Never turn a cache hit into a network request.
+      if(!this.lifecycleOrigin||this.scope!==getMemoryCacheScope())throw Error('保险库会话已变化。');
+      if(this.desktopServer)this.ensureDesktopScope();
+    }else if(kind!=='totpBatch')await this.checkLifecycle();
     return new Promise((resolve,reject)=>{
       if(this.terminated){reject(Object.assign(new Error('保险库已关闭。'),{workerClosed:true}));return;}
       if(this.desktopServer&&['login','loginVerified','autoLogin'].includes(kind)){

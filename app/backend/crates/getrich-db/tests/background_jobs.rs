@@ -5,6 +5,132 @@ use uuid::Uuid;
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL fixture from scripts/check-db-migrations.sh"]
+async fn scheduled_deadlines_are_checked_at_admission_and_after_lock_waits() {
+    use getrich_core::contracts::scheduled_send::Change;
+    use getrich_db::jobs::{JobTime, scheduled};
+    let port: u16 = std::env::var("GETRICH_JOB_FIXTURE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let password = std::env::var("GETRICH_JOB_FIXTURE_PASSWORD").unwrap();
+    assert!(port > 1023 && port != 5432 && password.bytes().all(|b| b.is_ascii_hexdigit()));
+    let db = open_url_pool(
+        &format!("postgresql://facai_owner:{password}@127.0.0.1:{port}/facai"),
+        4,
+    )
+    .await
+    .unwrap();
+    let ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO facai.workspaces (slug,name) VALUES ('schedule-clock','Schedule clock') RETURNING id"
+    ).fetch_one(&db).await.unwrap();
+    let queue = BackgroundJobQueue::new(db.clone(), ws, "mail_send").unwrap();
+    let kind = "mail.send";
+    let meta = scheduled::metadata("fixture", serde_json::json!({}));
+    let rev = meta["revision"].as_str().unwrap().parse().unwrap();
+    let payload = serde_json::json!({"provider":"gmail", "scheduledSend":meta});
+    let now = || {
+        sqlx::query_scalar::<_, chrono::DateTime<Utc>>("SELECT clock_timestamp()").fetch_one(&db)
+    };
+    let due = now().await.unwrap() + Duration::seconds(1);
+    let job = queue
+        .enqueue_with_payload(kind, "mail/test", "waiting", due, 5, Some(&payload))
+        .await
+        .unwrap()
+        .job;
+    let plain = serde_json::json!({"provider":"gmail"});
+    let ordinary = queue
+        .enqueue_with_payload(
+            kind,
+            "mail/undo",
+            "ordinary",
+            due + Duration::milliseconds(10),
+            5,
+            Some(&plain),
+        )
+        .await
+        .unwrap()
+        .job;
+    assert!(ordinary.run_at_in_future);
+    let mut lock = db.begin().await.unwrap();
+    sqlx::query("SELECT id FROM facai.background_jobs WHERE id IN ($1, $2) FOR UPDATE")
+        .bind(job.id)
+        .bind(ordinary.id)
+        .fetch_all(&mut *lock)
+        .await
+        .unwrap();
+    assert!(now().await.unwrap() < due);
+    let (cancel, move_later, undo, ()) = tokio::join!(
+        queue.change_scheduled_send(kind, "fixture", job.id, rev, Change::Cancel),
+        queue.change_scheduled_send(
+            kind,
+            "fixture",
+            job.id,
+            rev,
+            Change::Reschedule(due + Duration::hours(1))
+        ),
+        queue.cancel_unsent_mail(ordinary.id),
+        async {
+            sqlx::query("SELECT pg_sleep(GREATEST(0, extract(epoch FROM $1::timestamptz - clock_timestamp())) + 0.05)")
+                .bind(due).execute(&mut *lock).await.unwrap();
+            lock.commit().await.unwrap();
+        }
+    );
+    assert!(
+        !cancel.unwrap() && !move_later.unwrap(),
+        "late change after row lock"
+    );
+    assert!(undo.unwrap().is_none(), "ordinary undo after deadline");
+    assert!(
+        !queue
+            .find_mail_send(Some(ordinary.id), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .run_at_in_future
+    );
+    let claimed = queue.claim_mail_send(120_000).await.unwrap().unwrap();
+    assert_eq!(claimed.id, job.id);
+    assert_eq!(claimed.run_at, due);
+    for (key, at) in [("late", due), ("distant", due + Duration::days(366))] {
+        let result = queue
+            .enqueue_with_payload(kind, "mail/test", key, at, 5, Some(&payload))
+            .await;
+        assert!(
+            matches!(result, Err(DbError::Sqlx(sqlx::Error::Database(ref err)))
+            if err.constraint() == Some("scheduled_send_window")),
+            "unexpected admission: {result:?}"
+        );
+        assert!(
+            queue
+                .find_mail_send(None, Some(key))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    for (key, delay) in [("now", 0), ("undo", 30)] {
+        let wait = Duration::seconds(i64::from(delay));
+        let earliest = now().await.unwrap() + wait;
+        let job = queue
+            .enqueue_with_payload(
+                kind,
+                "mail/test",
+                key,
+                JobTime::AfterSeconds(delay),
+                5,
+                Some(&plain),
+            )
+            .await
+            .unwrap()
+            .job;
+        let latest = now().await.unwrap() + wait;
+        assert!((earliest..=latest).contains(&job.run_at));
+        assert_eq!(job.run_at_in_future, delay != 0);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL fixture from scripts/check-db-migrations.sh"]
 async fn background_jobs_are_scoped_and_recover_leases() {
     let port = std::env::var("GETRICH_JOB_FIXTURE_PORT")
         .expect("use scripts/check-db-migrations.sh")
@@ -341,7 +467,7 @@ async fn background_jobs_are_scoped_and_recover_leases() {
             "mail.send",
             "gmail/acc-1/req-no-evidence",
             "req-no-evidence",
-            Utc::now(),
+            due,
             6,
             Some(&send_payload),
         )
@@ -1206,18 +1332,22 @@ async fn mail_mutations_resume_exact_cursor_and_preserve_mailbox_order() {
     let b = Uuid::new_v4().to_string();
     let payload = serde_json::json!({"nextStep":0,"steps":[{"kind":"trash","id":"first","trashed":true},{"kind":"trash","id":"second","trashed":true}]});
     let key = || Uuid::new_v4().to_string();
+    // These are already-due jobs with distinct, ordered deadlines. Do not
+    // assume the host clock and the PostgreSQL container agree to the ms.
+    let start = Utc::now() - Duration::seconds(5);
+    let due = |offset| start + Duration::milliseconds(offset);
     let first = queue
-        .enqueue_with_payload("mail.mutate", &a, &key(), Utc::now(), 4, Some(&payload))
+        .enqueue_with_payload("mail.mutate", &a, &key(), due(0), 4, Some(&payload))
         .await
         .unwrap()
         .job;
     let other = queue
-        .enqueue_with_payload("mail.mutate", &a, &key(), Utc::now(), 4, Some(&payload))
+        .enqueue_with_payload("mail.mutate", &a, &key(), due(1), 4, Some(&payload))
         .await
         .unwrap()
         .job;
     let unrelated = queue
-        .enqueue_with_payload("mail.mutate", &b, &key(), Utc::now(), 4, Some(&payload))
+        .enqueue_with_payload("mail.mutate", &b, &key(), due(2), 4, Some(&payload))
         .await
         .unwrap()
         .job;
@@ -1422,6 +1552,11 @@ async fn mail_mutation_receipts_are_scoped_and_unrelated_backoff_does_not_block(
         )
         .await
         .unwrap();
+    let admitted: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(first.run_at >= started && first.run_at <= admitted);
     assert_eq!(
         queue
             .mail_mutation_status_for_owner(first.id, owner, workspace, account)

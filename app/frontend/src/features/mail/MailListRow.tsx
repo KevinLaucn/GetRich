@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { Check, CircleAlert, Link2, Mail, MailOpen, Paperclip, Star } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
+import { WorkspaceMenuContent } from '@/components/common/WorkspaceMenu';
+import { DateTimeText } from '@/components/common/datetime';
 import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { MailDate, MailOpenTrackingIndicator } from './MailMessageMeta';
 import { MailRowMenu } from './MailRowMenu';
@@ -50,6 +53,8 @@ export interface MailListRowProps {
   sendFailure?: MailRowSendFailure;
   sendStatus?: string;
   showActions?: boolean;
+  contextActions?: ReactNode;
+  scheduledAt?: string;
   trailingAction?: ReactNode;
   blockSender?: ResolvedBlockSender | null;
   loadBlockSender?: ((signal: AbortSignal) => Promise<ResolvedBlockSender | null>) | null;
@@ -89,6 +94,8 @@ export function MailListRow({
   sendFailure,
   sendStatus,
   showActions = true,
+  contextActions,
+  scheduledAt,
   trailingAction,
   blockSender,
   loadBlockSender,
@@ -169,7 +176,7 @@ export function MailListRow({
               receiptRef={message.trackingMessageId ?? undefined}
             />
           )}
-          <MailDate message={message} list />
+          {scheduledAt ? <DateTimeText value={scheduledAt} mode="time" /> : <MailDate message={message} list />}
         </span>
       </span>
     </WorkspaceAction>
@@ -196,7 +203,14 @@ export function MailListRow({
           {showUnreadDot && unread && <span className="mx-dot" aria-hidden="true" />}
         </label>
       )}
-      {showActions ? (
+      {contextActions ? (
+        <ContextMenu onOpenChange={setMenuOpen}>
+          <ContextMenuTrigger render={row} />
+          <WorkspaceMenuContent kind="context" aria-label="定时发送操作" className="mx-action-menu">
+            {contextActions}
+          </WorkspaceMenuContent>
+        </ContextMenu>
+      ) : showActions ? (
         <MailRowMenu
           message={message}
           onAction={onAction}

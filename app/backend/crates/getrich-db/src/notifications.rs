@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::account::AccountMailPreferencesStore;
-use crate::jobs::{BackgroundJobQueue, INSERT_BACKGROUND_JOB_SQL, SYSTEM_WORKSPACE_ID};
+use crate::jobs::{BackgroundJobQueue, JobTime, SYSTEM_WORKSPACE_ID, insert_job};
 use crate::pool::DbError;
 
 pub const NOTIFICATION_QUEUE: &str = "notifications";
@@ -187,13 +187,12 @@ impl UnifiedNotificationStore {
         let job_payload = json!({ "eventId": event_id });
         let subject_ref = event_id.to_string();
 
-        sqlx::query(INSERT_BACKGROUND_JOB_SQL)
+        insert_job(JobTime::AfterSeconds(0))
             .bind(SYSTEM_WORKSPACE_ID)
             .bind(NOTIFICATION_QUEUE)
             .bind(NOTIFICATION_JOB_TYPE)
             .bind(&subject_ref)
             .bind(&event.event_key)
-            .bind(chrono::Utc::now())
             .bind(5_i16)
             .bind(&job_payload)
             .fetch_one(&mut **tx)

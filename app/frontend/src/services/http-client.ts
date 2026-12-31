@@ -1025,7 +1025,8 @@ function decodeDesktopVaultIcon(response: DesktopHttpResponse | null | undefined
   const mime = vaultIconImageType(response.headers['content-type']);
   const encoded = response.bodyBase64;
   if (response.status !== 200 || !mime || !encoded || encoded.length > Math.ceil(MAX_VAULT_ICON_BYTES / 3) * 4) return null;
-  const raw = atob(encoded);
+  let raw: string;
+  try { raw = atob(encoded); } catch { return null; }
   if (!raw.length || raw.length > MAX_VAULT_ICON_BYTES) return null;
   const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
   return new Blob([bytes], { type: mime });
@@ -1056,7 +1057,7 @@ export async function requestVaultSiteIcons(urls: URL[], signal: AbortSignal): P
   if (!server || urls.some(url => url.origin !== server || !url.pathname.startsWith('/vault/icons/'))) {
     return urls.map(() => null);
   }
-  const responses = await desktopPlatform.vaultSiteIcons(server, urls.map(url => url.pathname));
+  const responses = await desktopPlatform.vaultSiteIcons(server, urls.map(url => url.pathname), signal);
   signal.throwIfAborted();
   return urls.map((_, index) => decodeDesktopVaultIcon(responses[index]));
 }

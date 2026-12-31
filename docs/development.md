@@ -121,7 +121,7 @@ npx shadcn@latest add @reui/accordion
 - 在线通知回归使用 `bash app/backend/tests/run-rust-postgres.sh --test contracts_and_protocol notification_delivery`。设置 `GETRICH_NOTIFICATION_DIST` 为已启用账号 API 的 Web 构建绝对路径时，同一测试额外启动两个隔离 Chrome 会话，经本地 Axum 与临时 PostgreSQL 验证前后台交接、重复申领和浏览器展示回执。客户端 IPC 和窗口焦点为模拟，Windows 横幅需实机验收。用 `node scripts/browser/mail-web-push.mjs` 验证闭页 Worker，默认使用合成推送。
 
 - 真实邮箱使用已授权的 Gmail，本地邮箱 UUID 与 Gmail 原始 Thread ID 标识线程，列表与正文按归档覆盖情况优先读取本地；外链图片、跟踪、附件和原文按[邮箱接入说明](gmail-mail.md)与[邮件归档契约](contracts/mail-archive.md)处理。演示模式不请求外部邮箱，不把示例资料当作真实数据。
-- 写信、回复和转发复用共用编辑器和现有弹窗。真实邮件的草稿异步保存在本机；支持的真实发信走服务端授权和任务状态，受理不等于已发出。不把演示模式的定时发送界面当成生产能力。
+- 写信、回复和转发复用共用编辑器和现有弹窗。真实草稿保存在本机，定时邮件由服务端队列执行，受理后按任务状态核对。演示模式仅在本机模拟。时间控件与窄窗预约运行 `node scripts/browser/mail-reader.mjs --scheduled-send-only`，可追加 `--desktop` 验证模拟桌面桥，追加 `--scheduled-response-loss` 验证受理后响应丢失。列表、管理和草稿恢复运行 `node scripts/browser/mail-local-drafts.mjs --scheduled`。
 - 列表分页与滚动恢复参见[共享列表规范](architecture.md)。行菜单、键盘快捷键和详情操作共用已有配置，具体能力由真实账号权限和当前视图决定。
 - 在开启账号 API 的隔离构建上设置 `GETRICH_PREVIEW_URL`，运行 `node scripts/browser/mail-reader.mjs --crm-link-on-demand`。模拟从邮件关联 Instagram、Facebook，验证折叠、筛选、独立详情和原会话双向跳转。测试不访问真实邮箱或社媒。
 - Chat 通过 Chat Core 按连接接入独立站、Facebook、Instagram 和 Zernio，按渠道能力展示会话、历史、回复和附件。联系人匹配与头像展示复用全局组件。运行 `node scripts/browser/chat-workspace-unified.mjs --chat-profiles` 检查跨连接身份隔离、按需读取头像和权限降级。脚本使用隔离浏览器与模拟接口，真实平台另行验收。详见[会话契约](contracts/chat-conversations.md)与[通知边界](architecture.md#通知边界)。

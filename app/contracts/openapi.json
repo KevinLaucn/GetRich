@@ -11821,6 +11821,82 @@
         }
       }
     },
+    "/api/mail/scheduled": {
+      "get": {
+        "operationId": "mailScheduledList",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pending scheduled mail for this owner and mailbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledMailList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "mailScheduledChange",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduledSendChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied to the original pending job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledSendChanged"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mail/send": {
       "post": {
         "operationId": "mailSend",
@@ -21283,6 +21359,10 @@
           "requestKey": {
             "type": "string"
           },
+          "scheduledAt": {
+            "type": "string",
+            "maxLength": 40
+          },
           "stagedAttachments": {
             "type": "array",
             "items": {
@@ -23653,6 +23733,110 @@
           "open",
           "closed"
         ]
+      },
+      "ScheduledMailItem": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "requestKey",
+          "revision",
+          "scheduledAt",
+          "subject",
+          "to",
+          "kind",
+          "fileCount"
+        ],
+        "properties": {
+          "fileCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MailSendKind"
+          },
+          "requestKey": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "scheduledAt": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ScheduledMailList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScheduledMailItem"
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          }
+        }
+      },
+      "ScheduledSendAction": {
+        "type": "string",
+        "enum": [
+          "cancel",
+          "sendNow",
+          "reschedule"
+        ]
+      },
+      "ScheduledSendChange": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "revision",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ScheduledSendAction"
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "scheduledAt": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "additionalProperties": false
+      },
+      "ScheduledSendChanged": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
       },
       "SessionResponse": {
         "type": "object",

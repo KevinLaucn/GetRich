@@ -123,6 +123,8 @@ export declare const apiOperationMetadata: {
   readonly "mailNotificationPreview": ApiOperationMetadata;
   readonly "mailRawMessage": ApiOperationMetadata;
   readonly "mailResync": ApiOperationMetadata;
+  readonly "mailScheduledChange": ApiOperationMetadata;
+  readonly "mailScheduledList": ApiOperationMetadata;
   readonly "mailSend": ApiOperationMetadata;
   readonly "mailSendCancel": ApiOperationMetadata;
   readonly "mailSendHistory": ApiOperationMetadata;

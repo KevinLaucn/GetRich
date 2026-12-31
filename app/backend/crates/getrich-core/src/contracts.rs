@@ -3091,6 +3091,15 @@ pub struct MailSendRequest {
     #[serde(rename = "delaySeconds")]
     #[schema(minimum = 0, maximum = 30, nullable = false)]
     pub delay_seconds: Option<u8>,
+    // Omit for existing clients: the serialized intent is also their replay digest.
+    #[serde(
+        rename = "scheduledAt",
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(max_length = 40, nullable = false)]
+    pub scheduled_at: Option<String>,
     #[serde(rename = "archiveAfterSend")]
     #[schema(nullable = false)]
     pub archive_after_send: Option<bool>,
@@ -3109,6 +3118,15 @@ pub struct MailSendRequest {
 
 impl MailSendRequest {
     pub fn is_valid(&self) -> bool {
+        self.is_valid_at(chrono::Utc::now())
+    }
+
+    pub fn is_valid_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if let Some(at) = &self.scheduled_at
+            && (self.delay_seconds.is_some() || scheduled_send::deadline(at, now).is_none())
+        {
+            return false;
+        }
         if self.draft.as_ref().is_some_and(|draft| !draft.is_valid()) {
             return false;
         }
@@ -3840,6 +3858,120 @@ pub fn build_mail_notification_content(
     }
 }
 
+/// Shared by scheduled outbound channels. UTC is authoritative, even if
+/// the user later opens a client in another time zone.
+pub mod scheduled_send {
+    use chrono::{DateTime, Duration, Utc};
+    use serde::Deserialize;
+    use utoipa::ToSchema;
+
+    pub fn instant(raw: &str) -> Option<DateTime<Utc>> {
+        if raw.len() > 40 {
+            return None;
+        }
+        Some(DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&Utc))
+    }
+
+    pub fn deadline(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let at = instant(raw)?;
+        (at > now && at <= now + Duration::days(365)).then_some(at)
+    }
+
+    #[test]
+    fn scheduled_send_requires_a_future_instant_with_explicit_zone() {
+        let now = DateTime::parse_from_rfc3339("2026-12-31T23:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            deadline("2027-01-01T08:00:00+08:00", now),
+            Some(now + Duration::hours(1))
+        );
+        for invalid in [
+            "2026-12-31T23:00:00Z",
+            "2027-01-01T08:00:00",
+            "2028-01-01T00:00:00Z",
+            "2027-02-29T08:00:00Z",
+        ] {
+            assert_eq!(deadline(invalid, now), None);
+        }
+    }
+
+    #[derive(Debug, Deserialize, ToSchema)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ScheduledSendChange {
+        pub job_id: String,
+        pub revision: String,
+        pub action: ScheduledSendAction,
+        #[serde(default, deserialize_with = "super::deserialize_non_null_option")]
+        #[schema(max_length = 40, nullable = false)]
+        pub scheduled_at: Option<String>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+    #[serde(rename_all = "camelCase")]
+    pub enum ScheduledSendAction {
+        Cancel,
+        SendNow,
+        Reschedule,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub enum Change {
+        Cancel,
+        SendNow,
+        Reschedule(DateTime<Utc>),
+    }
+
+    impl ScheduledSendChange {
+        pub fn validated(&self, now: DateTime<Utc>) -> Option<(uuid::Uuid, uuid::Uuid, Change)> {
+            let action = match (self.action, self.scheduled_at.as_deref()) {
+                (ScheduledSendAction::Cancel, None) => Change::Cancel,
+                (ScheduledSendAction::SendNow, None) => Change::SendNow,
+                (ScheduledSendAction::Reschedule, Some(raw)) => {
+                    Change::Reschedule(deadline(raw, now)?)
+                }
+                _ => return None,
+            };
+            Some((
+                self.job_id.parse().ok()?,
+                self.revision.parse().ok()?,
+                action,
+            ))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledMailItem {
+    pub job_id: String,
+    pub request_key: String,
+    pub revision: String,
+    pub scheduled_at: String,
+    pub subject: String,
+    pub to: Vec<String>,
+    pub kind: MailSendKind,
+    pub file_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledMailList {
+    pub items: Vec<ScheduledMailItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledMailQuery {
+    #[param(pattern = r"^[a-f0-9]{64}$")]
+    pub account: String,
+    #[param(max_length = 100)]
+    pub cursor: Option<String>,
+}
+
 pub mod job_queue {
     use chrono::{DateTime, Utc};
     use serde::{Deserialize, Serialize};
@@ -4030,6 +4162,7 @@ pub mod job_queue {
                 message: None,
                 tracking: None,
                 delay_seconds: None,
+                scheduled_at: None,
                 archive_after_send: None,
                 files: None,
                 staged_attachments: None,

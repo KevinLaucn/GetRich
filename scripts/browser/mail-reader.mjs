@@ -11,6 +11,8 @@ const starOnly = process.argv.includes('--star-only');
 const coldReplyLayout = process.argv.includes('--reply-layout-cold');
 const replyLayout = process.argv.includes('--reply-layout-only') || coldReplyLayout;
 const sendAsAliases = process.argv.includes('--send-as-aliases-only');
+const scheduledSend = process.argv.includes('--scheduled-send-only');
+const loseScheduledResponse = scheduledSend && process.argv.includes('--scheduled-response-loss');
 const narrowReplyLayout = process.argv.includes('--reply-layout-narrow');
 const longMailFold = process.argv.includes('--long-mail-fold');
 const foldTruncated = process.argv.includes('--fold-truncated');
@@ -125,9 +127,11 @@ regression: try {
   const threadId = '00000000-0000-4000-8000-000000000001';
   const trackingAudit = process.argv.includes('--tracking-only');
   const trackingDesktop = trackingAudit && process.argv.includes('--desktop');
+  const scheduledDesktop = scheduledSend && process.argv.includes('--desktop');
   const messageId = trackingAudit ? '676574726963682d6172636869766501' + 'c'.repeat(32) : 'c'.repeat(64);
   const earlierMessage = '676574726963682d6172636869766501' + 'b'.repeat(32);
   if (trackingAudit) await call('Emulation.setTimezoneOverride', {timezoneId:'Asia/Shanghai'});
+  if (scheduledSend) await call('Emulation.setTimezoneOverride', {timezoneId:'UTC'});
   const attachmentId = 'd'.repeat(64);
   const replyReconcile = process.argv.includes('--reply-reconcile-only');
   const optimisticSent = process.argv.includes('--sent-optimistic-only');
@@ -168,6 +172,7 @@ regression: try {
 
  const key='fcj-account-profile:'+email;
  if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
+ if (${scheduledSend}) localStorage.setItem(key, JSON.stringify({dataSource:'live',timeZone:'Asia/Shanghai',timeFormat:'12h'}));
  window.attachmentRequests=0;
  window.designThumbnailRequests=[];
  window.legacyImageWrites=[];
@@ -185,15 +190,17 @@ regression: try {
  window.mailBodyReads=0;
  window.composeReads=0;
  window.signatureSends=[];
+ if (${scheduledDesktop} && window.name==='scheduled-peer') window.BroadcastChannel=undefined;
  window.threadActions=[];
  window.receiptReads=[];
  window.claims=[];
  window.pageReads=0;
  window.receipts={};
  if (${trackingAudit}) document.hasFocus=()=>true;
- if (${trackingDesktop}) {
+ if (${trackingDesktop || scheduledDesktop}) {
    const server='https://tracking.example.test';
    window.trackingBridgeReads=0;
+   window.scheduledBridgeCalls=[];
    window.__TAURI_INTERNALS__ = {invoke:async (cmd,args)=>{
      if(cmd==='desktop_bootstrap_state') return {activeServer:server,activeAccount:[server,email]};
      if(cmd==='desktop_restore_session') return true;
@@ -213,6 +220,9 @@ regression: try {
          return {status:503,body:JSON.stringify({error:'storage_error'}),headers:{'content-type':'application/json'}};
        }
        if (path.startsWith('/api/mail/tracking?')) window.trackingBridgeReads++;
+       if (path.startsWith('/api/mail/send?') || path.startsWith('/api/mail/scheduled?')) {
+         window.scheduledBridgeCalls.push(method+' '+path.split('?')[0]);
+       }
        const response=await window.fetch(new Request(new URL(path,location.origin),{method,headers,body}));
        return {status:response.status,body:await response.text(),headers:Object.fromEntries(response.headers)};
      }
@@ -425,15 +435,39 @@ regression: try {
      }
      return Response.json({error:'provider_unavailable'}, {status:405});
    }
+   if (${scheduledSend} && u.pathname.endsWith('/mail/scheduled')) {
+     if (method!=='GET'||u.searchParams.get('account')!==account) throw Error('Unscoped scheduled mail');
+     window.scheduledReads=(window.scheduledReads||0)+1;
+     if (window.denyReservationCheck) return Response.json({error:'forbidden'},{status:403});
+     const submissions=window.name==='scheduled-peer'?parent.signatureSends:window.signatureSends;
+     const items=submissions.map((item,i)=>({
+       requestKey:item.requestKey, jobId:'90000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),
+       revision: '80000000-0000-4000-8000-000000000001', scheduledAt:item.scheduledAt,
+       subject:item.subject, to:item.to.map(v=>v.email), kind:item.kind, fileCount:item.files?.length ?? 0,
+     }));
+     if (${loseScheduledResponse} && items.length) sessionStorage.setItem('scheduled-items',JSON.stringify(items));
+     return Response.json({items:items.length?items:JSON.parse(sessionStorage.getItem('scheduled-items')||'[]')});
+   }
    if(u.pathname.endsWith('/mail/send')) {
      if(method!=='POST'||u.searchParams.get('account')!==account) throw Error('Unscoped test send');
      window.signatureSends.push(await readPayload());
      const jobId='90000000-0000-4000-8000-'+String(window.signatureSends.length).padStart(12,'0');
+     if (${loseScheduledResponse} && window.signatureSends.length===2) throw new TypeError('Lost admission response');
+     if (${scheduledSend}) return Response.json({sent:false,jobId,state:'pending',undoUntil:window.signatureSends.at(-1).scheduledAt},{status:202});
      if (${optimisticSent}) {
        window.releaseSentPost=undefined;
        await new Promise(resolve=>{window.releaseSentPost=resolve;});
      }
      return Promise.resolve(Response.json({sent:false,jobId,state:'pending'},{status:202}));
+   }
+   if (${scheduledSend} && method==='GET' && u.pathname.startsWith('/api/mail/send/')) {
+     window.replyStatusReads=(window.replyStatusReads||0)+1;
+     const lost=window.signatureSends[1];
+     if (${loseScheduledResponse} && lost && u.pathname==='/api/mail/send/'+lost.requestKey) {
+       window.lostKeyChecked=lost.requestKey;
+       return Response.json({jobId:'90000000-0000-4000-8000-000000000002',state:'pending',undoUntil:lost.scheduledAt});
+     }
+     throw Error('Unexpected status poll for a confirmed future reservation');
    }
    if (new RegExp('/mail/send/90000000-0000-4000-8000-[0-9]{12}$').test(u.pathname)) {
      window.replyStatusReads=(window.replyStatusReads||0)+1;
@@ -1841,6 +1875,133 @@ regression: try {
     await check("document.body.textContent.includes('暂无草稿') || document.body.textContent.includes('没有草稿')");
     assert.equal(await evaluate('window.signatureSends.length'),0);
     console.log('Drafts: shared hover and selected styling, selectable rows, deletion rollback and bulk deletion surviving reload.');
+    break regression;
+  }
+
+  if (scheduledSend) {
+    const modal = '.mx-mail-compose-dialog[data-open]';
+    const picker = '[data-mail-schedule-dialog][data-open]';
+    const menu = modal + ' [aria-label=稍后发送]';
+    const type = async (selector, text) => {
+      await check(`!!document.querySelector('${modal} ${selector}')`);
+      await evaluate(`document.querySelector('${modal} ${selector}').focus()`);
+      await call('Input.insertText', { text });
+    };
+    await openLetter();
+    if (!loseScheduledResponse) {
+      // A separate app instance starts before the reservation. Only IndexedDB
+      // and the mock server are shared, never the in-memory query cache.
+      await evaluate(`(() => {
+        const frame=document.createElement('iframe');
+        frame.name='scheduled-peer';
+        frame.src=location.href;
+        frame.width='1200';
+        frame.height='700';
+        document.body.append(frame);
+        window.peer=frame.contentWindow;
+      })()`);
+      await check("!!peer.document.querySelector('[data-mail-action=reply]:not(:disabled)')");
+      assert.equal(await evaluate('peer.scheduledReads||0'),0);
+    }
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await type('[contenteditable=true]', 'Scheduled reply fixture');
+    await check(`!!document.querySelector('${modal} button[type=submit]:not(:disabled)')`);
+    await click(menu);
+    await click('[role=menuitem][data-glide-row=custom]');
+    await check(`!!document.querySelector('${picker} [data-type=minute] [role=option]')`);
+    for (const [width, height] of [[960,650],[640,470],[390,520]]) {
+      await call('Emulation.setDeviceMetricsOverride', {width,height,deviceScaleFactor:1,mobile:false});
+      await check(`(async()=>{
+        const el=document.querySelector('${picker}');
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        const footer=el.querySelector('[data-slot=dialog-footer]').getBoundingClientRect();
+        const rect=el.getBoundingClientRect();
+        return rect.top>=0 && rect.left>=0 && rect.right<=innerWidth+1 && footer.bottom<=innerHeight &&
+          [el,el.querySelector('.business-dialog'),el.querySelector('[data-slot=time-picker-panel]')]
+          .every(node=>node.clientWidth>0 && node.scrollWidth<=node.clientWidth+1);
+      })()`);
+    }
+    const previousAt = await evaluate(`document.querySelector('${picker} time').dateTime`);
+    await click(picker + ' .rdp-button_next');
+    await evaluate(`[...document.querySelectorAll('${picker} button[data-day]')].find(el=>el.textContent==='15').click()`);
+    await evaluate(`[...document.querySelectorAll('${picker} [data-type=minute] [role=option]')].find(el=>el.textContent==='37').click()`);
+    await check(`document.querySelector('${picker} time')?.textContent.includes('UTC+08:00')`);
+    const at = await evaluate(`document.querySelector('${picker} time').dateTime`);
+    const pickedDay = new Date(Date.parse(at) + 8 * 3_600_000);
+    assert.equal(pickedDay.getUTCDate(), 15);
+    assert.ok(Date.parse(at) > Date.parse(previousAt));
+    assert.equal(pickedDay.getUTCMinutes(),37);
+    await click(picker + ' [data-slot=dialog-footer] button:not([data-slot=dialog-close]):last-child');
+    await check(`window.signatureSends.length===1 && window.scheduledReads && document.body.innerText.includes('已安排定时发送')`);
+    const reply = await evaluate('window.signatureSends[0]');
+    assert.equal(reply.kind,'reply');
+    assert.equal(reply.scheduledAt,at);
+    assert.equal(reply.delaySeconds,undefined);
+    assert.match(reply.body,/Scheduled reply fixture/);
+    assert.ok(reply.thread && reply.message);
+    assert.equal(await evaluate("document.body.innerText.includes('Scheduled reply fixture')"),false,'No optimistic reply before due time');
+    if (!loseScheduledResponse) {
+      if (scheduledDesktop) {
+        assert.equal(await evaluate('typeof peer.BroadcastChannel'),'undefined');
+        await evaluate("peer.dispatchEvent(new peer.Event('focus'));peer.document.dispatchEvent(new peer.Event('visibilitychange',{bubbles:true}))");
+      }
+      await check('peer.scheduledReads>0');
+      if (!scheduledDesktop) {
+        await evaluate("peer.denyReservationCheck=true;peer.document.querySelector('[data-mail-action=reply]:not(:disabled)').click()");
+        await check("peer.document.body.innerText.includes('暂时无法确认预约状态')");
+        assert.equal(await evaluate(`!!peer.document.querySelector('${modal}')`),false,'A stale success cannot bypass revoked access');
+        await evaluate('peer.denyReservationCheck=false');
+      }
+      await evaluate("peer.document.querySelector('[data-mail-action=reply]:not(:disabled)').click()");
+      await check(`!!peer.document.querySelector('${modal} [contenteditable=true]')`);
+      assert.doesNotMatch(await evaluate('peer.document.body.innerText'), /此草稿正在发送|Scheduled reply fixture/);
+      assert.deepEqual(await evaluate('[peer.signatureSends.length,peer.replyStatusReads||0]'),[0,0]);
+      await evaluate('peer.frameElement.remove()');
+      console.log('Scheduled reply: previously opened peer starts a fresh reply without an individual status poll.');
+    }
+    await call('Emulation.setDeviceMetricsOverride', {width:1400,height:768,deviceScaleFactor:1,mobile:false});
+    await click('.mx-write');
+    await type('input[aria-label=收件人]', 'scheduled@example.test');
+    for (const type of ['keyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', {type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    }
+    await type('input[placeholder=主题]', 'Scheduled new fixture');
+    await type('[contenteditable=true]', 'Scheduled new body');
+    await check(`!!document.querySelector('${modal} button[type=submit]:not(:disabled)')`);
+    await click(menu);
+    await click('[role=menuitem][data-glide-row=tomorrow]');
+    await check('window.signatureSends.length===2');
+    const message = await evaluate('window.signatureSends[1]');
+    assert.equal(message.kind,'new');
+    assert.equal(message.delaySeconds,undefined);
+    assert.match(message.scheduledAt,/T01:00:00\.000Z$/,'09:00 Asia/Shanghai even on a UTC device');
+    assert.match(message.body,/Scheduled new body/);
+    if (loseScheduledResponse) {
+      await check("window.lostKeyChecked && JSON.parse(sessionStorage.getItem('scheduled-items')||'[]').length===2");
+      assert.equal(await evaluate('window.lostKeyChecked'),message.requestKey);
+    }
+    await wait(900);
+    assert.equal(await evaluate('window.replyStatusReads||0'),loseScheduledResponse?1:0,'No repeated status polls for future jobs');
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await type('[contenteditable=true]', 'Separate unsent reply');
+    const body = await evaluate(`document.querySelector('${modal} [contenteditable=true]').innerText`);
+    assert.match(body, /Separate unsent reply/);
+    assert.doesNotMatch(body, /Scheduled reply fixture/, 'A confirmed reservation is not an editable reply draft');
+    assert.equal(await evaluate('window.signatureSends.length'),2);
+    if (scheduledDesktop) {
+      const calls = await evaluate('window.scheduledBridgeCalls');
+      assert.equal(calls.filter(c => c === 'POST /api/mail/send').length, 2);
+      assert.ok(calls.includes('GET /api/mail/scheduled'));
+      console.log('Scheduled delivery: simulated desktop IPC submit and list verified.');
+    }
+    if (loseScheduledResponse) {
+      await openPath('/app/mail?tab=scheduled');
+      await check("window.scheduledReads && document.querySelectorAll('.mx-row').length===2 && document.body.innerText.includes('Scheduled new fixture')");
+      await wait(900);
+      assert.deepEqual(await evaluate('[window.signatureSends.length,window.replyStatusReads||0]'),[0,0]);
+      console.log('Scheduled delivery: lost acknowledgment recovered by request key, both reservations survived reload without resubmission.');
+    }
+    console.log('Scheduled delivery: live reply and compose, configured timezone, 960/640/390px layout, no immediate send or optimistic reply.');
     break regression;
   }
 

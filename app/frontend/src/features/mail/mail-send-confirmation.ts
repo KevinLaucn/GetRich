@@ -1,5 +1,5 @@
 export type MailConfirmationReason = 'pending' | 'unconfirmed' | 'accepted_reconciling' | 'archive_pending' | 'missing' | 'waiting_provider_limit' | 'waiting_database' | 'waiting_auth_retry';
-interface Status { state: string; errorCode?: string | null }
+interface Status { state: string; errorCode?: string | null; undoUntil?: string | null }
 export interface ReleasedMailIntent { state: 'not_admitted' }
 
 /** Only the protocol-4 durable tombstone proof for this exact intent can
@@ -22,7 +22,7 @@ export function isMissingMailIntent(error: unknown): boolean {
  * email, even after an unknown outcome, reload or network failure. */
 export function createMailConfirmation<T extends Status>({
   read, signal, current, online = () => navigator.onLine, now = Date.now,
-  wait: injectedWait, releaseMissing,
+  wait: injectedWait, releaseMissing, scheduled = false,
 }: {
   read: () => Promise<T>;
   signal: AbortSignal;
@@ -32,6 +32,7 @@ export function createMailConfirmation<T extends Status>({
   wait?: (ms: number) => Promise<void>;
   /** Atomically tombstone the original intent, never dispatch an email. */
   releaseMissing?: () => Promise<boolean>;
+  scheduled?: boolean;
 }) {
   let releaseWait: (() => void) | undefined;
   const wake = () => releaseWait?.();
@@ -86,6 +87,9 @@ export function createMailConfirmation<T extends Status>({
               background = true;
               reason = status.errorCode === 'send_accepted_reconciling' ? 'accepted_reconciling' : 'unconfirmed';
             } else if (status.state === 'pending') {
+              // A lost admission response or a concurrent reschedule can
+              // still be a future reservation. Return to the grouped watcher.
+              if (scheduled && status.undoUntil && Date.parse(status.undoUntil) > now()) return status;
               const retry = status.errorCode === 'provider_limit' ? 'waiting_provider_limit'
                 : status.errorCode === 'database_unavailable' ? 'waiting_database'
                 : status.errorCode === 'provider_auth_retry' ? 'waiting_auth_retry' : undefined;

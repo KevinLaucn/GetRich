@@ -6,10 +6,13 @@ const withProvider = process.argv.includes('--provider');
 const withCheckpoint = process.argv.includes('--checkpoint');
 const withChunkFailure = process.argv.includes('--optional-chunk-failure');
 const withIndex = process.argv.includes('--draft-index');
+const withScheduled = process.argv.includes('--scheduled');
 const withRecovery = process.argv.includes('--legacy-recovery');
 const withCloseRace = process.argv.includes('--draft-close-race');
 const withEmergencyReload = process.argv.includes('--emergency-reload');
 const pendingFixtureKey = '90000000-0000-4000-8000-000000000004';
+const remoteCancelKey = '90000000-0000-4000-8000-000000000005';
+const lateReceiptKey = '90000000-0000-4000-8000-000000000007';
 const pendingDraftTitle = '这封草稿正在发送';
 let browser;
 test: try {
@@ -59,7 +62,19 @@ test: try {
    const hasCheckpoint = ${withCheckpoint};
    const sendBase = '/api/mail/send';
    const fixtureJobId = '90000000-0000-4000-8000-000000000001';
+   const stagedProof = {id:'70000000-0000-4000-8000-000000000001',filename:'proof.txt',
+     authGeneration:1,sha256:'a'.repeat(64),byteSize:5,contentType:'text/plain'};
    window.fixtureSendReads = [];
+   if (${withScheduled}) {
+     window.stagedProof = stagedProof;
+     window.fixtureChanges = [];
+     window.fixtureScheduled = [1,2,3,6].map(i=>({
+       revision:crypto.randomUUID(), jobId:'90000000-0000-4000-8000-00000000000'+i,
+       requestKey:({1:${JSON.stringify(pendingFixtureKey)},3:${JSON.stringify(lateReceiptKey)},6:${JSON.stringify(remoteCancelKey)}})[i]||crypto.randomUUID(),
+       scheduledAt:new Date(Date.now()+(45+i)*86400000).toISOString(), to:['buyer@example.test'],
+       subject:i===1?${JSON.stringify(pendingDraftTitle)}:'远端预约'+i, kind:'new',fileCount:i===1?1:0
+     }));
+   }
    const providerKey = 'fixture-provider-draft:' + email;
    const originalFetch = window.fetch;
    window.mailFixtureWrites = [];
@@ -106,6 +121,36 @@ test: try {
      const path = new URL(req.url, location.origin).pathname;
      if (!path.startsWith('/api/')) return originalFetch(input, options);
      const drafts = '/api/mail/drafts';
+     if (${withScheduled} && req.method==='GET' && path===drafts+'/attachments') {
+       return Response.json({attachments:[stagedProof]});
+     }
+     if (${withScheduled} && path === '/api/mail/scheduled') {
+       if(new URL(req.url).searchParams.get('account')!=='a'.repeat(64))return Response.json({error:'forbidden'},{status:403});
+       if(req.method==='GET'){
+         return Response.json(fixtureScheduled.length<=2?{items:fixtureScheduled}
+           :new URL(req.url).searchParams.has('cursor')?{items:fixtureScheduled.slice(2)}
+           :{items:fixtureScheduled.slice(0,2),nextCursor:'next'});
+       }
+       const body=await req.json();
+       fixtureChanges.push(body);
+       const item=fixtureScheduled.find(row=>row.jobId===body.jobId);
+       if(!item||item.revision!==body.revision)return Response.json({error:'mail_send_conflict'},{status:409});
+       if(body.action==='reschedule')Object.assign(item,{revision:crypto.randomUUID(),scheduledAt:body.scheduledAt});
+       else window.fixtureScheduled=fixtureScheduled.filter(row=>row!==item);
+       return Response.json({ok:true});
+     }
+     const dispatchedJob='90000000-0000-4000-8000-000000000003';
+     if (${withScheduled} && req.method==='GET' && path==='/api/mail/send-history') {
+       return Response.json({items:window.lateProof?[{jobId:dispatchedJob,state:'sent',submittedAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:01:00Z'}]:[],truncated:false});
+     }
+     if (${withScheduled} && req.method==='GET' && path.startsWith(sendBase+'/')) {
+       window.fixtureSendReads.push(path);
+       const item=fixtureScheduled.find(row=>row.requestKey===path.split('/').at(-1));
+       if(!item && path.endsWith(${JSON.stringify(lateReceiptKey)})){
+         return Response.json(window.lateProof?{jobId:dispatchedJob,state:'sent'}:{jobId:dispatchedJob,state:'unconfirmed',errorCode:'send_unconfirmed'});
+       }
+       return Response.json(item?{jobId:item.jobId,state:'pending',undoUntil:item.scheduledAt}:{jobId:'90000000-0000-4000-8000-000000000006',state:'cancelled'});
+     }
      if (req.method !== 'GET') {
        window.mailFixtureWrites.push(path);
        if (${withRecovery} && path === '/api/mail/disconnect') {
@@ -171,7 +216,7 @@ test: try {
          callbackUrl:'https://fixture.example.test/api/integrations/gmail/callback',
          pubsubWebhookUrl:'https://fixture.example.test/webhooks/gmail/pubsub',requiredScopes:[]},
 
-       '/api/mail/accounts':{accounts:[{id:(sessionStorage.getItem('fixture-desktop-server') === 'https://server-a.example.test' ? 'b' : 'a').repeat(64),email:'mailbox@example.test',provider:'google',canWrite:hasProvider || hasCheckpoint || ${withEmergencyReload},...(${withRecovery} ? {authStatus:'reauth_required',canDisconnect:true} : {})},
+       '/api/mail/accounts':{accounts:[{id:(sessionStorage.getItem('fixture-desktop-server') === 'https://server-a.example.test' ? 'b' : 'a').repeat(64),email:'mailbox@example.test',provider:'google',canWrite:hasProvider || hasCheckpoint || ${withEmergencyReload || withScheduled},...(${withRecovery} ? {authStatus:'reauth_required',canDisconnect:true} : {})},
          ...(${withCloseRace} ? [{id:'b'.repeat(64),email:'sender@example.test',provider:'google',canWrite:true},
            {id:'c'.repeat(64),email:'alternate@example.test',provider:'google',canWrite:true}] : [])]},
        [drafts]: { drafts: [JSON.parse(sessionStorage.getItem(providerKey) || 'null')].filter(Boolean), nextCursor: null },
@@ -398,7 +443,7 @@ test: try {
 
     break test;
   }
-  if (withIndex) {
+  if (withIndex || withScheduled) {
     const owner = 'draft-owner@example.test';
     const account = 'a'.repeat(64);
     const draftId = 'legacy-local-draft';
@@ -437,14 +482,116 @@ test: try {
         store.put({...row, composer: {...row.composer, draft: {...row.composer.draft, name:'其他账号的草稿'} } },
           ${JSON.stringify(['different-owner@example.test', account, draftId])});
         const pendingId = 'pending-draft';
+        const staged = ${withScheduled} ? {files:['proof.txt'],localAttachments:[{
+          ...row.composer.draft.localAttachments[0],staged:{...window.stagedProof,status:'uploaded',progress:100}
+        }]} : {};
         store.put({...row, id:pendingId, composer:{...row.composer, localDraftId:pendingId,
-          retryPayload:{requestKey:${JSON.stringify(pendingFixtureKey)}},
-          draft:{...row.composer.draft, name:${JSON.stringify(pendingDraftTitle)}, body:'发送检查'} } },
+          retryPayload:{requestKey:${JSON.stringify(pendingFixtureKey)},...(${withScheduled}?{scheduledAt:new Date(Date.now()+46*86400000).toISOString()}: {})},
+          draft:{...row.composer.draft, ...staged, name:${JSON.stringify(pendingDraftTitle)}, body:'发送检查'} } },
           ${JSON.stringify([owner, account, 'pending-draft'])});
+        if (${withScheduled}) {
+          for (const [id,requestKey,name,days] of [
+            ['remote-cancel',${JSON.stringify(remoteCancelKey)},'另一台设备已取消',51],
+            ['late-proof',${JSON.stringify(lateReceiptKey)},'等待回执的预约',48],
+          ]) {
+            store.put({...row,id,composer:{...row.composer,localDraftId:id,
+              retryPayload:{requestKey,scheduledAt:new Date(Date.now()+days*86400000).toISOString()},
+              draft:{...row.composer.draft,name,localAttachments:[]}}},
+              [${JSON.stringify(owner)},${JSON.stringify(account)},id]);
+          }
+        }
         tx.oncomplete = () => { db.close(); resolve(true); };
         tx.onabort = () => { db.close(); reject(tx.error); };
       };
     })`);
+    if (withScheduled) {
+      await call('Page.navigate', { url:new URL('/app/mail?tab=scheduled', origin).href });
+      const row = i => `document.querySelector('[data-mail-row-key="90000000-0000-4000-8000-00000000000${i}"]')`;
+      const popup = 'document.querySelector("[data-slot=dialog-content][data-open]")';
+      const visibleAction = label => `[...${popup}.querySelectorAll('button')].find(el=>el.textContent.trim()===${JSON.stringify(label)})`;
+      await check(`${row(1)} && ${row(2)} && ${row(3)} && ${row(6)} && !document.body.innerText.includes('等待发送')`);
+      await click(nav('草稿'));
+      await check(`document.body.innerText.includes('${oldTitle}') && !document.body.innerText.includes('${pendingDraftTitle}')`);
+      await click(nav('定时发送'));
+      for (const width of [960,640,390]) {
+        await call('Emulation.setDeviceMetricsOverride', { width, height: 650, deviceScaleFactor:1, mobile:false });
+        await check(`${row(2)} && document.documentElement.scrollWidth<=innerWidth && ${row(2)}.getBoundingClientRect().right<=innerWidth`);
+        await click(row(2));
+        await check(`${visibleAction('取消并编辑')}?.disabled && ${popup}.innerText.includes('原设备') && ${popup}.scrollWidth <= ${popup}.clientWidth+1`);
+        await click(visibleAction('修改发送时间'));
+        await check(`${popup}.querySelector('[data-slot=time-picker-panel]') && ${popup}.scrollWidth<=${popup}.clientWidth+1`);
+        await evaluate(`[...${popup}.querySelectorAll('[data-type=minute] [role=option]')].find(el=>el.textContent==='${width===640?'17':'41'}').click()`);
+        const expectedAt = await evaluate(`${popup}.querySelector('time').dateTime`);
+        await click(visibleAction('保存'));
+        await check(`!${popup}`);
+        assert.equal(await evaluate('fixtureChanges.at(-1).scheduledAt'), expectedAt);
+      }
+      assert.equal(await evaluate("fixtureChanges.length===3 && fixtureChanges.every(x=>x.action==='reschedule' && Date.parse(x.scheduledAt)>Date.now())"),true);
+      assert.deepEqual(await evaluate('fixtureSendReads'), [], 'future reservations must not enter the short undo poller');
+      await evaluate(`(() => {
+        const get=IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get=function(key) {
+          const req=get.call(this,key);
+          if(this.name==='drafts' && key.at(-1)==='remote-cancel'){
+            this.transaction.abort();
+            IDBObjectStore.prototype.get=get;
+            window.interruptedDraftRead=true;
+          }
+          return req;
+        };
+        window.fixtureScheduled.pop();
+        window.dispatchEvent(new Event('visibilitychange'));
+      })()`);
+      await check(`!${row(6)} && window.interruptedDraftRead && fixtureSendReads.length===1`);
+      assert.deepEqual(await evaluate('fixtureSendReads'), ['/api/mail/send/'+remoteCancelKey]);
+      await click(nav('草稿'));
+      await check(`document.body.innerText.includes('另一台设备已取消') && !document.body.innerText.includes('等待发送')`);
+      await click(nav('定时发送'));
+      await click(row(3));
+      await click(visibleAction('立即发送'));
+      await evaluate('fixtureScheduled[2].revision=crypto.randomUUID()');
+      await click(visibleAction('确认立即发送'));
+      await check(`${popup}?.innerText.includes('预约已变更') && !!${row(3)}`);
+      await click(`${popup}.querySelector('[data-slot=dialog-close]')`);
+      await check(`!${popup}`);
+      await click(row(3));
+      await click(visibleAction('立即发送'));
+      await click(visibleAction('确认立即发送'));
+      await check(`!${row(3)} && !${popup}`);
+      await click(nav('草稿'));
+      await check(`fixtureSendReads.length===2 && document.body.innerText.includes('等待回执的预约')`);
+      await evaluate(`window.lateProof=true;window.dispatchEvent(new Event('visibilitychange'))`);
+      await check(`fixtureSendReads.length===3 && !document.body.innerText.includes('等待回执的预约')`);
+      assert.deepEqual(await evaluate('fixtureSendReads.slice(1)'), Array(2).fill('/api/mail/send/'+lateReceiptKey));
+      await click(nav('定时发送'));
+      await click(row(2));
+      await click(visibleAction('取消定时发送'));
+      await click(visibleAction('确认取消定时发送'));
+      await check(`!${row(2)} && !${popup}`);
+      await click(row(1));
+      await check(`${visibleAction('取消并编辑')}?.disabled===false`);
+      await click(visibleAction('取消并编辑'));
+      await click(visibleAction('确认取消并编辑'));
+      await check(`${popup}?.querySelector("input[placeholder*=主题]")?.value==='${pendingDraftTitle}' && ${popup}.innerText.includes('proof.txt') && ${popup}.innerText.includes('发送检查')`);
+      assert.deepEqual(await evaluate('fixtureChanges.slice(3).map(v=>v.action)'), ['sendNow','sendNow','cancel','cancel']);
+      assert.equal(await evaluate(`new Promise((resolve,reject)=>{
+        const open=indexedDB.open('getrich-mail-drafts');
+        open.onerror=()=>reject(open.error);
+        open.onsuccess=()=>{
+          const db=open.result;
+          const request=db.transaction('drafts').objectStore('drafts').get(${JSON.stringify([owner,account,'pending-draft'])});
+          request.onsuccess=()=>{
+            db.close();
+            const saved=request.result?.composer;
+            resolve(saved && !saved.retryPayload && saved.draft.localAttachments[0].file.text());
+          };
+          request.onerror=()=>reject(request.error);
+        };
+      })`), 'proof');
+      assert.deepEqual(await evaluate('mailFixtureWrites'), [], 'no duplicate submission when scheduling, cancelling or editing');
+      console.log('Passed: paged scheduled folder, 46-day reservation, narrow layouts, reschedule, conflict, immediate dispatch, cross-device cancellation with IDB retry and local edit with attachment.');
+      break test;
+    }
     await call('Page.navigate', { url: new URL('/app/mail', origin).href });
     await click(nav('草稿'));
     await check(`document.body.innerText.includes(${JSON.stringify(oldTitle)})`);
@@ -470,6 +617,8 @@ test: try {
     assert.ok(!('composer' in index), 'projection must not include payload, attachments, or editor state');
     assert.ok(!(await evaluate(`document.body.innerText.includes('其他账号的草稿')`)));
     const search = "document.querySelector('input[aria-label=搜索草稿]')";
+    await click("document.querySelector('button[aria-label=搜索草稿]')");
+    await check(`!!${search}`);
     await evaluate(`{
       const input = ${search};
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'只在完整正文中的搜索词');
@@ -610,6 +759,7 @@ test: try {
     '收藏',
     '草稿',
     '已发送',
+    '定时发送',
     '所有邮件',
     '已归档',
     '垃圾邮件',
@@ -619,7 +769,7 @@ test: try {
   await check('!(' + nav('共享') + ')');
   for (const mode of ['light', 'dark']) {
     await evaluate(`document.documentElement.classList.toggle('dark', ${mode === 'dark'})`);
-    for (const label of ['定时发送', '提醒']) {
+    for (const label of ['提醒']) {
       const action = nav(label);
       await check(`(${action}).disabled && !(${action}).hasAttribute('data-glide-row')`);
       assert.notEqual(
@@ -867,7 +1017,7 @@ test: try {
   });
   await evaluate("sessionStorage.setItem('mail-draft-fixture-mode','example')");
   await call('Page.navigate', { url: new URL('/app/mail', origin).href });
-  await check(`(${nav('定时发送')}).disabled && (${nav('提醒')}).disabled && !(${nav('共享')})`);
+  await check(`!(${nav('定时发送')}).disabled && (${nav('提醒')}).disabled && !(${nav('共享')})`);
   console.log(
     withProvider
       ? 'Passed: IndexedDB before provider confirmation; confirmed provider autosave, deduplicated draft row and local fallback on provider failure, no sends.'

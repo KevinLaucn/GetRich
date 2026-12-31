@@ -5097,7 +5097,15 @@ pub async fn post_send(
             )
             .await;
     }
-    if !req.is_valid() || req.draft.as_ref().is_some_and(|d| d.mailbox != q.account) {
+    let valid = if req.scheduled_at.is_some() {
+        match queue.database_time().await {
+            Ok(now) => req.is_valid_at(now),
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
+        }
+    } else {
+        req.is_valid()
+    };
+    if !valid || req.draft.as_ref().is_some_and(|d| d.mailbox != q.account) {
         return rejection
             .respond(
                 "invalid_mail_input",
@@ -5330,7 +5338,7 @@ fn initial_undo_until(
     let supported = headers
         .get("x-getrich-mail-send-protocol")
         .is_some_and(|value| value == "2" || value == "3" || value == "4");
-    (supported && job.status == "pending" && job.attempts == 0 && job.run_at > Utc::now())
+    (supported && job.status == "pending" && job.attempts == 0 && job.run_at_in_future)
         .then(|| job.run_at.to_rfc3339())
 }
 
@@ -5543,7 +5551,7 @@ pub async fn get_send_history(
                     )
                 })
             },
-            undo_until: (row.status == "pending" && row.attempts == 0 && row.run_at > Utc::now())
+            undo_until: (row.status == "pending" && row.attempts == 0 && row.run_at_in_future)
                 .then(|| row.run_at.to_rfc3339()),
             sent_copy_confirmed_at: row
                 .sent_copy_confirmed_at
@@ -5716,7 +5724,15 @@ pub async fn post_send_cancel(
         Err(response) => return response,
     };
     match queue.find_mail_send(Some(id), None).await {
-        Ok(Some(job)) if mail_send_belongs_to(&job, &cfg, &owner_scope, None) => {}
+        Ok(Some(job)) if mail_send_belongs_to(&job, &cfg, &owner_scope, None) => {
+            if job
+                .payload
+                .as_ref()
+                .is_some_and(|p| p.get("scheduledSend").is_some())
+            {
+                return json_error(StatusCode::CONFLICT, "mail_send_conflict");
+            }
+        }
         Ok(_) => return json_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
     }

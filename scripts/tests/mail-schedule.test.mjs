@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  canScheduleAt,
+  maxScheduleDelay,
+  scheduleChoices,
+  scheduleInstant,
+} from '../../app/frontend/src/lib/scheduled-send.ts';
+import {
   dueLocalMail,
   formatLocalSchedule,
   localScheduleDate,
@@ -55,5 +61,72 @@ test('one-hour send delay is elapsed time across a fall-back transition', () => 
   } finally {
     if (previousTZ === undefined) delete process.env.TZ;
     else process.env.TZ = previousTZ;
+  }
+});
+
+test('send presets follow the configured calendar across a year boundary', () => {
+  const now = new Date('2026-12-31T18:35:00Z');
+  const choices = scheduleChoices(now, 'Asia/Kathmandu');
+  assert.deepEqual(choices.map(({ key, at }) => [key, new Date(at).toISOString()]), [
+    ['hour', '2026-12-31T19:35:00.000Z'],
+    ['tomorrow', '2027-01-02T03:15:00.000Z'],
+    ['afternoon', '2027-01-02T08:15:00.000Z'],
+    ['monday', '2027-01-04T03:15:00.000Z'],
+  ]);
+  const sunday = scheduleChoices(new Date('2026-12-20T12:00:00Z'), 'Europe/Paris');
+  assert.equal(sunday.filter(({ at }) => at === Date.parse('2026-12-21T08:00Z')).length, 1);
+});
+
+test('scheduled send rejects skipped minutes and preserves the second occurrence when editing', () => {
+  const zone = 'America/New_York';
+  assert.equal(scheduleInstant('2026-03-08', '02:30', zone), null);
+  assert.equal(scheduleInstant('2026-03-08', '03:15', zone), Date.parse('2026-03-08T07:15Z'));
+  assert.equal(scheduleInstant('2026-11-01', '01:30', zone), Date.parse('2026-11-01T05:30Z'));
+  const second = Date.parse('2026-11-01T06:30:42Z');
+  assert.equal(scheduleInstant('2026-11-01', '01:30', zone, second), second);
+  assert.equal(scheduleInstant('2026-02-29', '13:00', zone), null);
+  assert.equal(scheduleInstant('2026-12-15', '24:00', zone), null);
+});
+
+test('editing a repeated hour keeps the original UTC offset as the minute changes', () => {
+  const zone = 'America/New_York';
+  const before = Date.parse('2027-11-07T04:00Z');
+  const first = Date.parse('2027-11-07T05:30:42.500Z');
+  const second = Date.parse('2027-11-07T06:30:42.500Z');
+  assert.equal(scheduleInstant('2027-11-07', '01:35', zone, second, before), Date.parse('2027-11-07T06:35Z'));
+  assert.equal(scheduleInstant('2027-11-07', '01:35', zone, first, before), Date.parse('2027-11-07T05:35Z'));
+  assert.equal(scheduleInstant('2027-11-07', '01:25', zone, second, before), Date.parse('2027-11-07T06:25Z'));
+  assert.equal(scheduleInstant('2027-11-07', '02:00', zone, first, before), Date.parse('2027-11-07T07:00Z'));
+  // Keep an edit to the first occurrence explicit: the window check must
+  // reject a past minute rather than silently advancing it by an hour.
+  const between = Date.parse('2027-11-07T05:27Z');
+  assert.equal(canScheduleAt(scheduleInstant('2027-11-07', '01:25', zone, first, between), between), false);
+});
+
+test('a partial-hour fold preserves the original offset only while it exists', () => {
+  const zone = 'Australia/Lord_Howe';
+  const before = Date.parse('2027-04-03T14:00Z');
+  const second = Date.parse('2027-04-03T15:10Z');
+  assert.equal(scheduleInstant('2027-04-04', '01:45', zone, second, before), Date.parse('2027-04-03T15:15Z'));
+  assert.equal(scheduleInstant('2027-04-04', '01:25', zone, second, before), Date.parse('2027-04-03T14:25Z'));
+});
+
+test('a new reservation can use the remaining occurrence after the first one expires', () => {
+  const zone = 'America/New_York';
+  const first = Date.parse('2027-11-07T05:35Z');
+  const second = Date.parse('2027-11-07T06:35Z');
+  const pick = now => scheduleInstant('2027-11-07', '01:35', zone, undefined, now);
+  assert.equal(pick(first - 1), first);
+  assert.equal(pick(first), second);
+  assert.equal(pick(second - 1), second);
+  assert.equal(canScheduleAt(pick(second), second), false);
+});
+
+test('the shared scheduling window excludes invalid, expired or overly distant instants', () => {
+  const now = Date.parse('2026-12-31T18:35:00Z');
+  assert.equal(canScheduleAt(now + 1, now), true);
+  assert.equal(canScheduleAt(now + maxScheduleDelay, now), true);
+  for (const value of [null, undefined, NaN, Infinity, now, now - 1, now + maxScheduleDelay + 1]) {
+    assert.equal(canScheduleAt(value, now), false);
   }
 });

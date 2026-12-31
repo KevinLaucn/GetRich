@@ -2,6 +2,7 @@
 use getrich_desktop_core::InMemoryCredentialStore as PlatformCredentialStore;
 #[cfg(not(all(debug_assertions, target_os = "macos")))]
 use getrich_desktop_core::KeyringCredentialStore as PlatformCredentialStore;
+use getrich_desktop_core::network::VaultIconSession;
 use getrich_desktop_core::storage::MailSyncProgress;
 use getrich_desktop_core::sync::{decode_mail_account_ids, decode_mail_sync_page};
 use getrich_desktop_core::{
@@ -46,6 +47,7 @@ pub struct DesktopRuntime {
     updates: Mutex<UpdateCoordinator>,
     deduper: Mutex<DesktopNotificationDeduper>,
     notification_wait: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    vault_icons: Mutex<Option<VaultIconBatch>>,
     settings: Mutex<DesktopSettings>,
     cache_eviction_lock: tokio::sync::RwLock<()>,
     storage_scan_lock: tokio::sync::Mutex<()>,
@@ -133,6 +135,7 @@ impl DesktopRuntime {
             updates: Mutex::new(updates),
             deduper: Mutex::new(DesktopNotificationDeduper::new(512)),
             notification_wait: Mutex::new(None),
+            vault_icons: Mutex::new(None),
             settings: Mutex::new(settings),
             cache_eviction_lock: tokio::sync::RwLock::new(()),
             storage_scan_lock: tokio::sync::Mutex::new(()),
@@ -392,6 +395,72 @@ mod mail_sync_scheduling {
             assert!(reserve_mail_sync_job(runtime, None, false, Some(&initial)).is_none());
             let current = runtime.mail_sync_context().unwrap();
             assert!(reserve_mail_sync_job(runtime, None, false, Some(&current)).is_some());
+        });
+    }
+
+    #[test]
+    fn vault_icon_tickets_reject_a_different_account_or_login() {
+        with_runtime(|runtime| {
+            let (server, email) = runtime.auth.active_account().unwrap();
+            assert!(runtime.begin_icons(&server).is_err());
+            runtime
+                .http
+                .restore_session_cookie(&server, "getrich_session_fixture=first");
+            let first = runtime.begin_icons(&server).unwrap();
+            runtime
+                .auth
+                .record_account(&server, "other@example.test", "other", false)
+                .unwrap();
+            assert!(
+                runtime.claim_icons(&first, &server).is_err(),
+                "ticket survived account change"
+            );
+            runtime
+                .auth
+                .record_account(&server, &email, "fixture", false)
+                .unwrap();
+            assert!(runtime.claim_icons(&first, &server).is_err());
+            let second = runtime.begin_icons(&server).unwrap();
+            runtime
+                .http
+                .restore_session_cookie(&server, "getrich_session_fixture=second");
+            assert!(
+                runtime.claim_icons(&second, &server).is_err(),
+                "ticket survived login change"
+            );
+            let third = runtime.begin_icons(&server).unwrap();
+            assert!(
+                runtime
+                    .claim_icons(&third, "https://other.example.test")
+                    .is_err()
+            );
+            let fourth = runtime.begin_icons(&server).unwrap();
+            runtime.http.clear_session_cookies();
+            assert!(runtime.claim_icons(&fourth, &server).is_err());
+        });
+    }
+
+    #[test]
+    fn vault_icon_cancellation_is_scoped_to_the_current_batch() {
+        with_runtime(|runtime| {
+            let (server, _) = runtime.auth.active_account().unwrap();
+            runtime
+                .http
+                .restore_session_cookie(&server, "getrich_session_fixture=first");
+            let first = runtime.begin_icons(&server).unwrap();
+            let (_, old) = runtime.claim_icons(&first, &server).unwrap();
+            let second = runtime.begin_icons(&server).unwrap();
+            assert!(old.has_changed().is_err());
+            runtime.cancel_icons(&first);
+            let (_, active) = runtime.claim_icons(&second, &server).unwrap();
+            assert!(runtime.claim_icons(&second, &server).is_err());
+            assert_eq!(active.has_changed().ok(), Some(false));
+            runtime.cancel_icons(&second);
+            assert!(active.has_changed().is_err());
+            assert!(runtime.claim_icons(&second, &server).is_err());
+            let third = runtime.begin_icons(&server).unwrap();
+            runtime.cancel_icons(&third);
+            assert!(runtime.claim_icons(&third, &server).is_err());
         });
     }
 
@@ -1094,6 +1163,10 @@ async fn desktop_connect_server(
         .check_capabilities(&server_url, env!("CARGO_PKG_VERSION"))
         .await
         .map_err(|e| e.to_string())?;
+    let mut icons = state.vault_icons.lock().unwrap();
+    if icons.is_some() && state.auth.active_server().as_deref() != Some(&result.server_origin) {
+        icons.take();
+    }
     state
         .auth
         .record_server(
@@ -1113,6 +1186,9 @@ fn desktop_sign_in_complete(
 ) -> Result<String, String> {
     let origin = normalize_server_url(&server_url).map_err(|e| e.to_string())?;
     let scope = state.ensure_account_db(&origin, &email)?;
+    // Keep reservation and claim out of the metadata/cookie transition.
+    let mut icons = state.vault_icons.lock().unwrap();
+    icons.take();
     state
         .auth
         .record_account(&origin, &email, &scope, auto_login)
@@ -1125,6 +1201,7 @@ fn desktop_sign_in_complete(
         // Retire requests issued before this login and keep only its origin.
         state.http.restore_session_cookie(&origin, &cookie);
     }
+    drop(icons);
     spawn_background_mail_sync(Arc::clone(state.inner()), None, false);
     spawn_background_cache_eviction(Arc::clone(state.inner()), false);
     Ok(scope)
@@ -1142,7 +1219,10 @@ fn desktop_restore_session(
         .load_session_cookie(&origin, &email)
         .map_err(|e| e.to_string())?
     {
+        let mut icons = state.vault_icons.lock().unwrap();
+        icons.take();
         state.http.restore_session_cookie(&origin, &cookie);
+        drop(icons);
         let _ = state.ensure_account_db(&origin, &email)?;
         spawn_background_mail_sync(Arc::clone(state.inner()), None, false);
         spawn_background_cache_eviction(Arc::clone(state.inner()), false);
@@ -1159,6 +1239,8 @@ fn desktop_sign_out(
 ) -> Result<(), String> {
     let _commit = state.sync_commit.lock().unwrap();
     state.cancel_mail_sync_locked();
+    let mut icons = state.vault_icons.lock().unwrap();
+    icons.take();
     if let (Some(srv), Some(mail)) = (server_url, email)
         && let Ok(origin) = normalize_server_url(&srv)
     {
@@ -1166,6 +1248,7 @@ fn desktop_sign_out(
     }
     state.http.clear_session_cookies();
     let _ = state.auth.clear_active_account();
+    drop(icons);
     *state.db.lock().unwrap() = None;
     let settings = state.settings.lock().unwrap().clone();
     *state.sync.lock().unwrap() =
@@ -1372,19 +1455,89 @@ async fn desktop_vault_http_request(
     Ok(result)
 }
 
+// One native vault view drains one batch at a time. Reserve before dispatch
+// so cancellation is effective even if it overtakes the asynchronous command.
+struct VaultIconBatch {
+    ticket: String,
+    session: Option<VaultIconSession>,
+    stop: tokio::sync::watch::Sender<()>,
+}
+
+impl DesktopRuntime {
+    fn icon_session(&self, server_url: &str) -> Result<VaultIconSession, String> {
+        let (_, email) = active_vault_owner(self, server_url)?;
+        self.http
+            .vault_icon_session(server_url, &email)
+            .map_err(|e| e.to_string())
+    }
+
+    fn begin_icons(&self, server_url: &str) -> Result<String, String> {
+        let mut batch = self.vault_icons.lock().unwrap();
+        let session = self.icon_session(server_url)?;
+        let ticket = uuid::Uuid::new_v4().to_string();
+        *batch = Some(VaultIconBatch {
+            ticket: ticket.clone(),
+            session: Some(session),
+            stop: tokio::sync::watch::channel(()).0,
+        });
+        Ok(ticket)
+    }
+
+    fn cancel_icons(&self, ticket: &str) {
+        self.vault_icons
+            .lock()
+            .unwrap()
+            .take_if(|batch| batch.ticket == ticket);
+    }
+
+    fn claim_icons(
+        &self,
+        ticket: &str,
+        server_url: &str,
+    ) -> Result<(VaultIconSession, tokio::sync::watch::Receiver<()>), String> {
+        let mut current = self.vault_icons.lock().unwrap();
+        let batch = current
+            .as_mut()
+            .filter(|batch| batch.ticket == ticket)
+            .ok_or("图标请求已取消")?;
+        // Single use: retain only the cancellation handle until completion.
+        let session = batch.session.take().ok_or("图标请求已取消")?;
+        if session != self.icon_session(server_url)? {
+            return Err("已切换登录会话".into());
+        }
+        Ok((session, batch.stop.subscribe()))
+    }
+}
+
+#[tauri::command]
+fn desktop_begin_vault_icons(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: String,
+) -> Result<String, String> {
+    state.begin_icons(&server_url)
+}
+
+#[tauri::command]
+fn desktop_cancel_vault_icons(state: State<'_, Arc<DesktopRuntime>>, ticket: String) {
+    state.cancel_icons(&ticket);
+}
+
 #[tauri::command]
 async fn desktop_vault_site_icons(
     state: State<'_, Arc<DesktopRuntime>>,
     server_url: String,
     paths: Vec<String>,
+    ticket: String,
 ) -> Result<Vec<Option<DesktopHttpResponse>>, String> {
-    let owner = active_vault_owner(&state, &server_url)?;
-    let result = state
-        .http
-        .execute_vault_icons(&server_url, &owner.1, paths)
-        .await
-        .map_err(|e| e.to_string())?;
-    if active_vault_owner(&state, &server_url)? != owner {
+    let (session, mut stop) = state.claim_icons(&ticket, &server_url)?;
+    let result = tokio::select! {
+        biased;
+        _ = stop.changed() => return Err("图标请求已取消".into()),
+        result = state.http.execute_vault_icons(&session, paths) => result,
+    };
+    state.cancel_icons(&ticket);
+    let result = result.map_err(|e| e.to_string())?;
+    if state.icon_session(&server_url)? != session {
         return Err("已切换登录会话".into());
     }
     Ok(result)
@@ -2507,6 +2660,8 @@ pub fn run() {
             desktop_cancel_mail_attachment_upload,
             desktop_http_upload_binary,
             desktop_vault_http_request,
+            desktop_begin_vault_icons,
+            desktop_cancel_vault_icons,
             desktop_vault_site_icons,
             desktop_cache_put,
             desktop_cache_get,

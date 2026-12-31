@@ -26,6 +26,16 @@ function fixture() {
   return { queue, enqueue, fire, calls };
 }
 
+test('a recovered future reservation leaves confirmation immediately without an undo timer', async () => {
+  const { createMailConfirmation } = await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  const pending = { state: 'pending', undoUntil: new Date(46 * 86_400_000).toISOString() };
+  const poll = createMailConfirmation({
+    scheduled: true, signal: new AbortController().signal, current: () => true, online: () => true,
+    read: async () => pending, now: () => 0, wait: () => assert.fail('unexpected pending poll'),
+  });
+  assert.equal(await poll.run(() => assert.fail('unexpected background warning')), pending);
+});
+
 test('two accepted messages keep independent timers and each sends only once', async () => {
   const { enqueue, calls, fire } = fixture();
   enqueue('A');

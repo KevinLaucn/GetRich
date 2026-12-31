@@ -264,7 +264,7 @@ export function MailComposeForm({
   function deliver(mode: 'send' | 'draft' | 'schedule', at?: number, archiveAfterSend = false): void {
     if (busy || !(mode === 'draft' ? canSave : canSend)) return;
     if (!checkSendStatus && mode !== 'draft' && !form.current?.reportValidity()) return;
-    onDeliver(mode, at, mode === 'send' && draft.kind === 'reply' && archiveAfterSend);
+    onDeliver(mode, at, mode !== 'draft' && draft.kind === 'reply' && archiveAfterSend);
   }
 
   function pickFiles(fileList: FileList | File[]): void {
@@ -527,7 +527,7 @@ export function MailComposeForm({
         onDiscardDraft={onDiscardDraft}
         discardDisabled={discardDisabled}
         onDraft={!live ? () => deliver('draft') : undefined}
-        onSchedule={(at) => deliver('schedule', at)}
+        onSchedule={(at) => deliver('schedule', at, defaultSendArchive)}
         onFiles={pickFiles}
         live={live}
       />

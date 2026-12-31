@@ -1931,6 +1931,7 @@ export type MailSendRequest = {
     kind: MailSendKind;
     message?: string;
     requestKey: string;
+    scheduledAt?: string;
     stagedAttachments?: Array<MailStagedAttachmentRef>;
     subject: string;
     thread?: string;
@@ -2550,6 +2551,35 @@ export type ReplyWindow = {
 };
 
 export type ReplyWindowState = 'unrestricted' | 'unknown' | 'open' | 'closed';
+
+export type ScheduledMailItem = {
+    fileCount: number;
+    jobId: string;
+    kind: MailSendKind;
+    requestKey: string;
+    revision: string;
+    scheduledAt: string;
+    subject: string;
+    to: Array<string>;
+};
+
+export type ScheduledMailList = {
+    items: Array<ScheduledMailItem>;
+    nextCursor?: string;
+};
+
+export type ScheduledSendAction = 'cancel' | 'sendNow' | 'reschedule';
+
+export type ScheduledSendChange = {
+    action: ScheduledSendAction;
+    jobId: string;
+    revision: string;
+    scheduledAt?: string;
+};
+
+export type ScheduledSendChanged = {
+    ok: boolean;
+};
 
 export type SessionResponse = {
     email: string;
@@ -9411,6 +9441,43 @@ export type MailResyncResponses = {
 };
 
 export type MailResyncResponse = MailResyncResponses[keyof MailResyncResponses];
+
+export type MailScheduledListData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        cursor?: string | null;
+    };
+    url: '/api/mail/scheduled';
+};
+
+export type MailScheduledListResponses = {
+    /**
+     * Pending scheduled mail for this owner and mailbox
+     */
+    200: ScheduledMailList;
+};
+
+export type MailScheduledListResponse = MailScheduledListResponses[keyof MailScheduledListResponses];
+
+export type MailScheduledChangeData = {
+    body: ScheduledSendChange;
+    path?: never;
+    query: {
+        account: string;
+    };
+    url: '/api/mail/scheduled';
+};
+
+export type MailScheduledChangeResponses = {
+    /**
+     * Applied to the original pending job
+     */
+    200: ScheduledSendChanged;
+};
+
+export type MailScheduledChangeResponse = MailScheduledChangeResponses[keyof MailScheduledChangeResponses];
 
 export type MailSendData = {
     body: MailSendRequest;

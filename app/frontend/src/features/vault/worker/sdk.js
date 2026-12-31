@@ -4,6 +4,7 @@ import * as sdk from '@bitwarden/sdk-internal';
 import * as glue from '@bitwarden/sdk-internal/bitwarden_wasm_internal_bg.js';
 import wasmUrl from '@bitwarden/sdk-internal/bitwarden_wasm_internal_bg.wasm?url';
 import {resetAuthDiagnostics,authDiagnosticMessage} from './auth-diagnostics.js';
+import {iconScope,openIcons,sealIcons} from './icon-snapshot.ts';
 let ready;
 export function initSdk(){
   if(!ready){
@@ -42,6 +43,7 @@ const stable=(v)=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(
 const deviceId=crypto.randomUUID();
 export class VaultSession {
   #base;#sdk;#client;#managed;#bridge;#token;#expires;#email;#unlockData;#accountState;#userId;#pre;#repo;#folderRepo;#snapshots=new Map();#locked=true;
+  #iconScope;
   constructor(base=location.origin+'/vault'){
     const u=new URL(base);
     if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||!['/','/vault','/vault/'].includes(u.pathname))throw new Error('保险库地址无效。');
@@ -123,6 +125,18 @@ export class VaultSession {
     const result=await this.#client.vault().ciphers().decrypt_list_full_with_failures(sync.ciphers??[]);
     return {items:result.successes??[],failures:(result.failures??[]).length,folders:this.#client.vault().folders().decrypt_list(sync.folders??[])};
   }
+  async icons(kind,value){
+    this.#checkWrite();
+    if(kind==='iconScope'){
+      const scope=await iconScope(value,this.#base,this.#userId,this.#email);
+      if(this.#iconScope&&this.#iconScope!==scope)throw Error();
+      return this.#iconScope=scope;
+    }
+    if(!this.#iconScope)throw Error();
+    const local=this.#client.crypto();
+    try{return kind==='iconSeal'?sealIcons(local,this.#iconScope,value):openIcons(local,this.#iconScope,value);}
+    finally{local.free();}
+  }
   captureEdit(item){return this.#snapshots.get(item.id);}
   get email(){return this.#email;}
   get locked(){return this.#locked;}
@@ -182,7 +196,7 @@ export class VaultSession {
     }
   }
   destroy(){
-    this.#locked=true;this.#snapshots.clear();this.#bridge?.clear();this.#bridge=undefined;
+    this.#locked=true;this.#iconScope=undefined;this.#snapshots.clear();this.#bridge?.clear();this.#bridge=undefined;
     try{this.#client?.free()}catch{}try{this.#managed?.free()}catch{}
     this.#client=this.#managed=this.#repo=this.#folderRepo=this.#token=this.#expires=this.#email=this.#unlockData=this.#accountState=this.#userId=this.#pre=undefined;
   }

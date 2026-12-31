@@ -37,21 +37,7 @@ export function formatLocalSchedule(date: Date): string {
   return `${localClockFormat.format(date)} · ${utcOffsetLabel(-date.getTimezoneOffset())}`;
 }
 
-export interface MailScheduleChoice {
-  key: 'hour' | 'tomorrow';
-  label: string;
-  at: number;
-}
-
-export function mailScheduleChoices(now: Date = new Date()): MailScheduleChoice[] {
-  const tomorrow = new Date(now);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  tomorrow.setHours(9, 0, 0, 0);
-  return [
-    { key: 'hour', label: '1 小时后', at: now.getTime() + 60 * 60 * 1000 },
-    { key: 'tomorrow', label: '明天 09:00', at: tomorrow.getTime() },
-  ];
-}
+export { scheduleChoices as mailScheduleChoices, type ScheduleChoice as MailScheduleChoice } from '../../lib/scheduled-send.ts';
 
 export interface SchedulableMail {
   folder: string;

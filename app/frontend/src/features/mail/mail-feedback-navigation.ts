@@ -8,6 +8,7 @@ import { writeMailFolderToUrl } from './mail-location';
 // No draft, job or account data is written into the URL or browser history.
 type MailTarget =
   | { mailbox: string; folder: '已发送'; jobId: string | null }
+  | { mailbox: string; folder: '定时发送' }
   | { mailbox: string; folder: '草稿'; id: string; updatedAt: number };
 const subscribers = new Set<() => void>();
 let pending: MailTarget | null = null;

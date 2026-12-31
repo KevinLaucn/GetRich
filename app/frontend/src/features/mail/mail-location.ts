@@ -28,7 +28,7 @@ export const mailFolderRoutes: MailFolderRouteTuple[] = [
 ];
 
 export const isPlannedMailFolder = (slug: string): boolean =>
-  slug === 'scheduled' || slug === 'reminders';
+  slug === 'reminders';
 
 const folderToSlug = new Map(mailFolderRoutes.map(([name, , slug]) => [name, slug]));
 const slugToFolder = new Map(
@@ -39,7 +39,7 @@ export function readMailFolderFromUrl({ onlyLive = false }: { onlyLive?: boolean
   if (typeof window === 'undefined') return defaultMailFolder;
   const slug = readMailTab();
   const match = slug ? slugToFolder.get(slug) : null;
-  if (!match || isPlannedMailFolder(match.slug) || (onlyLive && !match.liveView && match.slug !== 'drafts'))
+  if (!match || isPlannedMailFolder(match.slug) || (onlyLive && !match.liveView && match.slug !== 'drafts' && match.slug !== 'scheduled'))
     return defaultMailFolder;
   return match.name;
 }

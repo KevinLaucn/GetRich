@@ -13,6 +13,7 @@ pub mod labels;
 pub mod mail;
 pub mod mail_conversations;
 pub(crate) mod mail_drafts;
+mod mail_scheduled;
 mod mail_translation;
 pub mod meta_auth;
 mod meta_webhook;
@@ -441,6 +442,7 @@ pub fn build_openapi_router(
             )
             .routes(routes!(mail::get_send_status))
             .routes(routes!(mail::get_send_history))
+            .routes(routes!(mail_scheduled::list, mail_scheduled::change))
             .routes(routes!(mail::post_send_cancel))
             .routes(routes!(mail::post_send_release))
             .routes(routes!(mail::post_sender_name))

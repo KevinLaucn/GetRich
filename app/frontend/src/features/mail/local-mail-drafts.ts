@@ -48,6 +48,7 @@ export interface MailDraftIndexRow {
   bodyHasMore: boolean;
   attachmentCount: number;
   sendIntent?: string;
+  scheduledAt?: string;
 }
 
 function indexDraft(row: StoredMailDraft, scope: readonly string[]): MailDraftIndexRow & { intentLookup?: string[] } {
@@ -63,6 +64,7 @@ function indexDraft(row: StoredMailDraft, scope: readonly string[]): MailDraftIn
     bodyPreview: body.slice(0, previewLimit), bodyHasMore: body.length > previewLimit,
     attachmentCount: (draft?.files?.length ?? 0) + (draft?.localAttachments?.length ?? 0),
     sendIntent: composer.retryPayload?.requestKey,
+    ...(composer.retryPayload?.scheduledAt ? { scheduledAt: composer.retryPayload.scheduledAt } : {}),
     ...(composer.retryPayload?.requestKey ? { intentLookup: [...scope, row.id] } : {}),
   };
 }
@@ -426,12 +428,13 @@ export function localMailDraftStore(owner: string, mailbox: string) {
         return () => request.result;
       });
     },
-    async findReply(thread: string, message: string) {
+    async findReply(thread: string, message: string, isReserved?: (key: string) => boolean) {
       // Inspect one mailbox snapshot, including drafts saved by another window.
       // Older indexes lack a source id. Verify candidates against the saved original.
       return transaction('readonly', [indexName, storeName], (tx) => {
         let match: StoredMailDraft | 'multiple' | undefined;
         let pending = false;
+        let needsReservationCheck = false;
         const rows = tx.objectStore(indexName).getAll(range()) as IDBRequest<MailDraftIndexRow[]>;
         rows.onsuccess = () => {
           for (const row of rows.result) {
@@ -451,12 +454,23 @@ export function localMailDraftStore(owner: string, mailbox: string) {
                   (spec.localDraftMailbox && spec.localDraftMailbox !== mailbox) ||
                   (spec.localDraftId && spec.localDraftId !== row.id) ||
                   spec.original?.id !== message || (spec.sourceMessageId && spec.sourceMessageId !== message)) return;
+              // An admitted future reservation has left Drafts. Unknown,
+              // in-flight or elapsed intents must still protect the reply.
+              if (row.scheduledAt && row.sendIntent && spec.retryPayload?.scheduledAt &&
+                  spec.retryPayload.requestKey === row.sendIntent) {
+                if (!isReserved) {
+                  needsReservationCheck = true;
+                  return;
+                }
+                if (isReserved(row.sendIntent)) return;
+              }
               if (row.sendIntent || spec.retryPayload) pending = true;
               else if (spec.draft) match = match ? 'multiple' : saved;
             };
           }
         };
-        return (): StoredMailDraft | 'multiple' | 'pending' | undefined => match ?? (pending ? 'pending' : undefined);
+        return (): StoredMailDraft | 'multiple' | 'pending' | 'check-reservation' | undefined =>
+          match ?? (pending ? 'pending' : needsReservationCheck ? 'check-reservation' : undefined);
       });
     },
     async update(id: string, apply: (previous?: StoredMailDraft) => StoredMailDraft | undefined): Promise<(MailDraftIndexRow & { cleanupPending?: boolean }) | undefined> {

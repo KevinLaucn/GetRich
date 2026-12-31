@@ -8,7 +8,7 @@ use getrich_core::contracts::{
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::validation::is_thread_id;
 use getrich_db::gmail::StoredGmailAccount;
-use getrich_db::jobs::{BackgroundJobQueue, SYSTEM_WORKSPACE_ID};
+use getrich_db::jobs::{BackgroundJobQueue, JobTime, SYSTEM_WORKSPACE_ID};
 use getrich_integrations::gmail::types::{GmailError, GmailErrorKind, GmailSettings};
 use getrich_integrations::gmail::{
     OutboundAttachment, OutboundMimeSpec, RequestPriority, build_outbound_mime, decode_base64url,
@@ -2227,6 +2227,28 @@ fn insert_tracking_pixel(html: &mut String, pixel: &str, reply: bool) {
     }
 }
 
+pub fn schedule_scope(
+    crypto: &CredentialCrypto,
+    owner: &str,
+    app: &str,
+    region: &str,
+    grant: &str,
+    account: Uuid,
+    generation: i32,
+) -> String {
+    crypto.stable_id(
+        "mail-scheduled-send",
+        &[
+            owner,
+            app,
+            region,
+            grant,
+            &account.to_string(),
+            &generation.to_string(),
+        ],
+    )
+}
+
 pub async fn enqueue_gmail_send(
     state: &AppState,
     account: &StoredGmailAccount,
@@ -2656,10 +2678,44 @@ pub async fn enqueue_gmail_send(
 
     let queue = BackgroundJobQueue::new(store.pool().clone(), SYSTEM_WORKSPACE_ID, "mail_send")
         .map_err(|_| "database_unavailable")?;
-    let run_at = chrono::Utc::now() + chrono::Duration::seconds(i64::from(undo_seconds.max(0)));
     let subject_ref = format!("mail/{}/{}", account.account_id, req.request_key);
-    let payload_val = serde_json::to_value(&job_payload).map_err(|_| "invalid_mail_input")?;
+    let mut payload_val = serde_json::to_value(&job_payload).map_err(|_| "invalid_mail_input")?;
+    let run_at = if let Some(raw) = &req.scheduled_at {
+        let crypto = state.crypto.as_ref().ok_or("database_unavailable")?;
+        let scope = schedule_scope(
+            crypto,
+            owner_scope,
+            app_id,
+            region,
+            &account.grant_id,
+            account_uuid,
+            auth_gen,
+        );
+        payload_val["scheduledSend"] = getrich_db::jobs::scheduled::metadata(
+            &scope,
+            serde_json::json!({
+                "subject": &spec.subject,
+                "to": spec.to.iter().map(|(_, address)| address).collect::<Vec<_>>(),
+                "kind": req.kind,
+                "fileCount": spec.attachments.iter().filter(|f| !f.is_inline).count(),
+            }),
+        );
+        // PostgreSQL rechecks the window at commit, after any lock waits.
+        JobTime::At(
+            getrich_core::contracts::scheduled_send::instant(raw).ok_or("invalid_mail_input")?,
+        )
+    } else {
+        JobTime::AfterSeconds(undo_seconds.max(0) as u32)
+    };
 
+    let admission_error = |error| match error {
+        getrich_db::pool::DbError::Sqlx(sqlx::Error::Database(err))
+            if err.constraint() == Some("scheduled_send_window") =>
+        {
+            "invalid_mail_input"
+        }
+        _ => "database_unavailable",
+    };
     let outcome = if let Some(ref draft) = req.draft {
         let local_draft_id = Uuid::parse_str(&draft.local_id).map_err(|_| "invalid_mail_input")?;
         let source = getrich_db::jobs::MailDraftSendSource {
@@ -2693,7 +2749,7 @@ pub async fn enqueue_gmail_send(
                 Some(&staged),
             )
             .await
-            .map_err(|_| "database_unavailable")?
+            .map_err(admission_error)?
             .ok_or("mail_draft_conflict")?
     } else {
         queue
@@ -2706,7 +2762,7 @@ pub async fn enqueue_gmail_send(
                 Some(&payload_val),
             )
             .await
-            .map_err(|_| "database_unavailable")?
+            .map_err(admission_error)?
     };
 
     if !outcome.created {
