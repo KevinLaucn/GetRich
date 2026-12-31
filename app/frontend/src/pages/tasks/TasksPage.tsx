@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
 } from 'lucide-react';
+import { useDateTimeState } from '@/lib/datetime';
 import { notify } from '@/components/common/notifications';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -261,12 +262,15 @@ function TasksWorkspace({
   );
   const mutations = useTaskMutations();
 
+  const { nowMs } = useDateTimeState();
+  const demoDayStart = liveMode ? 0 : new Date(nowMs).setHours(0, 0, 0, 0);
+
   // Compute demo filter counts & filtered list when not in liveMode
   const demoSummary = useMemo(() => {
     const total = demoTasks.length;
     const openCount = demoTasks.filter((t) => isTaskOpen(t.status)).length;
     const dueTodayCount = demoTasks.filter((t) =>
-      isTaskDueToday(t.dueAt, t.status),
+      isTaskDueToday(t.dueAt, t.status, demoDayStart),
     ).length;
     return {
       total,
@@ -280,13 +284,13 @@ function TasksWorkspace({
       completedCount: demoTasks.filter((t) => t.status === 'completed').length,
       cancelledCount: demoTasks.filter((t) => t.status === 'cancelled').length,
     };
-  }, [demoTasks]);
+  }, [demoDayStart, demoTasks]);
 
   const filteredDemoTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
     return demoTasks.filter((t) => {
       if (todoFilter === 'open' && !isTaskOpen(t.status)) return false;
-      if (todoFilter === 'due_today' && !isTaskDueToday(t.dueAt, t.status))
+      if (todoFilter === 'due_today' && !isTaskDueToday(t.dueAt, t.status, demoDayStart))
         return false;
       if (
         ['not_started', 'in_progress', 'waiting', 'completed', 'cancelled'].includes(
@@ -304,7 +308,7 @@ function TasksWorkspace({
         (t.orderRef ?? '').toLowerCase().includes(q)
       );
     });
-  }, [demoTasks, todoFilter, search]);
+  }, [demoDayStart, demoTasks, todoFilter, search]);
 
   const liveTasks = useMemo(
     () => listQuery.data?.pages.flatMap((p) => p.items) ?? [],
