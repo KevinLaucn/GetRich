@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.108] - 2027-01-01
+
+### 修复
+
+- 降低服务端注册聊天路由时的栈占用，修复网站聊天集成测试在初始化时栈溢出的问题。
+
 ## [0.1.107] - 2027-01-01
 
 ### 新增

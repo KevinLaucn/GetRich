@@ -234,55 +234,8 @@ pub fn build_openapi_router(
                 shipping_integrations::get_tools_settings,
                 shipping_integrations::update_tools_settings
             ))
-            .routes(routes!(shipping_integrations::quote_shipping_tool_rates))
-            .routes(routes!(
-                social_inbox::get_configuration,
-                social_inbox::put_configuration
-            ))
-            .routes(routes!(social_inbox::patch_channel_configuration))
-            .routes(routes!(social_inbox::get_inbox))
-            .routes(routes!(social_inbox::post_inbox_page))
-            .routes(routes!(social_inbox::post_messages))
-            .routes(routes!(social_inbox::post_reply))
-            .routes(routes!(social_inbox::get_webhook_status))
-            .routes(routes!(chat::get_connections))
-            .routes(routes!(chat::put_native_website))
-            .routes(routes!(chat::post_native_website_mark_read))
-            .routes(routes!(chat::post_connection_mark_read))
-            .routes(routes!(chat::post_connection_changes))
-            .routes(routes!(chat::get_connection_capabilities))
-            .routes(routes!(chat::post_connection_conversations))
-            .routes(routes!(chat::post_connection_star))
-            .routes(routes!(chat::post_connection_messages))
-            .routes(routes!(chat::post_connection_participant))
-            .routes(routes!(chat::post_connection_send))
-            .routes(routes!(chat_media::upload))
-            .routes(routes!(chat_media::download))
-            .routes(routes!(chat::post_connection_send_intent))
-            .routes(routes!(chat::post_connection_resolve_send_intent))
-            .routes(routes!(
-                meta_auth::get_meta_facebook_config,
-                meta_auth::put_meta_facebook_config
-            ))
-            .routes(routes!(meta_auth::start_meta_facebook_oauth))
-            .routes(routes!(
-                meta_auth::get_facebook_webhook,
-                meta_auth::configure_facebook_webhook
-            ))
-            .routes(routes!(
-                meta_auth::get_meta_instagram_config,
-                meta_auth::put_meta_instagram_config
-            ))
-            .routes(routes!(meta_auth::start_meta_instagram_oauth))
-            .routes(routes!(threads::configuration, threads::configure))
-            .routes(routes!(threads::start))
-            .routes(routes!(threads::refresh))
-            .routes(routes!(whatsapp::configuration, whatsapp::configure))
-            .routes(routes!(whatsapp::verify))
-            .routes(routes!(whatsapp::templates::list))
-            .routes(routes!(whatsapp::templates::create))
-            .routes(routes!(whatsapp::templates::send))
-            .routes(routes!(whatsapp::templates::reconcile))
+            .routes(routes!(shipping_integrations::quote_shipping_tool_rates));
+        router = register_chat_routes(router)
             .routes(routes!(
                 account::get_frankfurter,
                 account::patch_frankfurter
@@ -465,6 +418,59 @@ pub fn build_openapi_router(
     }
 
     router
+}
+
+// Keep chat route registration in a separate stack frame in debug builds.
+fn register_chat_routes(router: OpenApiRouter<Arc<AppState>>) -> OpenApiRouter<Arc<AppState>> {
+    router
+        .routes(routes!(
+            social_inbox::get_configuration,
+            social_inbox::put_configuration
+        ))
+        .routes(routes!(social_inbox::patch_channel_configuration))
+        .routes(routes!(social_inbox::get_inbox))
+        .routes(routes!(social_inbox::post_inbox_page))
+        .routes(routes!(social_inbox::post_messages))
+        .routes(routes!(social_inbox::post_reply))
+        .routes(routes!(social_inbox::get_webhook_status))
+        .routes(routes!(chat::get_connections))
+        .routes(routes!(chat::put_native_website))
+        .routes(routes!(chat::post_native_website_mark_read))
+        .routes(routes!(chat::post_connection_mark_read))
+        .routes(routes!(chat::post_connection_changes))
+        .routes(routes!(chat::get_connection_capabilities))
+        .routes(routes!(chat::post_connection_conversations))
+        .routes(routes!(chat::post_connection_star))
+        .routes(routes!(chat::post_connection_messages))
+        .routes(routes!(chat::post_connection_participant))
+        .routes(routes!(chat::post_connection_send))
+        .routes(routes!(chat_media::upload))
+        .routes(routes!(chat_media::download))
+        .routes(routes!(chat::post_connection_send_intent))
+        .routes(routes!(chat::post_connection_resolve_send_intent))
+        .routes(routes!(
+            meta_auth::get_meta_facebook_config,
+            meta_auth::put_meta_facebook_config
+        ))
+        .routes(routes!(meta_auth::start_meta_facebook_oauth))
+        .routes(routes!(
+            meta_auth::get_facebook_webhook,
+            meta_auth::configure_facebook_webhook
+        ))
+        .routes(routes!(
+            meta_auth::get_meta_instagram_config,
+            meta_auth::put_meta_instagram_config
+        ))
+        .routes(routes!(meta_auth::start_meta_instagram_oauth))
+        .routes(routes!(threads::configuration, threads::configure))
+        .routes(routes!(threads::start))
+        .routes(routes!(threads::refresh))
+        .routes(routes!(whatsapp::configuration, whatsapp::configure))
+        .routes(routes!(whatsapp::verify))
+        .routes(routes!(whatsapp::templates::list))
+        .routes(routes!(whatsapp::templates::create))
+        .routes(routes!(whatsapp::templates::send))
+        .routes(routes!(whatsapp::templates::reconcile))
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
