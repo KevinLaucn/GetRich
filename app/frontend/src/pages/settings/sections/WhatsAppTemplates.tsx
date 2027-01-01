@@ -55,8 +55,10 @@ function NewTemplate({ action, revision, done }: { action: Action; revision: str
   const [examples, setExamples] = useState<string[]>([]);
   const slots = Array.from(body.matchAll(/\{\{(\d+)\}\}/g));
   const count = slots.length;
+  // Match Rust's Unicode scalar count rather than the textarea's UTF-16 limit.
+  const bodyTooLong = Array.from(body).length > 1024;
   const valid = /^[a-z0-9_]{1,128}$/.test(name) && /^[a-zA-Z_]{2,12}$/.test(language)
-    && !!body.trim() && count <= 10 && slots.every((slot, index) => slot[1] === String(index + 1))
+    && !!body.trim() && !bodyTooLong && count <= 10 && slots.every((slot, index) => slot[1] === String(index + 1))
     && !/[{}]/.test(body.replace(/\{\{\d+\}\}/g, '')) && complete(examples, count);
   return <>
     <Field id="waTemplateName" label="模板名称" value={name} change={setName} disabled={action.busy} placeholder="小写字母、数字和下划线" />
@@ -69,8 +71,12 @@ function NewTemplate({ action, revision, done }: { action: Action; revision: str
     </div>
     <div className="integration-form-row">
       <label htmlFor="waTemplateBody">正文</label>
-      <WorkspaceTextarea id="waTemplateBody" rows={4} maxLength={1024} value={body} disabled={action.busy}
-        placeholder="按顺序插入 {{1}}、{{2}} 等参数，最多 10 个" onChange={event => setBody(event.currentTarget.value)} />
+      <div className="min-w-0">
+        <WorkspaceTextarea id="waTemplateBody" rows={4} value={body} disabled={action.busy}
+          aria-invalid={bodyTooLong || undefined} aria-describedby={bodyTooLong ? "waTemplateBodyLength" : undefined}
+          placeholder="按顺序插入 {{1}}、{{2}} 等参数，最多 10 个" onChange={event => setBody(event.currentTarget.value)} />
+        {bodyTooLong && <small id="waTemplateBodyLength" className="text-muted-foreground">正文最多 1024 字。</small>}
+      </div>
     </div>
     <Variables examples busy={action.busy} count={Math.min(10, count)} values={examples} update={setExamples} />
     {body.trim() && <div className="integration-form-row">
