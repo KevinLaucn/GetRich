@@ -1513,6 +1513,13 @@ integrationAudit: try {
     await check("!!document.querySelector('#waTemplateName')");
     await enter('#waTemplateName','order_confirmed');
     await enter('#waTemplateLanguage','en_US');
+    const unicodeBody = '😀'.repeat(1024);
+    await evaluate("document.querySelector('#waTemplateBody').focus()");
+    await call('Input.insertText', { text: unicodeBody });
+    await check("document.querySelector('#waTemplateBody').value===" + JSON.stringify(unicodeBody));
+    await check('!' + buttonByText('提交审核') + '.disabled');
+    await call('Input.insertText', { text: 'a' });
+    await check(buttonByText('提交审核') + ".disabled && document.querySelector('#waTemplateBody').getAttribute('aria-invalid')==='true'");
     await enter('#waTemplateBody','Order {{2}} was confirmed.');
     await check(buttonByText('提交审核')+".disabled");
     await enter('#waTemplateBody','Order {{1}} was confirmed.');
