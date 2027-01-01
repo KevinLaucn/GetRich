@@ -90,6 +90,10 @@ try {
       const options = new URL(location.href).searchParams;
       const mode = options.get('mode') || 'live';
       const fail = options.has('fail');
+      if (options.has('midnight')) {
+        window.taskFixtureTime = Date.parse('2026-12-30T23:58:00Z');
+        Date.now = () => window.taskFixtureTime;
+      }
       localStorage.setItem('fcj-account-profile:' + email, JSON.stringify({ dataSource: mode }));
       const calls = window.taskFixtureCalls = [];
       const fixture = {
@@ -178,8 +182,19 @@ try {
   );
   assert.equal(await evaluate(includes('核对 PO-2026-0418')), false);
 
-  await navigate('mode=sample');
+  await call('Emulation.setTimezoneOverride', { timezoneId: 'UTC' });
+  await navigate('mode=sample&midnight');
   await check(includes('核对 PO-2026-0418'));
+  assert.deepEqual(await callLog(), []);
+  const todayFilter = "document.querySelector('nav button[data-workspace-row=due_today]')";
+  const demoTask = includes('跟进 Willow Co. 亚克力立牌 500 件报价');
+  await check(`!!${todayFilter}`);
+  await evaluate(`${todayFilter}.click()`);
+  await check(`${todayFilter}?.getAttribute('aria-current')==='page' && !${demoTask}`);
+  // Use the existing visibility-resume clock event; leave the route and filter intact.
+  await evaluate("window.taskFixtureTime=Date.parse('2026-12-31T00:01:00Z'); document.dispatchEvent(new Event('visibilitychange'))");
+  await check(demoTask);
+  assert.match(await evaluate(`${todayFilter}.textContent.trim()`), /1$/);
   assert.deepEqual(await callLog(), []);
   await navigate('mode=empty');
   await check(includes('您可以直接新建待办'));
