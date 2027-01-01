@@ -27,12 +27,13 @@ export function scheduleInstant(
   };
   if (initialAt !== undefined && Number.isFinite(initialAt)) {
     const initial = getLocalDateParts(new Date(initialAt), timeZone);
-    if (initial.dateKey === day && initial.hour === hour) {
-      if (initial.minute === minute) return initialAt;
-      // Advance within the original occurrence, including non-hour folds.
-      // A minute edit resets seconds. Check the result against the zone in
-      // case moving across the transition changed the offset.
-      const edited = (Math.floor(initialAt / 60_000) + minute - initial.minute) * 60_000;
+    if (initial.dateKey === day) {
+      if (initial.hour === hour && initial.minute === minute) return initialAt;
+      // Keep the original offset across the entire repeated interval, which
+      // can span multiple hours. Edits reset seconds; a candidate that no
+      // longer maps to the selected wall time falls back to normal resolution.
+      const deltaMinutes = (hour - initial.hour) * 60 + minute - initial.minute;
+      const edited = (Math.floor(initialAt / 60_000) + deltaMinutes) * 60_000;
       if (matches(edited)) return edited;
     }
   }

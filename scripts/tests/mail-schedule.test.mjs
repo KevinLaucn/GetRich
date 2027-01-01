@@ -130,3 +130,16 @@ test('the shared scheduling window excludes invalid, expired or overly distant i
     assert.equal(canScheduleAt(value, now), false);
   }
 });
+
+test('rescheduling across hours within a two-hour fold keeps the original occurrence', () => {
+  const zone = 'Antarctica/Troll';
+  const day = '2027-10-31';
+  const before = Date.parse('2027-10-30T22:00Z');
+  const first = Date.parse('2027-10-30T23:30:42Z');
+  const second = Date.parse('2027-10-31T01:30:42Z');
+  assert.equal(scheduleInstant(day, '01:30', zone, second, before), second);
+  assert.equal(scheduleInstant(day, '02:30', zone, first, before), Date.parse('2027-10-31T00:30Z'));
+  assert.equal(scheduleInstant(day, '02:30', zone, second, before), Date.parse('2027-10-31T02:30Z'));
+  // After the fold, the old offset is invalid and normal resolution finds the unique time.
+  assert.equal(scheduleInstant(day, '03:30', zone, first, before), Date.parse('2027-10-31T03:30Z'));
+});
