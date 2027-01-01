@@ -321,6 +321,17 @@ pub async fn remember_inbound(
     if store(state).is_err() || thread.len() > 512 || thread.contains('\0') {
         return Ok(());
     }
+    // Unlike a refreshable media URL, a Cloud media ID is only supplied by
+    // the webhook. A late delivery must not start a fresh seven-day period.
+    let cloud_event_at = if event.provider == Provider::Meta
+        && event.channel == Some(getrich_core::chat::ChatChannel::Whatsapp)
+    {
+        event
+            .event_ms
+            .and_then(chrono::DateTime::from_timestamp_millis)
+    } else {
+        None
+    };
     let context = EncryptionContext {
         purpose: "chat-media",
         workspace_id: &scope.0.to_string(),
@@ -349,6 +360,7 @@ pub async fn remember_inbound(
             &mut **tx,
             scope,
             db::RemotePart {
+                cloud_event_at,
                 thread,
                 mid: &hash,
                 id,
@@ -458,6 +470,7 @@ pub async fn history(
             };
             let key = object_key(scope(c), id, "media");
             let part = db::RemotePart {
+                cloud_event_at: None,
                 thread,
                 mid: &mid,
                 part: index as i32,
@@ -522,6 +535,21 @@ async fn from_origin(
         .decrypt(secret, &ctx)
         .map_err(unavailable)?;
     let origin: Origin = serde_json::from_str(&plain).map_err(unavailable)?;
+    if super::whatsapp::is_cloud(c) {
+        let id = origin
+            .url
+            .as_deref()
+            .filter(|v| getrich_integrations::whatsapp::valid_id(v))
+            .ok_or(Error::InvalidTarget)?;
+        let bytes = getrich_integrations::whatsapp::download_media(
+            &super::routing::meta_http_client()?,
+            access_token,
+            &c.provider_account_id,
+            id,
+        )
+        .await?;
+        return Ok(bytes.into());
+    }
     if let Some(url) = origin.url
         && let Ok(data) = pull(c, &url).await
     {
@@ -580,12 +608,27 @@ pub(crate) async fn download(
         bytes
     } else {
         let source = file.sealed.ok_or(Error::InvalidTarget)?;
-        let bytes = tokio::time::timeout(
+        let bytes = match tokio::time::timeout(
             Duration::from_secs(18),
             from_origin(state, c, &source, &access.auth.access_token),
         )
         .await
-        .map_err(unavailable)??;
+        .map_err(unavailable)?
+        {
+            Ok(data) => data,
+            Err(error) => {
+                if super::whatsapp::is_cloud(c) {
+                    super::meta_lifecycle::record_meta_request_error(
+                        state,
+                        c,
+                        access.revision,
+                        &error,
+                    )
+                    .await;
+                }
+                return Err(error);
+            }
+        };
         let (meta, _) = metadata(c, id, &file.meta.filename, &bytes, false).await?;
         storage.put(db, c, &file.key, &meta, bytes.clone()).await?;
         file.meta = meta;

@@ -36,7 +36,10 @@ npm run build
 
 CRM 设置与搜索详情运行 `node scripts/browser/crm-settings.mjs`，聊天数据与图片预览运行 `node scripts/browser/focus-audit.mjs --chat-data-only`，邮件撤销与切换发件人运行 `node scripts/browser/focus-audit.mjs --mail-send-queue`。脚本使用隔离的 Chrome 配置及测试数据，不访问真实客户、邮箱或外部集成。
 
-Zernio 的集成配置、Chat 收发与部署边界见 [Zernio 接入](zernio.md)。集成设置用 `node scripts/browser/integration-settings.mjs` 验收；脚本隔离浏览器、拦截业务请求，不触发真实外部连接。
+集成设置在隔离浏览器中拦截业务请求，不触发真实外部连接。启动 Vite 时设置 `GETRICH_PRODUCTION_BUILD=1 FACAI_ACCOUNT_API_BUILD=1`，将 `GETRICH_BROWSER_BASE_URL` 指向预览地址。按构建分别运行 `node scripts/browser/integration-settings.mjs`，每次选一组参数。
+
+- 默认构建使用 `--official-channels-only`、`--threads-only`、`--wechat-bot`、`--whatsapp-cloud-only` 和 `--whatsapp-cloud-only --desktop`。
+- 兼容构建在启动 Vite 时额外设置 `VITE_GETRICH_ZERNIO_SETTINGS=1`，分别执行无参数、`--channels-only`、`--dialog-loading-layout` 和 `--meta-scope-only`。配置与部署边界见 [Zernio 接入](zernio.md)。
 
 Docker 和 Windows 只在 `main` 构建。PR、其他分支和标签推送均不触发构建。Docker 保留手动运行入口，选择其他分支或标签时跳过全部任务。
 
@@ -124,7 +127,7 @@ npx shadcn@latest add @reui/accordion
 - 写信、回复和转发复用共用编辑器和现有弹窗。真实草稿保存在本机，定时邮件由服务端队列执行，受理后按任务状态核对。演示模式仅在本机模拟。时间控件与窄窗预约运行 `node scripts/browser/mail-reader.mjs --scheduled-send-only`，可追加 `--desktop` 验证模拟桌面桥，追加 `--scheduled-response-loss` 验证受理后响应丢失。列表、管理和草稿恢复运行 `node scripts/browser/mail-local-drafts.mjs --scheduled`。
 - 列表分页与滚动恢复参见[共享列表规范](architecture.md)。行菜单、键盘快捷键和详情操作共用已有配置，具体能力由真实账号权限和当前视图决定。
 - 在开启账号 API 的隔离构建上设置 `GETRICH_PREVIEW_URL`，运行 `node scripts/browser/mail-reader.mjs --crm-link-on-demand`。模拟从邮件关联 Instagram、Facebook，验证折叠、筛选、独立详情和原会话双向跳转。测试不访问真实邮箱或社媒。
-- Chat 通过 Chat Core 按连接接入独立站、Facebook、Instagram 和 Zernio，按渠道能力展示会话、历史、回复和附件。联系人匹配与头像展示复用全局组件。运行 `node scripts/browser/chat-workspace-unified.mjs --chat-profiles` 检查跨连接身份隔离、按需读取头像和权限降级。脚本使用隔离浏览器与模拟接口，真实平台另行验收。详见[会话契约](contracts/chat-conversations.md)与[通知边界](architecture.md#通知边界)。
+- Chat 通过 Chat Core 按连接接入独立站、Facebook、Instagram、WhatsApp Cloud、微信和 Zernio，按渠道能力展示会话、历史、回复和附件。联系人匹配与头像展示复用全局组件。运行 `node scripts/browser/chat-workspace-unified.mjs --chat-profiles` 检查跨连接身份隔离、按需读取头像和权限降级，使用 `--chat-sync` 检查消息与已读同步。脚本使用隔离浏览器与模拟接口，真实平台另行验收。详见[渠道能力](integrations/chat-core-review.md)、[会话契约](contracts/chat-conversations.md)与[通知边界](architecture.md#通知边界)。
 - 用开启账号 API 的隔离构建（`FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1`）及非 4178 的回环预览，设置 `GETRICH_PREVIEW_URL` 后运行 `node scripts/browser/mail-thread-preload.mjs`（深分页用 `--deep-list-only`）、`node scripts/browser/tasks-search.mjs`。这些脚本用模拟数据校验邮件只在打开后读取详情，以及待办快速输入、中文组词、取消旧请求和筛选隔离；不访问生产或真实邮箱。 同一预览运行 `node scripts/browser/settings-sections.mjs`，验证设置按子页拆包、慢加载时可继续导航、桌面只读取当前子项，以及首次打开招财 AI 前不请求其服务目录或历史。 同一用例验证设置不读取 CRM 快照，输入后才发起轻量客户搜索，并覆盖旧搜索取消、错误提示和公司详情跳转。
 
 邮件界面专项回归：`mail-thread-preload.mjs --deep-list-only` 校验被动只拉首屏与手动刷新已加载深页，`--cursor-expiry-only` 校验过期只恢复一次，`--list-search-large` 校验 2,500 行只渲染视口且不在搜索时重复解析全量日期。 `mail-reader.mjs --async-compose-source` 验证原文慢或失败时仍能编辑、不能误发，以及可以中止转发附件；`--body-before-media` 与 `--visible-read-only` 验证媒体按槽更新及可见已读。草稿使用同一隔离构建，指定 `GETRICH_BROWSER_BASE_URL` 后运行 `mail-local-drafts.mjs --draft-index` 校验迁移、编辑与发送隔离。

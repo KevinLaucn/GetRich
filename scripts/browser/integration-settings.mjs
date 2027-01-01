@@ -61,14 +61,45 @@ integrationAudit: try {
   });
   await call('Network.enable');
   // Limit the guard to runtime API calls; Vite also serves source modules with an /api/ segment.
-  await call('Network.setBlockedURLs', { urls: [new URL('/api/*', base).href, 'https://*/*'] });
+  await call('Network.setBlockedURLs', {
+    // The older substring matcher also matches https license comments in bundled SVG data URLs.
+    urlPatterns: [{ urlPattern: 'data:*', block: false }],
+    urls: [new URL('/api/*', base).href, 'https://*/*'],
+  });
   await call('Page.addScriptToEvaluateOnNewDocument', {
     source: `{
-      const email='zernio@example.test';
+      const channelScenario=sessionStorage.getItem('channel-scenario')||${JSON.stringify(process.argv.includes('--whatsapp-cloud-only')?'cloud':null)};
+      const email=channelScenario?'channels-'+channelScenario+'@example.test':'settings@example.test';
       const dataSource=sessionStorage.getItem('fixture-mode')||'live';
       sessionStorage.setItem('fcj-demo-session-v1', JSON.stringify({email}));
       localStorage.setItem('fcj-account-profile:'+email, JSON.stringify({dataSource}));
       const native=window.fetch;
+      if (${process.argv.includes('--whatsapp-cloud-only') && process.argv.includes('--desktop')}) {
+        const server='https://settings.example.test';
+        let subscription=0;
+        window.cloudBridge=[];
+        window.__TAURI_INTERNALS__={
+          transformCallback:()=>++subscription,unregisterCallback:()=>{},
+          invoke:async(command,args)=>{
+            if(command==='desktop_bootstrap_state')return {activeServer:server,activeAccount:[server,email]};
+            if(command==='desktop_restore_session')return true;
+            if(command==='plugin:event|listen')return ++subscription;
+            if(command==='desktop_get_settings')return {};
+            if(command==='desktop_http_request'){
+              if(args.serverUrl!==server)throw Error('Unexpected desktop server');
+              const {path,method,body}=args.request;
+              const url=new URL(path,server);
+              if(url.origin!==server)throw Error('Unexpected desktop path');
+              if(url.pathname.startsWith('/api/account/integrations/meta/whatsapp/')) {
+                cloudBridge.push(method+' '+url.pathname.split('/whatsapp/')[1]);
+              }
+              const res=await window.fetch(url.pathname+url.search,{method,body:body||undefined});
+              return {status:res.status,body:await res.text(),headers:Object.fromEntries(res.headers)};
+            }
+            return null;
+          }
+        };
+      }
       window.zernioChecks=0;
       window.zernioStatus={state:'not_configured'};
       window.integrationRequests=[];
@@ -111,11 +142,13 @@ integrationAudit: try {
         {id:'fixture-wa',channel:'whatsapp',label:'Studio Business'},
         {id:'fixture-fb',channel:'facebook',label:'Studio FB page'},
       ];
-      window.channelSettings={whatsapp:{enabled:false},facebook:{enabled:false},instagram:{enabled:false}};
+      // Missing preferences follow the first binding. An explicit pause survives account edits.
+      window.channelSettings={};
       window.inboxAccounts = [];
+      window.inboxRevision=crypto.randomUUID();
       window.accountsUnavailable = false;
       window.bindingWrites = [];
-      const channelFor = id => id === 'unavailable-fb' ? 'facebook' : socialAccounts.find(a => a.id === id)?.channel;
+      const channelFor = id => id === 'unavailable-fb' ? 'facebook' : id==='fixture-wa' ? 'whatsapp' : socialAccounts.find(a => a.id === id)?.channel;
       const buildInboxConfig=()=>{
         const channels=['instagram','facebook','whatsapp'].map(ch=>{
           const selectedCount=window.inboxAccounts.filter(id=>channelFor(id)===ch).length;
@@ -126,7 +159,7 @@ integrationAudit: try {
           configured:window.zernio.configured,
           serviceEnabled:window.zernio.enabled,
           accountsUnavailable:window.accountsUnavailable,
-          revision:'inbox-revision',
+          revision:window.inboxRevision,
           accounts:window.accountsUnavailable ? [] : socialAccounts.concat(window.extraAccounts ?? []),
           selectedAccountIds:[...window.inboxAccounts],
           channelSettings:channels,
@@ -179,6 +212,7 @@ integrationAudit: try {
         username:'fixture_threads',expiresAtMs:Date.now()+86400000,needsReauthorization:false
       };
       window.threadsRequests=[];
+      const waitForThreads=${process.argv.includes('--threads-only')} && location.search.includes('meta=denied');
       window.copiedText='';
       Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value)=>{window.copiedText=value;}}});
       const naMarketplaces=[{marketplaceId:'US-fixture',name:'United States',countryCode:'US',isParticipating:true},{marketplaceId:'CA-fixture',name:'Canada',countryCode:'CA',isParticipating:true}];
@@ -192,7 +226,7 @@ integrationAudit: try {
         health:'healthy',region:'na',clientId:'fixture-ads-client',profiles:[],revision:'fixture-ads-revision',
         callbackUrl:'https://test.example.test/api/integrations/amazon-ads/callback'};
       const shippingProviders=['ups','fedex','yuntu'];
-      if (${process.argv.includes("--channels-only") || process.argv.includes("--meta-scope-only")}) {
+      if (${process.argv.includes("--channels-only") || process.argv.includes("--meta-scope-only") || process.argv.includes("--official-channels-only")}) {
         window.zernio={...window.zernio,configured:true,revision:'rev-z1',hasApiKey:true};
         window.zernioStatus={state:'verified',accountCount:2,connectedCount:2,reconnectCount:0,parkedCount:0,
           authorizedAccounts:[{platform:'whatsapp',label:'Studio Business'},{platform:'facebook',label:'Studio FB page'}],
@@ -204,6 +238,57 @@ integrationAudit: try {
         updateAvailable:true,accounts:[{connectionId:'10000000-0000-4000-8000-000000000001',displayName:'旧账号',enabled:true,
           state:'expired',ownerHint:'***0001'}]};
       window.wechatFlow={cancelled:0,confirmed:0,renewals:[]};
+      const emptyCloud={revision:null,enabled:false,verified:false,connected:false,wabaId:'',phoneId:'',displayNumber:'',
+        testRecipient:'',hasCredentials:false,webhookUrl:'https://test.example.test/webhooks/meta/whatsapp'};
+      window.cloud={...emptyCloud};
+      window.cloudOps=[];
+      window.cloudPages=[];
+      window.cloudSends=[];
+      window.expectedCloudValue='1234';
+      window.cloudDeliveryStatus='sent';
+      window.cloudResolutions=[];
+      window.cloudUnresolved=null;
+      window.cloudTestAttempts=[];
+      window.cloudTestStatuses={};
+      window.delayCloudRead=channelScenario==='cloud';
+      const cloudTemplate={id:'1001',name:'order_ready',language:'en_US',category:'UTILITY',status:'APPROVED',
+        reason:null,body:'Order {{1}} is ready for pickup.',parameters:1};
+      window.cloudTemplates=[
+        cloudTemplate,
+        {...cloudTemplate,id:'1002',name:'delivery_update',body:'Track your delivery and save on your next order.',parameters:0,status:'REJECTED',reason:'INCORRECT_CATEGORY'},
+        {...cloudTemplate,id:'1003',name:'media_example',body:'Here is the print proof for your approval.',parameters:null},
+      ];
+      // Keep the synthetic provider state across page reloads within the same account.
+      const persistProviders=()=>{
+        if(channelScenario==='live') sessionStorage.setItem('channel-providers',JSON.stringify({meta,wechatBot,channelSettings,inboxRevision}));
+      };
+      if(channelScenario){
+        inboxAccounts.push('fixture-fb','fixture-wa');
+        channelSettings.whatsapp={enabled:true};
+        channelSettings.facebook={enabled:false};
+        if(channelScenario==='orphan'||channelScenario==='retired'){
+          socialAccounts.splice(0,1);
+          if(channelScenario==='retired')window.inboxAccounts=['fixture-fb'];
+        }
+        wechatBot.accounts[0].state='connected';
+        if(channelScenario==='live') Object.assign(window,JSON.parse(sessionStorage.getItem('channel-providers')||'{}'));
+        if(channelScenario==='paused'){
+          zernio.enabled=false;
+          zernioStatus={state:'disabled'};
+          wechatBot.accounts=[];
+          Object.assign(meta.instagram,{hasAccessToken:false,grants:[],connectedAccounts:0});
+        }
+        if(channelScenario==='expired'){
+          Object.assign(meta.instagram,{hasAccessToken:false,connectedAccounts:0});
+          Object.assign(meta.instagram.grants[0],{nonExpiring:false,expiresAtMs:Date.now()-60000});
+        }
+        if(channelScenario==='legacy-only') Object.assign(meta.facebook,{hasAccessToken:false,grants:[],connectedAccounts:0});
+        if(channelScenario==='partial'||channelScenario==='empty') {
+          const target=channelScenario==='partial'?meta.facebook:meta.instagram;
+          Object.assign(target,{configured:false,enabled:false,appId:null,configId:null,hasAppSecret:false,
+            hasAccessToken:false,hasVerifyToken:false,revision:null,connectedAccounts:0,grants:[]});
+        }
+      }
       const summary=(providerId, cfg)=>({providerId,enabled:cfg.enabled,configured:cfg.configured,health:cfg.health,runtimeState:!cfg.configured?'unconfigured':cfg.enabled?'active':'paused',revision:cfg.revision,capabilities:{...caps,canToggle:cfg.configured}});
       const lifecycleList=()=>({integrations:[
         {providerId:'gmail',enabled:window.gmail.enabled,configured:window.gmail.configured,health:window.gmail.configured?(window.gmail.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.gmail.configured?(window.gmail.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.gmail.configured?0:null,lastCheckedAt:null,updatedAt:null,revision:window.gmail.revision,capabilities:{...caps,canToggle:window.gmail.configured}},
@@ -225,7 +310,7 @@ integrationAudit: try {
         const readBody=async () => JSON.parse(await req.clone().text());
         if (pathname === '/api/account/integrations/amazon-ads' && method === 'GET') return Response.json(amazonAds);
         if(pathname==='/api/account/session') return Promise.resolve(sessionStorage.getItem('fixture-session-expired')
-          ? Response.json({error:'login_required'},{status:401}) : Response.json({email,isSuperAdmin:true,vaultwardenOrigin:window.vaultwarden.enabled?'https://vault.example.test/vault':undefined}));
+          ? Response.json({error:'login_required'},{status:401}) : Response.json({email,isSuperAdmin:channelScenario!=='viewer',vaultwardenOrigin:window.vaultwarden.enabled?'https://vault.example.test/vault':undefined}));
         if(pathname==='/api/account/integrations/vaultwarden'&&method==='GET') {
           const status = Number(sessionStorage.getItem('fixture-config-error'));
           if (status) return Response.json({error:status===403?'forbidden':'unavailable'}, {status});
@@ -241,19 +326,57 @@ integrationAudit: try {
         }
         if(pathname==='/api/account/integrations/vaultwarden/test'&&method==='POST') return Response.json({origin:'https://vault.example.test/vault',version:'1.38.0'});
         if(pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({}));
-        if(pathname==='/api/account/chat/connections') return Response.json({error:'not_found'},{status:404});
+        if(pathname==='/api/account/chat/connections'){
+          if(!channelScenario) return Response.json({error:'not_found'},{status:404});
+          const sources=Object.entries(meta).filter(([name,cfg])=>cfg.hasAccessToken || (channelScenario==='legacy-only' && name==='facebook'));
+          if(wechatBot.accounts.length) sources.push(['wechat',wechatBot]);
+          const restricted=channelScenario==='partial'?'instagram':channelScenario==='paused'?'facebook':null;
+          const connections=sources.map(([channel,cfg],index)=>({
+            connectionId:channel==='wechat'?cfg.accounts[0].connectionId:'20000000-0000-4000-8000-00000000000'+index,
+            provider:channel==='wechat'?'wechat_ilink':'meta',channel,displayName:channel,
+            providerAccountId:'fixture-'+channel,providerIntegrationRef:channel==='wechat'?'wechat-bot':'meta-'+channel,
+            workspaceId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',authGeneration:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+            configurationRevision:cfg.revision,enabled:cfg.enabled,createdAt:now,updatedAt:now,
+            authorizationState:channel===restricted?'insufficient_permissions':'authorized',
+            connectionState:!cfg.enabled?'disabled':channel===restricted?'pending_verification':'connected',
+            capabilities:{archiveConversation:false,editMessage:false,fileAttachments:false,historyPagination:false,
+              imageAttachments:false,initiateConversation:false,internalNotes:false,presence:false,readReceipts:false,
+              replyWindowEnforced:true,textReply:true,unsendMessage:false},
+          }));
+          if(channelScenario==='cloud' && cloud.hasCredentials) {
+            connections.push({...connections[0],provider:'meta',channel:'whatsapp',providerIntegrationRef:'meta-whatsapp',
+              connectionId:'40000000-0000-4000-8000-000000000001',providerAccountId:cloud.phoneId,nativeAccountRef:cloud.phoneId,
+              enabled:cloud.enabled,authorizationState:cloud.verified?'authorized':'unavailable',
+              connectionState:cloud.connected?'connected':cloud.enabled?'pending_verification':'disconnected',
+              displayName:cloud.displayNumber,configurationRevision:cloud.revision});
+          }
+          if(channelScenario==='partial-meta'){
+            const failed=connections.find(c=>c.channel==='facebook');
+            failed.authorizationState='unavailable';
+            failed.connectionState='disconnected';
+            return Response.json({connections,unavailableProviders:['meta']});
+          }
+          if(channelScenario==='legacy-only'){
+            const existing=connections.find(c=>c.channel==='facebook');
+            existing.provider='zernio';
+            existing.providerIntegrationRef='zernio';
+            existing.displayName='Existing FB account';
+          }
+          return Response.json({connections,unavailableProviders:[]});
+        }
         if(pathname==='/api/account/chat/inbox/configuration'){
           if(method==='PUT'){
             const input=await readBody();
-            if(input.revision!=='inbox-revision' || input.accountIds.some(x=>!socialAccounts.some(a=>a.id===x))) throw Error('Wrong inbox scope');
+            if(input.revision!==window.inboxRevision || input.accountIds.some(x=>!socialAccounts.some(a=>a.id===x))) throw Error('Wrong inbox scope');
             window.inboxAccounts=[...input.accountIds];
-            window.inboxBound=window.inboxAccounts.includes('fixture-wa');
+            window.inboxRevision=crypto.randomUUID();
+            window.inboxBound=window.inboxAccounts.includes('fixture-wa') && window.zernio.enabled && (window.channelSettings.whatsapp?.enabled ?? true);
           }
           return Response.json(buildInboxConfig());
         }
         if(pathname==='/api/account/chat/inbox/configuration/channel' && method==='PATCH'){
           const input=await readBody();
-          if(input.revision!=='inbox-revision') return Response.json({error:'integration_changed'},{status:409});
+          if(input.revision!==window.inboxRevision) return Response.json({error:'integration_changed'},{status:409});
           if(typeof input.enabled==='boolean'){
             window.channelSettings[input.channel]={enabled:input.enabled};
           }
@@ -264,17 +387,16 @@ integrationAudit: try {
             const valid=input.accountIds.filter(id=>socialAccounts.some(a=>a.id===id && a.channel===input.channel));
             if(valid.length!==input.accountIds.length) return Response.json({error:'inbox_account_unavailable'},{status:422});
             window.inboxAccounts=[...others,...valid];
-            if(!(input.channel in window.channelSettings) || valid.length>0 && !window.channelSettings[input.channel].enabled){
-              if(typeof input.enabled!=='boolean' && valid.length>0) window.channelSettings[input.channel]={enabled:true};
-            }
           }
-          window.inboxBound=window.inboxAccounts.includes('fixture-wa') && window.zernio.enabled && (window.channelSettings.whatsapp?.enabled ?? false);
+          window.inboxRevision=crypto.randomUUID();
+          persistProviders();
+          window.inboxBound=window.inboxAccounts.includes('fixture-wa') && window.zernio.enabled && (window.channelSettings.whatsapp?.enabled ?? true);
           const updated=buildInboxConfig();
           if(!input.accountIds?.length) updated.accounts=[];
           return Response.json(updated);
         }
         if(pathname==='/api/account/chat/inbox' || pathname==='/api/account/chat/inbox/page'){
-          const activeAccounts=socialAccounts.filter(a=>window.inboxAccounts.includes(a.id) && window.zernio.enabled && (window.channelSettings[a.channel]?.enabled ?? false));
+          const activeAccounts=socialAccounts.filter(a=>window.inboxAccounts.includes(a.id) && window.zernio.enabled && (window.channelSettings[a.channel]?.enabled ?? true));
           const waActive=activeAccounts.some(a=>a.id==='fixture-wa');
           return Response.json({accounts:activeAccounts,failedAccountIds:[],truncated:false,webhookChangeToken:window.inboxToken,
             conversations:waActive?[{id:'fixture-thread',accountId:'fixture-wa',channel:'whatsapp',name:'Live customer fixture',
@@ -412,17 +534,118 @@ integrationAudit: try {
           }
           return Response.json({active:!!window.facebookWebhook});
         }
+        if(pathname.startsWith('/api/account/integrations/meta/whatsapp/')){
+          const action=method+' '+pathname.split('/whatsapp/')[1];
+          cloudOps.push(action);
+          if(action==='GET configuration'){
+            if(window.delayCloudRead) await new Promise(resolve=>{window.finishCloudRead=()=>{window.delayCloudRead=false;resolve()}});
+            return Response.json(cloud);
+          }
+          const input=await readBody();
+          const message=action==='POST templates/reconcile'?input.message:input;
+          if((message.expectedRevision??null)!==cloud.revision)return Response.json({error:'integration_changed'},{status:409});
+          if(action==='PUT configuration'){
+            if(input.disconnect) window.cloud={...emptyCloud,revision:crypto.randomUUID()};
+            else {
+              if(!cloud.hasCredentials && (input.wabaId!=='100200300' || input.phoneId!=='400500600' ||
+                 input.accessToken!=='synthetic-cloud-token' || input.appSecret!=='synthetic-cloud-secret' ||
+                 input.verifyToken!=='synthetic-cloud-verify')) throw Error('Wrong Cloud configuration');
+              if(cloud.hasCredentials && (input.appSecret || input.accessToken || input.verifyToken)) throw Error('Unexpected Cloud credential replacement');
+              Object.assign(cloud,{enabled:input.enabled,wabaId:input.wabaId??cloud.wabaId,phoneId:input.phoneId??cloud.phoneId,
+                testRecipient:(input.testRecipient??cloud.testRecipient).replace(/^\\+/,''),hasCredentials:true,verified:input.enabled||cloud.verified,
+                displayNumber:input.enabled?'+1 202-555-0146':cloud.displayNumber,connected:false,revision:crypto.randomUUID()});
+            }
+            return Response.json(cloud);
+          }
+          if(!cloud.enabled||!cloud.verified)return Response.json({error:'integration_disabled'},{status:409});
+          if(action==='POST verify'){
+            if(Object.keys(input).length!==1)throw Error('Status verification must not rewrite configuration');
+            if(window.cloudVerifyError){
+              if(['whatsapp_token_invalid','whatsapp_phone_missing'].includes(cloudVerifyError))Object.assign(cloud,{verified:false,connected:false});
+              return Response.json({error:cloudVerifyError},{status:cloudVerifyError==='whatsapp_phone_missing'?409:502});
+            }
+            return Response.json(cloud);
+          }
+          if(action==='POST templates/list'){
+            cloudPages.push(input.after??null);
+            if(input.after==='fixture-page-2')return Response.json({items:[{...cloudTemplate,id:'1004',name:'delivery_reminder',status:'PENDING'}],after:null});
+            if(input.after)throw Error('Unknown after cursor');
+            return Response.json({items:cloudTemplates,after:'fixture-page-2'});
+          }
+          if(action==='POST templates'){
+            if(input.name!=='order_confirmed' || input.category!=='UTILITY' || input.language!=='en_US' ||
+               input.body!=='Order {{1}} was confirmed.' || JSON.stringify(input.examples)!=='["1234"]')throw Error('Wrong Cloud template');
+            const added={...cloudTemplate,id:'1005',name:input.name,body:input.body,status:'PENDING'};
+            cloudTemplates.unshift(added);
+            return Response.json({id:added.id,status:added.status});
+          }
+          if(action==='POST templates/send' || action==='POST templates/reconcile'){
+            if(message.id==='1010'){
+              if(message.name!=='hello_world'||message.language!=='en_US'||message.body!=='Hello World'||
+                 message.values.length!==0||!message.requestId||'to' in message||cloud.testRecipient!=='12025550198')throw Error('Wrong test template');
+              const prior=cloudTestStatuses[message.requestId];
+              if(action==='POST templates/reconcile'){
+                if(message.confirmed||input.resolution!==null)throw Error('Expected read-only lookup');
+                return Response.json({unresolvedRequestId:null,requestStatus:prior??null});
+              }
+              if(message.confirmed!==true)throw Error('Expected explicit confirmation');
+              cloudTestAttempts.push(message.requestId);
+              if(prior==='refused')return Response.json({error:'whatsapp_refused'},{status:502});
+              if(window.cloudTestError){
+                if(cloudTestError!=='whatsapp_unconfirmed')cloudTestStatuses[message.requestId]='refused';
+                return Response.json({error:cloudTestError},{status:502});
+              }
+              cloudTestStatuses[message.requestId]='accepted';
+              return Response.json({deliveryStatus:'accepted'});
+            }
+            if(message.id!==cloudTemplate.id || message.name!==cloudTemplate.name ||
+                message.language!==cloudTemplate.language || message.body!==cloudTemplate.body || message.values?.[0]!==expectedCloudValue ||
+                message.values.length!==1 || !message.requestId || cloud.testRecipient!=='12025550198' || 'to' in message) throw Error('Unexpected template recipient or content');
+            if(action==='POST templates/reconcile'){
+              if(cloudUnresolved && cloudUnresolved!==message.requestId)throw Error('Must look up the exact uncertain send');
+              if(window.acceptedButLost && !input.resolution){
+                return Response.json({unresolvedRequestId:null,requestStatus:message.requestId===window.acceptedButLost?'accepted':null});
+              }
+              if (input.resolution && window.blockEarlyResolution) {
+                return Response.json({error:'whatsapp_resolution_unavailable'},{status:409});
+              }
+              if(input.resolution===null){
+                if(message.confirmed!==false) throw Error('Lookup must not confirm anything');
+              }else{
+                if(message.confirmed!==true || !cloudUnresolved || message.requestId!==cloudUnresolved ||
+                  !['user_confirmed_sent','user_confirmed_not_sent'].includes(input.resolution)) throw Error('Wrong unresolved send');
+                cloudResolutions.push({requestId:message.requestId,resolution:input.resolution});
+                window.cloudUnresolved=null;
+              }
+              return Response.json({unresolvedRequestId:cloudUnresolved});
+            }
+            if(message.confirmed!==true) throw Error('Send requires explicit confirmation');
+            cloudSends.push(message.requestId);
+            if(window.loseCloudResponse){
+              window.acceptedButLost=message.requestId;
+              throw new TypeError('Fixture response lost after acceptance');
+            }
+            return Response.json({deliveryStatus:cloudDeliveryStatus});
+          }
+          throw Error('Unsupported WhatsApp request');
+        }
         if(pathname.startsWith('/api/account/integrations/meta/threads/')){
           const action=method+' '+pathname.split('/').at(-1);
           window.threadsRequests.push(action);
-          if(action==='GET configuration') return Response.json(window.threads);
+          if(action==='GET configuration') {
+            if(waitForThreads){
+              window.threadsReady??=new Promise(resolve=>{window.releaseThreads=resolve;});
+              await window.threadsReady;
+            }
+            return Response.json(window.threads);
+          }
           if(action==='GET start') return Response.json({authorizeUrl:'https://example.test/oauth/authorize'});
           const input=await readBody();
           if(input.expectedRevision!==window.threads.revision) return Response.json({error:'integration_changed'},{status:409});
           if(action==='POST refresh'){
             window.threads={...window.threads,username:'verified_threads',revision:crypto.randomUUID()};
           } else if(action==='PUT configuration'){
-            if(input.appSecret!==null && input.appSecret!=='fixture-replacement') throw Error('Unexpected secret');
+            if(input.appSecret!=null && input.appSecret!=='fixture-replacement') throw Error('Unexpected secret');
             const reset=input.disconnect || input.appSecret || input.appId!==window.threads.appId;
             window.threads={...window.threads,appId:input.appId,enabled:input.enabled&&!input.disconnect,
               username:reset?null:window.threads.username,expiresAtMs:reset?null:window.threads.expiresAtMs,revision:crypto.randomUUID()};
@@ -445,11 +668,14 @@ integrationAudit: try {
             if(input.expectedRevision!==window.meta[provider].revision) return Response.json({error:'integration_changed'},{status:409});
             if(input.reuseFacebookSecret && input.appId!==window.meta.facebook.appId) return Response.json({error:'meta_app_mismatch'},{status:409});
             const current=window.meta[provider];
-            const reset=input.disconnect || input.appId!==current.appId || (input.configId||null)!==current.configId ||
-              input.appSecret || !!input.confirmNonExpiring!==current.confirmNonExpiring;
-            window.meta[provider]={...current,enabled:input.enabled,appId:input.appId,configId:input.configId||null,
-              confirmNonExpiring:!!input.confirmNonExpiring,revision:crypto.randomUUID(),
+            const appId=input.appId || current.appId;
+            const configId=input.configId==null?current.configId:input.configId||null;
+            const confirmNonExpiring=input.confirmNonExpiring??current.confirmNonExpiring;
+            const reset=input.disconnect || appId!==current.appId || configId!==current.configId ||
+              input.appSecret || confirmNonExpiring!==current.confirmNonExpiring;
+            window.meta[provider]={...current,enabled:input.enabled,appId,configId,confirmNonExpiring,revision:crypto.randomUUID(),
               ...(reset?{grants:[],connectedAccounts:0,hasAccessToken:false}:{})};
+            persistProviders();
           }
           return Response.json(window.meta[provider]);
         }
@@ -487,7 +713,12 @@ integrationAudit: try {
           window.integrationRequests.push({method:'PATCH',providerId,input});
           if(window.failNextToggle){ window.failNextToggle=false; return Response.json({error:'integration_changed'},{status:409}); }
           if(providerId==='gmail'){ window.gmail={...window.gmail,enabled:input.enabled}; }
-          if(providerId==='wechat-bot'){ wechatBot.enabled=input.enabled;wechatBot.revision=crypto.randomUUID(); }
+          if(providerId==='wechat-bot'){
+            if(input.revision!==wechatBot.revision) return Response.json({error:'integration_changed'},{status:409});
+            wechatBot.enabled=input.enabled;
+            wechatBot.revision=crypto.randomUUID();
+            persistProviders();
+          }
           if(providerId==='zernio'){ window.zernio={...window.zernio,enabled:input.enabled}; window.zernioStatus=input.enabled?{state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0,authorizedAccounts:[],channels:{}}: {state:'disabled'}; }
           if(providerId==='frankfurter'){ window.frankfurter={...window.frankfurter,enabled:input.enabled,lastStatus:input.enabled?'healthy':'unverified',lastCheckedAt:input.enabled?now:null}; }
           if(providerId==='google-translate'){ window.googleTranslate={...window.googleTranslate,enabled:input.enabled,health:input.enabled?'unverified':'disabled'}; }
@@ -556,7 +787,8 @@ integrationAudit: try {
   const enter = (selector, value) =>
     evaluate(`(() => {
     const input = document.querySelector(${JSON.stringify(selector)});
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});
+    const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype,'value').set.call(input,${JSON.stringify(value)});
     input.dispatchEvent(new Event('input',{bubbles:true}));
   })()`);
   const credentialPrompt = "document.getElementById('credential-step-up-password')";
@@ -612,6 +844,7 @@ integrationAudit: try {
     await call('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
     await navigate();
     await check("document.body.innerText.includes('官方插件有更新 · 2.5.0')");
+    await evaluate("window.botOps=[];window.botPeer=new BroadcastChannel('getrich-query-sync');botPeer.onmessage=({data})=>botOps.push(data)");
     await open('微信 Bot');
     await check(connectionHeading);
     await checkLayout(false);
@@ -627,6 +860,7 @@ integrationAudit: try {
     assert.equal(await evaluate("[localStorage,sessionStorage].some(store=>JSON.stringify(store).includes(wechatFlow.id))"),false);
     await click('确认绑定');
     await check("wechatFlow.confirmed===1 && !!document.querySelector('[aria-label=解绑第二个微信]')");
+    await check("botOps.some(o=>o.key?.[0]==='integrations' && o.key[1]==='provider' && o.key[3]==='wechat-bot')");
     await enter('#wechat-bot-name', '保留备注草稿');
     await evaluate("wechatFlow.expire=true;document.querySelector('[aria-label=重新授权旧账号]').click()");
     await check("document.body.innerText.includes('旧账号（***0001）') && document.body.innerText.includes('二维码已过期')");
@@ -1198,39 +1432,391 @@ integrationAudit: try {
     console.log('Google/Etsy save guards, no duplicate writes, 12 requested scopes, accurate actual/unknown grants and callback copy PASS');
     break integrationAudit;
   }
+  if (process.argv.includes('--whatsapp-cloud-only')) {
+    const dialog="document.querySelector('[role=dialog]')";
+    const toggle="document.querySelector('[role=article][aria-label=WhatsApp] [aria-label=\"启用 WhatsApp 官方接入\"]')";
+    const disabled=toggle+".matches(':disabled,[aria-disabled=true],[data-disabled]')";
+    const enabled="document.querySelector('[role=dialog] [aria-label=\"启用 WhatsApp Cloud API\"]')";
+    const click = async (name) => {
+      await check(buttonByText(name)+"?.matches(':disabled,[aria-disabled=true],[data-disabled]')===false");
+      await evaluate(buttonByText(name)+".click()");
+    };
+    const sendButtons="[...document.querySelectorAll('[role=dialog] button')].filter(b=>b.textContent.trim()==='测试发送'&&!b.disabled)";
+    const verifyLayout = async () => {
+      for (const width of [1440,960,640,390,320]) {
+        await call('Emulation.setDeviceMetricsOverride',{width,height:740,deviceScaleFactor:1,mobile:false});
+        await check(dialog+".clientWidth<=innerWidth+1 && ["+dialog+","+dialog+".querySelector('.business-dialog')].every(b=>b.scrollWidth<=b.clientWidth+2)");
+      }
+    };
+    await call('Page.navigate', {url:base+'/app/settings/chat'});
+    await check(toggle+"?.getAttribute('aria-checked')==='false' && "+disabled);
+    await evaluate("window.cloudPeer=new BroadcastChannel('getrich-query-sync');cloudPeer.onmessage=({data})=>{if(data.key?.[0]==='social' && data.key[1]==='connections') window.directorySignal=data}");
+    await open('WhatsApp');
+    await check("!!window.finishCloudRead");
+    await check(dialog+".querySelectorAll('[data-slot=skeleton]').length>=7 && "+dialog+".textContent.includes('回调地址')");
+    await evaluate('window.finishCloudRead()');
+    await check("document.querySelector('#waWabaId')?.value===''");
+    await verifyLayout();
+    assert.equal(await evaluate("/zernio/i.test(document.body.innerText)"),false);
+    for(const [id,value] of [
+      ['waWabaId','100200300'],['waPhoneId','400500600'],['waTestRecipient','12025550198'],
+      ['waAccessToken','synthetic-cloud-token'],['waAppSecret','synthetic-cloud-secret'],['waVerifyToken','synthetic-cloud-verify']
+    ]) await enter('#'+id,value);
+    await enter('#waWabaId','1'.repeat(33));
+    await check(buttonByText('保存配置')+".disabled");
+    await enter('#waWabaId','100200300');
+    if(await evaluate(enabled+".getAttribute('aria-checked')==='false'")) await evaluate(enabled+'.click()');
+    await click('保存配置');
+    await check("!"+dialog+" && cloud.verified && !cloud.connected && !"+disabled+" && "+toggle+".getAttribute('aria-checked')==='true' && "+toggle+".closest('[role=article]').textContent.includes('待验签')");
+    assert.equal(await evaluate("JSON.stringify([localStorage,sessionStorage]).includes('synthetic-cloud-')"),false);
+    for (const on of [false,true]) {
+      await evaluate(toggle+".click()");
+      await check("cloud.enabled==="+on+" && !"+disabled+" && "+toggle+".getAttribute('aria-checked')==='"+on+"'");
+      assert.equal(await evaluate("cloud.hasCredentials && cloud.phoneId==='400500600'"),true);
+    }
+    await check("!!window.directorySignal");
+    await evaluate('cloud.connected=true;cloudPeer.postMessage(directorySignal)');
+    await check(toggle+".closest('[role=article]').textContent.includes('已连接')");
+    await open('WhatsApp');
+    await check("document.querySelector('#waPhoneId')?.value==='400500600' && ['waAccessToken','waAppSecret','waVerifyToken'].every(id=>document.getElementById(id).value==='')");
+    const verifyCount="cloudOps.filter(op=>op==='POST verify').length";
+    await evaluate("window.cloudVerifyError='whatsapp_unavailable'");
+    await click('刷新状态');
+    await check(verifyCount+"===1 && "+dialog+".querySelector('[role=alert]')?.textContent.includes('暂时无法验证')");
+    assert.equal(await evaluate("cloud.verified && "+toggle+".closest('[role=article]').textContent.includes('已连接')"),true);
+    await evaluate('window.cloudVerifyError=null');
+    await click('刷新状态');
+    await check(verifyCount+"===2 && !"+dialog+".querySelector('[role=alert]')");
+    await click('消息模板');
+    await check(dialog+".textContent.includes('delivery_update') && "+dialog+".textContent.includes('INCORRECT_CATEGORY') && "+dialog+".textContent.includes('media_example')");
+    await check("['已批准','已拒绝','此格式仅支持查看'].every(label=>"+dialog+".textContent.includes(label))");
+    assert.equal(await evaluate(sendButtons+".length"),1);
+    await click('下一页');
+    await check(dialog+".textContent.includes('delivery_reminder') && "+dialog+".textContent.includes('审核中') && cloudPages.at(-1)==='fixture-page-2'");
+    assert.equal(await evaluate(sendButtons+".length"),0);
+    const beforeCancel=await evaluate("cloudPages.length");
+    await click('新建模板');
+    await click('返回列表');
+    await check(dialog+".textContent.includes('delivery_reminder')");
+    assert.equal(await evaluate('cloudPages.length'),beforeCancel,'cancelling creation should preserve current page and not reload');
+    await click('刷新列表');
+    await check("cloudPages.at(-1)===null && "+sendButtons+".length===1");
+    await evaluate(sendButtons+"[0].click()");
+    await check("!!document.querySelector('#waTemplateValue1')");
+    await check(buttonByText('确认发送')+".disabled");
+    await enter('#waTemplateValue1','1234');
+    await check(dialog+".textContent.includes('Order 1234 is ready for pickup.') && "+dialog+".textContent.includes('+12025550198')");
+    assert.equal(await evaluate('cloudSends.length'),0);
+    await click('确认发送');
+    await check("cloudSends.length===1 && "+dialog+".textContent.includes('平台已接受')");
+    await click('新建模板');
+    await check("!!document.querySelector('#waTemplateName')");
+    await enter('#waTemplateName','order_confirmed');
+    await enter('#waTemplateLanguage','en_US');
+    await enter('#waTemplateBody','Order {{2}} was confirmed.');
+    await check(buttonByText('提交审核')+".disabled");
+    await enter('#waTemplateBody','Order {{1}} was confirmed.');
+    await check("!!document.querySelector('#waTemplateExample1')");
+    await enter('#waTemplateExample1','1234');
+    await check(dialog+".textContent.includes('Order 1234 was confirmed.')");
+    await verifyLayout();
+    await click('提交审核');
+    await check("cloudTemplates[0].name==='order_confirmed' && cloudTemplates[0].status==='PENDING'");
+    await click('刷新列表');
+    await check(dialog+".textContent.includes('order_confirmed') && "+sendButtons+".length===1");
+    assert.equal(await evaluate("cloudOps.filter(action=>action==='POST templates').length"),1);
+    assert.equal(await evaluate("cloudOps.filter(action=>action==='POST templates/send').length"),1);
+    assert.match(await evaluate('cloudSends[0]'),/^[0-9a-f-]{36}$/i);
+    for (const [state,expected,value] of [
+      ['pending','平台正在审核本条消息，尚未确认发出。','1234'],
+      ['sending','发送结果待确认，请核对会话。','1235'],
+      ['unknown','发送结果待确认，请核对会话。','1236'],
+      ['failed','发送失败','1234'],
+    ]) {
+      const count=await evaluate('cloudSends.length');
+      await evaluate("expectedCloudValue='"+value+"';cloudDeliveryStatus='"+state+"';"+sendButtons+"[0].click()");
+      await check("!!document.querySelector('#waTemplateValue1')");
+      await enter('#waTemplateValue1',value);
+      await click('确认发送');
+      await check("cloudSends.length==="+(count+1)+" && "+dialog+".textContent.includes('"+expected+"') && !"+dialog+".textContent.includes('平台已接受')");
+    }
+    assert.equal(await evaluate("new Set(cloudSends).size"),5);
+    const previous=await evaluate("cloudSends.slice(2,4)");
+    for(const [index,label,resolution] of [
+      [0,'已确认发出','user_confirmed_sent'],
+      [1,'已确认未发出','user_confirmed_not_sent'],
+    ]) {
+      const value=String(1235+index);
+      await evaluate("expectedCloudValue='"+value+"';window.cloudUnresolved="+JSON.stringify(previous[index])+";"+sendButtons+"[0].click()");
+      await check("!!document.querySelector('#waTemplateValue1')");
+      await enter('#waTemplateValue1',value);
+      await click('核对上次发送');
+      await check("!!"+buttonByText('已确认发出')+" && !!"+buttonByText('已确认未发出'));
+      assert.equal(await evaluate('cloudResolutions.length'),index);
+      if (index===0) {
+        await evaluate('window.blockEarlyResolution=true');
+        await click(label);
+        await check(dialog+".querySelector('[role=alert]')?.textContent.includes('一分钟')");
+        assert.equal(await evaluate('cloudResolutions.length'),0);
+        await evaluate('window.blockEarlyResolution=false');
+        await click('核对上次发送');
+        await check("!"+dialog+".querySelector('[role=alert]') && !!"+buttonByText('已确认发出'));
+      }
+      await click(label);
+      await check(dialog+".textContent.includes('已记录核对结果，本次未重发。') && "+sendButtons+".length===1");
+      assert.deepEqual(await evaluate('cloudResolutions.at(-1)'),{requestId:previous[index],resolution});
+    }
+    assert.equal(await evaluate("cloudOps.filter(action=>action==='POST templates/reconcile').length"),6);
+    assert.equal(await evaluate("cloudOps.filter(action=>action==='POST templates/send').length"),5);
+    await evaluate("expectedCloudValue='1234';cloudTemplates.find(x=>x.id==='1001').status='PAUSED'");
+    await click('刷新列表');
+    await check(dialog+".textContent.includes('已暂停') && "+sendButtons+".length===0");
+    await click('核对记录');
+    await check("!!document.querySelector('#waTemplateValue1')");
+    assert.equal(await evaluate('!!'+buttonByText('确认发送')),false);
+    await enter('#waTemplateValue1','1234');
+    await click('核对上次发送');
+    await check(dialog+".textContent.includes('没有待核对记录')");
+    assert.equal(await evaluate('cloudSends.length'),5);
+    await click('返回列表');
+    await evaluate("cloudTemplates.find(x=>x.id==='1001').status='APPROVED';window.loseCloudResponse=true");
+    await click('刷新列表');
+    await check(sendButtons+".length===1");
+    await evaluate(sendButtons+"[0].click()");
+    await check("!!document.querySelector('#waTemplateValue1')");
+    await enter('#waTemplateValue1','1234');
+    await click('确认发送');
+    await check("!!window.acceptedButLost && "+dialog+".querySelector('[role=alert]')?.textContent.includes('发送结果未确认')");
+    await enter('#waTemplateValue1','changed');
+    await enter('#waTemplateValue1','1234');
+    await click('核对上次发送');
+    await check(dialog+".textContent.includes('平台已接受') && !"+buttonByText('确认发送'));
+    assert.equal(await evaluate('cloudSends.length'),6,'editing and restoring parameters must retain a lost response ID for reconciliation');
+    await evaluate("cloudTemplates.find(x=>x.id==='1001').status='PAUSED';window.loseCloudResponse=false;window.acceptedButLost=null");
+    await evaluate("cloudTemplates.unshift({id:'1010',name:'hello_world',language:'en_US',category:'UTILITY',status:'APPROVED',body:'Hello World',reason:null,parameters:0})");
+    await click('刷新列表');
+    await check(dialog+".textContent.includes('hello_world') && "+sendButtons+".length===1");
+    await evaluate(sendButtons+"[0].click()");
+    for (const [code,prompt] of [
+      ['whatsapp_recipient_not_allowed','添加并验证测试接收号码'],
+      ['whatsapp_template_parameters','核对模板参数的数量和格式。替换参数后正文最多 1024 字'],
+      ['whatsapp_rate_limited','请求过于频繁'],
+      ['whatsapp_unconfirmed','发送结果未确认'],
+    ]) {
+      await evaluate('window.cloudTestError='+JSON.stringify(code));
+      await click('确认发送');
+      await check(dialog+".querySelector('[role=alert]')?.textContent.includes("+JSON.stringify(prompt)+")");
+      assert.equal(await evaluate(dialog+".innerText.includes('平台已接受')"),false);
+      if(code==='whatsapp_recipient_not_allowed'){
+        await click('核对上次发送');
+        await check(dialog+".textContent.includes('上次提交已被拒绝')");
+        assert.equal(await evaluate('cloudTestAttempts.length'),1);
+      }
+    }
+    assert.equal(await evaluate('new Set(cloudTestAttempts).size'),4,'retry after a definite refusal requires a fresh request ID');
+    await click('返回列表');
+    await check(sendButtons+".length===1");
+    await click('官方接入');
+    await click('消息模板');
+    await check(sendButtons+".length===1");
+    await evaluate(sendButtons+"[0].click()");
+    await click('核对上次发送');
+    await check(dialog+".textContent.includes('不能确认是否发出')");
+    await click('确认发送');
+    await check('cloudTestAttempts.length===5');
+    assert.equal(await evaluate('cloudTestAttempts[3]===cloudTestAttempts[4]'),true,'ambiguous retries must retain their request ID');
+    await evaluate("cloudTestStatuses[cloudTestAttempts.at(-1)]='accepted';window.cloudTestError=null");
+    await click('核对上次发送');
+    await check(dialog+".textContent.includes('平台已接受') && !"+buttonByText('确认发送'));
+    assert.equal(await evaluate('cloudTestAttempts.length'),5,'looking up an accepted send must not resend it');
+    await evaluate(sendButtons+"[0].click();window.cloudTestError='whatsapp_unconfirmed'");
+    await click('确认发送');
+    await check("cloudTestAttempts.length===6 && "+dialog+".querySelector('[role=alert]')?.textContent.includes('发送结果未确认')");
+    assert.notEqual(await evaluate('cloudTestAttempts[5]'),await evaluate('cloudTestAttempts[4]'),'a fresh send after reconciliation must use a new ID');
+    await evaluate("cloudTestStatuses[cloudTestAttempts.at(-1)]='resolved';window.cloudTestError=null");
+    await click('核对上次发送');
+    await check(dialog+".textContent.includes('已经人工核对') && !"+dialog+".textContent.includes('平台已接受')");
+    assert.equal(await evaluate('cloudTestAttempts.length'),6);
+    await click('官方接入');
+    await enter('#waTestRecipient','12025550102');
+    await evaluate("cloud.revision=crypto.randomUUID();cloud.verified=false;cloud.testRecipient='12025550103'");
+    const configReads=await evaluate("cloudOps.filter(op=>op==='GET configuration').length");
+    await click('保存配置');
+    await check("cloudOps.filter(op=>op==='GET configuration').length>"+configReads+" && "+dialog+".querySelector('[role=alert]')?.textContent.includes('配置已')");
+    await click('关闭');
+    await check("!"+dialog+" && "+toggle+".closest('[role=article]').textContent.includes('请更新令牌')");
+    await open('WhatsApp');
+    await check("document.querySelector('#waTestRecipient')?.value==='12025550103'");
+    await check(buttonByText('消息模板')+".matches(':disabled,[aria-disabled=true],[data-disabled]')");
+    await evaluate("cloud.verified=true;cloud.connected=true;cloud.revision=crypto.randomUUID()");
+    await click('刷新状态');
+    await check(toggle+".closest('[role=article]').textContent.includes('已连接')");
+    assert.equal(await evaluate(verifyCount),2,'unverified credentials should only refresh local state');
+    await evaluate("window.cloudVerifyError='whatsapp_token_invalid'");
+    await click('刷新状态');
+    await check(verifyCount+"===3 && "+dialog+".querySelector('[role=alert]')?.textContent.includes('访问令牌已失效') && "+toggle+".closest('[role=article]').textContent.includes('请更新令牌')");
+    await check(buttonByText('消息模板')+".matches(':disabled,[aria-disabled=true],[data-disabled]')");
+    await evaluate("cloud.verified=true;cloud.connected=true;cloud.revision=crypto.randomUUID();window.cloudVerifyError='whatsapp_phone_missing'");
+    await click('刷新状态');
+    await check(toggle+".closest('[role=article]').textContent.includes('已连接')");
+    const readsBeforeMissing=await evaluate("cloudOps.filter(op=>op==='GET configuration').length");
+    await click('刷新状态');
+    await check(verifyCount+"===4 && "+dialog+".querySelector('[role=alert]')?.textContent.includes('当前授权下未找到该号码') && "+toggle+".closest('[role=article]').textContent.includes('请更新令牌或核对号码')");
+    assert.ok(await evaluate("cloudOps.filter(op=>op==='GET configuration').length")>readsBeforeMissing,'missing phone should refresh local state');
+    await check(buttonByText('消息模板')+".matches(':disabled,[aria-disabled=true],[data-disabled]')");
+    await click('断开接入');
+    await check(dialog+".textContent.includes('保留历史会话') && cloud.hasCredentials");
+    await click('取消断开');
+    await check("cloud.enabled && cloud.hasCredentials && !"+buttonByText('确认断开'));
+    await click('断开接入');
+    await click('确认断开');
+    await check("!"+dialog+" && !cloud.enabled && !cloud.hasCredentials && "+disabled+" && "+toggle+".getAttribute('aria-checked')==='false'");
+    if (process.argv.includes('--desktop')) {
+      assert.deepEqual(await evaluate('cloudBridge'),await evaluate('cloudOps'));
+      console.log('WhatsApp Cloud: all configuration and template calls used the simulated Tauri bridge PASS');
+    }
+    console.log('WhatsApp Cloud: configuration, pause/resume, template paging, review, creation, confirmed sends, receipts, reconciliation without re-sending, conflict, disconnection and narrow layout PASS');
+    break integrationAudit;
+  }
+  if (process.argv.includes('--official-channels-only')) {
+    const card = (name) => "document.querySelector('[role=article][aria-label=\""+name+"\"]')";
+    const dialog = "document.querySelector('[role=dialog]')";
+    const close = async () => {
+      await evaluate(dialog+".querySelector('[aria-label=关闭]').click()");
+      await check('!'+dialog);
+    };
+    const hidden = async () => {
+      assert.equal(await evaluate("!!document.querySelector('[data-integration-provider=zernio],[aria-label*=zernio i],[href*=\"service=zernio\" i]') || /zernio/i.test(document.body.innerText)"), false);
+    };
+    const scenario = async (name) => {
+      await evaluate("sessionStorage.setItem('channel-scenario','"+name+"')");
+      await navigateDocument(call, evaluate, base+'/app/settings/chat');
+      await check(card('Threads')+"?.textContent.includes('@fixture_threads')");
+      await hidden();
+    };
+    await call('Page.navigate',{url:base+'/app/settings/connections?category=social&service=zernio'});
+    await check("!!"+card('微信 Bot')+" && !location.search.includes('service=') && !"+dialog);
+    await hidden();
+    await scenario('live');
+    const ig = card('Instagram');
+    const fb = card('Facebook');
+    const enabled = (node,on) => node+".querySelector('[role=switch]')?.getAttribute('aria-checked')==='"+on+"'";
+    await check(enabled(ig,true)+' && '+enabled(fb,true));
+    await check("['Instagram','Facebook','WhatsApp','微信','Threads'].every(name=>document.querySelector('[role=article][aria-label=\"'+name+'\"] img')?.naturalWidth>0)");
+    for (const width of [1440,960,640,390,320]) {
+      await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:false});
+      await check(`document.documentElement.scrollWidth<=${width}+1 && document.querySelectorAll('[data-integration-provider]').length===6 &&
+        [...document.querySelectorAll('[data-integration-provider]')].every((node,index,grid)=>{
+          const box=node.getBoundingClientRect();
+          const toggle=node.querySelector('[role=switch]').getBoundingClientRect();
+          const prev=grid[index-1];
+          return box.width>0 && box.left>=-1 && box.right<=innerWidth+1 && node.scrollWidth<=node.clientWidth+1 &&
+            toggle.width>0 && toggle.left>=box.left && toggle.right<=box.right &&
+            (!prev || prev.getBoundingClientRect().top!==box.top ||
+             (Math.abs(prev.getBoundingClientRect().width-box.width)<1 && Math.abs(prev.querySelector('[role=switch]').getBoundingClientRect().top-toggle.top)<1));
+        })`);
+    }
+    await open('Instagram');
+    await check("document.querySelector('#metaConfigId')?.value==='12345678'");
+    await hidden();
+    await evaluate("meta.instagram.enabled=false;meta.instagram.revision=crypto.randomUUID();document.querySelector('[aria-label=刷新官方接入状态]').click()");
+    await check(dialog+".textContent.includes('已暂停，保留授权')");
+    await close();
+    await check(enabled(ig,false)+" && "+ig+".textContent.includes('已保留官方账号授权')");
+    await evaluate("window.ops=[];window.peer=new BroadcastChannel('getrich-query-sync');peer.onmessage=({data})=>ops.push(data)");
+    await evaluate(ig+".querySelector('[role=switch]').click()");
+    await check(enabled(ig,true)+" && meta.instagram.enabled");
+    await check("ops.some(o=>o.key?.[0]==='integrations' && o.key[3]==='meta-instagram')");
+    // The browser's per-window cache generation can differ even for the same workspace.
+    await open('Instagram');
+    await check("document.querySelector('#metaConfigId')?.value==='12345678'");
+    await evaluate(`window.remote=ops.find(o=>o.key?.[3]==='meta-instagram');
+      window.sourceScope=JSON.parse(remote.key[2]);
+      window.notifyProvider=(provider,scope)=>peer.postMessage({...remote,key:['integrations','provider',JSON.stringify([scope,sourceScope[1]+1]),provider]});
+      meta.instagram.enabled=false;meta.instagram.revision=crypto.randomUUID();
+      threads.username='peer_threads';threads.revision=crypto.randomUUID();
+      notifyProvider('meta-threads','other-workspace');
+      notifyProvider('meta-instagram',sourceScope[0]);`);
+    await check(enabled(ig,false));
+    await check(dialog+".textContent.includes('已暂停，保留授权')");
+    assert.equal(await evaluate(card('Threads')+".textContent.includes('@fixture_threads')"),true);
+    await evaluate("notifyProvider('meta-threads',sourceScope[0])");
+    await check(card('Threads')+".textContent.includes('@peer_threads')");
+    await close();
+    await open('Facebook');
+    await check("document.querySelector('#metaAppId')?.value==='1234567890'");
+    await hidden();
+    await evaluate("meta.facebook.enabled=false;meta.facebook.revision=crypto.randomUUID();window.failNextMetaSave=true;"+dialog+".querySelector('[role=switch][aria-label^=\"启用 Facebook\"]').click()");
+    await check("!"+saveButton+".disabled");
+    await evaluate(saveButton+".click()");
+    await check(dialog+".textContent.includes('配置已在其他窗口更新')");
+    await close();
+    await check(enabled(fb,false));
+    await open('Threads');
+    await check("document.querySelector('#threadsAppId')?.value==='9876543210' && "+dialog+".textContent.includes('threads_basic')");
+    await hidden();
+    await close();
+    await scenario('partial-meta');
+    await check(ig+".textContent.includes('已启用') && "+ig+".textContent.includes('1 个账号可用') && "+fb+".textContent.includes('读取失败')");
+    await scenario('legacy-only');
+    await check(fb+".textContent.includes('尚未授权') && document.body.innerText.includes('保留原接入方式')");
+    await hidden();
+    await evaluate("sessionStorage.setItem('channel-scenario','viewer')");
+    await navigateDocument(call, evaluate, base+'/app/settings/chat?threads=1');
+    await check(card('Threads')+"?.textContent.includes('仅管理员可配置') && document.querySelectorAll('[role=article] [role=switch]:is(:disabled,[aria-disabled=true],[data-disabled])').length===6");
+    assert.equal(await evaluate("!!document.querySelector('[role=dialog]') || !!threadsRequests.length || !!cloudOps.length"),false);
+    await hidden();
+    console.log('Official channels: hidden legacy links and controls, preserved old connections, six cards, independent status, dialog refresh and conflicts PASS');
+    break integrationAudit;
+  }
   if (process.argv.includes('--threads-only')) {
     await call('Page.navigate', {url:base+'/app/settings/chat?threads=1&meta=denied'});
-    const group = "document.querySelector('section[aria-labelledby=threads-settings]')";
+    const group = "document.querySelector('[role=dialog]')";
+    const card = "document.querySelector('[role=article][aria-label=Threads]')";
+    const toggle = card+".querySelector('[role=switch][aria-label=\"启用 Threads\"]')";
     const action = (label) => "[..."+group+".querySelectorAll('button')].find(b=>b.textContent.trim()==="+JSON.stringify(label)+")";
     const click = async (label) => {
       await check(action(label)+"?.disabled===false");
       await evaluate(action(label)+".click()");
     };
+    await check("!!window.releaseThreads && !!"+group);
+    assert.equal(await evaluate(group+".textContent.includes('连接配置') && "+group+".querySelectorAll('.integration-form-row').length===3"),true,'preserve the Threads settings grid while loading');
+    await evaluate('window.releaseThreads()');
     await check("document.querySelector('#threadsAppId')?.value==='9876543210' && !location.search");
+    assert.equal(await evaluate(group+".querySelector('time')?.dateTime===new Date(threads.expiresAtMs).toISOString()"),true);
     await check(group+".textContent.includes('已取消 Threads 授权') && "+group+".textContent.includes('@fixture_threads')");
     assert.equal(await evaluate("document.querySelector('#threadsSecret').value"),'');
     assert.equal(await evaluate("document.querySelector('#threadsCallback').value===window.threads.callbackUrl"),true);
-    for (const width of [1440,390,320]) {
+    await check(group+".textContent.includes('threads_basic')");
+    for (const width of [1440,960,640,390,320]) {
       await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:false});
       await wait(120);
       assert.equal(await evaluate(group+".scrollWidth<="+group+".clientWidth+2"),true);
+      assert.equal(await evaluate(group+".querySelector('.business-dialog').scrollWidth<="+group+".querySelector('.business-dialog').clientWidth+2"),true);
     }
     await click('检查授权');
     await check(group+".textContent.includes('@verified_threads')");
     await evaluate("window.threads.revision=crypto.randomUUID()");
     await click('检查授权');
     await check(group+".textContent.includes('配置已变更') && !document.querySelector('#threadsSecret')");
-    await click('收起');
-    await click('配置 Threads');
+    await click('关闭');
+    await check("!"+group);
+    await open('Threads');
     await check("document.querySelector('#threadsAppId')?.value==='9876543210'");
     await click('断开 Threads');
     assert.equal(await evaluate("window.threadsRequests.includes('PUT configuration')"),false);
+    await check("!!"+action('确认断开'));
+    // A second administrator replaces the account while the dialog is confirming the previous one.
+    await evaluate("threads.revision=crypto.randomUUID();threads.username='new_fixture';window.dispatchEvent(new Event('visibilitychange'))");
+    await check(group+".textContent.includes('@new_fixture') && !"+action('确认断开'));
+    assert.equal(await evaluate("window.threadsRequests.includes('PUT configuration')"),false);
+    await click('断开 Threads');
     await click('确认断开');
     await check("!window.threads.username && !window.threads.enabled && window.threads.hasAppSecret");
     await enter('#threadsAppId','9876543211');
     await check(action('保存配置')+".disabled");
     await enter('#threadsSecret','fixture-replacement');
-    await evaluate("document.querySelector('[aria-label=\"启用 Threads\"]').click()");
+    await evaluate("document.querySelector('[aria-label=\"启用 Threads 官方接入\"]').click()");
     await click('保存配置');
     await check("window.threads.enabled && window.threads.appId==='9876543211' && document.querySelector('#threadsSecret').value===''");
     assert.equal(await evaluate("JSON.stringify([localStorage,sessionStorage]).includes('fixture-replacement')"),false);
@@ -1239,6 +1825,36 @@ integrationAudit: try {
     await check(group+".querySelector('[role=alert]') && window.threadsRequests.at(-1)==='GET start'");
     assert.equal(await evaluate("window.metaWrites.length"),0);
     assert.equal(await evaluate("window.threadsRequests.filter(x=>x==='PUT configuration').length"),2);
+    await click('关闭');
+    await check("!"+group+" && "+card+".textContent.includes('尚未授权')");
+    await navigateDocument(call,evaluate,base+'/app/settings/chat');
+    await check(card+"?.textContent.includes('@fixture_threads') && !"+toggle+".disabled");
+    for (const width of [960,640,390,320]) {
+      await call('Emulation.setDeviceMetricsOverride',{width,height:592,deviceScaleFactor:1,mobile:false});
+      await check(card+".scrollWidth<="+card+".clientWidth+1 && "+toggle+".getBoundingClientRect().right<="+card+".getBoundingClientRect().right+1");
+    }
+    await evaluate("window.threads.revision=crypto.randomUUID();"+toggle+".click()");
+    await check("document.body.innerText.includes('无法更新 Threads 状态') && !"+toggle+".disabled");
+    assert.equal(await evaluate("threads.enabled"),true);
+    for (const next of [false,true]) {
+      await evaluate(toggle+".click()");
+      await check(toggle+".getAttribute('aria-checked')==='"+next+"' && !"+toggle+".disabled && threads.enabled==="+next);
+      assert.equal(await evaluate("threads.username==='fixture_threads' && threads.hasAppSecret"),true);
+      await check(card+".textContent.includes('"+(next?'已授权':'已暂停')+"')");
+    }
+    assert.equal(await evaluate("threadsRequests.filter(x=>x==='PUT configuration').length"),3);
+    await open('Threads');
+    await evaluate("threads.needsReauthorization=true;threads.revision=crypto.randomUUID();document.querySelector('[aria-label=\"刷新 Threads 授权状态\"]').click()");
+    await check(group+".textContent.includes('授权已失效') && "+card+".textContent.includes('需要重新授权')");
+    assert.equal(await evaluate("threadsRequests.at(-1)"),'GET configuration');
+    for (const [key,text] of [
+      ['threads_code_exchange_failed','Threads 授权码交换失败'],
+      ['threads_long_token_failed','Threads 长效令牌交换失败'],
+      ['threads_profile_failed','未能核对 Threads 账号身份'],
+    ]) {
+      await navigateDocument(call,evaluate,base+'/app/settings/chat?threads=1&meta='+key);
+      await check("!location.search && "+group+"?.textContent.includes('"+text+"')");
+    }
     console.log('Threads callback, masked credentials, renewal check, guarded disconnect, grant isolation and responsive layout PASS');
     break integrationAudit;
   }
@@ -1333,6 +1949,7 @@ integrationAudit: try {
     await check("document.querySelector('[role=dialog] .integration-scopes')?.textContent.includes('instagram_basic')");
     await check("document.querySelector('[role=dialog]').textContent.includes('开发者后台配置 Instagram Webhook')");
     assert.equal(await evaluate("document.querySelector('#metaOAuthUrl').value===window.meta.instagram.oauthCallbackUrl"),true);
+    await check("document.querySelector('#metaInstagramRedirectHint')?.textContent.includes('Unified Login')");
     assert.equal(await evaluate("document.querySelector('#metaVerifyToken').placeholder.includes('已保存') && document.querySelector('#metaVerifyToken').value===''"),true);
     assert.equal(await evaluate("!!"+buttonByText('配置 Page 订阅')),false);
     const igSwitch = (text) => "[...document.querySelectorAll('[role=dialog] label')].find(l=>l.textContent.includes("+JSON.stringify(text)+")).querySelector('[role=switch]')";
@@ -1416,6 +2033,124 @@ integrationAudit: try {
     await check("!document.querySelector('[role=dialog]')");
     assert.deepEqual(await evaluate('window.inboxAccounts'),['fixture-fb']);
     console.log('Facebook Page check/confirm, Instagram Unified Login, same-app secret reuse, saved verify token, Zernio drafts, conflict recovery, WhatsApp, 1440/390/320 layout PASS');
+
+    const showChannels = async (scenario) => {
+      await evaluate(`sessionStorage.setItem('channel-scenario','${scenario}')`);
+      await navigateDocument(call, evaluate, base+'/app/settings/chat');
+    };
+    const control = (provider, label) => selector(card(provider)+' [role=switch][aria-label="'+label+'"]');
+    const ig = control('Instagram', '启用 Meta Instagram');
+    const fb = control('Facebook', '启用 Meta Facebook');
+    const zfb = control('Facebook', '启用 Zernio Facebook');
+    const zwa = control('WhatsApp', '启用 Zernio WhatsApp');
+    const wx = control('微信', '启用微信 Bot');
+    const expectSwitch = (node, on, disabled=false) => check(
+      `${node}?.getAttribute('aria-checked')==='${on}' && ${node}.matches(':disabled,[aria-disabled=true],[data-disabled]')===${disabled}`);
+    const toggle = async (node, on) => {
+      await expectSwitch(node, !on);
+      await evaluate(node+'.click()');
+      await expectSwitch(node, on);
+    };
+    await showChannels('live');
+    for (const node of [ig,fb,zwa,wx]) await expectSwitch(node,true);
+    await expectSwitch(zfb,false);
+    await check(selector(card('微信'))+".textContent.includes('1 / 1 个账号可用')");
+    for (const width of [960,640,390,320]) {
+      await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:false});
+      await check(`document.documentElement.scrollWidth<=${width}+1 && [${[ig,fb,zfb,zwa,wx].join(',')}].every(node=>{
+        const outer=node.closest('[role=article]'), rect=outer.getBoundingClientRect(), el=node.getBoundingClientRect();
+        return el.width>0 && el.left>=rect.left-1 && el.right<=rect.right+1 && outer.scrollWidth<=outer.clientWidth+1;
+      })`);
+    }
+    // Another client paused Instagram. A rejected stale write must refetch its revision.
+    const revision = await evaluate('meta.instagram.enabled=false;meta.instagram.revision=crypto.randomUUID()');
+    await evaluate(ig+'.click()');
+    await check("metaWrites.length===1 && document.body.innerText.includes('无法更新 Meta Instagram 状态')");
+    await toggle(ig,true);
+    assert.deepEqual(await evaluate('metaWrites.at(-1)'),{provider:'instagram',input:{enabled:true,expectedRevision:revision}});
+    await toggle(ig,false);
+    assert.equal(await evaluate("meta.instagram.hasAccessToken && meta.instagram.configId==='12345678' && meta.instagram.grants.length===1"),true);
+    await toggle(fb,false);
+    await expectSwitch(zfb,false);
+    await evaluate('window.inboxRevision=crypto.randomUUID();'+zfb+'.click()');
+    await check("document.body.innerText.includes('无法更新 Facebook 渠道状态')");
+    assert.equal(await evaluate('channelSettings.facebook.enabled'),false);
+    await toggle(zfb,true);
+    await expectSwitch(fb,false);
+    assert.equal(await evaluate('!meta.facebook.enabled && meta.facebook.hasAccessToken && channelSettings.facebook.enabled'),true);
+    await toggle(zwa,false);
+    const botRevision = await evaluate('wechatBot.revision');
+    await toggle(wx,false);
+    assert.deepEqual(await evaluate("integrationRequests.filter(x=>x.providerId==='wechat-bot')"),
+      [{method:'PATCH',providerId:'wechat-bot',input:{enabled:false,revision:botRevision}}]);
+    assert.equal(await evaluate('wechatBot.accounts[0].enabled'),true);
+    await navigateDocument(call,evaluate);
+    await expectSwitch(zfb,true);
+    for (const node of [ig,fb,zwa,wx]) await toggle(node,true);
+    await check(selector(card('微信'))+".textContent.includes('1 / 1 个账号可用')");
+    await open('Instagram');
+    await toggle(selector('[role=dialog] [role=switch][aria-label^="启用 Instagram"]'),false);
+    await check('!'+saveButton+'.disabled');
+    await evaluate(saveButton+'.click()');
+    await check("document.querySelector('[role=dialog]').textContent.includes('已暂停，保留授权')");
+    await evaluate(close+'.click()');
+    await check("!document.querySelector('[role=dialog]')");
+    await toggle(ig,true);
+    await showChannels('peer');
+    await evaluate("window.ops=[];window.peer=new BroadcastChannel('getrich-query-sync');peer.onmessage=({data})=>ops.push(data)");
+    await toggle(zwa,false);
+    await check("ops.some(o=>o.key?.[0]==='social' && o.key[1]==='config')");
+    await evaluate("channelSettings.whatsapp.enabled=true; inboxRevision=crypto.randomUUID();peer.postMessage(ops.find(o=>o.key?.[1]==='config'))");
+    await expectSwitch(zwa,true);
+    await toggle(zwa,false);
+    for (const bound of [false,true]) {
+      await open('WhatsApp');
+      await check(wa+"?.getAttribute('aria-checked')==='"+!bound+"'");
+      await evaluate(wa+'.click()');
+      await check('!'+saveButton+'.disabled');
+      await evaluate(saveButton+'.click()');
+      await check("!document.querySelector('[role=dialog]') && inboxAccounts.includes('fixture-wa')==="+bound);
+      await expectSwitch(zwa,false);
+      assert.equal(await evaluate('inboxBound || channelSettings.whatsapp.enabled'),false);
+    }
+    await showChannels('orphan');
+    await expectSwitch(zwa,true);
+    await check(selector(card('WhatsApp'))+".textContent.includes('绑定异常')");
+    await open('WhatsApp');
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('存在 1 个已不可用的绑定账号')");
+    await showChannels('retired');
+    await expectSwitch(zwa,true);
+    await evaluate(zwa+'.click()');
+    await expectSwitch(zwa,false,true);
+    await showChannels('paused');
+    await expectSwitch(zwa,false,true);
+    assert.equal(await evaluate('channelSettings.whatsapp.enabled'),true);
+    await check(selector(card('微信'))+".textContent.includes('在集成中扫码绑定')");
+    await expectSwitch(wx,false,true);
+    await check(selector(card('Instagram'))+".textContent.includes('尚未授权')");
+    await check(selector(card('Facebook'))+".textContent.includes('Meta：权限不足')");
+    await open('Instagram');
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('未保存账号授权')");
+    await showChannels('expired');
+    await check(selector(card('Instagram'))+".textContent.includes('授权不可用')");
+    await open('Instagram');
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('已保存的授权不可用，请重新授权')");
+    await showChannels('partial');
+    await expectSwitch(zfb,false);
+    await check(fb+'===null');
+    await check(selector(card('Instagram'))+".textContent.includes('权限不足')");
+    await showChannels('empty');
+    await check(selector(card('Instagram'))+".textContent.includes('未配置')");
+    await expectSwitch(ig,false,true);
+    for (const [key,text] of [
+      ['instagram_code_exchange_failed','Instagram 授权码交换失败'],
+      ['facebook_code_exchange_failed','Facebook 授权码交换失败'],
+      ['facebook_long_token_failed','Facebook 短期令牌换取长期令牌失败'],
+    ]) {
+      await navigateDocument(call,evaluate,base+'/app/settings/chat?meta='+key);
+      await check(`!location.search.includes('meta=') && document.body.innerText.includes('${text}')`);
+    }
+    console.log('Channel switches: Meta, Zernio, WeChat, conflict, reload, service pause, permissions, OAuth stages and narrow layout PASS');
     break integrationAudit;
   }
   if (process.argv.includes('--amazon-only')) {

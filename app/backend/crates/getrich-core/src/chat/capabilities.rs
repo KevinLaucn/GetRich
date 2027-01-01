@@ -173,12 +173,32 @@ impl ChatProviderPolicy {
                 quote_reply: true,
                 quick_reply_limit: 13,
                 read_receipts: true,
-                mark_seen: !instagram,
+                mark_seen: true,
                 participant_profile: true,
                 unread_counts: !instagram,
                 reply_window_enforced: true,
                 manual_send_reconciliation: true,
                 recent_history_limit: if instagram { Some(20) } else { None },
+                ..ProviderCapabilities::none()
+            },
+        }
+    }
+
+    const fn whatsapp_cloud() -> Self {
+        Self {
+            integration_ref: "meta-whatsapp",
+            send_mode: ChatSendMode::DurableFence,
+            integration_revision_visible: false,
+            cache_remote_inbox: false,
+            capabilities: ProviderCapabilities {
+                text_reply: true,
+                history_pagination: true,
+                quote_reply: true,
+                read_receipts: true,
+                mark_seen: true,
+                unread_counts: true,
+                reply_window_enforced: true,
+                manual_send_reconciliation: true,
                 ..ProviderCapabilities::none()
             },
         }
@@ -237,6 +257,9 @@ pub const fn chat_provider_policy(
         }
         (ChatProviderKind::Meta, ChatChannel::Facebook) => Some(ChatProviderPolicy::meta(false)),
         (ChatProviderKind::Meta, ChatChannel::Instagram) => Some(ChatProviderPolicy::meta(true)),
+        (ChatProviderKind::Meta, ChatChannel::Whatsapp) => {
+            Some(ChatProviderPolicy::whatsapp_cloud())
+        }
         (ChatProviderKind::WechatIlink, ChatChannel::Wechat) => Some(ChatProviderPolicy::wechat()),
         (ChatProviderKind::NativeWebsite, ChatChannel::Website) => {
             Some(ChatProviderPolicy::website())
@@ -293,6 +316,15 @@ mod policy_tests {
                 && !website.capabilities.manual_send_reconciliation
         );
         assert!(chat_provider_policy(ChatProviderKind::Zernio, ChatChannel::Website).is_none());
-        assert!(chat_provider_policy(ChatProviderKind::Meta, ChatChannel::Whatsapp).is_none());
+        assert!(meta.capabilities.mark_seen && !meta.capabilities.unread_counts);
+        assert!(chat_provider_policy(ChatProviderKind::Meta, ChatChannel::Website).is_none());
+        let cloud = chat_provider_policy(ChatProviderKind::Meta, ChatChannel::Whatsapp).unwrap();
+        assert_eq!(cloud.integration_ref, "meta-whatsapp");
+        assert_eq!(cloud.send_mode, ChatSendMode::DurableFence);
+        assert!(!cloud.cache_remote_inbox && cloud.capabilities.history_pagination);
+        assert!(cloud.capabilities.mark_seen && cloud.capabilities.unread_counts);
+        assert!(cloud.capabilities.quote_reply && cloud.capabilities.reply_window_enforced);
+        assert_eq!(cloud.capabilities.quick_reply_limit, 0);
+        assert!(!cloud.capabilities.initiate_conversation);
     }
 }

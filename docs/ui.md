@@ -116,7 +116,7 @@ WorkspaceSplit 可容纳由业务提供的可选导航栏。聊天在搜索下�
 
 服务连接与聊天渠道的配置复用现有居中弹窗、ReUI Frame 与固定操作区。配置弹窗使用 `width="wide"`，确认和简短提示保留默认宽度。集成目录复用 WorkspaceTabs 和现有服务卡；各服务的字段、测试和授权步骤留在所属配置弹窗，不强制套用 Stepper。同步范围仅在后端支持筛选时展示。
 
-等待配置时保留标题、分区、字段标签和底部操作区，将尚未读取的控件替换为同尺寸的 `Skeleton`。用隔离预览运行 `node scripts/browser/integration-settings.mjs --dialog-loading-layout`，分别在宽屏和窄屏比较加载前后的弹窗高度及头尾位置。
+等待配置时保留标题、分区、字段标签和底部操作区，将尚未读取的控件替换为同尺寸的 `Skeleton`。用[兼容构建](development.md)的隔离预览（启动时设置 `VITE_GETRICH_ZERNIO_SETTINGS=1`）运行 `node scripts/browser/integration-settings.mjs --dialog-loading-layout`，分别在宽屏和窄屏比较加载前后的弹窗高度及头尾位置。
 
 Amazon SP-API、Amazon Ads 和 Etsy 的授权列表由服务端配置决定。首次读取时，服务卡片的配置按钮显示进度并允许取消；配置返回后再以实际内容打开弹窗。弹窗内刷新保留已显示的表单。
 

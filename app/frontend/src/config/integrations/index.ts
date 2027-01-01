@@ -1,5 +1,8 @@
 import { frankfurterProvider } from './frankfurter.ts';
 
+// Settings visibility only. Existing inboxes remain bound to their original provider.
+export const showZernioSettings = import.meta.env?.VITE_GETRICH_ZERNIO_SETTINGS === '1';
+
 export type IntegrationProviderCategory = 'ai' | 'tools' | 'social' | 'commerce' | 'shipping';
 export type IntegrationCategory = 'all' | IntegrationProviderCategory;
 

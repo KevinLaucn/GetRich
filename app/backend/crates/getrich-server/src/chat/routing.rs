@@ -182,6 +182,9 @@ pub async fn resolve_connection_authority(
                 Some(revision),
             ))
         }
+        (ChatProviderKind::Meta, ChatChannel::Whatsapp) => {
+            super::whatsapp::authority(state, connection).await
+        }
         (ChatProviderKind::WechatIlink, ChatChannel::Wechat) => {
             crate::wechat_bot::authority(state, connection).await
         }
@@ -231,6 +234,9 @@ pub async fn resolve_adapter_and_auth(
         (ChatProviderKind::Meta, ChatChannel::Instagram) => Arc::new(
             MetaInstagramChatAdapter::with_client(meta_http_client()?, None),
         ),
+        (ChatProviderKind::Meta, ChatChannel::Whatsapp) => {
+            Arc::new(super::whatsapp::WhatsAppAdapter(admin.store.pool().clone()))
+        }
         (ChatProviderKind::WechatIlink, ChatChannel::Wechat) => Arc::new(WechatChatAdapter::new(
             admin.store.pool().clone(),
             state.crypto.clone().ok_or(ChatCoreError::Unauthorized)?,

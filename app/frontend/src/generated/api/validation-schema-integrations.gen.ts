@@ -1,6 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
-import { zAgentPreferences, zProviderHealthState, zShippingCustomsDeclaration, zShippingDimensionUnit, zShippingEnvironment, zShippingWeightUnit } from './validation-schema-common.gen.ts';
+import { zAgentPreferences, zMessageDeliveryStatus, zProviderHealthState, zShippingCustomsDeclaration, zShippingDimensionUnit, zShippingEnvironment, zShippingWeightUnit } from './validation-schema-common.gen.ts';
 
 export const zAmazonAdsOAuthStartResponse = z.object({
     authorizationUrl: z.string(),
@@ -596,6 +596,96 @@ export const zWechatBotStatus = z.object({
     updateAvailable: z.boolean()
 });
 
+export const zWhatsAppCloudConfiguration = z.object({
+    connected: z.boolean(),
+    displayNumber: z.string(),
+    enabled: z.boolean(),
+    hasCredentials: z.boolean(),
+    phoneId: z.string(),
+    revision: z.uuid().nullish(),
+    testRecipient: z.string(),
+    verified: z.boolean(),
+    wabaId: z.string(),
+    webhookUrl: z.string()
+});
+
+export const zWhatsAppCloudUpdate = z.strictObject({
+    accessToken: z.string().nullish(),
+    appSecret: z.string().nullish(),
+    disconnect: z.boolean().optional(),
+    enabled: z.boolean(),
+    expectedRevision: z.uuid().nullish(),
+    phoneId: z.string().nullish(),
+    testRecipient: z.string().nullish(),
+    verifyToken: z.string().nullish(),
+    wabaId: z.string().nullish()
+});
+
+export const zWhatsAppReconcileResult = z.object({
+    requestStatus: z.string().nullish(),
+    unresolvedRequestId: z.uuid().nullish()
+});
+
+export const zWhatsAppTemplate = z.object({
+    body: z.string(),
+    category: z.string(),
+    id: z.string(),
+    language: z.string(),
+    name: z.string(),
+    parameters: z.int().gte(0).nullish(),
+    reason: z.string().nullish(),
+    status: z.string()
+});
+
+export const zWhatsAppTemplateCreate = z.strictObject({
+    body: z.string(),
+    category: z.string(),
+    examples: z.array(z.string()),
+    expectedRevision: z.uuid(),
+    language: z.string(),
+    name: z.string()
+});
+
+export const zWhatsAppTemplateCreated = z.object({
+    id: z.string(),
+    status: z.string()
+});
+
+export const zWhatsAppTemplatePage = z.object({
+    after: z.string().nullish(),
+    items: z.array(zWhatsAppTemplate)
+});
+
+export const zWhatsAppTemplatePageRequest = z.strictObject({
+    after: z.string().nullish(),
+    expectedRevision: z.uuid()
+});
+
+export const zWhatsAppTemplateReceipt = z.object({
+    deliveryStatus: zMessageDeliveryStatus
+});
+
+export const zWhatsAppTemplateSend = z.strictObject({
+    after: z.string().nullish(),
+    body: z.string(),
+    confirmed: z.boolean(),
+    expectedRevision: z.uuid(),
+    id: z.string(),
+    language: z.string(),
+    name: z.string(),
+    requestId: z.uuid(),
+    values: z.array(z.string())
+});
+
+export const zWhatsAppReconcileRequest = z.strictObject({
+    message: zWhatsAppTemplateSend,
+    resolution: z.string().nullish()
+});
+
+export const zWhatsAppVerifyRequest = z.strictObject({
+    expectedRevision: z.uuid()
+});
+
 export const zYunTuConfigurationResponse = z.object({
     appId: z.string().nullish(),
     configured: z.boolean(),
@@ -832,6 +922,18 @@ export const zPutMetaInstagramConfigBody = zMetaIntegrationConfigurationUpdate;
 export const zPutMetaThreadsConfigBody = zThreadsUpdate;
 
 export const zRefreshMetaThreadsBody = zThreadsCheck;
+
+export const zPutMetaWhatsappConfigBody = zWhatsAppCloudUpdate;
+
+export const zCreateWhatsappTemplateBody = zWhatsAppTemplateCreate;
+
+export const zListWhatsappTemplatesBody = zWhatsAppTemplatePageRequest;
+
+export const zReconcileWhatsappTemplateBody = zWhatsAppReconcileRequest;
+
+export const zSendWhatsappTemplateBody = zWhatsAppTemplateSend;
+
+export const zVerifyMetaWhatsappConfigBody = zWhatsAppVerifyRequest;
 
 export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
 

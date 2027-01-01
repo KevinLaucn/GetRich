@@ -5,6 +5,7 @@ import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { chatChannelNames } from '@/config/chat-channels';
+import { showZernioSettings } from '@/config/integrations';
 import {
   socialInboxError,
   useChatConnections,
@@ -12,7 +13,7 @@ import {
 } from '@/hooks/useSocialInbox';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { navigateTo } from '@/lib/browser-navigation';
-import { getMemoryCacheScope } from '@/lib/query-client';
+import { broadcastQueryInvalidation, getMemoryCacheScope, queryKeys } from '@/lib/query-client';
 import { broadcastChatDirectoryChange } from '@/services/chat/cache';
 import { usesAccountApi } from '@/services/auth/account-session';
 import {
@@ -25,40 +26,38 @@ import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 import { integrationSettingsPath } from '../settings-sections';
 import { ChannelConfigurationDialog, MetaChannelConfigurationDialog, type ChannelMeta } from './ChannelConfigurationDialog';
 import { ThreadsSettings } from './ThreadsSettings';
+import { WhatsAppCloudSettings } from './WhatsAppCloudSettings';
+import { useChannelControls } from './useChannelControls';
 
 const channelDirectory: Array<{
   id: 'web' | SocialInboxChannel | 'wechat';
   name: string;
   purpose: string;
-  zernio?: boolean;
 }> = [
   {
     id: 'web',
     name: chatChannelNames.web,
-    purpose: '独立站网页在线聊天，实时接待访客咨询。',
+    purpose: '为独立站提供同源聊天 API。',
   },
   {
     id: 'instagram',
     name: chatChannelNames.instagram,
     purpose: '连接 Instagram 账号，统一接待私信。',
-    zernio: true,
   },
   {
     id: 'facebook',
     name: chatChannelNames.facebook,
-    purpose: '连接 Facebook 主页，同步 Messenger 会话。',
-    zernio: true,
+    purpose: '连接主页，同步 Messenger 会话。',
   },
   {
     id: 'whatsapp',
     name: 'WhatsApp',
     purpose: '通过 Zernio 连接 WhatsApp Business。',
-    zernio: true,
   },
   {
     id: 'wechat',
     name: chatChannelNames.wechat,
-    purpose: '通过微信 Bot 收发绑定账号的私聊文本和指令。',
+    purpose: '通过微信 Bot 收发私聊文本和指令。',
   },
 ];
 
@@ -71,6 +70,9 @@ const metaResults = new Map([
   ['state_expired', '本次授权已失效，请从当前浏览器重新发起。'],
   ['configuration_changed', '应用配置已更改，请刷新后重新授权。'],
   ['exchange_failed', '换取令牌失败，请核对应用密钥和 OAuth 回调地址。'],
+  ['facebook_code_exchange_failed', 'Facebook 授权码交换失败，请核对登录配置和 Facebook 回调地址后重试。'],
+  ['facebook_long_token_failed', 'Facebook 短期令牌换取长期令牌失败，请核对应用配置后重新授权。'],
+  ['instagram_code_exchange_failed', 'Instagram 授权码交换失败，请核对 Unified Login 配置和 Instagram 回调地址后重试。'],
   ['pages_failed', '无法获取完整的主页和消息授权，请核对主页权限。'],
   ['insufficient_permissions', '账号或消息权限不足，请检查已分享的资产和实际授权。'],
   ['invalid_token', '令牌已失效，请重新授权。'],
@@ -89,6 +91,11 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     const outcome = url.searchParams.get('meta');
     if (!managed || !outcome || url.searchParams.has('threads')) return;
     setResult(outcome);
+    if (outcome === 'facebook_pending_verification' || outcome === 'instagram_pending_verification') {
+      const provider = outcome === 'facebook_pending_verification' ? 'meta-facebook' : 'meta-instagram';
+      broadcastQueryInvalidation(queryKeys.integrations.provider(getMemoryCacheScope(), provider));
+      broadcastChatDirectoryChange();
+    }
     url.searchParams.delete('meta');
     navigateTo(url.pathname + url.search + url.hash, { replace: true });
   }, [managed]);
@@ -96,7 +103,7 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     integrationStatuses.subscribe,
     integrationStatuses.getSnapshot,
   );
-  const zernioEntry = managed ? snapshot.zernio : undefined;
+  const zernioEntry = showZernioSettings && managed ? snapshot.zernio : undefined;
   const zernioData = zernioEntry?.data;
   const zernioState = zernioData?.state;
   const verified = zernioState === 'verified' ? zernioData : null;
@@ -108,10 +115,9 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     config,
     loading: configLoading,
     error: configError,
-    setCachedConfig: setConfig,
     commitConfig,
     reload: reloadCachedConfig,
-  } = useSocialInboxConfiguration(managed && !needsZernioSetup);
+  } = useSocialInboxConfiguration(showZernioSettings && managed && !needsZernioSetup);
   const {
     connections,
     reload: reloadConnections,
@@ -119,17 +125,16 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     error: connectionsError,
     unavailableProviders,
   } = useChatConnections(managed);
+  const controls = useChannelControls(managed, reloadConnections);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [activeChannel, setActiveChannel] = useState<ChannelMeta | null>(null);
   const [toggleBusy, setToggleBusy] = useState<Partial<Record<SocialInboxChannel, boolean>>>({});
   const zernioWrite = useRef(false);
   const nativeWrite = useRef(false);
-  const latestConfig = useRef(config);
-  latestConfig.current = config;
   const zernioBusy = Object.values(toggleBusy).some(Boolean);
 
   useEffect(() => {
-    if (managed) void integrationStatuses.refresh('zernio');
+    if (showZernioSettings && managed) void integrationStatuses.refresh('zernio');
   }, [managed]);
 
   const reloadConfig = useCallback(() => {
@@ -148,23 +153,10 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
   }, [commitConfig, config, reloadConnections]);
 
   async function handleToggleChannel(channelId: SocialInboxChannel, nextEnabled: boolean) {
-    if (!config?.revision || zernioWrite.current) return;
+    if (!showZernioSettings || !managed || serviceDisabled || !config?.serviceEnabled || !config.revision || zernioWrite.current) return;
     zernioWrite.current = true;
     const scope = getMemoryCacheScope();
-    const previousConfig = config;
-    // 乐观更新当前渠道偏好
-    setConfig({
-      ...config,
-      channelSettings: config.channelSettings.map((entry) =>
-        entry.channel === channelId
-          ? {
-              ...entry,
-              configuredEnabled: nextEnabled,
-              effectiveEnabled: config.serviceEnabled && nextEnabled,
-            }
-          : entry,
-      ),
-    });
+    // commitConfig also persists the configuration. Only commit a confirmed write.
     setToggleBusy((prev) => ({ ...prev, [channelId]: true }));
     try {
       const next = await requestAccountOperation('socialInboxChannelUpdate', {
@@ -177,19 +169,17 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
       if (getMemoryCacheScope() === scope) handleUpdated(next);
     } catch (reason: unknown) {
       if (getMemoryCacheScope() !== scope) return;
-      // Do not overwrite an authoritative refresh that completed since this
-      // optimistic toggle. A competing write is reconciled from the server.
-      if (latestConfig.current?.revision === previousConfig.revision) setConfig(previousConfig);
       const code =
         reason && typeof reason === 'object' && 'code' in reason ? String(reason.code) : '';
-      if (code === 'integration_changed') void reloadCachedConfig();
       notify.error({
         title: `无法更新 ${chatChannelNames[channelId]} 渠道状态`,
+        scopeKey: scope,
         description:
           code === 'integration_changed'
             ? '配置已在其他窗口更新，请刷新后重试。'
             : socialInboxError(reason),
       });
+      await Promise.all([reloadCachedConfig(), reloadConnections()]);
     } finally {
       zernioWrite.current = false;
       setToggleBusy((prev) => ({ ...prev, [channelId]: false }));
@@ -250,6 +240,11 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
         </SettingsGroup>
       ) : null}
 
+      {!showZernioSettings && managed && connections.some((row) => row.provider === 'zernio' && row.enabled) && (
+        <Alert>
+          <AlertDescription>已绑定的其他渠道账号保留原接入方式和会话记录。配置官方账号不会迁移或替换现有连接。</AlertDescription>
+        </Alert>
+      )}
       <div className="grid grid-cols-1 gap-5 @sm:grid-cols-2 @2xl:grid-cols-3">
         {channelDirectory.map((channel) => {
           if (channel.id === 'web') {
@@ -266,12 +261,8 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                   ...channel,
                   connectionStatus: nativeUnavailable ? 'error' : webReady ? 'healthy' : nativeWebsiteConn ? 'disabled' : 'not_connected',
                 }}
-                statusLabel={nativeUnavailable ? '暂时无法读取' : connectionsLoading ? '正在读取' : webReady ? '已启用' : '未启用'}
-                statusDetail={
-                  webReady
-                    ? '已启用同源消息 API，外部网站聊天组件尚未接入'
-                    : '启用同源消息 API；独立站聊天组件需另行接入'
-                }
+                statusLabel={!managed ? '仅管理员可配置' : nativeUnavailable ? '暂时无法读取' : connectionsLoading ? '正在读取' : webReady ? '已启用' : '未启用'}
+                statusDetail={nativeUnavailable ? '请刷新后重试' : '网页组件需单独接入'}
                 connectionControls={
                   <>
                     <Button size="sm" type="button" variant="outline" disabled={!managed}
@@ -285,34 +276,48 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
             );
           }
           if (channel.id === 'wechat') {
+            const wechat = controls.wechat;
+            const bound = Boolean(wechat.data?.accounts.length);
+            const enabled = bound && Boolean(wechat.data?.enabled);
             const accounts = connections.filter((item) => item.provider === 'wechat_ilink');
             const available = accounts.filter((item) => item.enabled &&
               item.authorizationState === 'authorized' && item.connectionState === 'connected');
-            const unavailable = connectionsError || unavailableProviders.includes('wechat_ilink');
-            const status = unavailable ? 'error' : available.length ? 'healthy' :
+            const unavailable = wechat.error || connectionsError || unavailableProviders.includes('wechat_ilink');
+            const status = unavailable ? 'error' : bound && !enabled ? 'disabled' : enabled && available.length ? 'healthy' :
               accounts.some((item) => item.authorizationState === 'expired') ? 'auth_expired' :
               accounts.some((item) => item.enabled) ? 'unverified' : accounts.length ? 'disabled' : 'not_connected';
             return (
               <IntegrationCard
                 key={channel.id}
                 app={{ ...channel, connectionStatus: status }}
-                statusLabel={connectionsLoading ? '正在读取' : undefined}
+                statusLabel={connectionsLoading || wechat.loading ? '正在读取' : undefined}
                 statusDetail={!managed ? '仅管理员可配置' : unavailable ? '无法读取微信账号'
-                  : accounts.length ? `${available.length} / ${accounts.length} 个账号可用` : '在集成中扫码绑定'}
+                  : bound && !enabled ? '已暂停微信 Bot，保留绑定'
+                  : bound ? `${available.length} / ${wechat.data?.accounts.length} 个账号可用` : '在集成中扫码绑定'}
                 connectionControls={
-                  <Button size="sm" type="button" variant="outline" disabled={!managed}
-                    onClick={() => navigateTo(integrationSettingsPath('wechat-bot'))}>配置微信 Bot</Button>
+                  <>
+                    <Button size="sm" type="button" variant="outline" disabled={!managed || wechat.busy}
+                      onClick={() => navigateTo(integrationSettingsPath('wechat-bot'))}>配置微信 Bot</Button>
+                    <Switch aria-label="启用微信 Bot" checked={enabled}
+                      disabled={!bound || wechat.disabled}
+                      aria-busy={wechat.loading || wechat.busy}
+                      onCheckedChange={wechat.toggle} />
+                  </>
                 }
               />
             );
           }
-          if (!channel.zernio || !isSocialInboxChannel(channel.id)) return null;
+          if (channel.id === 'whatsapp' && !showZernioSettings) {
+            return <WhatsAppCloudSettings key={channel.id} managed={managed} connections={connections} reloadConnections={reloadConnections} />;
+          }
+          if (!isSocialInboxChannel(channel.id)) return null;
 
           const channelId = channel.id;
           const metaConnections = connections.filter(
             (c) => c.channel === channelId && c.provider === 'meta',
           );
           const supportsMetaOfficial = channelId === 'facebook' || channelId === 'instagram';
+          const meta = supportsMetaOfficial ? controls[channelId] : null;
           const channelAccounts = (config?.accounts ?? []).filter(
             (account) => account.channel === channelId,
           );
@@ -325,8 +330,11 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
             (authorization?.reconnectCount ?? 0) + (authorization?.parkedCount ?? 0);
           const channelState = config?.channelSettings.find((entry) => entry.channel === channelId);
           const selectedCount = channelState?.selectedAccountCount ?? 0;
+          const selectedAvailable = channelAccounts.filter((account) => config?.selectedAccountIds.includes(account.id)).length;
           const configuredEnabled = channelState?.configuredEnabled ?? false;
           const hasChannelPresence = connectedCount > 0 || selectedCount > 0 || reconnect > 0;
+          const showZernio = showZernioSettings && (!meta || hasChannelPresence);
+          const showMeta = meta && (!showZernio || meta.data?.configured || metaConnections.length > 0 || meta.loading || meta.error);
           const busy = Boolean(toggleBusy[channelId]);
 
           let connectionStatus: IntegrationCardApp['connectionStatus'] = 'not_connected';
@@ -372,6 +380,10 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
             connectionStatus = 'not_connected';
             statusLabel = '未连接';
             statusDetail = '尚未授权账号';
+          } else if (selectedCount > selectedAvailable) {
+            connectionStatus = 'error';
+            statusLabel = '绑定异常';
+            statusDetail = `${selectedCount - selectedAvailable} 个已绑定账号不可用，请检查收件账号`;
           } else if (!configuredEnabled) {
             connectionStatus = 'disabled';
             statusLabel = '已暂停';
@@ -391,40 +403,74 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
                 ? `${selectedCount} / ${connectedCount} 个收件账号 · 含 ${reconnect} 个异常`
                 : `${selectedCount} / ${connectedCount} 个收件账号`;
           }
-          if (supportsMetaOfficial && metaConnections.length > 0) {
+          if (showMeta && meta) {
             const enabledCount = metaConnections.filter((c) => c.enabled && c.authorizationState === 'authorized' &&
               c.connectionState === 'connected').length;
             const issues = new Set(metaConnections.filter((c) => c.enabled).map((c) => c.authorizationState));
-            const metaLabel = [
-              enabledCount ? `已启用 ${enabledCount} 个` : '',
+            const summary = [
+              enabledCount ? `${enabledCount} 个账号可用` : '',
               issues.has('insufficient_permissions') ? '权限不足' : '',
               issues.has('expired') ? '授权到期' : '',
               issues.has('unavailable') ? '授权不可用，请重新授权' : '',
               metaConnections.some((c) => c.enabled && c.authorizationState === 'authorized' &&
                 c.connectionState === 'pending_verification') ? '待验签' : '',
-            ].filter(Boolean).join('、') || (issues.size ? '待验证' : '已暂停');
-            statusDetail = `Zernio：${statusDetail ?? statusLabel} · Meta 官方：${metaLabel}`;
-            if (enabledCount) {
-              connectionStatus = 'healthy';
-              statusLabel = '已启用';
-            } else if (connectionStatus === 'not_connected' && metaConnections.some((c) => c.enabled)) {
+            ].filter(Boolean).join('、');
+            const zernioLabel = statusLabel;
+            const zernioHealthy = showZernio && connectionStatus === 'healthy';
+            if (!managed || (!meta.data?.configured && !meta.loading && !meta.error)) {
+              connectionStatus = 'not_connected';
+              statusLabel = managed ? '未配置' : '仅管理员可配置';
+              statusDetail = managed ? '请先配置 Meta 官方接入' : 'Meta 官方接入';
+            } else if (meta.loading || connectionsLoading) {
               connectionStatus = 'unverified';
-              statusLabel = '待验证';
+              statusLabel = '正在读取';
+              statusDetail = '正在检查官方账号…';
+            } else if (meta.error || connectionsError ||
+              (!enabledCount && issues.has('unavailable') && unavailableProviders.includes('meta'))) {
+              connectionStatus = 'error';
+              statusLabel = '读取失败';
+              statusDetail = '请刷新后重试';
+            } else if (!meta.data?.enabled) {
+              connectionStatus = 'disabled';
+              statusLabel = '已暂停';
+              statusDetail = meta.data?.hasAccessToken ? '已保留官方账号授权' : '启用后可授权官方账号';
+            } else if (!meta.data.hasAccessToken && issues.has('expired')) {
+              connectionStatus = 'auth_expired';
+              statusLabel = '授权到期';
+              statusDetail = '请在配置中重新授权';
+            } else if (!meta.data.hasAccessToken && meta.data.grants.length) {
+              connectionStatus = 'error';
+              statusLabel = '授权不可用';
+              statusDetail = '请在配置中重新授权';
+            } else if (!meta.data.hasAccessToken) {
+              connectionStatus = 'not_connected';
+              statusLabel = '尚未授权';
+              statusDetail = '请在配置中连接官方账号';
+            } else {
+              connectionStatus = enabledCount ? 'healthy' : issues.has('expired') ? 'auth_expired' : 'unverified';
+              statusLabel = enabledCount ? '已启用' : issues.has('expired') ? '授权到期' : '待验证';
+              statusDetail = summary || '等待官方账号验证';
+            }
+            if (showZernio) {
+              const metaLabel = connectionStatus === 'unverified' || connectionStatus === 'healthy'
+                ? statusDetail : statusLabel;
+              statusDetail = `Meta：${metaLabel} · Zernio：${zernioLabel}`;
+              if (zernioHealthy) {
+                connectionStatus = 'healthy';
+                statusLabel = '已启用';
+              }
             }
           }
 
-          if (supportsMetaOfficial && managed && !metaConnections.length) {
-            const metaLabel = connectionsError || unavailableProviders.includes('meta') ? '暂时无法读取' : connectionsLoading ? '正在读取' : '尚未授权';
-            statusDetail = `Zernio：${statusDetail ?? statusLabel} · Meta 官方：${metaLabel}`;
-          }
-
+          const zernioEnabled = Boolean(!serviceDisabled && config?.serviceEnabled && channelState?.effectiveEnabled);
           const canToggle =
             managed &&
+            !configError &&
             !needsZernioSetup &&
             !serviceDisabled &&
             Boolean(config?.serviceEnabled) &&
             Boolean(config?.revision) &&
-            (connectedCount > 0 || selectedCount > 0) &&
+            (connectedCount > 0 || selectedCount > 0 || zernioEnabled) &&
             !busy && !zernioBusy;
 
           return (
@@ -437,38 +483,55 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
               statusLabel={statusLabel}
               statusDetail={statusDetail}
               connectionControls={
-                <div className="flex w-full flex-col gap-1.5">
-                  <div className="flex w-full items-center justify-between gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={!managed || zernioBusy}
-                      onClick={() => setActiveChannel({
-                        id: channelId,
-                        name: channel.name,
-                        purpose: channel.purpose,
-                      })}
-                    >
-                      配置
-                    </Button>
-                    {!supportsMetaOfficial && (
-                      <Switch
-                        checked={configuredEnabled}
-                        disabled={!canToggle}
-                        onCheckedChange={(on: boolean) => void handleToggleChannel(channelId, on)}
-                        aria-label={`启用 Zernio ${channel.name}`}
-                      />
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!managed || zernioBusy || meta?.busy}
+                    onClick={() => setActiveChannel({
+                      id: channelId,
+                      name: channel.name,
+                      purpose: channel.purpose,
+                    })}
+                  >
+                    配置
+                  </Button>
+                  <div className="ms-auto flex flex-wrap items-center justify-end gap-3 text-xs text-muted-foreground">
+                    {showMeta && meta && (
+                      <label className="flex items-center gap-2">
+                        {showZernio && 'Meta'}
+                        <Switch
+                          size={showZernio ? 'sm' : 'default'}
+                          aria-label={`启用 Meta ${channel.name}`}
+                          checked={Boolean(meta.data?.configured && meta.data.enabled)}
+                          disabled={!meta.data?.configured || meta.disabled}
+                          aria-busy={meta.loading || meta.busy}
+                          onCheckedChange={meta.toggle}
+                        />
+                      </label>
+                    )}
+                    {showZernio && (
+                      <label className="flex items-center gap-2">
+                        {supportsMetaOfficial && 'Zernio'}
+                        <Switch
+                          size={showMeta ? 'sm' : 'default'}
+                          checked={zernioEnabled}
+                          disabled={!canToggle}
+                          aria-busy={busy || configLoading}
+                          onCheckedChange={(on: boolean) => void handleToggleChannel(channelId, on)}
+                          aria-label={`启用 Zernio ${channel.name}`}
+                        />
+                      </label>
                     )}
                   </div>
-                </div>
+                </>
               }
             />
           );
         })}
+        <ThreadsSettings managed={managed} />
       </div>
-
-      {managed && <ThreadsSettings />}
 
       {managed && activeChannel && (() => {
         const props = {
@@ -500,11 +563,13 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
               key={channelId}
               {...props}
               channel={{ ...activeChannel, id: channelId }}
-              onMetaSaved={() => { broadcastChatDirectoryChange(); void reloadConnections(); }}
+              readMeta={controls[channelId].reload}
+              currentMeta={controls[channelId].data}
+              onMetaSaved={controls[channelId].refresh}
               channelToggle={{
-                checked: channelState?.configuredEnabled ?? false,
-                disabled: !managed || needsZernioSetup || serviceDisabled || !config?.serviceEnabled
-                  || !config?.revision || (connectedCount === 0 && selectedCount === 0)
+                checked: Boolean(!serviceDisabled && config?.serviceEnabled && channelState?.effectiveEnabled),
+                disabled: !managed || Boolean(configError) || needsZernioSetup || serviceDisabled || !config?.serviceEnabled
+                  || !config?.revision || (!channelState?.effectiveEnabled && connectedCount === 0 && selectedCount === 0)
                   || busy || zernioBusy,
                 busy,
                 onChange: (nextEnabled) => void handleToggleChannel(channelId, nextEnabled),
@@ -512,7 +577,7 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
             />
           );
         }
-        return <ChannelConfigurationDialog key={activeChannel.id} {...props} />;
+        return showZernioSettings ? <ChannelConfigurationDialog key={activeChannel.id} {...props} /> : null;
       })()}
     </div>
   );

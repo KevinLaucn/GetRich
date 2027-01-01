@@ -200,33 +200,70 @@ impl<'a> ChatCoreService<'a> {
             let _guard = lock_connection_writer(self.state, &connection).await?;
             let (adapter, auth, rev) = resolve_adapter_and_auth(self.state, &connection).await?;
             Self::validate_expected(&connection, rev, expected)?;
-            // Remote APIs acknowledge a whole conversation. Refuse to mark a
-            // different page head if the operator's view is already stale.
-            let page = adapter
-                .list_messages(&auth, &connection, external_thread_key, None, 20)
-                .await?;
-            let last = page
-                .items
-                .iter()
-                .rev()
-                .find(|m| !m.deleted && m.direction == MessageDirection::Inbound);
-            if last.is_none_or(|m| m.external_message_id != seen_message_id) {
-                return Err(ChatCoreError::Conflict("chat_read_cursor_changed"));
-            }
-            self.read_fence(&connection, rev).await?;
-            let sent = adapter
-                .mark_seen(&auth, &connection, external_thread_key)
-                .await?;
-            self.read_fence(&connection, rev).await?;
-            // A hint alone cannot wake clients comparing connection revisions.
             let admin = self
                 .state
                 .integrations
                 .as_ref()
                 .ok_or(ChatCoreError::UpstreamUnavailable)?;
-            changes::advance_revision(admin.store.pool(), connection.workspace_id, connection_id)
+            let cloud = super::whatsapp::is_cloud(&connection);
+            // Cloud snapshots its local cursor in the adapter immediately
+            // before the HTTP call, then compares it in the write transaction.
+            if !cloud {
+                let latest = match adapter
+                    .list_messages(&auth, &connection, external_thread_key, None, 20)
+                    .await
+                {
+                    Ok(page) => page,
+                    Err(error) => {
+                        drop(_guard);
+                        super::meta_lifecycle::record_meta_request_error(
+                            self.state,
+                            &connection,
+                            rev,
+                            &error,
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                }
+                .items
+                .into_iter()
+                .rev()
+                .find(|m| !m.deleted && m.direction == MessageDirection::Inbound)
+                .map(|m| m.external_message_id);
+                if latest.as_deref() != Some(seen_message_id) {
+                    return Err(ChatCoreError::Conflict("chat_read_cursor_changed"));
+                }
+            }
+            self.read_fence(&connection, rev).await?;
+            let sent = match adapter
+                .mark_seen_through(&auth, &connection, external_thread_key, seen_message_id)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    drop(_guard);
+                    super::meta_lifecycle::record_meta_request_error(
+                        self.state,
+                        &connection,
+                        rev,
+                        &error,
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
+            self.read_fence(&connection, rev).await?;
+            // Cloud advances the revision in its local acknowledgement transaction.
+            if !cloud {
+                changes::advance_revision(
+                    admin.store.pool(),
+                    connection.workspace_id,
+                    connection_id,
+                )
                 .await
                 .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+            }
             drop(_guard);
             self.invalidate_connection_cache(connection.workspace_id, connection_id)
                 .await;
@@ -452,7 +489,10 @@ impl<'a> ChatCoreService<'a> {
                 return Err(error);
             }
         };
-        let counts = if connection.capabilities.internal_mark_read && !tracked_unread.is_empty() {
+        let counts = if (connection.capabilities.internal_mark_read
+            || super::whatsapp::is_cloud(&connection))
+            && !tracked_unread.is_empty()
+        {
             let admin = self
                 .state
                 .integrations
@@ -567,9 +607,10 @@ impl<'a> ChatCoreService<'a> {
             for (msg, secret) in page.items.iter_mut().zip(secrets) {
                 super::interaction::restore(self.state, scope, external_thread_key, msg, secret);
             }
-            // iLink retains history across reauthorization. Only the poller can
-            // confirm a fresh reply context for the current authorization.
+            // Reading retained transcripts must not grant a reply window to
+            // a fresh authorization. Only a verified poll or webhook can.
             if connection.provider != ChatProviderKind::WechatIlink
+                && !super::whatsapp::is_cloud(&connection)
                 && cursor.is_none()
                 && let Some(ms) = page
                     .items
@@ -594,6 +635,13 @@ impl<'a> ChatCoreService<'a> {
             &mut page.items,
         )
         .await?;
+        if super::whatsapp::is_cloud(&connection) {
+            for message in &mut page.items {
+                if !message.deleted && message.text.is_empty() && message.attachments.is_empty() {
+                    message.text = "[附件不可用]".to_owned();
+                }
+            }
+        }
         self.read_fence(&connection, provider_revision).await?;
         page.next_cursor = Self::wrap_cursor(&scope, page.next_cursor);
         Ok(page)
@@ -890,7 +938,7 @@ impl<'a> ChatCoreService<'a> {
         if remote
             && !matches!(
                 store
-                    .finish_with_media(
+                    .finish_with_effects(
                         &intent,
                         result.as_ref().ok(),
                         !retrying
@@ -898,17 +946,22 @@ impl<'a> ChatCoreService<'a> {
                                 .as_ref()
                                 .err()
                                 .is_some_and(ChatCoreError::is_definitely_not_sent),
-                        attachment_id.zip(
-                            result
-                                .as_ref()
-                                .ok()
-                                .and_then(|receipt| receipt.external_message_id.as_ref())
-                                .map(|mid| Sha256::digest(mid.as_bytes()).to_vec())
-                        ),
-                        sealed.as_deref(),
-                        (matches!(result, Err(ChatCoreError::ReplyWindowClosed))
-                            && window.state != ReplyWindowState::Closed)
-                            .then_some(started)
+                        getrich_db::chat::send_intents::ChatSendEffects {
+                            cloud_template: false,
+                            cloud_transcript: super::whatsapp::is_cloud(&connection)
+                                .then_some((&connection, text)),
+                            media: attachment_id.zip(
+                                result
+                                    .as_ref()
+                                    .ok()
+                                    .and_then(|receipt| receipt.external_message_id.as_ref())
+                                    .map(|mid| Sha256::digest(mid.as_bytes()).to_vec())
+                            ),
+                            sealed: sealed.as_deref(),
+                            closed_at: (matches!(result, Err(ChatCoreError::ReplyWindowClosed))
+                                && window.state != ReplyWindowState::Closed)
+                                .then_some(started)
+                        }
                     )
                     .await,
                 Ok(true)

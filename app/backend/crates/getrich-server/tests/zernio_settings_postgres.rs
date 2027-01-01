@@ -127,6 +127,456 @@ async fn request(
     (status, value)
 }
 
+// Exercise the same minimal revisioned writes as the channel cards. A pause
+// must not replace a saved grant or make the next webhook appear verified.
+async fn verify_meta_switch(
+    app: &Router,
+    cookie: Option<&str>,
+    channel: &str,
+    paused_event: impl std::future::Future<Output = StatusCode>,
+) -> uuid::Uuid {
+    let path = format!("/api/account/integrations/meta/{channel}/configuration");
+    let start = format!("/api/account/integrations/meta/{channel}/oauth/start");
+    let (status, original) = request(app, "GET", &path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(original["configured"], true);
+    assert_eq!(original["hasAccessToken"], true);
+    assert_eq!(original["enabled"], true);
+    assert_eq!(
+        original["oauthCallbackUrl"],
+        format!("{ORIGIN}/api/account/integrations/meta/{channel}/oauth/callback")
+    );
+    let update = |enabled: bool, revision: Value| {
+        request(
+            app,
+            "PUT",
+            &path,
+            cookie,
+            ORIGIN,
+            json!({
+                "enabled": enabled, "expectedRevision": revision
+            }),
+        )
+    };
+    let (status, paused) = update(false, original["revision"].clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paused["enabled"], false);
+    assert_eq!(paused["hasAccessToken"], true);
+    assert_eq!(paused["connectedAccounts"], 0);
+    assert_eq!(paused_event.await, StatusCode::UNAUTHORIZED);
+    let (status, _) = request(app, "GET", &start, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = update(true, original["revision"].clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, restored) = update(true, paused["revision"].clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, saved) = request(app, "GET", &path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved, restored);
+    assert_ne!(saved["revision"], original["revision"]);
+    let mut expected = original;
+    expected["revision"] = saved["revision"].clone();
+    assert_eq!(saved, expected);
+    // Verify the login URL but never navigate to a real provider.
+    let (status, result) = request(app, "GET", &start, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let login = Url::parse(result["authorizeUrl"].as_str().unwrap()).unwrap();
+    let params: HashMap<_, _> = login.query_pairs().collect();
+    assert_eq!(login.host_str(), Some("www.facebook.com"));
+    assert_eq!(
+        params["redirect_uri"],
+        saved["oauthCallbackUrl"].as_str().unwrap()
+    );
+    assert_eq!(params["response_type"], "code");
+    if channel == "instagram" {
+        assert_eq!(params["config_id"], "777");
+        assert!(!params.contains_key("scope"));
+    } else {
+        assert!(params["scope"].contains("pages_messaging"));
+    }
+    uuid::Uuid::parse_str(saved["revision"].as_str().unwrap()).unwrap()
+}
+
+async fn verify_cloud_reconcile(
+    app: &Router,
+    cookie: Option<&str>,
+    store: &IntegrationSettingsStore,
+    conn: &getrich_core::chat::ChannelConnection,
+    revision: uuid::Uuid,
+) {
+    use getrich_db::chat::{ChatSendClaim, ChatSendIntent, ChatSendIntentStore};
+    use sha2::Digest;
+    const PATH: &str = "/api/account/integrations/meta/whatsapp/templates/reconcile";
+    let post = |body| request(app, "POST", PATH, cookie, ORIGIN, body);
+    let intents = ChatSendIntentStore::new(store.pool().clone());
+    let payload = json!({"name":"hello_world","language":{"code":"en_US"}});
+    let digest = hex::encode(Sha256::digest(format!("whatsapp-template\0{payload}")));
+    let request_id = uuid::Uuid::new_v4();
+    let submit = ChatSendIntent {
+        workspace_id: conn.workspace_id,
+        connection_id: conn.connection_id,
+        auth_generation: conn.auth_generation,
+        external_thread_key: "15550123456",
+        request_id,
+        content_digest: &digest,
+    };
+    assert!(matches!(
+        intents.claim_template(&submit).await.unwrap(),
+        ChatSendClaim::Claimed
+    ));
+    assert!(intents.finish(&submit, None, false).await.unwrap());
+    // Review an interrupted submit via local records, without an available Graph API.
+    let mut body = json!({"message":{"name":"hello_world","language":"en_US","id":"111","values":[],
+        "body":"Sample","confirmed":false,"requestId":uuid::Uuid::new_v4(),"expectedRevision":revision}});
+    let (status, found) = post(body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(found["unresolvedRequestId"], request_id.to_string());
+    assert!(found["requestStatus"].is_null());
+    body["message"]["name"] = "other".into();
+    assert!(post(body.clone()).await.1["unresolvedRequestId"].is_null());
+    body["message"]["name"] = "hello_world".into();
+    body["message"]["requestId"] = json!(request_id);
+    assert_eq!(post(body.clone()).await.1["requestStatus"], "uncertain");
+    body["resolution"] = "user_confirmed_not_sent".into();
+    assert_eq!(post(body.clone()).await.0, StatusCode::BAD_REQUEST);
+    body["message"]["confirmed"] = true.into();
+    let (status, result) = post(body.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(result["error"], "whatsapp_resolution_unavailable");
+    sqlx::query(
+        "UPDATE facai.chat_send_intents SET updated_at=clock_timestamp()-interval '61 seconds'
+        WHERE workspace_id=$1 AND connection_id=$2 AND request_id=$3",
+    )
+    .bind(conn.workspace_id)
+    .bind(conn.connection_id)
+    .bind(request_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let (status, result) = post(body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(result["unresolvedRequestId"].is_null());
+    assert_eq!(result["requestStatus"], "resolved");
+    assert_eq!(post(body.clone()).await.0, StatusCode::CONFLICT);
+    let accepted = ChatSendIntent {
+        request_id: uuid::Uuid::new_v4(),
+        ..submit
+    };
+    assert!(matches!(
+        intents.claim_template(&accepted).await.unwrap(),
+        ChatSendClaim::Claimed
+    ));
+    let receipt = getrich_core::chat::SendMessageReceipt {
+        external_thread_key: submit.external_thread_key.to_owned(),
+        external_message_id: Some("wamid.accepted".into()),
+        delivery_status: getrich_core::chat::MessageDeliveryStatus::Accepted,
+    };
+    assert!(
+        intents
+            .finish(&accepted, Some(&receipt), false)
+            .await
+            .unwrap()
+    );
+    // A second operator submitted identical content. Looking up the first
+    // request must not offer to resolve the second operator's live request.
+    let second = ChatSendIntent {
+        request_id: uuid::Uuid::new_v4(),
+        ..submit
+    };
+    assert!(matches!(
+        intents.claim_template(&second).await.unwrap(),
+        ChatSendClaim::Claimed
+    ));
+    body["resolution"] = Value::Null;
+    body["message"]["confirmed"] = false.into();
+    let (_, exact) = post(body.clone()).await;
+    assert_eq!(exact["requestStatus"], "resolved");
+    assert!(exact["unresolvedRequestId"].is_null());
+    body["message"]["requestId"] = json!(accepted.request_id);
+    let (_, received) = post(body.clone()).await;
+    assert_eq!(received["requestStatus"], "accepted");
+    assert!(received["unresolvedRequestId"].is_null());
+    body["message"]["requestId"] = json!(second.request_id);
+    let (_, claimed) = post(body.clone()).await;
+    assert_eq!(claimed["requestStatus"], "claimed");
+    assert_eq!(
+        claimed["unresolvedRequestId"],
+        second.request_id.to_string()
+    );
+    assert!(intents.finish(&second, None, true).await.unwrap());
+    assert_eq!(post(body).await.1["requestStatus"], "refused");
+}
+
+async fn verify_cloud_switch(
+    app: &Router,
+    cookie: Option<&str>,
+    store: &IntegrationSettingsStore,
+    state: &AppState,
+) {
+    use getrich_core::chat::ChatCoreError;
+    use getrich_core::chat::{AuthorizationState, ChatChannel, ChatProviderKind, ConnectionState};
+    use getrich_db::{
+        chat::{ChatConnectionStore, UpsertChatConnection},
+        integration_settings::Provider,
+    };
+    use getrich_server::chat::meta_lifecycle::record_meta_request_error;
+    const PATH: &str = "/api/account/integrations/meta/whatsapp/configuration";
+    let (status, empty) = request(app, "GET", PATH, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty["hasCredentials"], false);
+    let change = |body| request(app, "PUT", PATH, cookie, ORIGIN, body);
+    let (status, paused) = change(json!({"enabled":false,"wabaId":"500","phoneId":"600",
+        "appSecret":"private-fixture-secret","accessToken":"private-fixture-token",
+        "verifyToken":"private-fixture-challenge","testRecipient":"+15550123456"}))
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paused["hasCredentials"], true);
+    assert_eq!(paused["testRecipient"], "15550123456");
+    const VERIFY: &str = "/api/account/integrations/meta/whatsapp/verify";
+    let probe = json!({"expectedRevision": paused["revision"]});
+    let (status, response) = request(app, "POST", VERIFY, cookie, ORIGIN, probe.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(response["error"], "integration_disabled");
+    assert_eq!(
+        request(app, "POST", VERIFY, None, ORIGIN, probe).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let stale = json!({"expectedRevision": uuid::Uuid::new_v4()});
+    assert_eq!(
+        request(app, "POST", VERIFY, cookie, ORIGIN, stale).await.1["error"],
+        "integration_changed"
+    );
+    assert!(!paused.to_string().contains("private-fixture"));
+    assert_eq!(
+        change(json!({"enabled":false})).await.0,
+        StatusCode::CONFLICT
+    );
+    // Simulate the externally verified phone. No request to Meta is made.
+    let (revision, mut cfg) = store
+        .read::<Value>(Provider::MetaWhatsapp)
+        .await
+        .unwrap()
+        .unwrap();
+    cfg["enabled"] = true.into();
+    cfg["verified"] = true.into();
+    cfg["display_number"] = "+1 555 0100".into();
+    let revision = store
+        .write(Provider::MetaWhatsapp, Some(revision), &cfg)
+        .await
+        .unwrap()
+        .unwrap();
+    let connections = ChatConnectionStore::new(store.pool().clone());
+    let workspace = connections.studio_workspace_id().await.unwrap().unwrap();
+    let conn = connections
+        .upsert(&UpsertChatConnection {
+            workspace_id: workspace,
+            account_subject: None,
+            channel: ChatChannel::Whatsapp,
+            provider: ChatProviderKind::Meta,
+            provider_integration_ref: "meta-whatsapp",
+            provider_account_id: "600",
+            native_account_ref: Some("600"),
+            display_name: "fixture",
+            avatar_url: None,
+            enabled: true,
+            authorization_state: AuthorizationState::Authorized,
+            connection_state: ConnectionState::PendingVerification,
+        })
+        .await
+        .unwrap();
+    let deliver = |phone: &str, padded_size: usize| {
+        let mut raw=json!({"object":"whatsapp_business_account","entry":[{"id":"500","changes":[{"field":"messages","value":{
+          "messaging_product":"whatsapp","metadata":{"phone_number_id":phone},
+          "messages":[{"type":"text","from":"15550123456","id":"wamid.fixture","timestamp":chrono::Utc::now().timestamp().to_string(),"text":{"body":"Hello"}}]
+        }}]}]}).to_string();
+        // Exercise the HTTP body limit without changing the JSON payload.
+        raw.extend(std::iter::repeat_n(
+            ' ',
+            padded_size.saturating_sub(raw.len()),
+        ));
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"private-fixture-secret").unwrap();
+        mac.update(raw.as_bytes());
+        app.clone().oneshot(
+            Request::post("/webhooks/meta/whatsapp")
+                .header("host", HOST)
+                .header("content-type", "application/json")
+                .header(
+                    "x-hub-signature-256",
+                    format!("sha256={}", hex::encode(mac.finalize().into_bytes())),
+                )
+                .body(Body::from(raw))
+                .unwrap(),
+        )
+    };
+    verify_cloud_reconcile(app, cookie, store, &conn, revision).await;
+    // Callback verification alone must not promote the pending phone binding.
+    let challenge = app
+        .clone()
+        .oneshot(
+            Request::get("/webhooks/meta/whatsapp?hub.mode=subscribe&hub.verify_token=private-fixture-challenge&hub.challenge=12345")
+                .header("host", HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(challenge.status(), StatusCode::OK);
+    assert_eq!(to_bytes(challenge.into_body(), 512).await.unwrap(), "12345");
+    assert_eq!(deliver("601", 0).await.unwrap().status(), StatusCode::OK);
+    const MAX_CLOUD_BYTES: usize = 3 * 1024 * 1024;
+    assert_eq!(
+        deliver("600", MAX_CLOUD_BYTES + 1).await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        request(app, "GET", PATH, cookie, ORIGIN, Value::Null)
+            .await
+            .1["connected"],
+        false
+    );
+    for size in [MAX_CLOUD_BYTES, 0] {
+        assert_eq!(deliver("600", size).await.unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(
+        request(app, "GET", PATH, cookie, ORIGIN, Value::Null)
+            .await
+            .1["connected"],
+        true
+    );
+    let current = connections
+        .get_by_id(workspace, conn.connection_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let missing = ChatCoreError::Conflict("whatsapp_phone_missing");
+    for (rev, error) in [
+        (uuid::Uuid::new_v4(), &missing),
+        (revision, &ChatCoreError::UpstreamUnavailable),
+        (revision, &ChatCoreError::InvalidTarget),
+    ] {
+        record_meta_request_error(state, &current, Some(rev), error).await;
+        assert_eq!(
+            request(app, "GET", PATH, cookie, ORIGIN, Value::Null)
+                .await
+                .1["connected"],
+            true
+        );
+    }
+    record_meta_request_error(state, &current, Some(revision), &missing).await;
+    let (_, invalid) = request(app, "GET", PATH, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(invalid["enabled"], true);
+    assert_eq!(invalid["verified"], false);
+    assert_eq!(invalid["connected"], false);
+    let (status, paused) = change(json!({"expectedRevision":revision,"enabled":false})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paused["connected"], false);
+    assert_eq!(paused["hasCredentials"], true);
+    assert_eq!(
+        deliver("600", 0).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(
+            app,
+            "POST",
+            "/api/account/integrations/meta/whatsapp/templates/list",
+            cookie,
+            ORIGIN,
+            json!({"expectedRevision":paused["revision"]})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (status, cleared) =
+        change(json!({"expectedRevision":paused["revision"],"enabled":false,"disconnect":true}))
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["hasCredentials"], false);
+    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM facai.chat_messages WHERE connection_id=$1 AND external_id='wamid.fixture'")
+        .bind(conn.connection_id).fetch_one(store.pool()).await.unwrap();
+    assert_eq!(count, 1);
+}
+
+async fn verify_threads_switch(app: &Router, cookie: Option<&str>) {
+    let path = "/api/account/integrations/meta/threads/configuration";
+    let start = "/api/account/integrations/meta/threads/oauth/start";
+    let (status, original) = request(app, "GET", path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(original["username"], "threads_fixture");
+    assert_eq!(original["needsReauthorization"], false);
+    assert!(!original.to_string().contains("private-fixture"));
+    let toggle = |enabled, revision: Value| {
+        request(
+            app,
+            "PUT",
+            path,
+            cookie,
+            ORIGIN,
+            json!({
+                "enabled":enabled, "appId":"123", "expectedRevision":revision
+            }),
+        )
+    };
+    let (status, paused) = toggle(false, original["revision"].clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paused["enabled"], false);
+    assert_eq!(paused["username"], original["username"]);
+    assert_eq!(
+        request(app, "GET", start, cookie, ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(
+            app,
+            "POST",
+            "/api/account/integrations/meta/threads/refresh",
+            cookie,
+            ORIGIN,
+            json!({"expectedRevision":paused["revision"]})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        toggle(true, original["revision"].clone()).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, resumed) = toggle(true, paused["revision"].clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut expected = original;
+    expected["revision"] = resumed["revision"].clone();
+    assert_eq!(resumed, expected);
+    let (status, response) = request(app, "GET", start, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let url = Url::parse(response["authorizeUrl"].as_str().unwrap()).unwrap();
+    assert_eq!(url.host_str(), Some("threads.com"));
+    let params: HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(params["scope"], "threads_basic");
+    assert_eq!(
+        params["redirect_uri"],
+        resumed["callbackUrl"].as_str().unwrap()
+    );
+    let (status, cleared) = request(
+        app,
+        "PUT",
+        path,
+        cookie,
+        ORIGIN,
+        json!({
+            "enabled":true,"appId":"123","expectedRevision":resumed["revision"],"disconnect":true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["enabled"], false);
+    assert_eq!(cleared["hasAppSecret"], true);
+    assert!(cleared["username"].is_null() && cleared["expiresAtMs"].is_null());
+}
+
 async fn assert_social_delivery(app: &Router, cookie: Option<&str>) {
     let directory = || async {
         let (code, directory) = request(
@@ -2326,9 +2776,19 @@ async fn run_provider_fixture() {
     use getrich_db::chat::{ChatConnectionStore, UpsertChatConnection};
     use getrich_db::integration_settings::Provider;
     use getrich_server::integration_settings::SavedMetaFacebookSettings;
+    let now = chrono::Utc::now();
+    verification_settings.write(Provider::MetaThreads, None, &json!({
+        "enabled":true, "app_id":"123","app_secret":"private-fixture-secret","needs_reauthorization":false,
+        "grant":{"access_token":"private-fixture-token","user_id":"456","username":"threads_fixture",
+        "issued_at":now,"checked_at":now,"expires_at":now+chrono::TimeDelta::days(59)}
+    })).await.unwrap().unwrap();
+    verify_threads_switch(&app, cookie).await;
+    verify_cloud_switch(&app, cookie, &verification_settings, &state).await;
     let secret = "fixture-meta-webhook";
     let meta = SavedMetaFacebookSettings {
         enabled: true,
+        app_id: Some("123".into()),
+        verify_token: Some("verify-fixture".into()),
         app_secret: Some(secret.into()),
         page_tokens: [("100".to_owned(), "fixture-token".to_owned())]
             .into_iter()
@@ -2374,6 +2834,19 @@ async fn run_provider_fixture() {
                 .unwrap(),
         )
     };
+    verify_meta_switch(&app, cookie, "facebook", async {
+        deliver_meta().await.unwrap().status()
+    })
+    .await;
+    assert_eq!(
+        conn_store
+            .get_by_id(workspace, conn.connection_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .connection_state,
+        ConnectionState::PendingVerification
+    );
     {
         let _simulated_slow_send = state.integrations.as_ref().unwrap().meta_write.lock().await;
         let status = tokio::time::timeout(std::time::Duration::from_secs(5), deliver_meta())
@@ -2672,6 +3145,9 @@ async fn run_provider_fixture() {
     // Authorization failures are scoped to a single BISU, even when two
     // businesses use the same app. No requests leave this local fixture.
     let mut unified = ig;
+    unified.app_id = Some("123".into());
+    unified.verify_token = Some("verify-fixture".into());
+    unified.confirm_non_expiring = true;
     unified.config_id = Some("777".into());
     for (business, accounts) in [("1", vec!["300", "301"]), ("2", vec!["302"])] {
         unified.bind_grant(
@@ -2712,6 +3188,24 @@ async fn run_provider_fixture() {
                 .unwrap(),
         );
     }
+    let resumed_revision = verify_meta_switch(&app, cookie, "instagram", async {
+        deliver_ig("paused-ig").await.unwrap().status()
+    })
+    .await;
+    assert_ne!(resumed_revision, revision);
+    for binding in &mut bindings {
+        let resumed = conn_store
+            .get_by_id(workspace, binding.connection_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(resumed.auth_generation, binding.auth_generation);
+        assert_eq!(
+            resumed.connection_state,
+            ConnectionState::PendingVerification
+        );
+        *binding = resumed;
+    }
     assert_eq!(
         deliver_ig("unified-4").await.unwrap().status(),
         StatusCode::OK
@@ -2723,7 +3217,7 @@ async fn run_provider_fixture() {
         .unwrap();
     assert_eq!(current.connection_state, ConnectionState::Connected);
     use getrich_server::chat::meta_lifecycle::record_meta_request_error;
-    for rev in [legacy_revision, revision] {
+    for rev in [legacy_revision, revision, resumed_revision] {
         record_meta_request_error(
             &state,
             &current,
@@ -2737,7 +3231,7 @@ async fn run_provider_fixture() {
                 .await
                 .unwrap()
                 .unwrap();
-            let affected = i < 2 && rev == revision;
+            let affected = i < 2 && rev == resumed_revision;
             assert_eq!(
                 refreshed.authorization_state,
                 if affected {

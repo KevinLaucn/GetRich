@@ -170,6 +170,24 @@ jobs:
           node scripts/browser/mail-thread-preload.mjs --list-search-large
           node scripts/browser/settings-sections.mjs --web-account-only
           node scripts/browser/settings-sections.mjs --web-account-only --page-loading-only
+      - name: Check optional Zernio settings separately
+        shell: bash
+        run: |
+          set -euo pipefail
+          PORT=4197
+          URL="http://127.0.0.1:$PORT"
+          GETRICH_PRODUCTION_BUILD=1 FACAI_ACCOUNT_API_BUILD=1 VITE_GETRICH_ZERNIO_SETTINGS=1 npm run dev --workspace @getrich/frontend -- --host 127.0.0.1 --port "$PORT" --strictPort >/tmp/vite-browser-zernio-ci.log 2>&1 &
+          VITE_PID=$!
+          trap "kill $VITE_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 60); do
+            if curl -sf "$URL/" >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          export GETRICH_BROWSER_BASE_URL="$URL"
+          node scripts/browser/integration-settings.mjs
+          node scripts/browser/integration-settings.mjs --channels-only
+          node scripts/browser/integration-settings.mjs --dialog-loading-layout
+          node scripts/browser/integration-settings.mjs --meta-scope-only
       - name: Run full mail browser suite (pre-release)
         shell: bash
         run: |
@@ -219,8 +237,11 @@ jobs:
           node scripts/browser/mail-sync.mjs --gmail-native-details-only
           node scripts/browser/mail-sync.mjs --default-sender-menu-only
           node scripts/browser/mail-sync.mjs --history-search-only
-          node scripts/browser/integration-settings.mjs
-          node scripts/browser/integration-settings.mjs --dialog-loading-layout
+          node scripts/browser/integration-settings.mjs --official-channels-only
+          node scripts/browser/integration-settings.mjs --whatsapp-cloud-only
+          node scripts/browser/integration-settings.mjs --whatsapp-cloud-only --desktop
+          node scripts/browser/integration-settings.mjs --threads-only
+          node scripts/browser/integration-settings.mjs --wechat-bot
           node scripts/browser/integration-settings.mjs --dialog-request-races
           node scripts/browser/integration-oauth-cookies.mjs
           node scripts/browser/settings-sections.mjs --web-account-only --shipping-tools-only
@@ -240,7 +261,9 @@ jobs:
           node scripts/browser/chat-workspace-unified.mjs --provider-labels
           node scripts/browser/chat-workspace-unified.mjs --provider-unavailable
           node scripts/browser/chat-workspace-unified.mjs --legacy-capabilities
+          node scripts/browser/chat-workspace-unified.mjs --chat-sync
           node scripts/browser/chat-translation.mjs
+          node scripts/browser/session-scope-notifications.mjs
 
   build-amd64:
     name: Build linux/amd64

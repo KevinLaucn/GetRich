@@ -1,6 +1,8 @@
 # 外部集成接入约定
 
-Facebook、Instagram 和 Threads 的管理员入口在聊天渠道设置。配置、回调、授权边界与实测清单见 [Meta 官方集成](../integrations/meta.md)。Threads 仅绑定账号，不注册聊天连接。
+Facebook、Instagram、WhatsApp 和 Threads 的管理员入口在渠道设置。配置、回调、授权边界与实测清单见 [Meta 官方集成](../integrations/meta.md)。Threads 仅绑定账号，不注册聊天连接。[WhatsApp Cloud API](../integrations/whatsapp.md) 的配置、模板及人工核对操作由 OpenAPI 定义。外部 GET/POST `/webhooks/meta/whatsapp` 分别处理验证挑战和签名事件，独立于站内 SDK。
+
+WhatsApp 管理员手动刷新时调用 `POST /api/account/integrations/meta/whatsapp/verify`，只提交 `expectedRevision`，暂停或版本不匹配时拒绝访问 Graph。普通配置读取不触发外部请求。模板核对响应中的 `requestStatus` 仅表示精确请求的本地状态。仅当该请求仍未决，或未命中精确请求而有同内容未决记录时，才返回 `unresolvedRequestId`。
 
 个人微信使用 [微信 Bot 接入与验收](../wechat-ilink.md)，支持多账号扫码、按连接启停和管理员指令。官方插件版本检查由服务器执行。
 

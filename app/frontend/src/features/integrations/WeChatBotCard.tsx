@@ -20,6 +20,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import {
+  broadcastQueryInvalidation,
   cachePolicies,
   getActiveCacheScopeKey,
   getMemoryCacheScope,
@@ -34,7 +35,7 @@ import type {
   WechatBotLogin,
   WechatBotStatus,
 } from '@/services/http-client';
-import { refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
+import { getLifecycleSummary, integrationStatuses, refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
 import {
   beginWechatBinding,
   cancelWechatBinding,
@@ -56,7 +57,7 @@ interface Props {
   active: boolean;
   initiallyOpen: boolean;
   toggling: boolean;
-  onToggle: (enabled: boolean) => Promise<void>;
+  onToggle: (enabled: boolean, revision: string) => Promise<void>;
 }
 
 export function WeChatBotCard({
@@ -81,6 +82,15 @@ export function WeChatBotCard({
     retry: false,
   });
   const status = canManage ? query.data : undefined;
+  // A peer can change the binding without refreshing this window's lifecycle
+  // summary. Reconcile the service badge and totals with the new account list.
+  useEffect(() => {
+    if (!status || query.isError || query.isFetching || toggling || getMemoryCacheScope() !== scope) return;
+    const lifecycle = integrationStatuses.getSnapshot();
+    if (lifecycle.lifecycle?.pending) return;
+    const summary = getLifecycleSummary(lifecycle, app.id);
+    if (summary && summary.revision !== status.revision) void refreshIntegrationAfterWrite('lifecycle');
+  }, [app.id, scope, status, query.isError, query.isFetching, toggling]);
   useEffect(() => {
     if (!active || !canManage || (!status && query.isError)) setOpen(false);
   }, [active, canManage, status, query.isError]);
@@ -107,6 +117,7 @@ export function WeChatBotCard({
     if (getMemoryCacheScope() !== scope) return;
     if (updated) client.setQueryData(queryKey, updated);
     else void query.refetch();
+    broadcastQueryInvalidation(queryKey);
     if (lifecycle) void refreshIntegrationAfterWrite('lifecycle');
     void refreshChatKeys([queryKeys.social.connections(getActiveCacheScopeKey())]);
     broadcastChatDirectoryChange();
@@ -141,10 +152,10 @@ export function WeChatBotCard({
           {status && status.accounts.length > 0 && (
             <Switch
               checked={status.enabled}
-              disabled={toggling}
+              disabled={toggling || query.isError || query.isFetching}
               aria-label="启用微信 Bot"
               onCheckedChange={(enabled: boolean) =>
-                void onToggle(enabled).then(() => refresh(undefined, false))
+                void onToggle(enabled, status.revision).then(() => refresh(undefined, false))
               }
             />
           )}

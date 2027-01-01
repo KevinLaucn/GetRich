@@ -300,6 +300,15 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "createWhatsappTemplate": {
+    "method": "POST",
+    "path": "/api/account/integrations/meta/whatsapp/templates",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
   "crmAddIdentity": {
     "method": "POST",
     "path": "/api/account/crm/contacts/{id}/identities",
@@ -796,6 +805,13 @@ export const apiOperationMetadata = {
     "bodyRequired": false,
     "bodyContentTypes": []
   },
+  "getMetaWhatsappConfig": {
+    "method": "GET",
+    "path": "/api/account/integrations/meta/whatsapp/configuration",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": []
+  },
   "getWebsiteMessages": {
     "method": "GET",
     "path": "/api/public/website-chat/messages",
@@ -880,6 +896,15 @@ export const apiOperationMetadata = {
       "cursor": "string",
       "retryDraftId": "string"
     }
+  },
+  "listWhatsappTemplates": {
+    "method": "POST",
+    "path": "/api/account/integrations/meta/whatsapp/templates/list",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
   },
   "mailAccounts": {
     "method": "GET",
@@ -1780,6 +1805,15 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "putMetaWhatsappConfig": {
+    "method": "PUT",
+    "path": "/api/account/integrations/meta/whatsapp/configuration",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
   "putNativeWebsiteConnection": {
     "method": "PUT",
     "path": "/api/account/chat/connections/native-website",
@@ -1799,6 +1833,15 @@ export const apiOperationMetadata = {
       "account": "string",
       "id": "string"
     }
+  },
+  "reconcileWhatsappTemplate": {
+    "method": "POST",
+    "path": "/api/account/integrations/meta/whatsapp/templates/reconcile",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
   },
   "refreshMetaThreads": {
     "method": "POST",
@@ -1820,6 +1863,15 @@ export const apiOperationMetadata = {
     "queryTypes": {
       "account": "string"
     }
+  },
+  "sendWhatsappTemplate": {
+    "method": "POST",
+    "path": "/api/account/integrations/meta/whatsapp/templates/send",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
   },
   "shippingQuoteRates": {
     "method": "POST",
@@ -2185,6 +2237,15 @@ export const apiOperationMetadata = {
   "vaultwardenUnlock": {
     "method": "POST",
     "path": "/api/account/integrations/vaultwarden/unlock",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "verifyMetaWhatsappConfig": {
+    "method": "POST",
+    "path": "/api/account/integrations/meta/whatsapp/verify",
     "transport": "json",
     "bodyRequired": true,
     "bodyContentTypes": [

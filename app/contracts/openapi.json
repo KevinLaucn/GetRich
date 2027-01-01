@@ -5363,6 +5363,204 @@
         }
       }
     },
+    "/api/account/integrations/meta/whatsapp/configuration": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "getMetaWhatsappConfig",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatsAppCloudConfiguration"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "putMetaWhatsappConfig",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WhatsAppCloudUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatsAppCloudConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/whatsapp/templates": {
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "createWhatsappTemplate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WhatsAppTemplateCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatsAppTemplateCreated"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/whatsapp/templates/list": {
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "listWhatsappTemplates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WhatsAppTemplatePageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatsAppTemplatePage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/whatsapp/templates/reconcile": {
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "reconcileWhatsappTemplate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WhatsAppReconcileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatsAppReconcileResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/whatsapp/templates/send": {
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "sendWhatsappTemplate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WhatsAppTemplateSend"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatsAppTemplateReceipt"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/meta/whatsapp/verify": {
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "verifyMetaWhatsappConfig",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WhatsAppVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatsAppCloudConfiguration"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/integrations/shipping/rates": {
       "post": {
         "operationId": "shippingQuoteRates",
@@ -27056,6 +27254,359 @@
             "type": "boolean"
           }
         }
+      },
+      "WhatsAppCloudConfiguration": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "verified",
+          "connected",
+          "wabaId",
+          "phoneId",
+          "displayNumber",
+          "testRecipient",
+          "hasCredentials",
+          "webhookUrl"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "displayNumber": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hasCredentials": {
+            "type": "boolean"
+          },
+          "phoneId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "testRecipient": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "wabaId": {
+            "type": "string"
+          },
+          "webhookUrl": {
+            "type": "string"
+          }
+        }
+      },
+      "WhatsAppCloudUpdate": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "accessToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "appSecret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disconnect": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "phoneId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "testRecipient": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verifyToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wabaId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "WhatsAppReconcileRequest": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "$ref": "#/components/schemas/WhatsAppTemplateSend"
+          },
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "WhatsAppReconcileResult": {
+        "type": "object",
+        "properties": {
+          "requestStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unresolvedRequestId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "WhatsAppTemplate": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "language",
+          "category",
+          "status",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "WhatsAppTemplateCreate": {
+        "type": "object",
+        "required": [
+          "expectedRevision",
+          "name",
+          "language",
+          "category",
+          "body",
+          "examples"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "language": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WhatsAppTemplateCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "WhatsAppTemplatePage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WhatsAppTemplate"
+            }
+          }
+        }
+      },
+      "WhatsAppTemplatePageRequest": {
+        "type": "object",
+        "required": [
+          "expectedRevision"
+        ],
+        "properties": {
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WhatsAppTemplateReceipt": {
+        "type": "object",
+        "required": [
+          "deliveryStatus"
+        ],
+        "properties": {
+          "deliveryStatus": {
+            "$ref": "#/components/schemas/MessageDeliveryStatus"
+          }
+        }
+      },
+      "WhatsAppTemplateSend": {
+        "type": "object",
+        "required": [
+          "expectedRevision",
+          "requestId",
+          "id",
+          "name",
+          "language",
+          "body",
+          "values",
+          "confirmed"
+        ],
+        "properties": {
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "confirmed": {
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "WhatsAppVerifyRequest": {
+        "type": "object",
+        "required": [
+          "expectedRevision"
+        ],
+        "properties": {
+          "expectedRevision": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
       },
       "WorkspaceLabelAssignmentSetRequest": {
         "type": "object",

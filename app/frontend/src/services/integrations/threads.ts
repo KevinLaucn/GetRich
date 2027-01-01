@@ -4,7 +4,7 @@ export function fetchThreadsConfig(signal: AbortSignal) {
   return requestAccountOperation('getMetaThreadsConfig', { signal });
 }
 
-export function saveThreadsConfig(body: ThreadsUpdate, signal: AbortSignal) {
+export function saveThreadsConfig(body: ThreadsUpdate, signal?: AbortSignal) {
   return requestAccountOperation('putMetaThreadsConfig', { body, signal });
 }
 

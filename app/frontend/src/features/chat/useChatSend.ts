@@ -332,28 +332,45 @@ export function useChatRead(
 ) {
   const currentConnection = useRef(liveRow?.connection);
   currentConnection.current = liveRow?.connection;
-  const seenRead = useRef<{ key: string; pending: boolean; complete: boolean } | null>(null);
+  const seenRead = useRef<{
+    key: string; pending: boolean; complete: boolean; cloud: boolean;
+    revision?: number; reconsider?: () => void;
+  } | null>(null);
   const remote = liveRow?.connection?.capabilities.markSeen === true;
   const seenMessageId = remote ? history.latestInboundId : history.latestAuthoritativeMessageId;
   useEffect(() => {
     const connection = liveRow?.connection;
     const viewport = scroll.current;
-    if (!connection || liveRow?.archived || history.error || (!remote && !chatCapabilities(connection).internalMarkRead) || !liveRow?.unread || !seenMessageId ||
+    // Instagram can receive a seen action without reporting unread counts.
+    // Keep an explicit zero authoritative for providers that support counts.
+    const canAcknowledgeWithoutCount = remote && connection?.capabilities.unreadCounts === false;
+    // A delayed Cloud webhook may keep both the newest wamid and unread
+    // count unchanged. Only deduplicate a completed read within its revision.
+    if (seenRead.current?.cloud && !liveRow?.unread) {
+      seenRead.current = null;
+    }
+    if (!connection || !liveRow || liveRow.archived || history.error || (!remote && !chatCapabilities(connection).internalMarkRead) ||
+        (!liveRow.unread && !canAcknowledgeWithoutCount) || !seenMessageId ||
         !viewport || history.loading || history.refreshing) return;
     const scope = getActiveCacheScopeKey();
     const generation = getCacheSessionGeneration();
     const identity = connectionIdentity(connection);
     const key = JSON.stringify([scope, generation, identity, liveRow.id, seenMessageId]);
-    if (seenRead.current?.key !== key) seenRead.current = { key, pending: false, complete: false };
+    if (seenRead.current?.key !== key) {
+      seenRead.current = { key, pending: false, complete: false, cloud: connection.provider === 'meta' && connection.channel === 'whatsapp' };
+    }
     const record = seenRead.current;
+    const revision = record.cloud ? connection.changeRevision : undefined;
     let frame = 0;
     const consider = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        if (record !== seenRead.current || record.pending || record.complete || document.hidden ||
+        if (record !== seenRead.current || record.pending || (record.complete && record.revision === revision) || document.hidden ||
             !document.hasFocus() || scroll.current !== viewport || !viewport.clientWidth || !viewport.clientHeight ||
             viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 8) return;
         record.pending = true;
+        record.complete = false;
+        record.revision = revision;
         void markConnectionRead({
           ...connectionPrecondition(connection), externalThreadKey: liveRow.id, seenMessageId,
         }, connection).then(() => {
@@ -367,7 +384,12 @@ export function useChatRead(
           }
         }).catch(() => {
           // Keep the real unread state; another visibility or scroll event can retry.
-        }).finally(() => { record.pending = false; });
+        }).finally(() => {
+          record.pending = false;
+          const reconsider = record.reconsider;
+          record.reconsider = undefined;
+          reconsider?.();
+        });
       });
     };
     viewport.addEventListener('scroll', consider, { passive: true });
@@ -375,8 +397,12 @@ export function useChatRead(
     window.addEventListener('focus', consider);
     const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(consider) : null;
     resize?.observe(viewport);
+    // If changes arrived while the previous response was in flight, only
+    // the current visible view should recheck after that request settles.
+    if (record.pending && record.revision !== revision) record.reconsider = consider;
     consider();
     return () => {
+      if (record.reconsider === consider) record.reconsider = undefined;
       cancelAnimationFrame(frame);
       resize?.disconnect();
       viewport.removeEventListener('scroll', consider);

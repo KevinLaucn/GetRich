@@ -19,7 +19,7 @@ import {
 import { Frame, FramePanel } from '@/components/reui/frame';
 import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
 import { appQueryClient, queryKeys } from '@/lib/query-client';
-import { integrationCategories, integrationCategoryFromLocation, listIntegrationCatalog } from '@/config/integrations';
+import { integrationCategories, integrationCategoryFromLocation, listIntegrationCatalog, showZernioSettings } from '@/config/integrations';
 import {
   getLifecycleSummary,
   integrationStatuses,
@@ -201,9 +201,15 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const busyToggles = useRef(new Set<string>());
   const [toggleBusyIds, setToggleBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const frankfurterConfig = live ? snapshot.frankfurter?.data ?? null : null;
-  const zernioEntry = live && isSuperAdmin ? snapshot.zernio : undefined;
+  const zernioEntry = showZernioSettings && live && isSuperAdmin ? snapshot.zernio : undefined;
   const gmailEntry = live && isSuperAdmin ? snapshot.gmail : undefined;
   const targetService = new URLSearchParams(search).get('service');
+  useEffect(() => {
+    if (showZernioSettings || legacyMailbox || targetService !== 'zernio') return;
+    const location = new URL(window.location.href);
+    location.searchParams.delete('service');
+    navigateTo(location.pathname + location.search + location.hash, { replace: true });
+  }, [targetService, legacyMailbox]);
   const [gmailDialogOpen, setGmailDialogOpen] = useState<boolean>(targetService === 'gmail');
   const [gmailBusy, setGmailBusy] = useState<boolean>(false);
 
@@ -261,14 +267,14 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
     }
   }
 
-  async function toggleService(providerId: string, enabled: boolean): Promise<void> {
+  async function toggleService(providerId: string, enabled: boolean, revision?: string): Promise<void> {
     if (!live || !isSuperAdmin || busyToggles.current.has(providerId)) return;
     const generation = integrationStatuses.getGeneration();
     busyToggles.current.add(providerId);
     setToggleBusyIds(new Set(busyToggles.current));
     try {
       const current = getLifecycleSummary(integrationStatuses.getSnapshot(), providerId);
-      await setIntegrationEnabled(providerId, enabled, current?.revision);
+      await setIntegrationEnabled(providerId, enabled, revision ?? current?.revision);
     } catch (error) {
       if (generation !== integrationStatuses.getGeneration()) return;
       const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
@@ -296,7 +302,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
     void integrationStatuses.refresh('frankfurter');
     if (isSuperAdmin) {
       void integrationStatuses.refresh('gmail');
-      void integrationStatuses.refresh('zernio');
+      if (showZernioSettings) void integrationStatuses.refresh('zernio');
     }
   }, [live, legacyMailbox, isSuperAdmin]);
 
@@ -341,13 +347,15 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   }, [isSuperAdmin, live, search]);
 
   const selected = integrationCategoryFromLocation(section, search);
-  const allApps: IntegrationAppSummary[] = listIntegrationCatalog().map((app: { id: string }) =>
-    summarizeIntegration(
-      app,
-      app.id === 'zernio' ? zernioEntry : app.id === 'gmail' ? gmailEntry : live ? snapshot[app.id] : undefined,
-      live ? getLifecycleSummary(snapshot, app.id) : undefined,
-    ) as IntegrationAppSummary,
-  );
+  const allApps: IntegrationAppSummary[] = listIntegrationCatalog()
+    .filter((app) => showZernioSettings || app.id !== 'zernio')
+    .map((app: { id: string }) =>
+      summarizeIntegration(
+        app,
+        app.id === 'zernio' ? zernioEntry : app.id === 'gmail' ? gmailEntry : live ? snapshot[app.id] : undefined,
+        live ? getLifecycleSummary(snapshot, app.id) : undefined,
+      ) as IntegrationAppSummary,
+    );
   const totalCount = allApps.length;
   const connectedCount = allApps.filter((app) => matchesStatusFilter(app, 'connected')).length;
   const healthyCount = allApps.filter((app) => matchesStatusFilter(app, 'healthy')).length;
@@ -669,7 +677,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                         active={activeProvider === null || activeProvider === app.id}
                         initiallyOpen={targetService === app.id}
                         toggling={toggleBusyIds.has(app.id)}
-                        onToggle={(checked) => toggleService(app.id, checked)}
+                        onToggle={(checked, revision) => toggleService(app.id, checked, revision)}
                       />
                     ) : app.id === 'google-translate' ? (
                       <IntegrationCard

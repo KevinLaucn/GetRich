@@ -10,10 +10,12 @@
 pub mod client;
 pub mod facebook;
 pub mod instagram;
+mod oauth;
 pub mod webhook;
 
 pub use facebook::MetaFacebookChatAdapter;
 pub use instagram::MetaInstagramChatAdapter;
+pub(crate) use oauth::report_oauth_failure;
 
 #[cfg(test)]
 mod tests;

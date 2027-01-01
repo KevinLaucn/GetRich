@@ -2,8 +2,9 @@ import { Spinner } from '@/components/ui/spinner';
 import { useEffect, useState } from 'react';
 import { CircleAlert, ExternalLink, RefreshCw } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
+import { showZernioSettings } from '@/config/integrations';
 import { WorkspaceTabs, WorkspaceTabList, WorkspaceTab, WorkspaceTabPanel } from '@/components/common/WorkspaceTabs';
-import { useMetaChannelConfiguration, type MetaChannelKind } from './MetaChannelDialog';
+import { useMetaChannelConfiguration, type MetaChannelDialogProps, type MetaChannelKind } from './MetaChannelDialog';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
@@ -102,7 +103,9 @@ function useZernioChannelConfiguration({
     setConflictStale(false);
   }, [open, channel.id, config?.revision]);
 
-  const statusBadge = channelState?.effectiveEnabled
+  const statusBadge = unavailableCount > 0
+    ? '绑定异常'
+    : channelState?.effectiveEnabled && persistedChannelIds.length > 0
     ? '已启用'
     : channelState?.configuredEnabled === false
       ? '已暂停'
@@ -417,7 +420,9 @@ export function ChannelConfigurationDialog(props: ChannelConfigurationDialogProp
 export function MetaChannelConfigurationDialog(
   props: ChannelConfigurationDialogProps & {
     channel: ChannelMeta & { id: MetaChannelKind };
-    onMetaSaved: () => void;
+    readMeta: MetaChannelDialogProps['readConfig'];
+    currentMeta: MetaChannelDialogProps['currentConfig'];
+    onMetaSaved: NonNullable<MetaChannelDialogProps['onSaved']>;
   },
 ) {
   const [selected, setSelected] = useState<'official' | 'zernio'>('official');
@@ -425,6 +430,8 @@ export function MetaChannelConfigurationDialog(
     open: props.open,
     onOpenChange: props.onOpenChange,
     channel: props.channel.id,
+    readConfig: props.readMeta,
+    currentConfig: props.currentMeta,
     onSaved: props.onMetaSaved,
   });
   const zernio = useZernioChannelConfiguration({ ...props, closeOnSave: false });
@@ -442,7 +449,7 @@ export function MetaChannelConfigurationDialog(
       dismissDisabled={busy}
       footer={selected === 'official' ? official.footer : zernio.footer}
     >
-      <WorkspaceTabs
+      {!showZernioSettings ? official.content : <WorkspaceTabs
         value={selected}
         onValueChange={(value: string) => {
           if (!busy && (value === 'official' || value === 'zernio')) setSelected(value);
@@ -459,7 +466,7 @@ export function MetaChannelConfigurationDialog(
         </WorkspaceTabList>
         <WorkspaceTabPanel value="official">{official.content}</WorkspaceTabPanel>
         <WorkspaceTabPanel value="zernio">{zernio.content}</WorkspaceTabPanel>
-      </WorkspaceTabs>
+      </WorkspaceTabs>}
     </Modal>
   );
 }

@@ -32,20 +32,32 @@ pub fn build_meta_http_client() -> Result<reqwest::Client, ChatCoreError> {
 
 /// 安全读取有限大小的 JSON 响应体。
 pub(crate) async fn read_bounded_json<T: DeserializeOwned>(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
 ) -> Result<T, ChatCoreError> {
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
+    read_classified_json(response)
         .await
-        .map_err(|_| ChatCoreError::UpstreamUnavailable)?
-    {
+        .map_err(|_| ChatCoreError::UpstreamUnavailable)
+}
+
+pub(crate) fn transport_failure(error: reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else {
+        "transport"
+    }
+}
+
+pub(super) async fn read_classified_json<T: DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Result<T, &'static str> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport_failure)? {
         if body.len() + chunk.len() > MAX_BODY {
-            return Err(ChatCoreError::UpstreamUnavailable);
+            return Err("response_too_large");
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| ChatCoreError::UpstreamUnavailable)
+    serde_json::from_slice(&body).map_err(|_| "invalid_response")
 }
 
 // Never surface reqwest's raw URL (OAuth code, secret or debug_token input).
@@ -148,6 +160,33 @@ pub(crate) fn map_meta_error(status: u16, detail: Option<MetaGraphErrorDetail>) 
 pub(crate) fn valid_meta_peer_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_digit())
 }
+
+pub(super) async fn mark_seen(
+    http: &reqwest::Client,
+    base: &str,
+    auth: &getrich_core::chat::ProviderAuthContext,
+    connection: &getrich_core::chat::ChannelConnection,
+    peer: &str,
+) -> Result<bool, ChatCoreError> {
+    let account = connection
+        .native_account_ref
+        .as_deref()
+        .unwrap_or(&connection.provider_account_id);
+    if !valid_meta_peer_id(account) || !valid_meta_peer_id(peer) {
+        return Err(ChatCoreError::InvalidTarget);
+    }
+    // Sender actions target the scoped person, never a Graph conversation ID.
+    let request = http
+        .post(graph_object_url(base, account, Some("messages"))?)
+        .bearer_auth(&auth.access_token)
+        .json(&serde_json::json!({"recipient":{"id":peer},"sender_action":"mark_seen"}));
+    let result: serde_json::Value = graph_json(request).await?;
+    if result["recipient_id"].as_str() != Some(peer) {
+        return Err(ChatCoreError::UpstreamUnavailable);
+    }
+    Ok(true)
+}
+
 /// Graph conversation/message IDs are opaque. Append as one encoded URL
 /// segment rather than guessing their alphabet or interpolating path syntax.
 pub(crate) fn graph_object_url(
@@ -292,6 +331,42 @@ pub(crate) fn classify_scoped_health(
         Err(ChatCoreError::PermissionDenied) => Ok(AuthorizationState::InsufficientPermissions),
         Err(error) => Err(error),
     }
+}
+
+pub(super) fn message_text(text: Option<String>, unsupported: Option<bool>) -> Option<String> {
+    text.filter(|s| !s.trim().is_empty())
+        .or_else(|| (unsupported == Some(true)).then(|| "平台不支持显示此消息内容".into()))
+}
+
+/// A malformed or unrouteable conversation must not hide verified neighbours.
+/// This is only for the inbox list. Account grants, individual lookups and
+/// sending require complete, unambiguous identity checks.
+pub(super) fn conversation_items<T: DeserializeOwned>(
+    rows: Vec<serde_json::Value>,
+    project: impl Fn(T) -> Result<getrich_core::chat::ChatConversation, ChatCoreError>,
+) -> Result<Vec<getrich_core::chat::ChatConversation>, ChatCoreError> {
+    let total = rows.len();
+    let mut items = Vec::with_capacity(total);
+    let mut failure = None;
+    for row in rows {
+        let result = serde_json::from_value(row)
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)
+            .and_then(&project);
+        match result {
+            Ok(item) => items.push(item),
+            Err(error) => failure = Some(error),
+        }
+    }
+    if let Some(error) = failure {
+        tracing::warn!(
+            skipped = total - items.len(),
+            "Skipped unrouteable Meta conversations"
+        );
+        if items.is_empty() {
+            return Err(error);
+        }
+    }
+    Ok(items)
 }
 
 /// A scoped conversation was verified before history retrieval. A message with
@@ -503,7 +578,21 @@ pub(crate) fn history_media(
         .flatten()
         .take(10)
         .map(|item| {
-            crate::chat_media::from_history(getrich_core::chat::ChatProviderKind::Meta, item)
+            let mut media =
+                crate::chat_media::from_history(getrich_core::chat::ChatProviderKind::Meta, item);
+            if media.media_type.starts_with("image/") {
+                let dimension = |key: &str| {
+                    item["image_data"][key]
+                        .as_u64()
+                        .filter(|v| (1..=8192).contains(v))
+                        .map(|v| v as u32)
+                };
+                if let (Some(w), Some(h)) = (dimension("width"), dimension("height")) {
+                    media.width = Some(w);
+                    media.height = Some(h);
+                }
+            }
+            media
         })
         .collect()
 }

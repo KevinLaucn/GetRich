@@ -77,6 +77,17 @@ pub trait ChatProviderAdapter: Send + Sync {
         Err(ChatCoreError::CapabilityUnsupported("mark_seen"))
     }
 
+    /// Message-specific providers must acknowledge exactly the observed head.
+    async fn mark_seen_through(
+        &self,
+        auth: &ProviderAuthContext,
+        connection: &ChannelConnection,
+        thread: &str,
+        _mid: &str,
+    ) -> Result<bool, ChatCoreError> {
+        self.mark_seen(auth, connection, thread).await
+    }
+
     /// 在指定会话发送消息（内部应先校验会话归属与权限，并透传幂等键）。
     async fn send_message(
         &self,

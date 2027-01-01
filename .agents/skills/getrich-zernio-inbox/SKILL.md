@@ -5,6 +5,8 @@ description: 维护搞钱办的 Zernio 私信、回复、Webhook 和渠道状态
 
 # 搞钱办 Zernio 私信
 
+默认构建隐藏 Zernio 设置。按[接入说明](../../../docs/zernio.md)分别验收默认渠道与显式恢复旧设置的构建。官方 WhatsApp 与原服务各自独立，不能借用对方授权、复用对方回执或自动迁移账号。
+
 定位本地实现时，有索引先用 [CodeGraph](../../../docs/development.md#codegraph) 查 Webhook 处理函数、会话更新与界面调用方。跨服务边界核对事件类型和实际路由。
 
 1. 读项目 [Zernio 接入说明](../../../docs/zernio.md) 和仓库固定版本的 [官方 Zernio 技能](../zernio-api/SKILL.md)，再核对厂商当天发布的 [v2 OpenAPI](https://zernio.com/openapi-v2.json)：重点核对 `/accounts`、`/conversations`、`/messages`、`/webhooks` 和 `message.*` schema。厂商旧技能关于「消息事件只能走 v1」的说明已落后于 v2 契约；不要混用 v1 的端点、payload 或 `X-Zernio-Signature`。

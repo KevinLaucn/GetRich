@@ -191,6 +191,7 @@ pub async fn remote(
 }
 
 pub struct RemotePart<'a> {
+    pub cloud_event_at: Option<chrono::DateTime<chrono::Utc>>,
     pub thread: &'a str,
     pub mid: &'a [u8],
     pub part: i32,
@@ -205,12 +206,15 @@ pub async fn remember<'a>(
     p: RemotePart<'_>,
 ) -> Result<Asset, sqlx::Error> {
     let row=sqlx::query("INSERT INTO facai.chat_attachments AS a(workspace_id,connection_id,auth_generation,id,thread_key,remote_mid_hash,part,object_key,filename,media_type,sealed_source,expires_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+interval '1 hour')
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
+            CASE WHEN $12::timestamptz IS NULL THEN now()+interval '1 hour'
+                 ELSE least($12,now()) + interval '7 days' END)
         ON CONFLICT(workspace_id,connection_id,auth_generation,thread_key,remote_mid_hash,part) WHERE remote_mid_hash IS NOT NULL
         DO UPDATE SET sealed_source=CASE WHEN a.content_sha IS NULL THEN COALESCE(EXCLUDED.sealed_source,a.sealed_source) END,
         expires_at=CASE WHEN a.content_sha IS NULL THEN EXCLUDED.expires_at ELSE a.expires_at END
         WHERE NOT a.retiring RETURNING *")
         .bind(scope.0).bind(scope.1).bind(scope.2).bind(p.id).bind(p.thread).bind(p.mid).bind(p.part)
-        .bind(p.key).bind(&p.meta.filename).bind(&p.meta.media_type).bind(p.sealed).fetch_one(pool).await?;
+        .bind(p.key).bind(&p.meta.filename).bind(&p.meta.media_type).bind(p.sealed).bind(p.cloud_event_at)
+        .fetch_one(pool).await?;
     asset(&row)
 }

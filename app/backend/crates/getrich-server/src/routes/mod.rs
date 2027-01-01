@@ -27,6 +27,7 @@ mod vaultwarden;
 pub mod webdav;
 pub mod website_chat;
 mod wechat_bot;
+mod whatsapp;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -276,6 +277,12 @@ pub fn build_openapi_router(
             .routes(routes!(threads::configuration, threads::configure))
             .routes(routes!(threads::start))
             .routes(routes!(threads::refresh))
+            .routes(routes!(whatsapp::configuration, whatsapp::configure))
+            .routes(routes!(whatsapp::verify))
+            .routes(routes!(whatsapp::templates::list))
+            .routes(routes!(whatsapp::templates::create))
+            .routes(routes!(whatsapp::templates::send))
+            .routes(routes!(whatsapp::templates::reconcile))
             .routes(routes!(
                 account::get_frankfurter,
                 account::patch_frankfurter
@@ -506,6 +513,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .merge(social_webhook::router())
         .merge(meta_webhook::router())
+        .merge(whatsapp::router())
         // Fallback: API 404 or SPA/Static
         .fallback(static_spa::handle_request)
         .with_state(state)

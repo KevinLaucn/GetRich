@@ -179,7 +179,29 @@ async fn process_event_within_tx(
     // receipt must not reconstruct a notice whose retention window elapsed.
     // The caller still invalidates the affected cache on every delivery.
     if inserted {
+        if super::whatsapp::is_cloud(conn)
+            && event.kind == NormalizedWebhookEventKind::MessageReceived
+            && !getrich_db::chat::whatsapp::record_inbound(tx, conn, event)
+                .await
+                .map_err(|_| InboundEventError)?
+        {
+            return Ok(());
+        }
         apply_received_event(state, tx, event, InboundSource::Connection(conn)).await?;
+        if super::whatsapp::is_cloud(conn)
+            && matches!(
+                event.kind,
+                NormalizedWebhookEventKind::MessageDeliveryUpdated(_)
+            )
+            && let (Some(peer), Some(mid)) = (
+                event.external_thread_key.as_deref(),
+                event.external_message_id.as_deref(),
+            )
+        {
+            getrich_db::chat::whatsapp::project_status(tx, conn, peer, mid)
+                .await
+                .map_err(|_| InboundEventError)?;
+        }
     }
     Ok(())
 }

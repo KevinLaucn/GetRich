@@ -1,6 +1,6 @@
 # Meta 官方集成与验收
 
-管理员在「设置 → 聊天渠道」分别配置各产品。先部署包含迁移 `0173_meta_threads_oauth.sql` 的服务端与配套前端。沿用集成设置加密、管理员校验、一次性 OAuth 意图和现有维护任务，无新增环境密钥。不要把令牌、授权码、密钥或完整回调查询串放进文档、截图、代理访问日志或错误日志。
+管理员在「设置 → 聊天渠道」分别配置各产品。先部署包含迁移 `0173_meta_threads_oauth.sql` 的服务端与配套前端，接入 [WhatsApp Cloud](whatsapp.md) 还需完成 `0180_whatsapp_cloud.sql` 迁移。沿用集成设置加密、管理员校验、一次性 OAuth 意图和现有维护任务，无新增环境密钥。不要把令牌、授权码、密钥或完整回调查询串放进文档、截图、代理访问日志或错误日志。
 
 ## 开发者后台
 
@@ -13,6 +13,14 @@
 | Threads | `https://app.chnprints.com/api/account/integrations/meta/threads/oauth/callback` | 本次无需订阅 |
 
 上线前核实运营主体、公开联系方式、保留安排和实际删除受理流程。用未登录窗口检查[三个公开页面](../sign-in.md#公开政策与数据删除)，按「数据删除说明网址」登记。应用保持开发状态时，先用有权限的测试账号验证。应用审核、发布、授权资产、切换收件方均须单独安排。
+
+## 渠道开关
+
+「设置 → 渠道」统一为实时聊天、Instagram、Facebook、WhatsApp、微信和 Threads 六张卡片。Instagram、Facebook 的 Meta 开关控制该产品的全部官方账号。微信开关与「服务连接」的微信 Bot 总开关联动，保留扫码绑定和单个账号选择。Threads 只核对身份、维护授权，不注册私信连接。详见[官方能力映射](meta-capabilities.md)、[WhatsApp 直连](whatsapp.md)及 [Chat Core 连接边界](chat-core-review.md)。
+
+默认隐藏 [Zernio 设置](../zernio.md)，不修改旧绑定、消息或接收路由，官方卡片的状态和开关只针对官方接入。停用一方不会自动切换服务商。恢复旧设置展示时，WhatsApp 的旧版卡片管理原来的 Zernio 路由。
+
+Meta 开关只提交启用状态与配置版本。先保存完整应用配置，再启用并授权。启用不代表已有账号令牌。暂停保留授权，停止该产品的本地收发，不在 Meta 撤销授权或删除订阅。恢复后须重新收到账号对应的有效签名事件。需要清除本地授权时使用配置中的断开操作。
 
 ## Instagram
 
@@ -39,9 +47,25 @@
 
 「检查 Page 订阅」读取[当前应用的订阅](https://developers.facebook.com/docs/graph-api/reference/app/subscriptions/)。只有管理员点击「配置 Page 订阅」并再次确认，才用本应用自身凭据即时换取 App Token，向 `/{app-id}/subscriptions` 提交 `object=page`、公开 HTTPS 回调、Verify Token、`include_values=true` 及 `messages,message_echoes,message_deliveries,message_reads`，随后复查。已有其他回调时停止。不要借用资产管理应用的令牌。应用级订阅、主页授权、主页级订阅和真实事件分别验收。
 
+## 定位换码失败
+
+用同一次尝试的时间、渠道和页面提示对照服务端 `Meta OAuth exchange failed` 事件。按 [Graph API 错误说明](https://developers.facebook.com/docs/graph-api/guides/error-handling/) 核对 `category`、`http_status`、`meta_code`、`meta_subcode`。超时或返回内容无法解析时可能没有数字码。不要采集请求 URL、响应正文或带查询串的截图。
+
+| 渠道与步骤 | 回调结果 | 优先核对 |
+| --- | --- | --- |
+| Facebook · `code_exchange` | `facebook_code_exchange_failed` | [手动登录](https://developers.facebook.com/documentation/facebook-login/guides/advanced/manual-flow)的授权与换码必须使用完全一致的 Facebook 回调，使用同一应用、新签发的一次性授权码。 |
+| Facebook · `long_lived_exchange` | `facebook_long_token_failed` | 首次换码已成功，核对[长效令牌流程](https://developers.facebook.com/documentation/facebook-login/guides/access-tokens/get-long-lived)的应用身份与短期用户令牌。此时尚未读取主页。 |
+| Instagram · `bisu_exchange` | `instagram_code_exchange_failed` | 检查 Unified Login 专用配置选中的回调和本产品发起登录时的地址，即使两个地址都在白名单中也要单独核对。[BISU 换码](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/authentication)按官方示例传应用 ID、应用密钥与授权码。 |
+
+旧版 `exchange_failed` 不能反推具体失败步骤。换码成功后仍需逐项核实实际权限、账号枚举、各资产订阅、本地保存及签名事件，应用订阅检查无法代替这些步骤。
+
 ## Threads
 
 使用 [Threads 专用 App ID 和 Secret](https://developers.facebook.com/documentation/threads/get-started/get-access-tokens-and-permissions)，仅申请 `threads_basic`，绑定一个账号并核对 `id,username`。维护任务检查账号，令牌签发满 24 小时且剩余不超过 7 天时尝试[续期](https://developers.facebook.com/documentation/threads/get-started/long-lived-tokens)。暂停保留授权，断开清除本地令牌。若要撤销平台授权还需在平台操作。未接入发布、私信或消息路由。
+
+管理员在「设置 → 渠道 → Threads」保存应用配置后可以直接切换卡片开关。暂停期间不发起授权、检查或自动续期，到期后须重新授权。桌面端使用系统浏览器完成登录和授权，回到客户端刷新授权状态。检查授权会访问 Threads，刷新状态只重新读取本站已保存的配置。断开确认仅适用于确认时的配置版本。
+
+回调失败时按渠道 `threads` 区分 `code_exchange`（授权码）、`long_lived_exchange`（长效令牌）、`profile`（账号核验），续期请求单独标记 `refresh`。核对专用应用、完整回调和账号身份。失败回调不得替换旧授权。
 
 ## 真实联调清单
 

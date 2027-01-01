@@ -80,6 +80,7 @@ struct MetaInboundMessage {
     #[serde(default)]
     quick_reply: serde_json::Value,
     is_deleted: Option<bool>,
+    is_unsupported: Option<bool>,
     mid: Option<String>,
     text: Option<String>,
     is_echo: Option<bool>,
@@ -225,8 +226,7 @@ pub fn parse_meta_webhook_events(
                     external_message_id: Some(mid),
                     sender_name: None,
                     attachments: super::client::history_media(&msg.attachments),
-                    message_preview: msg
-                        .text
+                    message_preview: super::client::message_text(msg.text, msg.is_unsupported)
                         .map(|t| t.trim().chars().filter(|c| *c != '\0').take(240).collect()),
                     kind: if msg.is_deleted == Some(true) {
                         NormalizedWebhookEventKind::MessageDeleted
@@ -245,8 +245,10 @@ pub fn parse_meta_webhook_events(
                 {
                     continue;
                 }
-                if delivery.mids.is_empty()
-                    && let Some(ms) = delivery.watermark.filter(|&ms| ms > 0)
+                // Page delivery reports can include both per-message IDs and
+                // a cumulative *exclusive* timestamp. Chat Core stores an
+                // inclusive through_ms (as used by the Page read event).
+                if let Some(ms) = delivery.watermark.filter(|&ms| ms > 1)
                     && let Some(peer) = usable_thread(sender_id.clone())
                 {
                     events.push(NormalizedWebhookEvent {
@@ -266,7 +268,7 @@ pub fn parse_meta_webhook_events(
                         attachments: Vec::new(),
                         kind: NormalizedWebhookEventKind::DeliveryWatermark {
                             status: MessageDeliveryStatus::Delivered,
-                            through_ms: ms,
+                            through_ms: ms - 1,
                         },
                     });
                 }
@@ -444,7 +446,7 @@ mod tests {
             page[0].kind,
             NormalizedWebhookEventKind::DeliveryWatermark {
                 status: MessageDeliveryStatus::Delivered,
-                through_ms: 2000
+                through_ms: 1999
             }
         );
         assert_eq!(
@@ -453,6 +455,30 @@ mod tests {
                 status: MessageDeliveryStatus::Read,
                 through_ms: 1000
             }
+        );
+    }
+
+    #[test]
+    fn page_delivery_combines_message_ids_with_the_exclusive_watermark() {
+        let events = parse_meta_webhook_events(
+            br#"{"object":"page","entry":[{"id":"100","messaging":[
+              {"sender":{"id":"200"},"recipient":{"id":"100"},"delivery":{"mids":["m3"],"watermark":2500}}
+            ]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].external_thread_key.as_deref(), Some("200"));
+        assert_eq!(
+            events[0].kind,
+            NormalizedWebhookEventKind::DeliveryWatermark {
+                status: MessageDeliveryStatus::Delivered,
+                through_ms: 2499
+            }
+        );
+        assert_eq!(events[1].external_message_id.as_deref(), Some("m3"));
+        assert_eq!(
+            events[1].kind,
+            NormalizedWebhookEventKind::MessageDeliveryUpdated(MessageDeliveryStatus::Delivered)
         );
     }
 
@@ -483,6 +509,21 @@ mod tests {
         let a = bounded_event_id("message", &["100", "bad\0mid"]);
         assert!(!a.contains('\0'));
         assert_ne!(a, bounded_event_id("message", &["100", "badmid"]));
+    }
+
+    #[test]
+    fn unsupported_events_do_not_hide_real_text_or_create_blank_previews() {
+        let body = br#"{"object":"instagram","entry":[{"id":"100","messaging":[
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"m1","text":" ","is_unsupported":true}},
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"m2","text":"caption","is_unsupported":true}}
+        ]}]}"#;
+        let events = parse_meta_webhook_events(body).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].message_preview.as_deref(),
+            Some("平台不支持显示此消息内容")
+        );
+        assert_eq!(events[1].message_preview.as_deref(), Some("caption"));
     }
 
     #[test]

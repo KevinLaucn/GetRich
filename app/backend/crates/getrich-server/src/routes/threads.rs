@@ -262,7 +262,11 @@ pub(super) async fn callback(
             &code,
         )
         .await
-        .map_err(|_| "exchange_failed")?;
+        .map_err(|failure| match failure {
+            threads::ExchangeError::Code => "threads_code_exchange_failed",
+            threads::ExchangeError::LongLived => "threads_long_token_failed",
+            threads::ExchangeError::Profile => "threads_profile_failed",
+        })?;
         config.grant = Some(grant);
         config.needs_reauthorization = false;
         let _guard = completion.commit_guard(&state).await?;

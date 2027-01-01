@@ -1146,14 +1146,17 @@ function ensureSyncChannel(): BroadcastChannel | null {
       } else if (event.data?.type === 'invalidate' && isSafeQueryKey(event.data.key)) {
         let key = event.data.key;
         const memoryScope = getMemoryCacheScope();
-        if (key[0] === 'social') {
-          // Legacy message keys include this tab's session generation. Peers
-          // may differ after independent auth/cache setup; translate only a
-          // matching authenticated workspace to this tab's generation.
-          if (key[1] === 'messages' && typeof key[2] === 'string') {
+        const provider = key[0] === 'integrations' && key[1] === 'provider';
+        if (key[0] === 'social' || provider) {
+          // Provider settings and legacy message keys include a local session
+          // generation. Match server, account and mode before translating it.
+          if (provider || key[1] === 'messages') {
+            if (typeof key[2] !== 'string') return;
+            if (provider && (key.length !== 4 || typeof key[3] !== 'string' || !getActiveCacheScopeKey())) return;
             try {
               const remoteScope = JSON.parse(key[2]);
               if (!Array.isArray(remoteScope) || remoteScope[0] !== getActiveCacheScopeKey()) return;
+              if (provider && (remoteScope.length !== 2 || !Number.isSafeInteger(remoteScope[1]))) return;
               key = [key[0], key[1], memoryScope, ...key.slice(3)];
             } catch { return; }
           }

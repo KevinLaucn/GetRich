@@ -1,16 +1,14 @@
 //! iLink has no REST history endpoint. Read only the transcript recorded by
 //! this installation, using the same scoped paging as the other local inbox.
-use super::website::{decode_cursor, encode_cursor};
 use async_trait::async_trait;
 use chrono::DateTime;
 use getrich_core::chat::{
-    AuthorizationState, ChannelConnection, ChatChannel, ChatConversation, ChatCoreError,
-    ChatMessage, ChatProviderAdapter, ChatProviderKind, ConversationPage, MessageDeliveryStatus,
-    MessageDirection, MessagePage, MessageVisibility, ProviderAuthContext, SendMessageCommand,
-    SendMessageReceipt,
+    AuthorizationState, ChannelConnection, ChatChannel, ChatCoreError, ChatProviderAdapter,
+    ChatProviderKind, ConversationPage, MessageDeliveryStatus, MessagePage, ProviderAuthContext,
+    SendMessageCommand, SendMessageReceipt,
 };
 use getrich_core::crypto::CredentialCrypto;
-use getrich_db::chat::{ChatConversationStore, ChatMessageStore, ilink};
+use getrich_db::chat::{ChatConversationStore, ilink};
 use getrich_integrations::wechat_ilink::{Error, IlinkClient, InboundMessage};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -89,55 +87,7 @@ impl ChatProviderAdapter for WechatChatAdapter {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<ConversationPage, ChatCoreError> {
-        if archived {
-            return Err(ChatCoreError::CapabilityUnsupported("list_archived"));
-        }
-        let limit = limit.clamp(1, 100);
-        let mut rows = ChatConversationStore::new(self.pool.clone())
-            .list_website_conversations(
-                connection.workspace_id,
-                connection.connection_id,
-                false,
-                decode_cursor(cursor)?,
-                limit as i64,
-            )
-            .await
-            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-        let has_more = rows.len() > limit;
-        rows.truncate(limit);
-        let next_cursor = rows
-            .last()
-            .filter(|_| has_more)
-            .map(|row| encode_cursor(row.last_message_at.unwrap_or(row.created_at), row.id));
-        let items = rows
-            .into_iter()
-            .map(|row| ChatConversation {
-                starred: false,
-                connection_id: connection.connection_id,
-                conversation_id: Some(row.id),
-                display_number: None,
-                channel: connection.channel,
-                provider: connection.provider,
-                external_account_id: connection.provider_account_id.clone(),
-                external_thread_key: row.id.to_string(),
-                account_display_name: Some(connection.display_name.clone()),
-                participant_id: None,
-                participant_name: Some(connection.display_name.clone()),
-                participant_username: None,
-                participant_avatar: None,
-                last_message_preview: row.last_message_preview,
-                updated_at: row.last_message_at.unwrap_or(row.created_at).to_rfc3339(),
-                archived: false,
-                unread_count: 0,
-                unread_count_known: Some(false),
-                presence: None,
-            })
-            .collect();
-        Ok(ConversationPage {
-            items,
-            next_cursor,
-            has_more,
-        })
+        super::transcript::conversations(&self.pool, connection, archived, cursor, limit).await
     }
 
     async fn list_messages(
@@ -158,60 +108,15 @@ impl ChatProviderAdapter for WechatChatAdapter {
             .await
             .map_err(|_| ChatCoreError::UpstreamUnavailable)?
             .ok_or(ChatCoreError::InvalidTarget)?;
-        let limit = limit.clamp(1, 100);
-        let mut rows = ChatMessageStore::new(self.pool.clone())
-            .list_messages(
-                connection.workspace_id,
-                connection.connection_id,
-                thread,
-                false,
-                decode_cursor(cursor)?,
-                limit as i64,
-            )
-            .await
-            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-        let has_more = rows.len() > limit;
-        rows.truncate(limit);
-        let next_cursor = rows
-            .last()
-            .filter(|_| has_more)
-            .map(|row| encode_cursor(row.sent_at, row.id));
-        rows.reverse();
-        let items = rows
-            .into_iter()
-            .map(|row| ChatMessage {
-                interaction: None,
-                echo: false,
-                can_quote: false,
-                deleted: false,
-                connection_id: connection.connection_id,
-                message_id: Some(row.id),
-                external_message_id: row.external_id.unwrap_or_else(|| row.id.to_string()),
-                external_thread_key: external_thread_key.to_owned(),
-                channel: connection.channel,
-                provider: connection.provider,
-                direction: match row.sender_kind.as_str() {
-                    "visitor" => MessageDirection::Inbound,
-                    "staff" => MessageDirection::Outbound,
-                    _ => MessageDirection::System,
-                },
-                visibility: MessageVisibility::Public,
-                text: row.body_text,
-                sent_at: row.sent_at.to_rfc3339(),
-                delivery_status: match row.delivery_status.as_str() {
-                    "accepted" => MessageDeliveryStatus::Accepted,
-                    "sent" => MessageDeliveryStatus::Sent,
-                    _ => MessageDeliveryStatus::Unknown,
-                },
-                attachments: Vec::new(),
-            })
-            .collect();
-        Ok(MessagePage {
-            reply_window: None,
-            items,
-            next_cursor,
-            has_more,
-        })
+        super::transcript::messages(
+            &self.pool,
+            connection,
+            external_thread_key,
+            thread,
+            cursor,
+            limit,
+        )
+        .await
     }
 
     async fn send_message(

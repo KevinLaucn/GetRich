@@ -11,8 +11,10 @@ mod interaction;
 pub mod media;
 pub mod routing;
 pub mod service;
+mod transcript;
 pub mod website;
 pub(crate) mod wechat;
+pub mod whatsapp;
 
 pub mod meta_lifecycle;
 pub mod zernio_lifecycle;

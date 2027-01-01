@@ -101,6 +101,26 @@ pub async fn project_meta_directory(
             }
         }
     }
+    if rows.iter().any(|row| affected(row, ChatChannel::Whatsapp)) {
+        let config = admin
+            .store
+            .read::<crate::integration_settings::SavedWhatsAppSettings>(Provider::MetaWhatsapp)
+            .await;
+        for row in rows
+            .iter_mut()
+            .filter(|row| affected(row, ChatChannel::Whatsapp))
+        {
+            if !config
+                .as_ref()
+                .ok()
+                .and_then(|v| v.as_ref())
+                .is_some_and(|(_, cfg)| super::whatsapp::matches_binding(row, cfg))
+            {
+                unavailable(row);
+                coherent = false;
+            }
+        }
+    }
     coherent
 }
 
@@ -207,6 +227,11 @@ pub async fn record_meta_request_error(
         // Graph code 190 alone is not proof of time expiry. Do not keep
         // accepting events as an expired binding after a possible revocation.
         ChatCoreError::Unauthorized => AuthorizationState::Unavailable,
+        ChatCoreError::Conflict("whatsapp_phone_missing")
+            if super::whatsapp::is_cloud(connection) =>
+        {
+            AuthorizationState::Unavailable
+        }
         ChatCoreError::PermissionDenied => {
             let Some(admin) = state.integrations.as_ref() else {
                 return;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Check, CircleCheck, Copy, ExternalLink, RefreshCw } from 'lucide-react';
+import { DateTimeText } from '@/components/common/datetime';
 import { notify } from '@/components/common/notifications';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
@@ -22,8 +23,6 @@ import type { MetaIntegrationConfigurationResponse } from '@/services/http-clien
 import {
   configureFacebookWebhook,
   readFacebookWebhook,
-  fetchMetaFacebookConfig,
-  fetchMetaInstagramConfig,
   saveMetaFacebookConfig,
   saveMetaInstagramConfig,
   startMetaFacebookOAuth,
@@ -38,13 +37,17 @@ export interface MetaChannelDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   channel: MetaChannelKind;
-  onSaved?: () => void;
+  readConfig: () => Promise<MetaIntegrationConfigurationResponse>;
+  currentConfig?: MetaIntegrationConfigurationResponse;
+  onSaved?: (config: MetaIntegrationConfigurationResponse) => Promise<void>;
 }
 
 export function useMetaChannelConfiguration({
   open,
   onOpenChange,
   channel,
+  readConfig,
+  currentConfig,
   onSaved,
 }: MetaChannelDialogProps) {
   const [config, setConfig] = useState<MetaIntegrationConfigurationResponse | null>(null);
@@ -109,9 +112,7 @@ export function useMetaChannelConfiguration({
     setAppSecret('');
     setVerifyToken('');
     try {
-      const data = isFacebook
-        ? await fetchMetaFacebookConfig(controller.signal)
-        : await fetchMetaInstagramConfig(controller.signal);
+      const data = await readConfig();
       if (!current()) return;
       receive(data);
       if (conflictMessage) setError(conflictMessage);
@@ -125,7 +126,7 @@ export function useMetaChannelConfiguration({
         setLoading(false);
       }
     }
-  }, [isFacebook, scope]);
+  }, [readConfig, scope]);
 
   useEffect(() => {
     if (open) {
@@ -146,6 +147,17 @@ export function useMetaChannelConfiguration({
     }
     return () => { epoch.current += 1; readController.current?.abort(); };
   }, [open, loadConfig]);
+
+  // OAuth can finish in another window. Keep an untouched dialog in sync with
+  // its card, but never move an edited secret or confirmation to a new revision.
+  useEffect(() => {
+    if (!open || loading || busy || dirty || !config || !currentConfig || scope !== getMemoryCacheScope()) return;
+    if (currentConfig.revision === config.revision && currentConfig.enabled === config.enabled &&
+        currentConfig.hasAccessToken === config.hasAccessToken && currentConfig.connectedAccounts === config.connectedAccounts) return;
+    receive(currentConfig);
+    setNotice('');
+    setError('');
+  }, [open, loading, busy, dirty, config, currentConfig, scope]);
 
   async function handleSave(disconnect = false) {
     const version = epoch.current;
@@ -170,11 +182,11 @@ export function useMetaChannelConfiguration({
       const updated = isFacebook
         ? await saveMetaFacebookConfig(payload)
         : await saveMetaInstagramConfig(payload);
-      if (scope === getMemoryCacheScope()) onSaved?.();
+      if (scope === getMemoryCacheScope()) await onSaved?.(updated);
       if (!current()) return;
       receive(updated);
       if (disconnect) notify.success({
-        title: `已清除 ${isFacebook ? 'Facebook' : 'Instagram'} 本地账号授权`,
+        title: `已断开当前工作区的 ${isFacebook ? 'Facebook' : 'Instagram'} 授权`,
         description: '平台授权请在 Meta 管理。',
       });
     } catch (reason) {
@@ -270,7 +282,7 @@ export function useMetaChannelConfiguration({
     ? !config.enabled ? '已暂停，保留授权' : config.connectedAccounts > 0
       ? `已验证 ${config.connectedAccounts} 个官方账号`
       : '已保存授权，待验证或重新授权'
-    : '尚未授权或授权已过期';
+    : config?.grants.length ? '已保存的授权不可用，请重新授权' : '未保存账号授权';
 
   const footer = (
     <DialogFooter className={integrationDialogFooter}>
@@ -409,17 +421,25 @@ export function useMetaChannelConfiguration({
             {config?.grants.map((grant, index) => (
               <div key={index} className="grid min-w-0 gap-1 text-sm">
                 <span>授权组 {index + 1} · {grant.accounts} 个账号 · {grant.expiresAtMs
-                  ? (grant.expiresAtMs <= Date.now() ? '已过期' : new Date(grant.expiresAtMs).toLocaleString() + ' 到期')
+                  ? (grant.expiresAtMs <= Date.now() ? '已过期' : <><DateTimeText value={grant.expiresAtMs} mode="detail" /> 到期</>)
                   : grant.nonExpiring ? '无固定期限，可被撤销' : '期限待核实'}</span>
                 <small className="text-muted-foreground">已授予 {grant.grantedScopes.length} 项权限</small>
               </div>
             ))}
             <div className="integration-form-row">
               <label htmlFor="metaOAuthUrl">OAuth 回调地址</label>
-              {config ? (
-                <WorkspaceInput id="metaOAuthUrl" readOnly value={config.oauthCallbackUrl} title={config.oauthCallbackUrl}
-                  appearance="surface" className="h-8 px-2.5" onFocus={(event) => event.currentTarget.select()} />
-              ) : fieldSkeleton}
+              <div className="grid min-w-0 gap-1">
+                {config ? (
+                  <WorkspaceInput id="metaOAuthUrl" readOnly value={config.oauthCallbackUrl} title={config.oauthCallbackUrl}
+                    aria-describedby={!isFacebook ? 'metaInstagramRedirectHint' : undefined}
+                    appearance="surface" className="h-8 px-2.5" onFocus={(event) => event.currentTarget.select()} />
+                ) : fieldSkeleton}
+                {!isFacebook && (
+                  <small id="metaInstagramRedirectHint" className="text-muted-foreground">
+                    请在 Unified Login 配置中选择上方 Instagram 回调地址，避免误选 Facebook 回调。
+                  </small>
+                )}
+              </div>
             </div>
             {(!config || config.webhookUrl) && (
               <div className="integration-form-row">
@@ -450,13 +470,13 @@ export function useMetaChannelConfiguration({
             )}
             {(config?.hasAccessToken || !!config?.grants.length) && (
               <Button type="button" variant="outline" size="sm" className="justify-self-start" disabled={dirty || loading || busy}
-                onClick={() => setConfirmAction('disconnect')}>断开本地授权</Button>
+                onClick={() => setConfirmAction('disconnect')}>断开账号授权</Button>
             )}
             {confirmAction && !dirty && !loading && (
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span>{confirmAction === 'webhook'
                   ? '将向 Meta 提交当前应用的 Page 回调和消息、回显、送达、已读订阅。'
-                  : '将清除本渠道所有账号令牌并停用连接，平台上的授权仍保留。'}</span>
+                  : '将清除当前工作区本渠道所有账号令牌并停用连接，平台上的授权仍保留。'}</span>
                 <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setConfirmAction(null)}>取消</Button>
                 <Button type="button" size="sm" disabled={busy}
                   onClick={() => confirmAction === 'webhook' ? void handleWebhook(true) : void handleSave(true)}>

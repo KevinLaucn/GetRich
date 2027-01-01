@@ -17,6 +17,20 @@ use std::{
 use tokio::sync::{Mutex, Semaphore, watch};
 use uuid::Uuid;
 
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedWhatsAppSettings {
+    pub enabled: bool,
+    pub verified: bool,
+    pub waba_id: String,
+    pub phone_id: String,
+    pub display_number: String,
+    pub test_recipient: String,
+    pub access_token: String,
+    pub app_secret: String,
+    pub verify_token: String,
+    pub webhook_generation: Uuid,
+}
+
 fn default_true() -> bool {
     true
 }

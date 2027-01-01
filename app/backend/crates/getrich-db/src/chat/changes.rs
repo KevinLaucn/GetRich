@@ -178,7 +178,8 @@ pub async fn apply_event(
                  WHERE NOT m.deleted AND (EXCLUDED.deleted OR m.delivery < EXCLUDED.delivery
                     OR (EXCLUDED.received AND NOT m.received) OR (EXCLUDED.echo AND NOT m.echo))"
             ).bind(workspace).bind(connection).bind(generation).bind(key(thread)).bind(key(mid))
-             .bind(status.evidence()).bind(event.kind == Kind::MessageDeleted).bind(received).bind(status==Status::Sent)
+             .bind(status.evidence()).bind(event.kind == Kind::MessageDeleted).bind(received)
+             .bind(status==Status::Sent && !(event.provider==getrich_core::chat::ChatProviderKind::Meta && event.channel==Some(getrich_core::chat::ChatChannel::Whatsapp)))
              .execute(&mut **tx).await?;
             if result.rows_affected() == 0 {
                 return Ok(false);
@@ -230,12 +231,20 @@ pub async fn window(
     } else {
         (0, 0)
     };
-    Ok(getrich_core::chat::ReplyWindow::at(
+    let mut window = getrich_core::chat::ReplyWindow::at(
         enforced,
         last,
         closed,
         chrono::Utc::now().timestamp_millis(),
-    ))
+    );
+    // Cloud API has no history endpoint to prove a window elsewhere.
+    if c.provider == getrich_core::chat::ChatProviderKind::Meta
+        && c.channel == getrich_core::chat::ChatChannel::Whatsapp
+        && window.state == getrich_core::chat::ReplyWindowState::Unknown
+    {
+        window.state = getrich_core::chat::ReplyWindowState::Closed;
+    }
+    Ok(window)
 }
 
 pub async fn check_target(
@@ -278,8 +287,9 @@ pub async fn merge_history(
         .map(|m| key(&m.external_message_id))
         .collect();
     let mut secrets = vec![None; messages.len()];
-    let evidence = sqlx::query_as::<_, (i64, Option<i16>, Option<bool>, Option<i64>, Option<i64>,Option<bool>,Option<bool>,Option<String>)>(
-        "SELECT ids.n, m.delivery, m.deleted, w.delivered_ms, w.read_ms,m.echo,m.observed,m.sealed_interaction
+    let evidence = sqlx::query_as::<_, (i64, Option<i16>, Option<bool>, Option<i64>, Option<i64>,Option<bool>,Option<bool>,Option<String>,bool)>(
+        "SELECT ids.n, m.delivery, m.deleted, w.delivered_ms, w.read_ms,m.echo,m.observed,m.sealed_interaction,
+                coalesce(m.received,false)
          FROM unnest($5::bytea[]) WITH ORDINALITY ids(hash,n)
          LEFT JOIN facai.chat_message_state m ON m.workspace_id=$1 AND m.connection_id=$2
             AND m.auth_generation=$3 AND m.thread_hash=$4 AND m.message_hash=ids.hash
@@ -295,7 +305,11 @@ pub async fn merge_history(
     .await?;
     let mut fresh = vec![];
     let mut tombstones = vec![];
-    for (index, delivery, deleted, delivered_ms, read_ms, echo, observed, secret) in evidence {
+    let cloud = connection.provider == getrich_core::chat::ChatProviderKind::Meta
+        && connection.channel == getrich_core::chat::ChatChannel::Whatsapp;
+    for (index, delivery, deleted, delivered_ms, read_ms, echo, observed, secret, received) in
+        evidence
+    {
         let message = &mut messages[(index - 1) as usize];
         if deleted == Some(true) || message.deleted {
             if deleted != Some(true) {
@@ -317,7 +331,10 @@ pub async fn merge_history(
         {
             secrets[(index - 1) as usize] = secret;
             message.echo = echo.unwrap_or(false) && message.direction == MessageDirection::Outbound;
+            // Cloud history outlives its credentials. A delivery status for
+            // an older message alone cannot confer fresh quote authority.
             message.can_quote = connection.capabilities.quote_reply
+                && (!cloud || received || observed == Some(true))
                 && message.external_message_id.len() <= 1024
                 && getrich_core::chat::interaction::bounded(&message.external_message_id, 1024);
             if message.can_quote && !observed.unwrap_or(false) {

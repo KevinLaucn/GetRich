@@ -3336,6 +3336,96 @@ export type WechatBotStatus = {
     updateAvailable: boolean;
 };
 
+export type WhatsAppCloudConfiguration = {
+    connected: boolean;
+    displayNumber: string;
+    enabled: boolean;
+    hasCredentials: boolean;
+    phoneId: string;
+    revision?: string | null;
+    testRecipient: string;
+    verified: boolean;
+    wabaId: string;
+    webhookUrl: string;
+};
+
+export type WhatsAppCloudUpdate = {
+    accessToken?: string | null;
+    appSecret?: string | null;
+    disconnect?: boolean;
+    enabled: boolean;
+    expectedRevision?: string | null;
+    phoneId?: string | null;
+    testRecipient?: string | null;
+    verifyToken?: string | null;
+    wabaId?: string | null;
+};
+
+export type WhatsAppReconcileRequest = {
+    message: WhatsAppTemplateSend;
+    resolution?: string | null;
+};
+
+export type WhatsAppReconcileResult = {
+    requestStatus?: string | null;
+    unresolvedRequestId?: string | null;
+};
+
+export type WhatsAppTemplate = {
+    body: string;
+    category: string;
+    id: string;
+    language: string;
+    name: string;
+    parameters?: number | null;
+    reason?: string | null;
+    status: string;
+};
+
+export type WhatsAppTemplateCreate = {
+    body: string;
+    category: string;
+    examples: Array<string>;
+    expectedRevision: string;
+    language: string;
+    name: string;
+};
+
+export type WhatsAppTemplateCreated = {
+    id: string;
+    status: string;
+};
+
+export type WhatsAppTemplatePage = {
+    after?: string | null;
+    items: Array<WhatsAppTemplate>;
+};
+
+export type WhatsAppTemplatePageRequest = {
+    after?: string | null;
+    expectedRevision: string;
+};
+
+export type WhatsAppTemplateReceipt = {
+    deliveryStatus: MessageDeliveryStatus;
+};
+
+export type WhatsAppTemplateSend = {
+    after?: string | null;
+    body: string;
+    confirmed: boolean;
+    expectedRevision: string;
+    id: string;
+    language: string;
+    name: string;
+    requestId: string;
+    values: Array<string>;
+};
+
+export type WhatsAppVerifyRequest = {
+    expectedRevision: string;
+};
+
 export type WorkspaceLabelAssignmentSetRequest = {
     entityRef: string;
     entityType: LabelEntityType;
@@ -6357,6 +6447,97 @@ export type RefreshMetaThreadsResponses = {
 };
 
 export type RefreshMetaThreadsResponse = RefreshMetaThreadsResponses[keyof RefreshMetaThreadsResponses];
+
+export type GetMetaWhatsappConfigData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/whatsapp/configuration';
+};
+
+export type GetMetaWhatsappConfigResponses = {
+    200: WhatsAppCloudConfiguration;
+};
+
+export type GetMetaWhatsappConfigResponse = GetMetaWhatsappConfigResponses[keyof GetMetaWhatsappConfigResponses];
+
+export type PutMetaWhatsappConfigData = {
+    body: WhatsAppCloudUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/whatsapp/configuration';
+};
+
+export type PutMetaWhatsappConfigResponses = {
+    200: WhatsAppCloudConfiguration;
+};
+
+export type PutMetaWhatsappConfigResponse = PutMetaWhatsappConfigResponses[keyof PutMetaWhatsappConfigResponses];
+
+export type CreateWhatsappTemplateData = {
+    body: WhatsAppTemplateCreate;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/whatsapp/templates';
+};
+
+export type CreateWhatsappTemplateResponses = {
+    200: WhatsAppTemplateCreated;
+};
+
+export type CreateWhatsappTemplateResponse = CreateWhatsappTemplateResponses[keyof CreateWhatsappTemplateResponses];
+
+export type ListWhatsappTemplatesData = {
+    body: WhatsAppTemplatePageRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/whatsapp/templates/list';
+};
+
+export type ListWhatsappTemplatesResponses = {
+    200: WhatsAppTemplatePage;
+};
+
+export type ListWhatsappTemplatesResponse = ListWhatsappTemplatesResponses[keyof ListWhatsappTemplatesResponses];
+
+export type ReconcileWhatsappTemplateData = {
+    body: WhatsAppReconcileRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/whatsapp/templates/reconcile';
+};
+
+export type ReconcileWhatsappTemplateResponses = {
+    200: WhatsAppReconcileResult;
+};
+
+export type ReconcileWhatsappTemplateResponse = ReconcileWhatsappTemplateResponses[keyof ReconcileWhatsappTemplateResponses];
+
+export type SendWhatsappTemplateData = {
+    body: WhatsAppTemplateSend;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/whatsapp/templates/send';
+};
+
+export type SendWhatsappTemplateResponses = {
+    200: WhatsAppTemplateReceipt;
+};
+
+export type SendWhatsappTemplateResponse = SendWhatsappTemplateResponses[keyof SendWhatsappTemplateResponses];
+
+export type VerifyMetaWhatsappConfigData = {
+    body: WhatsAppVerifyRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/meta/whatsapp/verify';
+};
+
+export type VerifyMetaWhatsappConfigResponses = {
+    200: WhatsAppCloudConfiguration;
+};
+
+export type VerifyMetaWhatsappConfigResponse = VerifyMetaWhatsappConfigResponses[keyof VerifyMetaWhatsappConfigResponses];
 
 export type ShippingQuoteRatesData = {
     body: ShippingRateQuoteRequest;

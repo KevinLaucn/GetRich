@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { isDesktopRuntime } from '../../lib/platform/index.ts';
 import { workspaceSettingsPath } from '../../config/page-paths.ts';
+import { showZernioSettings } from '../../config/integrations/index.ts';
 
 export interface SettingsSectionItem {
   id: string;
@@ -70,7 +71,7 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
         id: 'chat',
         name: '渠道',
         icon: MessagesSquare,
-        keywords: '聊天 Chat 渠道 实时聊天 聊天小部件 回复偏好 Facebook Instagram Threads',
+        keywords: '聊天 Chat 渠道 实时聊天 独立站 Facebook Messenger Instagram Threads WhatsApp Cloud API 消息模板 微信 Bot',
       },
       {
         id: 'ai',
@@ -100,7 +101,7 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
         id: 'connections',
         name: '服务连接',
         icon: Plug,
-        keywords: '数据连接 集成目录 电商 物流 快递 FedEx UPS 运单 Etsy Amazon 独立站 访客 统计 社媒 Zernio',
+        keywords: '数据连接 集成目录 电商 物流 快递 FedEx UPS 运单 Etsy Amazon 独立站 访客 统计 社媒' + (showZernioSettings ? ' Zernio' : ''),
       },
       {
         id: 'webhook',
@@ -173,5 +174,6 @@ const integrationSettingsCategories = {
 } as const;
 
 export function integrationSettingsPath(provider: keyof typeof integrationSettingsCategories): string {
+  if (!showZernioSettings && provider === 'zernio') return settingsSectionPath('chat');
   return `${settingsSectionPath('connections')}?category=${integrationSettingsCategories[provider]}&service=${provider}`;
 }

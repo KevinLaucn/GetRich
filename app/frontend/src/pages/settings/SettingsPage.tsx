@@ -44,7 +44,7 @@ const SystemStatusSettings = lazy(() => import('./sections/SystemStatusSettings'
 const DebugSettings = lazy(() => import('./sections/DebugSettings').then(({ DebugSettings }) => ({ default: DebugSettings })));
 
 const descriptions: Record<string, string | undefined> = {
-  chat: '聊天渠道、小部件与回复偏好。',
+  chat: '管理渠道接入、账号授权和启用状态。',
   shipping: '管理物流服务连接。',
   connections: '查看电商、物流、独立站和社媒的服务连接。',
 };

@@ -3490,6 +3490,96 @@ export const zWechatBotStatus = z.object({
     updateAvailable: z.boolean()
 });
 
+export const zWhatsAppCloudConfiguration = z.object({
+    connected: z.boolean(),
+    displayNumber: z.string(),
+    enabled: z.boolean(),
+    hasCredentials: z.boolean(),
+    phoneId: z.string(),
+    revision: z.uuid().nullish(),
+    testRecipient: z.string(),
+    verified: z.boolean(),
+    wabaId: z.string(),
+    webhookUrl: z.string()
+});
+
+export const zWhatsAppCloudUpdate = z.object({
+    accessToken: z.string().nullish(),
+    appSecret: z.string().nullish(),
+    disconnect: z.boolean().optional(),
+    enabled: z.boolean(),
+    expectedRevision: z.uuid().nullish(),
+    phoneId: z.string().nullish(),
+    testRecipient: z.string().nullish(),
+    verifyToken: z.string().nullish(),
+    wabaId: z.string().nullish()
+});
+
+export const zWhatsAppReconcileResult = z.object({
+    requestStatus: z.string().nullish(),
+    unresolvedRequestId: z.uuid().nullish()
+});
+
+export const zWhatsAppTemplate = z.object({
+    body: z.string(),
+    category: z.string(),
+    id: z.string(),
+    language: z.string(),
+    name: z.string(),
+    parameters: z.int().gte(0).nullish(),
+    reason: z.string().nullish(),
+    status: z.string()
+});
+
+export const zWhatsAppTemplateCreate = z.object({
+    body: z.string(),
+    category: z.string(),
+    examples: z.array(z.string()),
+    expectedRevision: z.uuid(),
+    language: z.string(),
+    name: z.string()
+});
+
+export const zWhatsAppTemplateCreated = z.object({
+    id: z.string(),
+    status: z.string()
+});
+
+export const zWhatsAppTemplatePage = z.object({
+    after: z.string().nullish(),
+    items: z.array(zWhatsAppTemplate)
+});
+
+export const zWhatsAppTemplatePageRequest = z.object({
+    after: z.string().nullish(),
+    expectedRevision: z.uuid()
+});
+
+export const zWhatsAppTemplateReceipt = z.object({
+    deliveryStatus: zMessageDeliveryStatus
+});
+
+export const zWhatsAppTemplateSend = z.object({
+    after: z.string().nullish(),
+    body: z.string(),
+    confirmed: z.boolean(),
+    expectedRevision: z.uuid(),
+    id: z.string(),
+    language: z.string(),
+    name: z.string(),
+    requestId: z.uuid(),
+    values: z.array(z.string())
+});
+
+export const zWhatsAppReconcileRequest = z.object({
+    message: zWhatsAppTemplateSend,
+    resolution: z.string().nullish()
+});
+
+export const zWhatsAppVerifyRequest = z.object({
+    expectedRevision: z.uuid()
+});
+
 export const zWorkspaceLabelAssignmentSetRequest = z.object({
     entityRef: z.string(),
     entityType: zLabelEntityType,
@@ -4456,6 +4546,32 @@ export const zStartMetaThreadsOauthResponse = zMetaOAuthStartResponse;
 export const zRefreshMetaThreadsBody = zThreadsCheck;
 
 export const zRefreshMetaThreadsResponse = zThreadsConfiguration;
+
+export const zGetMetaWhatsappConfigResponse = zWhatsAppCloudConfiguration;
+
+export const zPutMetaWhatsappConfigBody = zWhatsAppCloudUpdate;
+
+export const zPutMetaWhatsappConfigResponse = zWhatsAppCloudConfiguration;
+
+export const zCreateWhatsappTemplateBody = zWhatsAppTemplateCreate;
+
+export const zCreateWhatsappTemplateResponse = zWhatsAppTemplateCreated;
+
+export const zListWhatsappTemplatesBody = zWhatsAppTemplatePageRequest;
+
+export const zListWhatsappTemplatesResponse = zWhatsAppTemplatePage;
+
+export const zReconcileWhatsappTemplateBody = zWhatsAppReconcileRequest;
+
+export const zReconcileWhatsappTemplateResponse = zWhatsAppReconcileResult;
+
+export const zSendWhatsappTemplateBody = zWhatsAppTemplateSend;
+
+export const zSendWhatsappTemplateResponse = zWhatsAppTemplateReceipt;
+
+export const zVerifyMetaWhatsappConfigBody = zWhatsAppVerifyRequest;
+
+export const zVerifyMetaWhatsappConfigResponse = zWhatsAppCloudConfiguration;
 
 export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
 

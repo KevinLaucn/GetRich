@@ -35,6 +35,7 @@ export declare const apiOperationMetadata: {
   readonly "codexTest": ApiOperationMetadata;
   readonly "codexUsage": ApiOperationMetadata;
   readonly "configureMetaFacebookWebhook": ApiOperationMetadata;
+  readonly "createWhatsappTemplate": ApiOperationMetadata;
   readonly "crmAddIdentity": ApiOperationMetadata;
   readonly "crmBulkPatch": ApiOperationMetadata;
   readonly "crmCreateClassification": ApiOperationMetadata;
@@ -86,6 +87,7 @@ export declare const apiOperationMetadata: {
   readonly "getMetaFacebookWebhook": ApiOperationMetadata;
   readonly "getMetaInstagramConfig": ApiOperationMetadata;
   readonly "getMetaThreadsConfig": ApiOperationMetadata;
+  readonly "getMetaWhatsappConfig": ApiOperationMetadata;
   readonly "getWebsiteMessages": ApiOperationMetadata;
   readonly "googleTranslateConfigGet": ApiOperationMetadata;
   readonly "googleTranslateConfigTest": ApiOperationMetadata;
@@ -95,6 +97,7 @@ export declare const apiOperationMetadata: {
   readonly "integrationLifecycleList": ApiOperationMetadata;
   readonly "integrationSetEnabled": ApiOperationMetadata;
   readonly "listMailDrafts": ApiOperationMetadata;
+  readonly "listWhatsappTemplates": ApiOperationMetadata;
   readonly "mailAccounts": ApiOperationMetadata;
   readonly "mailAliases": ApiOperationMetadata;
   readonly "mailArchive": ApiOperationMetadata;
@@ -182,10 +185,13 @@ export declare const apiOperationMetadata: {
   readonly "putMetaFacebookConfig": ApiOperationMetadata;
   readonly "putMetaInstagramConfig": ApiOperationMetadata;
   readonly "putMetaThreadsConfig": ApiOperationMetadata;
+  readonly "putMetaWhatsappConfig": ApiOperationMetadata;
   readonly "putNativeWebsiteConnection": ApiOperationMetadata;
   readonly "readMailDraftVersion": ApiOperationMetadata;
+  readonly "reconcileWhatsappTemplate": ApiOperationMetadata;
   readonly "refreshMetaThreads": ApiOperationMetadata;
   readonly "saveMailDraft": ApiOperationMetadata;
+  readonly "sendWhatsappTemplate": ApiOperationMetadata;
   readonly "shippingQuoteRates": ApiOperationMetadata;
   readonly "shippingToolQuoteRates": ApiOperationMetadata;
   readonly "socialInboxChannelUpdate": ApiOperationMetadata;
@@ -225,6 +231,7 @@ export declare const apiOperationMetadata: {
   readonly "vaultwardenConfigUpdate": ApiOperationMetadata;
   readonly "vaultwardenPinUpdate": ApiOperationMetadata;
   readonly "vaultwardenUnlock": ApiOperationMetadata;
+  readonly "verifyMetaWhatsappConfig": ApiOperationMetadata;
   readonly "webdavActivityList": ApiOperationMetadata;
   readonly "webdavCredentialCreate": ApiOperationMetadata;
   readonly "webdavCredentialResetPassword": ApiOperationMetadata;

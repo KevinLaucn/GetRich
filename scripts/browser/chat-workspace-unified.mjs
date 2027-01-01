@@ -154,6 +154,13 @@ audit: try {
   const wechatAudit = process.argv.includes('--wechat-chat');
   let changeRevision = 0;
   const olderWebsiteId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const olderCloudId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const cloudConnectionId = '99999999-9999-4999-8999-999999999991';
+  let cloudRead = false;
+  let releaseCloudReceipt;
+  let cloudPreview = false;
+  const cloudTime = Math.trunc(Date.now() / 1000) * 1000 - 60_000;
+  const cloudReply = '可以，确认样品后再安排生产。寄出后我会把快递单号发给您。';
   const contactScopes = [];
   const layoutAudit = process.argv.includes('--chat-layout');
   const stars = new Set();
@@ -166,6 +173,7 @@ audit: try {
   let partialBlank = true;
   let gapStage = 'initial';
   const unifiedRequests = [];
+  const receipts = () => unifiedRequests.filter((r) => r.path.endsWith('/mark-read')).map((r) => r.body.connectionId);
   const responses = [
     ['11111111-1111-4111-8111-111111111111', 'zernio', 'instagram', providerLabelsAudit ? 'Studio Business' : 'Zernio Studio'],
     ['22222222-2222-4222-8222-222222222222', 'meta', 'instagram', providerLabelsAudit ? 'Studio Business' : 'Meta Studio'],
@@ -173,6 +181,7 @@ audit: try {
     ['44444444-4444-4444-8444-444444444444', 'meta', 'facebook', 'Read-only Meta'],
     ['55555555-5555-4555-8555-555555555555', 'meta', 'facebook', 'Disabled Meta'],
     ...(wechatAudit ? [['77777777-7777-4777-8777-777777777777', 'wechat_ilink', 'wechat', '微信测试账号']] : []),
+    ...(syncAudit ? [[cloudConnectionId, 'meta', 'whatsapp', '+1 202 555 0146']] : []),
   ];
   if (layoutAudit) {
     responses[0][3] = '@mori.print';
@@ -211,10 +220,12 @@ audit: try {
   let metaAuthGeneration = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const connectionFixture = () => responses.map(([connectionId, provider, channel, displayName], index) => ({
     connectionId, provider, channel, displayName,
-    ...(syncAudit ? { changeRevision: index === 0 ? Math.min(changeRevision, 2) : Number(index === 2 && changeRevision > 2) } : {}),
+    ...(syncAudit ? { changeRevision: index === 0 ? Math.min(changeRevision, 2) :
+      connectionId === cloudConnectionId ? Math.max(0, changeRevision - 2) : Number(index === 2 && changeRevision > 2) } : {}),
     accountSubject: null, workspaceId: '99999999-9999-4999-8999-999999999999',
     providerAccountId: 'same-account', providerIntegrationRef: provider === 'wechat_ilink' ? 'wechat-bot' : provider,
     nativeAccountRef: index === 0 || index === 1 ? 'verified-same-business' : null,
+    ...(connectionId === cloudConnectionId ? { nativeAccountRef: '80001', providerAccountId: '80001', providerIntegrationRef: 'meta-whatsapp' } : {}),
     avatarUrl: null, authGeneration: index === 1 ? metaAuthGeneration : 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', configurationRevision: index === 2 ? nativeRevision : index === 1 ? metaRevision : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     enabled: index !== 4 && !(index === 2 && nativeDisabled) && !(providerUnavailableAudit && index === 1), authorizationState: 'authorized',
     connectionState: index === 4 || (index === 2 && nativeDisabled) || (providerUnavailableAudit && index === 1) ? 'disabled' : 'connected',
@@ -223,7 +234,8 @@ audit: try {
       ...(profileAudit ? { participantProfile: provider === 'meta' } : {}),
       textReply: index !== 3, historyPagination: index !== 1,
       archiveConversation: false, editMessage: false, fileAttachments: false, imageAttachments: false,
-      ...(interactionAudit ? { quoteReply: index !== 0, quickReplyLimit: 13, markSeen: index === 0 } : {}),
+      ...(interactionAudit ? { quoteReply: index !== 0, quickReplyLimit: 13, markSeen: index === 0 || index === 1 } : {}),
+      ...(connectionId === cloudConnectionId ? { quoteReply: true, quickReplyLimit: 0, markSeen: true } : {}),
       ...(mediaAudit ? { imageAttachments: true, audioAttachments: true, videoAttachments: true,
         fileAttachments: channel !== 'instagram', attachmentMaxBytes: 10485760 } : {}),
       initiateConversation: false, internalNotes: false, presence: index === 2, readReceipts: false,
@@ -235,7 +247,7 @@ audit: try {
         unreadCounts: provider !== 'wechat_ilink' && !(provider === 'meta' && channel === 'instagram'),
       } : {}),
     },
-  }));
+  })).filter(row => !cloudPreview || row.provider !== 'zernio');
   const deepLinkRetryAudit = process.argv.includes('--deep-link-retry');
   let failNextPage = deepLinkRetryAudit;
   const stalePaginationAudit = process.argv.includes('--stale-pagination');
@@ -389,25 +401,34 @@ audit: try {
           }], hasMore: Boolean(page[1]), nextCursor: page[1] });
         }
         assert.ok(!body.cursor || body.cursor === connection.connectionId + '-tail', 'each source keeps its own cursor');
-        const externalThreadKey = body.cursor ? 'old-thread' : body.archived ? 'archived-thread' : 'same-thread';
+        const cloud = connection.connectionId === cloudConnectionId;
+        const externalThreadKey = cloud ? (body.cursor ? 'US.12345' : '12025550198') :
+          body.cursor ? 'old-thread' : body.archived ? 'archived-thread' : 'same-thread';
         return reply(200, { items: [{
           connectionId: connection.connectionId, provider: connection.provider, channel: connection.channel,
           externalAccountId: connection.providerAccountId, externalThreadKey,
           ...(layoutAudit ? { starred: stars.has(connection.connectionId + ':' + externalThreadKey) } : {}),
           ...(syncAudit && body.cursor && connection.provider === 'native_website' ? { conversationId: olderWebsiteId } : {}),
+          ...(cloud && body.cursor ? { conversationId: olderCloudId } : {}),
           archived: Boolean(body.archived), participantName: connection.displayName + ' ' + externalThreadKey,
           lastMessagePreview: 'preview ' + connection.displayName,
-          unreadCount: body.archived || (connection.provider === 'native_website' && nativeRead) ? 0 :
+          unreadCount: body.archived || (cloud && cloudRead && !body.cursor) || (connection.provider === 'native_website' && nativeRead) ||
+            (interactionAudit && !connection.capabilities.unreadCounts) ? 0 :
             syncAudit && connection.provider === 'zernio' ? 5 + changeRevision : 1,
           ...(profileAudit ? { participantId: 'shared-person',
             participantAvatar: connection.provider === 'zernio' ? 'data:image/png;base64,AA==' : null } : {}),
           ...(syncAudit ? { participantUsername: connection.provider + '-fixture-' + connection.changeRevision,
-            participantId: 'shared-person', unreadCountKnown: connection.provider !== 'meta' } : {}),
+            participantId: cloud ? externalThreadKey : 'shared-person', unreadCountKnown: cloud || connection.provider !== 'meta' } : {}),
+          ...(cloud ? { participantName: body.cursor ? 'Sophie Martin' : '林悦',
+            participantUsername: body.cursor ? externalThreadKey : '+1 202 555 0198',
+            lastMessagePreview: body.cursor ? 'Could we add gold foil to the logo?' : cloudReply } : {}),
           presence: connection.provider === 'native_website' ? 'online' : null,
-          updatedAt: body.cursor ? '2025-01-01T00:00:00Z' : '2026-01-01T00:00:00Z',
+          updatedAt: cloud ? new Date(cloudTime - (body.cursor ? 3600000 : 0)).toISOString()
+            : body.cursor ? '2025-01-01T00:00:00Z' : '2026-01-01T00:00:00Z',
           ...(layoutAudit ? layoutRow(connection, body.archived) : {}),
         }], hasMore: !body.archived && !body.cursor,
         ...(body.trackedUnread?.includes(olderWebsiteId) ? { unreadCounts: { [olderWebsiteId]: 0 } } : {}),
+        ...(cloud && body.trackedUnread?.includes(olderCloudId) ? { unreadCounts: { [olderCloudId]: 0 } } : {}),
         nextCursor: !body.archived && !body.cursor ? connection.connectionId + '-tail' : null });
       }
       if (path.endsWith('/messages') && layoutAudit) {
@@ -446,6 +467,26 @@ audit: try {
         replyWindow: connection.provider === 'meta' && chatReplyRequests.length ? { state: 'closed' }
           : { state: 'open', expiresAtMs: Date.now() + 60000 } });
       }
+      if (syncAudit && connection.connectionId === cloudConnectionId && path.endsWith('/messages')) {
+        // Cloud timestamps are whole seconds. Local UUID pagination, never
+        // the opaque remote wamid, sets the order within the same second.
+        const pairs = [
+          ['wamid.first', '1', '你好，想问一下名片订单的打样进度。', -600, false],
+          ['wamid.reply', '2', '您好，样品已经做好了。您上次选的是哑光纸，对吗？', -540, true],
+          ['wamid.z', '4', '对，哑光纸。', -60, false],
+          ['wamid.a', '5', '能先寄两份样品吗？', -60, false],
+          ['wamid.out', '6', cloudReply, 0, true],
+        ];
+        if (changeRevision > 3) pairs.splice(2, 0, ['wamid.delayed', '3', '订单号是 GR-1024。', -120, false]);
+        if (changeRevision > 4 && !cloudPreview) pairs.splice(3, 0, ['wamid.older', '7', '订单还有一张小卡。', -90, false]);
+        return reply(200, { items: pairs.map(([mid, digit, text, offset, outgoing]) => ({
+          connectionId: connection.connectionId, provider: connection.provider, channel: connection.channel,
+          externalThreadKey: body.externalThreadKey, externalMessageId: mid, text,
+          messageId: '77777777-7777-4777-8777-77777777777' + digit, direction: outgoing ? 'outbound' : 'inbound', visibility: 'public',
+          sentAt: new Date(cloudTime + offset * 1000).toISOString(), attachments: [],
+          deliveryStatus: outgoing ? offset ? 'read' : 'delivered' : 'sent',
+        })), hasMore: false, nextCursor: null, replyWindow: { state: 'open', expiresAtMs: cloudTime + 86340000 } });
+      }
       if (path.endsWith('/messages')) return reply(200, { items: [{
         connectionId: connection.connectionId, channel: connection.channel, provider: connection.provider,
         externalThreadKey: body.externalThreadKey, externalMessageId: 'same-message',
@@ -455,8 +496,16 @@ audit: try {
         direction: syncAudit ? 'outbound' : 'inbound', visibility: 'public', sentAt: '2026-01-01T00:00:00Z',
       }], hasMore: false, nextCursor: null });
       if (path.endsWith('/mark-read')) {
+        if (syncAudit && connection.connectionId === cloudConnectionId) {
+          if (body.seenMessageId !== 'wamid.a') return reply(409, { error: 'chat_read_cursor_changed' });
+          // Another older inbound commits after the acknowledgement but before
+          // its HTTP response. No list refresh ever sees an intermediate zero.
+          if (changeRevision === 4) await new Promise(resolve => { releaseCloudReceipt = resolve; });
+          else cloudRead = true;
+          return reply(200, { receiptSent: true });
+        }
         if (interactionAudit) {
-          assert.equal(body.connectionId, responses[0][0]);
+          assert.equal(body.connectionId, receipts().length === 1 ? responses[0][0] : responses[1][0]);
           assert.equal(body.seenMessageId, 'selection');
           return reply(200, { receiptSent: true });
         }
@@ -826,6 +875,11 @@ audit: try {
       assert.ok(unifiedRequests.some((r) => r.path.endsWith('/mark-read')));
       await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
       await openRow(1);
+      // Instagram does not expose unread counts. A focused, visible thread
+      // can still acknowledge the observed inbound message once.
+      for (let i = 0; i < 60 && receipts().length < 2; i++) await wait(50);
+      assert.deepEqual(receipts(), [responses[0][0], responses[1][0]]);
+      await evaluate("window.dispatchEvent(new Event('focus'))");
       await evaluate("Array.from(document.querySelectorAll('[aria-label=引用回复]')).at(-1).click()");
       await until("!!document.querySelector('[aria-label=取消引用]')");
       await type('输入回复', '请选择');
@@ -845,6 +899,7 @@ audit: try {
       await type('输入回复', 'blocked');
       assert.ok(await evaluate("document.querySelector('button[aria-label=发送回复]').disabled"));
       assert.equal(chatReplyRequests.length, 1);
+      assert.deepEqual(receipts(), [responses[0][0], responses[1][0]]);
       console.log('Chat interactions verified selection, quote eligibility, reply buttons, receipt cursor, echo and closed window.');
       break audit;
     }
@@ -982,11 +1037,75 @@ audit: try {
       await until('!!' + more);
       await evaluate(more + ".click()");
       const oldRow = `document.querySelector('[data-chat-row-key="${responses[2][0]}:old-thread"]')`;
+      const oldCloud = `document.querySelector('[data-chat-row-key="${cloudConnectionId}:US.12345"]')`;
       await until(oldRow + "?.classList.contains('cx-unread')");
+      await until(oldCloud + "?.classList.contains('cx-unread')");
       changeRevision++;
       await until(oldRow + "?.classList.contains('cx-unread') === false");
+      await until(oldCloud + "?.classList.contains('cx-unread') === false");
+      assert.ok(unifiedRequests.some(({body}) => body.connectionId === cloudConnectionId &&
+        body.trackedUnread?.includes(olderCloudId)));
+      assert.ok(!unifiedRequests.some(({body}) => body.connectionId !== cloudConnectionId &&
+        body.trackedUnread?.includes(olderCloudId)));
       assert.ok(unifiedRequests.some(({body}) => body.connectionId === responses[2][0] &&
         body.trackedUnread?.includes(olderWebsiteId)));
+      const currentCloud = `document.querySelector('[data-chat-row-key="${cloudConnectionId}:12025550198"]')`;
+      await call('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await evaluate(currentCloud + '.click()');
+      const cloudReads = () => unifiedRequests.filter(r => r.path.endsWith('/mark-read') &&
+        r.body.connectionId === cloudConnectionId).map(r => r.body.seenMessageId);
+      await until("document.querySelector('.cx-thread')?.innerText.includes('能先寄两份样品吗')");
+      for (let i=0; i<60 && !cloudReads().length; i++) await wait(50);
+      assert.deepEqual(cloudReads(), ['wamid.a']);
+      await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+      await until(currentCloud + "?.classList.contains('cx-unread') === false");
+      cloudRead = false;
+      changeRevision++;
+      await until(currentCloud + "?.classList.contains('cx-unread')");
+      await evaluate(currentCloud + '.click()');
+      await until("document.querySelector('.cx-thread')?.innerText.includes('GR-1024')");
+      for (let i=0; i<60 && cloudReads().length<2; i++) await wait(50);
+      assert.deepEqual(cloudReads(), ['wamid.a','wamid.a']);
+      changeRevision++;
+      await until("document.querySelector('.cx-thread')?.innerText.includes('订单还有一张小卡')");
+      const triggerRead = () => evaluate(`new Promise(resolve => {
+        window.dispatchEvent(new Event('focus'));
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+      })`);
+      await triggerRead();
+      assert.equal(cloudReads().length, 2, 'do not overlap Cloud receipts for the same inbound id');
+      releaseCloudReceipt();
+      for (let i=0; i<60 && cloudReads().length<3; i++) await wait(50);
+      assert.deepEqual(cloudReads(), ['wamid.a','wamid.a','wamid.a'], 'a delayed 1 → 1 unread change must be acknowledged without reopening');
+      await triggerRead();
+      assert.equal(cloudReads().length, 3, 'focus must not resend the same Cloud receipt');
+      if (screenshotDir) {
+        // Capture a separate official-only fixture via the same real controls.
+        cloudPreview = true;
+        responses[1][3] = 'mori.print';
+        responses[2][3] = '森印独立站';
+        responses[3][3] = 'Mori Print Studio';
+        await call('Emulation.setDeviceMetricsOverride', { width: 1580, height: 920, deviceScaleFactor: 1, mobile: false });
+        await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+        changeRevision++;
+        await until("document.querySelector('[aria-label=聊天账号筛选]')?.innerText.includes('@mori.print')");
+        await until(oldCloud + "?.offsetWidth");
+        await until("document.querySelector('button[aria-label=双列]')?.offsetWidth");
+        await evaluate("document.querySelector('button[aria-label=双列]').click()");
+        await until("document.querySelector('[data-chat-layout=double]')");
+        await evaluate(`document.querySelector('[aria-label=聊天账号筛选] [data-workspace-row="${cloudConnectionId}"]').click()`);
+        await until(currentCloud + "?.offsetWidth");
+        await evaluate(currentCloud + '.click()');
+        await until("document.querySelector('.cx-thread')?.innerText.includes('已送达')");
+        if (!await evaluate("document.querySelector('[aria-label=对话信息]')?.offsetWidth")) {
+          await evaluate("document.querySelector('[aria-label=联系人信息]').click()");
+        }
+        await until("document.querySelector('[aria-label=对话信息]')?.innerText.includes('WhatsApp')");
+        await until("Array.from(document.querySelectorAll('.cx-nav img')).every(image => image.naturalWidth > 0)");
+        await until("document.fonts.status === 'loaded' && ((v) => v && v.scrollHeight - v.clientHeight - v.scrollTop <= 1)(document.querySelector('.cx-thread-viewport'))");
+        const shot = await call('Page.captureScreenshot', { format: 'png' });
+        await writeFile(join(screenshotDir, 'whatsapp-cloud-chat.png'), Buffer.from(shot.data, 'base64'));
+      }
       console.log('Two workspaces sync receipts and contacts, including older unread rows, without cross-connection refresh.');
       break audit;
     }

@@ -640,13 +640,13 @@ pub async fn meta_facebook_oauth_callback(
         let Ok(token) =
             exchange_facebook_code(&http, &app_id, &app_secret, redirect_uri, &code).await
         else {
-            return callback_error("exchange_failed");
+            return callback_error("facebook_code_exchange_failed");
         };
         let Ok(long_token) =
             exchange_facebook_long_lived_token(&http, &app_id, &app_secret, &token.access_token)
                 .await
         else {
-            return callback_error("exchange_failed");
+            return callback_error("facebook_long_token_failed");
         };
         let Ok(pages) = fetch_facebook_pages(&http, &long_token.access_token).await else {
             return callback_error("pages_failed");
@@ -1068,7 +1068,7 @@ pub async fn meta_instagram_oauth_callback(
             return callback_error("meta_not_configured");
         }
         let Ok(token) = exchange_instagram_code(&http, &app_id, &app_secret, &code).await else {
-            return callback_error("exchange_failed");
+            return callback_error("instagram_code_exchange_failed");
         };
         let grant =
             match inspect_instagram_grant(&http, &app_id, &app_secret, &token.access_token).await {

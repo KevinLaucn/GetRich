@@ -63,9 +63,10 @@ window.fetch=async(input,init)=>{
  }
  if(url.pathname.endsWith('/integrations/frankfurter'))return Response.json({error:'fixture_unavailable'},{status:503});
  if(url.pathname.endsWith('/integrations/zernio/status'))return Response.json({state:window.channelBroken?'rate_limited':'disabled'});
- if(url.pathname.endsWith('/chat/connections'))return Response.json({connections:window.channelBroken?[
+ if(url.pathname.endsWith('/chat/connections'))return Response.json({unavailableProviders:window.channelBroken?['meta']:[],connections:window.channelBroken?[
   {provider:'meta',channel:'facebook',authorizationState:'expired',enabled:true,connectionState:'disconnected'},
   {provider:'meta',channel:'instagram',authorizationState:'authorized',enabled:true,connectionState:'pending_verification'},
+  {provider:'meta',channel:'whatsapp',authorizationState:'unavailable',enabled:true,connectionState:'disconnected'},
   {provider:'wechat_ilink',channel:'wechat',authorizationState:'expired',enabled:false,connectionState:'disabled'}
  ].map(c=>({...connection,...c,connectionId:crypto.randomUUID()})):[]});
  if(url.pathname.endsWith('/integrations/meta/threads/configuration')){
@@ -181,7 +182,7 @@ try {
   assert.equal(await evaluate('window.channelChecks'),0);
   await evaluate('window.authStatus="connected";window.enableAdmin(true)');
   await until('window.channelChecks===1 && hasAlert("meta-facebook") && hasAlert("threads")');
-  assert.equal(await evaluate('hasAlert("meta-instagram")||hasAlert("wechat_ilink-wechat")||hasAlert("zernio")'),false);
+  assert.equal(await evaluate('hasAlert("meta-instagram")||hasAlert("meta-whatsapp")||hasAlert("wechat_ilink-wechat")||hasAlert("zernio")'),false);
   await evaluate('window.nextPoll();window.refreshZernio()');
   await until('window.channelChecks===2 && hasAlert("zernio")');
   await evaluate('window.channelBroken=false;window.nextPoll();window.refreshZernio()');

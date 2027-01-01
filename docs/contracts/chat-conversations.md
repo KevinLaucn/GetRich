@@ -6,7 +6,7 @@
 
 聊天页「全部渠道」始终显示。真实模式下，其他页签由管理员在「设置 → 渠道 → 聊天收件账号」绑定的账号驱动，不从模拟数据、消息条数或 Zernio 授权计数推断。没有消息的已绑定渠道仍显示；移除后，当前页签不再可用时回到「全部渠道」。
 
-真实聊天工作区使用统一连接、会话、消息及发送接口。Zernio v2 保留现有账号、活跃/归档分页及旧客户端兼容入口；配置写入与目录投影同事务提交，旧版配置在启动时受控补齐，公共连接目录不持有 Zernio 配置写锁或执行投影写入。Meta 直接接入与网站原生连接按相同公共契约独立路由，实际能力和授权状态决定是否展示操作。不同连接中的相同外部 ID 不合并。第三方消息按需回源，不将完整正文强制归档到 PostgreSQL；网站自有消息由 PostgreSQL 权威保存。真实 Meta 授权、独立站外部 Widget 联调仍需单独验收，不能根据连接记录或接口存在判断服务上线。
+真实聊天工作区使用统一连接、会话、消息及发送接口。Zernio v2 保留现有账号、活跃/归档分页及旧客户端兼容入口；配置写入与目录投影同事务提交，旧版配置在启动时受控补齐，公共连接目录不持有 Zernio 配置写锁或执行投影写入。Meta 直接接入与网站原生连接按相同公共契约独立路由，实际能力和授权状态决定是否展示操作。不同连接中的相同外部 ID 不合并。Facebook、Instagram 与 Zernio 的历史按需回源。独立站、微信、WhatsApp Cloud 使用 PostgreSQL 本地历史，详见 [Chat Core 对接核对](../integrations/chat-core-review.md)。真实 Meta 授权、独立站外部 Widget 联调仍需单独验收，不能根据连接记录或接口存在判断服务上线。
 
 已打开的会话可在当前登录会话内先复用正文内存缓存，按服务入口、登录者、数据模式、账号和会话隔离，不写入浏览器持久化缓存。收到更新时只校对头部、保持此前已加载的历史分页；切换授权范围时不得沿用旧历史。长历史复用共享虚拟列表，输入框的草稿更新不重绘聊天记录。
 
@@ -19,8 +19,8 @@
 
 - 迁移 `0168_chat_changes_and_delivery.sql` 为每条连接记录单调递增的 `changeRevision`。站内新消息、有效标读和社媒发送结果或验签事件在原事务内更新。完整正文仍由各自数据源负责。远端状态按工作区、连接、授权代次及会话隔离，保存消息摘要键、状态、删除标识、回执水位、回复时限及加密的互动字段。
 - 提交后通过现有事件总线发出工作区变更提示。浏览器前台 SSE 的 `chat.changed` 只带 `invalidate`。没有前台流时，工作台使用已认证的 `POST /api/account/chat/connections/changes`，首次传空对象取得 `cursor`，之后携带上次的值，最多等待 12 秒。它只比较目录快照，不是消息分页游标。客户端重新拉目录、按变更连接刷新会话及打开的历史，保留前台恢复和定时回源。关闭通知不影响同步。
-- 计数以独立站数据库、Facebook `unread_count` 或 Zernio `unreadCount` 为准，不叠加 Webhook 数量。缺字段及当前 Instagram 直连返回 `unreadCountKnown=false`，兼容数值不可当作零展示。行和联系人显示已知未读消息数，导航统计已加载的未读会话。对方已读回执不改变客服未读数。网站标读不改变会话顺序，已翻页的工作台可在首页请求中通过 `trackedUnread` 分批校对已加载的未读会话，每次最多 1000 个。响应 `unreadCounts` 仅返回当前连接和归档范围内的计数。
-- Facebook 回执按消息 ID 或同一参与者的毫秒时间水位处理，Instagram 已读按 `read.mid`，Zernio 按会话和消息 ID。只对匹配的出站消息合并投递状态，已读不能被迟到的已发送覆盖。删除标记优先，人工核对发送结果不能替代送达证据。
+- 计数以独立站与 WhatsApp Cloud 数据库、Facebook `unread_count` 或 Zernio `unreadCount` 为准，不叠加 Webhook 数量。缺字段及当前 Instagram 直连返回 `unreadCountKnown=false`，兼容数值不可当作零展示。行和联系人显示已知未读消息数，导航统计已加载的未读会话。对方已读回执不改变客服未读数。独立站与 WhatsApp Cloud 标读不改变会话顺序，已翻页的工作台可在首页请求中通过 `trackedUnread` 分批校对已加载的未读会话，每次最多 1000 个。响应 `unreadCounts` 仅返回当前连接和归档范围内的计数。
+- Facebook 投递同时接收消息 ID 和同一参与者的毫秒时间水位（严格早于），已读水位包含边界。WhatsApp Cloud 按同一号码连接、对端和 wamid 关联，Instagram 已读按 `read.mid`，Zernio 按会话和消息 ID。只对匹配的出站消息合并投递状态，已读不能被迟到的已发送覆盖。删除标记优先，人工核对发送结果不能替代送达证据。
 
 ## 引用、快捷回复与已读
 
@@ -30,7 +30,8 @@
 | --- | --- | ---: | --- | --- |
 | 独立站 | 同会话可见消息 UUID | 13 | 本地游标 | 访客主动确认 |
 | Meta Facebook | 平台 mid | 13 | mark_seen | read 水位 |
-| Meta Instagram Unified Login | 当前授权的 mid | 13 | 未开启主动回执 | messaging_seen 的 read.mid |
+| Meta Instagram | 当前授权的 mid | 13 | mark_seen（上游未提供未读数） | messaging_seen 的 read.mid |
+| Meta WhatsApp Cloud API | 同连接、同会话的 wamid | 0 | 按最后可见入站 wamid 确认 | 该消息的 read 状态事件 |
 | Zernio Facebook | 平台消息 ID | 13 | reads | 历史或消息事件 |
 | Zernio Instagram | 不提供 | 13 | reads | 历史或消息事件 |
 | Zernio WhatsApp | 平台消息 ID | 3 | reads | 历史或消息事件 |
@@ -38,8 +39,8 @@
 - 历史、发送、发送前核对和人工解除共用可选 `interaction`。引用传 `replyToExternalMessageId`，按钮传 `quickReplies: [{title, payload}]`，标题最多 20 字符，载荷最多 256 字节，两者各自唯一。工作台用标题作为载荷，首版只允许文字带选项。服务端按连接和数量复核，禁止跨会话引用、引用已删除消息或以客服身份伪造点选。无互动字段时沿用原有幂等摘要。
 - 对方点选用 `quickReplyPayload`，不得根据同名文字推断。访客 POST `/api/public/website-chat/messages` 时须同时提交原客服消息 ID、选项对应的正文和载荷。访客在消息可见后用同一访客凭据 POST `/api/public/website-chat/mark-read`，请求体为 `{"seenMessageId":"消息 UUID"}`，成功返回 204。只更新该游标及之前的公开客服消息。轮询本身不产生回执。
 - 社媒仅把已在本授权会话公开历史出现过的消息作为引用目标。已验证入站和已受理发送的互动字段与平台原 ID 关联。`echo` 按同一消息合并，不增加入站通知或未读数。未取得历史原文时显示占位，缺少 Webhook 或平台字段的旧消息无法保证回填。独立站回读同一条数据库消息。
-- 客服标读需可见、有焦点且处于底部。远端 `seenMessageId` 取最新入站平台 ID，服务端再读最新页校验，游标过期返回 409。远端按会话标读，校验和平台处理之间仍存在新消息到达的间隙。`receiptSent` 表示平台返回的回执结果，未读数仍以回源为准。
-- 历史页 `replyWindow.state` 为 `unrestricted`、`unknown`、`open` 或 `closed`，已知期限返回 `expiresAtMs`。普通社媒回复按最近可靠客户入站起 24 小时计算，服务端发出前复核。未知时由平台判定。明确超时返回 422，下一次较新的入站可重新开启。客服回显、旧页和重复事件不能延长时限。未启用 HUMAN_AGENT、模板或主动开聊。
+- 客服标读需可见、有焦点且处于底部。远端 `seenMessageId` 取最新入站平台 ID，服务端再读最新页校验，游标过期返回 409。WhatsApp Cloud 仅对可见的入站 wamid 操作，确认后加锁复查最新入站再清零未读。其他远端按会话标读，校验和平台处理之间仍存在新消息到达的间隙。`receiptSent` 表示平台返回的回执结果，未读数仍以回源为准。
+- 历史页 `replyWindow.state` 为 `unrestricted`、`unknown`、`open` 或 `closed`，已知期限返回 `expiresAtMs`。普通社媒回复按最近可靠客户入站起 24 小时计算，服务端发出前复核。WhatsApp Cloud 必须有当前授权收到的有效入站才能开放，其他远端在窗口未知时由平台判定。明确超时返回 422，下一次较新的入站可重新开启。客服回显、旧页和重复事件不能延长时限。普通会话不启用 HUMAN_AGENT 或主动开聊。WhatsApp Cloud 可从配置页单独向指定测试收件人发送已审批模板，不能用模板绕过普通回复窗口。
 - Provider 字段依据 [Messenger 发送接口](https://developers.facebook.com/docs/graph-api/reference/page/messages/)、[Instagram 迁移说明](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/migration-guide) 和 [Zernio v2](https://zernio.com/openapi-v2.json)。Facebook / Instagram 官方适配器使用 Graph v27.0。
 - 本地回归使用隔离 PostgreSQL、模拟上游和浏览器脚本 `--chat-interactions`。上线前用有权限的测试账号逐渠道核对双向引用、点选原始事件、平台外发件回显、跨端标读和超时后再入站。真实账号和外部 Widget 仍需单独验收。
 
@@ -89,14 +90,14 @@
 | 独立站 | JPEG、PNG、WebP | MP4 | MP3、M4A、Opus Ogg、WAV | PDF、TXT、ZIP |
 | Facebook 官方和 Zernio Facebook | JPEG、PNG | MP4 | MP3、M4A | PDF、TXT、ZIP |
 | Instagram 官方和 Zernio Instagram | JPEG、PNG | MP4 | MP3、M4A | 不发送通用文件 |
-| Zernio WhatsApp | JPEG、PNG | MP4 | MP3、M4A、Opus Ogg | PDF、TXT |
+| WhatsApp Cloud 与 Zernio WhatsApp | JPEG、PNG | MP4 | MP3、M4A、Opus Ogg | PDF、TXT |
 
 以上是本项目开放的子集。单次一个附件，单件最大 10 MiB，社媒图片最大 5 MiB。独立站可附文字。社媒文字和附件分别提交，发送窗口、账号权限、编码及最终受理以平台响应为准。服务端检查扩展名与内容、限制图片解码尺寸，不转码、不解压、不内嵌文档。工作台图片按可见区域加载，音视频和 TXT 摘要点击预览，PDF 和 ZIP 提供文件卡片下载。
 
 - 后台使用 `POST /api/account/chat/attachments/upload`。查询参数为 `connectionId`、`authGeneration`、`configurationRevision`、`externalThreadKey`、`filename`。请求体为 `application/octet-stream` 原始字节。成功返回 201 和 `ChatAttachmentMeta`。发送时在原请求中传 `attachmentId`，纯附件传空字符串 `text`。发送结果核对接口使用 `attachmentSha`，值为原始字节的 SHA-256 十六进制摘要。同一内容换设备重传仍受未确认发送记录约束。
 - 后台使用 `GET /api/account/chat/attachments/download`，带上述连接三项和 `id`。历史返回结构化附件，地址、存储键及凭据不下发。空 ID 表示当前无法读取。下载为私有、禁止缓存的二进制响应，`X-Chat-Media-Type` 表示经服务端内容校验的类型。上传和下载都在返回前复核连接与配置。
 - 同源访客通过会话响应的 `attachmentMaxBytes` 判断是否能上传。使用 `X-Visitor-Token` 调用 `POST /api/public/website-chat/attachments?filename=...` 和 `GET /api/public/website-chat/attachments?id=...`。首次上传不创建会话。消息提交时关联附件、未读、回执和通知，访客只能读取自己会话内已经关联的公开消息附件。独立站消息附件无自动过期时间。
-- 暂存上传 24 小时后回收。社媒验签入站与历史读取只登记受信来源的加密引用，未取回引用有效期一小时。通过校验的历史附件首次读取后写入 R2，社媒收发缓存保留七天。每五分钟分批处理过期或旧授权缓存。收到删除事件立即拒绝下载。上游已失效、缺少地址、域名未获准或超出格式、大小限制的附件不能保证恢复。
+- 暂存上传 24 小时后回收。社媒验签入站与历史读取只登记受信来源的加密引用。普通链接有效期一小时，WhatsApp Cloud 入站媒体 ID 从事件时间起最多保留七天。通过校验的历史附件首次读取后写入 R2，社媒收发缓存保留七天。每五分钟分批处理过期或旧授权缓存。收到删除事件立即拒绝下载。上游已失效、缺少地址、域名未获准或超出格式、大小限制的附件不能保证恢复。
 - 服务端给社媒发送 API 的私有对象读取签名有效期十分钟。浏览器只访问站内 API。协议参考 [Messenger](https://developers.facebook.com/docs/messenger-platform/send-messages/)、[Instagram](https://www.postman.com/meta/instagram/documentation/6yqw8pt/instagram-api)、[Zernio v2](https://zernio.com/openapi-v2.json) 与 [R2 签名链接](https://developers.cloudflare.com/r2/api/s3/presigned-urls/)。
 
 ### 上线前验收

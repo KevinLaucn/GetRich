@@ -3,12 +3,23 @@
 //! might have reached the remote provider even if no receipt was committed.
 use super::connections::checked_stored_policy;
 use chrono::{DateTime, Utc};
-use getrich_core::chat::{ChatSendMode, SendMessageReceipt};
+use getrich_core::chat::{ChannelConnection, ChatSendMode, SendMessageReceipt};
 use sqlx::{FromRow, PgPool, Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 pub struct ChatSendIntentStore {
     pool: PgPool,
+}
+
+#[derive(Default)]
+pub struct ChatSendEffects<'a> {
+    pub media: Option<(Uuid, Vec<u8>)>,
+    pub sealed: Option<&'a str>,
+    pub closed_at: Option<i64>,
+    pub cloud_transcript: Option<(&'a ChannelConnection, &'a str)>,
+    /// Template requests are keyed by the configured number, but Graph may
+    /// return a canonical wa_id for subsequent history and status callbacks.
+    pub cloud_template: bool,
 }
 
 pub struct ChatSendIntent<'a> {
@@ -58,22 +69,41 @@ impl ChatSendIntentStore {
     }
 
     pub async fn claim(&self, intent: &ChatSendIntent<'_>) -> Result<ChatSendClaim, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
+        self.claim_inner(intent, false).await
+    }
+
+    /// A verified Cloud number may send a test template before its first
+    /// signed webhook. This exception never applies to ordinary replies.
+    pub async fn claim_template(
+        &self,
+        intent: &ChatSendIntent<'_>,
+    ) -> Result<ChatSendClaim, sqlx::Error> {
+        self.claim_inner(intent, true).await
+    }
+
+    async fn lock_send_mode(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        intent: &ChatSendIntent<'_>,
+        template: bool,
+    ) -> Result<Option<ChatSendMode>, sqlx::Error> {
         // Serialize only the short durable claim and same-digest lookup for this
         // connection. No provider HTTP request runs while this row is locked.
         let current: Option<(Uuid, String, String, String)> = sqlx::query_as(
             "SELECT auth_generation,provider,channel,provider_integration_ref
              FROM facai.chat_connections
              WHERE workspace_id=$1 AND connection_id=$2 AND enabled
-               AND authorization_state='authorized' AND connection_state='connected'
+               AND authorization_state='authorized'
+               AND (connection_state='connected' OR ($3 AND connection_state='pending_verification'))
+               AND (NOT $3 OR (provider='meta' AND channel='whatsapp' AND provider_integration_ref='meta-whatsapp'))
              FOR NO KEY UPDATE",
         )
         .bind(intent.workspace_id)
         .bind(intent.connection_id)
-        .fetch_optional(&mut *tx)
+        .bind(template)
+        .fetch_optional(&mut **tx)
         .await?;
         let Some((current_generation, provider, channel, integration_ref)) = current else {
-            return Ok(ChatSendClaim::Conflict);
+            return Ok(None);
         };
         let policy = checked_stored_policy(&provider, &channel, &integration_ref)?;
         if current_generation != intent.auth_generation
@@ -82,8 +112,20 @@ impl ChatSendIntentStore {
                 ChatSendMode::DurableFence | ChatSendMode::UpstreamKey
             )
         {
-            return Ok(ChatSendClaim::Conflict);
+            return Ok(None);
         }
+        Ok(Some(policy.send_mode))
+    }
+
+    async fn claim_inner(
+        &self,
+        intent: &ChatSendIntent<'_>,
+        template: bool,
+    ) -> Result<ChatSendClaim, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let Some(mode) = Self::lock_send_mode(&mut tx, intent, template).await? else {
+            return Ok(ChatSendClaim::Conflict);
+        };
 
         // Exact replay is authoritative even if another unresolved same-text
         // attempt exists; never recycle the original request id.
@@ -100,7 +142,7 @@ impl ChatSendIntentStore {
             // can retry an explicitly uncertain completed/cancelled attempt with
             // the exact same authority and key. A still-claimed attempt is never
             // recycled, including after a crash.
-            if status == "uncertain" && matches!(policy.send_mode, ChatSendMode::UpstreamKey) {
+            if status == "uncertain" && matches!(mode, ChatSendMode::UpstreamKey) {
                 let changed = sqlx::query(
                     "UPDATE facai.chat_send_intents SET status='claimed', updated_at=clock_timestamp()
                      WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3 AND external_thread_key=$4
@@ -225,6 +267,23 @@ impl ChatSendIntentStore {
         intent: &ChatSendIntent<'_>,
         resolution: &str,
     ) -> Result<bool, sqlx::Error> {
+        self.resolve_inner(intent, resolution, false).await
+    }
+
+    pub async fn resolve_template(
+        &self,
+        intent: &ChatSendIntent<'_>,
+        resolution: &str,
+    ) -> Result<bool, sqlx::Error> {
+        self.resolve_inner(intent, resolution, true).await
+    }
+
+    async fn resolve_inner(
+        &self,
+        intent: &ChatSendIntent<'_>,
+        resolution: &str,
+        template: bool,
+    ) -> Result<bool, sqlx::Error> {
         if !matches!(
             resolution,
             "user_confirmed_sent" | "user_confirmed_not_sent"
@@ -232,25 +291,9 @@ impl ChatSendIntentStore {
             return Err(sqlx::Error::Protocol("invalid chat send resolution".into()));
         }
         let mut tx = self.pool.begin().await?;
-        let current: Option<(Uuid,String,String,String)> = sqlx::query_as(
-            "SELECT auth_generation,provider,channel,provider_integration_ref FROM facai.chat_connections
-             WHERE workspace_id=$1 AND connection_id=$2 AND enabled
-               AND authorization_state='authorized' AND connection_state='connected'
-             FOR NO KEY UPDATE",
-        )
-        .bind(intent.workspace_id)
-        .bind(intent.connection_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((generation, provider, channel, integration_ref)) = current else {
-            return Ok(false);
-        };
-        let policy = checked_stored_policy(&provider, &channel, &integration_ref)?;
-        if generation != intent.auth_generation
-            || !matches!(
-                policy.send_mode,
-                ChatSendMode::DurableFence | ChatSendMode::UpstreamKey
-            )
+        if Self::lock_send_mode(&mut tx, intent, template)
+            .await?
+            .is_none()
         {
             return Ok(false);
         }
@@ -258,10 +301,11 @@ impl ChatSendIntentStore {
             "UPDATE facai.chat_send_intents SET status='resolved', resolution=$6, updated_at=clock_timestamp()
              WHERE workspace_id=$1 AND connection_id=$2 AND external_thread_key=$3
                AND request_id=$4 AND content_digest=$5
-               AND (status='uncertain' OR (status='claimed' AND updated_at < clock_timestamp() - interval '60 seconds'))",
+               AND status IN ('claimed','uncertain')
+               AND ((status='uncertain' AND NOT $7) OR updated_at < clock_timestamp() - interval '60 seconds')",
         )
         .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.external_thread_key).bind(intent.request_id)
-        .bind(intent.content_digest).bind(resolution)
+        .bind(intent.content_digest).bind(resolution).bind(template)
         .execute(&mut *tx).await?;
         if result.rows_affected() == 1 {
             super::changes::bump(&mut tx, intent.workspace_id, intent.connection_id).await?;
@@ -277,19 +321,29 @@ impl ChatSendIntentStore {
         receipt: Option<&SendMessageReceipt>,
         definitely_refused: bool,
     ) -> Result<bool, sqlx::Error> {
-        self.finish_with_media(intent, receipt, definitely_refused, None, None, None)
-            .await
+        self.finish_with_effects(
+            intent,
+            receipt,
+            definitely_refused,
+            ChatSendEffects::default(),
+        )
+        .await
     }
 
-    pub async fn finish_with_media(
+    pub async fn finish_with_effects(
         &self,
         intent: &ChatSendIntent<'_>,
         receipt: Option<&SendMessageReceipt>,
         definitely_refused: bool,
-        media: Option<(Uuid, Vec<u8>)>,
-        sealed: Option<&str>,
-        closed_at: Option<i64>,
+        effects: ChatSendEffects<'_>,
     ) -> Result<bool, sqlx::Error> {
+        let ChatSendEffects {
+            media,
+            sealed,
+            closed_at,
+            cloud_transcript,
+            cloud_template,
+        } = effects;
         let status = if receipt.is_some() {
             "accepted"
         } else if definitely_refused {
@@ -319,6 +373,34 @@ impl ChatSendIntentStore {
             }
         }
         if result.rows_affected() == 1 && status != "refused" {
+            let cloud = match (cloud_transcript, receipt) {
+                (Some((c, body)), Some(r)) => {
+                    let mid = r
+                        .external_message_id
+                        .as_deref()
+                        .filter(|mid| !mid.is_empty())
+                        .ok_or_else(|| sqlx::Error::Protocol("missing cloud receipt".into()))?;
+                    if c.workspace_id != intent.workspace_id
+                        || c.connection_id != intent.connection_id
+                        || c.auth_generation != intent.auth_generation
+                        || (!cloud_template && r.external_thread_key != intent.external_thread_key)
+                    {
+                        return Err(sqlx::Error::Protocol("cloud receipt scope mismatch".into()));
+                    }
+                    super::whatsapp::record_accepted(
+                        &mut tx,
+                        c,
+                        &r.external_thread_key,
+                        mid,
+                        intent.request_id,
+                        body,
+                        r.delivery_status == getrich_core::chat::MessageDeliveryStatus::Pending,
+                    )
+                    .await?;
+                    Some((c, &r.external_thread_key, mid))
+                }
+                _ => None,
+            };
             if let (Some(data), Some(mid)) = (
                 sealed,
                 receipt.and_then(|r| r.external_message_id.as_deref()),
@@ -349,6 +431,9 @@ impl ChatSendIntentStore {
                     .bind(id).bind(mid).bind(intent.request_id).execute(&mut *tx).await?;
             }
             super::changes::bump(&mut tx, intent.workspace_id, intent.connection_id).await?;
+            if let Some((c, peer, mid)) = cloud {
+                super::whatsapp::project_status(&mut tx, c, peer, mid).await?;
+            }
         }
         tx.commit().await?;
         Ok(result.rows_affected() == 1)

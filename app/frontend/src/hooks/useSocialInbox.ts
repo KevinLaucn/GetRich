@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useInfiniteList } from '@/hooks/list';
 import {
+  broadcastQueryInvalidation,
   cachePolicies,
   getActiveCacheScopeKey,
   getCacheSessionGeneration,
@@ -159,6 +160,7 @@ export function useSocialInboxConfiguration(enabled = true) {
       queryClient.removeQueries({ queryKey: queryKeys.social.messageScope(getMemoryCacheScope()) });
       // A changed subscription invalidates the existing account list, including cached empty results.
       void queryClient.resetQueries({ queryKey: queryKeys.social.inbox(scopeKey), exact: true });
+      broadcastQueryInvalidation(queryKey);
       broadcastChatDirectoryChange();
     },
     [queryClient, queryKey, scopeKey, setCachedConfig],
@@ -517,11 +519,12 @@ export function useSocialInbox(
       refetchOnWindowFocus: true,
       queryFn: async ({ signal }: { signal: AbortSignal }): Promise<ConnectionListState> => {
         try {
-          // An acknowledgement does not reorder an older website thread.
+          // Acknowledgements do not reorder older website or Cloud API threads.
           // Reconcile already loaded unread rows with the next head request.
           const loaded = queryClient.getQueryData<ConnectionListState>(stream.key);
           const unread = loaded?.loadedOlder && stream.connection.changeRevision !== undefined &&
-            chatCapabilities(stream.connection).internalMarkRead
+            (chatCapabilities(stream.connection).internalMarkRead ||
+              (stream.connection.provider === 'meta' && stream.connection.channel === 'whatsapp'))
             ? loaded.items.flatMap((row) => row.unreadCount && row.conversationId ? [row.conversationId] : [])
             : [];
           const offset = loaded?.unreadOffset && loaded.unreadOffset < unread.length ? loaded.unreadOffset : 0;
@@ -773,8 +776,13 @@ function combineMessages(
   newer: readonly WorkspaceChatMessage[],
 ): WorkspaceChatMessage[] {
   const messages = new Map(older.map((message) => [message.id, message]));
-  for (const message of newer) messages.set(message.id, message);
-  return Array.from(messages.values()).sort((a, b) => timestamp(a.sentAt ?? '') - timestamp(b.sentAt ?? '') || a.id.localeCompare(b.id));
+  // Preserve the server's cursor order for ties. In particular Cloud API
+  // timestamps have second precision and wamids are not ordered by time.
+  for (const message of newer) {
+    messages.delete(message.id);
+    messages.set(message.id, message);
+  }
+  return Array.from(messages.values()).sort((a, b) => timestamp(a.sentAt ?? '') - timestamp(b.sentAt ?? ''));
 }
 
 // An upstream history replica can lag a previously observed receipt. Keep

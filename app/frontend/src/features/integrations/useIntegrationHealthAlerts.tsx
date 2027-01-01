@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { KeyRound, AlertTriangle } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
 import { workspaceSettingsPath } from '@/config/page-paths';
-import { integrationProviders } from '@/config/integrations';
+import { integrationProviders, showZernioSettings } from '@/config/integrations';
 import { quietHoursActive, type NotificationQuietPreferences } from '@/services/notification-preferences';
 import {
   integrationRefreshInterval,
@@ -51,7 +51,7 @@ function notifyIntegrationHealthAlert({
       reason === 'insufficient_access' ? `${name} 权限不足` :
       isExpired ? `${name} 需要重新授权` : `${name} 连接失败`,
     description: detail || (isExpired ? '请查看授权状态' : '请查看连接详情'),
-    href: href || workspaceSettingsPath('connections'),
+    href: href || workspaceSettingsPath(id === 'zernio' && !showZernioSettings ? 'chat' : 'connections'),
     linkLabel: `前往查看 ${name} 连接状态`,
     icon: <Icon aria-hidden="true" />,
   });
@@ -139,7 +139,7 @@ export function useIntegrationHealthAlerts({
       const entries: Array<
         [string, string, IntegrationStatusEntry<unknown> | null | undefined]
       > = [
-        ['zernio', 'Zernio', isSuperAdmin ? zernio : null],
+        ['zernio', showZernioSettings ? 'Zernio' : '其他社媒连接', isSuperAdmin ? zernio : null],
         ['frankfurter', 'Frankfurter', frankfurter],
       ];
       for (const [id, name, entry] of entries) {
@@ -192,14 +192,21 @@ export function useIntegrationHealthAlerts({
       if (!foreground()) { lastCheckedAt = -Infinity; return; }
       if (directory) {
         for (const [provider, channel, name] of [
-          ['meta', 'facebook', 'Facebook'], ['meta', 'instagram', 'Instagram'], ['wechat_ilink', 'wechat', '微信'],
+          ['meta', 'facebook', 'Facebook'], ['meta', 'instagram', 'Instagram'],
+          ['meta', 'whatsapp', 'WhatsApp'], ['wechat_ilink', 'wechat', '微信'],
         ] as const) {
-          if (directory.unavailableProviders?.includes(provider)) continue;
+          const rows = directory.connections.filter(c => c.provider === provider && c.channel === channel);
+          // Meta reports projection failures per channel. Keep confirmed states for the other channels.
+          const partial = directory.unavailableProviders?.includes(provider);
+          if (partial && (provider !== 'meta' || !rows.length)) continue;
           const id = provider + '-' + channel;
-          const issues = directory.connections.filter(c => c.provider === provider && c.channel === channel &&
-            c.enabled && c.connectionState !== 'disabled' && c.authorizationState !== 'unconfigured' &&
+          const issues = rows.filter(c => c.enabled && c.connectionState !== 'disabled' && c.authorizationState !== 'unconfigured' &&
+            !(partial && c.authorizationState === 'unavailable') &&
             (c.authorizationState !== 'authorized' || c.connectionState === 'disconnected'));
-          if (!issues.length) { recover(id); continue; }
+          if (!issues.length) {
+            if (!partial || !rows.some(c => c.enabled && c.authorizationState === 'unavailable')) recover(id);
+            continue;
+          }
           const reason = issues.some(c => c.authorizationState === 'insufficient_permissions')
             ? 'insufficient_access' : issues.some(c => c.authorizationState === 'expired') ? 'expired' : 'disconnected';
           notifyIntegrationHealthAlert({

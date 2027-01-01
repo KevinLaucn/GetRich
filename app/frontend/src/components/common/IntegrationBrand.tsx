@@ -10,6 +10,7 @@ import frankfurterLogo from '@/assets/brands/integrations/frankfurter.svg';
 import gmailLogo from '@/assets/brands/integrations/gmail.svg';
 import googleTranslateLogo from '@/assets/brands/integrations/google-translate.png?inline';
 import instagramLogo from '@/assets/brands/integrations/instagram.png?inline';
+import threadsLogo from '@/assets/brands/integrations/threads.svg';
 import medusaLogo from '@/assets/brands/integrations/medusa.svg';
 import openaiLogo from '@/assets/brands/integrations/openai.png?inline';
 import upsLogo from '@/assets/brands/integrations/ups.svg';
@@ -48,6 +49,7 @@ const serviceDisplay: Record<string, ServiceBrandDisplay> = {
   'wechat-bot': { logo: wechatLogo },
   web: { icon: chatChannelIcons.web, rainbow: true },
   instagram: { logo: instagramLogo, logoClass: 'rounded-lg' },
+  threads: { logo: threadsLogo, logoClass: 'dark:invert' },
   facebook: { logo: facebookLogo },
   wechat: { logo: wechatLogo },
   whatsapp: { logo: whatsappLogo },
@@ -92,7 +94,7 @@ export function IntegrationBrand({ id, compact = false, className }: Integration
       <img
         src={src}
         alt=""
-        className={cn('w-auto max-h-5 max-w-6 shrink-0 object-contain', className)}
+        className={cn('w-auto max-h-5 max-w-6 shrink-0 object-contain', logoClass, className)}
       />
     ) : (
       <Icon className={cn('size-5 shrink-0 text-muted-foreground', className)} aria-hidden="true" />

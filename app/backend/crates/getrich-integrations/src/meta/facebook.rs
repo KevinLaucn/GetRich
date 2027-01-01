@@ -48,12 +48,7 @@ pub fn build_facebook_oauth_url(
     .expect("valid static facebook oauth url")
 }
 
-#[derive(Deserialize)]
-pub struct FacebookTokenResponse {
-    pub access_token: String,
-    pub token_type: Option<String>,
-    pub expires_in: Option<u64>,
-}
+pub use super::oauth::Token as FacebookTokenResponse;
 
 #[derive(Deserialize)]
 pub struct FacebookPageInfo {
@@ -127,6 +122,7 @@ struct FbMessage {
     attachments: serde_json::Value,
     id: String,
     message: Option<String>,
+    is_unsupported: Option<bool>,
     created_time: Option<String>,
     from: Option<FbMessageActor>,
 }
@@ -150,28 +146,9 @@ pub async fn exchange_facebook_code(
     redirect_uri: &str,
     code: &str,
 ) -> Result<FacebookTokenResponse, ChatCoreError> {
-    let resp = http
-        .get(format!(
-            "{FB_GRAPH_BASE}/{META_GRAPH_VERSION}/oauth/access_token"
-        ))
-        .query(&[
-            ("client_id", app_id),
-            ("client_secret", app_secret),
-            ("redirect_uri", redirect_uri),
-            ("code", code),
-        ])
-        .send()
+    super::oauth::Exchange::FacebookCode { redirect_uri, code }
+        .run(http, FB_GRAPH_BASE, app_id, app_secret)
         .await
-        .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        let err = read_bounded_json::<MetaGraphErrorEnvelope>(resp)
-            .await
-            .ok()
-            .map(|e| e.error);
-        return Err(map_meta_error(status, err));
-    }
-    read_bounded_json(resp).await
 }
 
 /// Obtain the long-lived User token before asking for Page tokens.
@@ -181,30 +158,9 @@ pub async fn exchange_facebook_long_lived_token(
     app_secret: &str,
     short_token: &str,
 ) -> Result<FacebookTokenResponse, ChatCoreError> {
-    let resp = http
-        .get(format!(
-            "{FB_GRAPH_BASE}/{META_GRAPH_VERSION}/oauth/access_token"
-        ))
-        .query(&[
-            ("grant_type", "fb_exchange_token"),
-            ("client_id", app_id),
-            ("client_secret", app_secret),
-            ("fb_exchange_token", short_token),
-        ])
-        .send()
+    super::oauth::Exchange::FacebookLongLived { short_token }
+        .run(http, FB_GRAPH_BASE, app_id, app_secret)
         .await
-        .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        return Err(map_meta_error(
-            status,
-            read_bounded_json::<MetaGraphErrorEnvelope>(resp)
-                .await
-                .ok()
-                .map(|e| e.error),
-        ));
-    }
-    read_bounded_json(resp).await
 }
 
 #[derive(Deserialize)]
@@ -568,7 +524,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
             ("platform", "messenger"),
             (
                 "fields",
-                "id,updated_time,unread_count,participants,messages.limit(1){message,from,created_time}",
+                "id,updated_time,unread_count,participants,messages.limit(1){message,from,created_time,is_unsupported}",
             ),
             ("limit", &limit_str),
         ];
@@ -594,7 +550,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
                 .map(|e| e.error);
             return Err(map_meta_error(status, err));
         }
-        let list: GraphList<FbConversation> = read_bounded_json(resp).await?;
+        let list: GraphList<serde_json::Value> = read_bounded_json(resp).await?;
         let next_cursor = super::client::validated_next_cursor(
             list.paging.as_ref().is_some_and(|p| p.next.is_some()),
             list.paging
@@ -604,59 +560,55 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
             cursor,
         )?;
         let has_more = next_cursor.is_some();
-        let items = list
-            .data
-            .into_iter()
-            .map(|c| {
-                let participants = c
-                    .participants
-                    .ok_or(ChatCoreError::UpstreamUnavailable)?
-                    .data;
-                if participants.iter().filter(|p| p.id == page_id).count() != 1 {
-                    return Err(ChatCoreError::InvalidTarget);
-                }
-                let mut peers = participants.into_iter().filter(|p| p.id != page_id);
-                let participant = peers.next().ok_or(ChatCoreError::UpstreamUnavailable)?;
-                if peers.next().is_some() || !super::client::valid_meta_peer_id(&participant.id) {
-                    return Err(ChatCoreError::InvalidTarget);
-                }
-                let peer_id = participant.id.clone();
-                let preview = c
-                    .messages
-                    .and_then(|m| m.data.into_iter().next())
-                    .and_then(|m| {
-                        m.from
-                            .as_ref()
-                            .and_then(|a| a.id.as_deref())
-                            .filter(|id| *id == page_id || *id == peer_id)
-                            .and(m.message)
-                    });
-                Ok(ChatConversation {
-                    starred: false,
-                    connection_id: connection.connection_id,
-                    conversation_id: None,
-                    display_number: None,
-                    channel: ChatChannel::Facebook,
-                    provider: ChatProviderKind::Meta,
-                    external_account_id: page_id.to_owned(),
-                    external_thread_key: peer_id,
-                    account_display_name: Some(connection.display_name.clone()),
-                    participant_name: participant.name,
-                    participant_id: Some(participant.id),
-                    participant_username: None,
-                    participant_avatar: None,
-                    last_message_preview: preview,
-                    updated_at: c
-                        .updated_time
-                        .filter(|time| !time.trim().is_empty())
-                        .unwrap_or_default(),
-                    archived: false,
-                    unread_count: c.unread_count.unwrap_or(0),
-                    unread_count_known: Some(c.unread_count.is_some()),
-                    presence: None,
-                })
+        let items = super::client::conversation_items(list.data, |c: FbConversation| {
+            let participants = c
+                .participants
+                .ok_or(ChatCoreError::UpstreamUnavailable)?
+                .data;
+            if participants.iter().filter(|p| p.id == page_id).count() != 1 {
+                return Err(ChatCoreError::InvalidTarget);
+            }
+            let mut peers = participants.into_iter().filter(|p| p.id != page_id);
+            let participant = peers.next().ok_or(ChatCoreError::UpstreamUnavailable)?;
+            if peers.next().is_some() || !super::client::valid_meta_peer_id(&participant.id) {
+                return Err(ChatCoreError::InvalidTarget);
+            }
+            let peer_id = participant.id.clone();
+            let preview = c
+                .messages
+                .and_then(|m| m.data.into_iter().next())
+                .and_then(|m| {
+                    m.from
+                        .as_ref()
+                        .and_then(|a| a.id.as_deref())
+                        .filter(|id| *id == page_id || *id == peer_id)
+                        .and_then(|_| super::client::message_text(m.message, m.is_unsupported))
+                });
+            Ok(ChatConversation {
+                starred: false,
+                connection_id: connection.connection_id,
+                conversation_id: None,
+                display_number: None,
+                channel: ChatChannel::Facebook,
+                provider: ChatProviderKind::Meta,
+                external_account_id: page_id.to_owned(),
+                external_thread_key: peer_id,
+                account_display_name: Some(connection.display_name.clone()),
+                participant_name: participant.name,
+                participant_id: Some(participant.id),
+                participant_username: None,
+                participant_avatar: None,
+                last_message_preview: preview,
+                updated_at: c
+                    .updated_time
+                    .filter(|time| !time.trim().is_empty())
+                    .unwrap_or_default(),
+                archived: false,
+                unread_count: c.unread_count.unwrap_or(0),
+                unread_count_known: Some(c.unread_count.is_some()),
+                presence: None,
             })
-            .collect::<Result<Vec<_>, ChatCoreError>>()?;
+        })?;
         Ok(ConversationPage {
             items,
             next_cursor,
@@ -703,7 +655,10 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
             .await?;
         let limit_str = limit.clamp(1, 50).to_string();
         let mut query = vec![
-            ("fields", "id,message,from,created_time,attachments"),
+            (
+                "fields",
+                "id,message,from,created_time,attachments,reply_to,is_unsupported",
+            ),
             ("limit", &limit_str),
         ];
         if let Some(after) = cursor.filter(|c| !c.is_empty()) {
@@ -749,7 +704,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
                         m.from.as_ref().and_then(|from| from.id.as_deref()),
                         page_id,
                         external_thread_key,
-                        m.message
+                        super::client::message_text(m.message, m.is_unsupported)
                             .or_else(|| (!attachments.is_empty()).then(String::new)),
                         m.created_time,
                     );
@@ -796,32 +751,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
         connection: &ChannelConnection,
         thread: &str,
     ) -> Result<bool, ChatCoreError> {
-        let page = connection
-            .native_account_ref
-            .as_deref()
-            .unwrap_or(&connection.provider_account_id);
-        if !super::client::valid_meta_peer_id(page) || !super::client::valid_meta_peer_id(thread) {
-            return Err(ChatCoreError::InvalidTarget);
-        }
-        let response = self
-            .http
-            .post(format!(
-                "{}/{META_GRAPH_VERSION}/{page}/messages",
-                self.graph_base
-            ))
-            .bearer_auth(&auth.access_token)
-            .json(&serde_json::json!({"recipient":{"id":thread},"sender_action":"mark_seen"}))
-            .send()
-            .await
-            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-        if !response.status().is_success() {
-            return Err(ChatCoreError::UpstreamUnavailable);
-        }
-        let result: serde_json::Value = read_bounded_json(response).await?;
-        if result["recipient_id"].as_str() != Some(thread) {
-            return Err(ChatCoreError::UpstreamUnavailable);
-        }
-        Ok(true)
+        super::client::mark_seen(&self.http, &self.graph_base, auth, connection, thread).await
     }
 
     async fn send_message(

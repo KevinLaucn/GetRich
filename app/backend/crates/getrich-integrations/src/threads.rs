@@ -1,6 +1,9 @@
 //! The Threads app has its own OAuth credentials and account IDs. No Page/IG grants.
 use crate::{
-    meta::client::{MetaGraphErrorEnvelope, map_meta_error},
+    meta::{
+        client::{MetaGraphErrorEnvelope, map_meta_error, transport_failure, valid_meta_peer_id},
+        report_oauth_failure,
+    },
     oauth,
 };
 use chrono::{DateTime, TimeDelta, Utc};
@@ -22,6 +25,13 @@ pub enum Error {
     Unauthorized,
     InsufficientPermissions,
     Unavailable,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExchangeError {
+    Code,
+    LongLived,
+    Profile,
 }
 
 // Numeric IDs in the token response can exceed JS's precise integer range.
@@ -67,37 +77,82 @@ impl Grant {
     }
 }
 
-async fn request<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
-    let response = request.send().await.map_err(|_| Error::Unavailable)?;
+async fn request<T: DeserializeOwned>(
+    step: &'static str,
+    request: RequestBuilder,
+) -> Result<T, Error> {
+    let response = request.send().await.map_err(|err| {
+        report_oauth_failure("threads", step, transport_failure(err), None, None);
+        Error::Unavailable
+    })?;
     let status = response.status();
-    let body = oauth::read_oauth_body(response)
-        .await
-        .map_err(|_| Error::Unavailable)?;
+    let fail = |category| {
+        report_oauth_failure("threads", step, category, Some(status.as_u16()), None);
+        Error::Unavailable
+    };
+    let body = oauth::read_oauth_body(response).await.map_err(|err| {
+        fail(match err {
+            oauth::OAuthBodyError::TooLarge => "response_too_large",
+            oauth::OAuthBodyError::Transport => "transport",
+        })
+    })?;
     if !status.is_success() {
         // Never include provider responses or token endpoint URLs in errors.
         let detail = serde_json::from_slice::<MetaGraphErrorEnvelope>(&body)
             .ok()
             .map(|e| e.error);
+        report_oauth_failure(
+            "threads",
+            step,
+            if detail.is_some() {
+                "provider_error"
+            } else {
+                "invalid_response"
+            },
+            Some(status.as_u16()),
+            detail.as_ref(),
+        );
         return Err(match map_meta_error(status.as_u16(), detail) {
             ChatCoreError::Unauthorized => Error::Unauthorized,
             ChatCoreError::PermissionDenied => Error::InsufficientPermissions,
             _ => Error::Unavailable,
         });
     }
-    serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
+    serde_json::from_slice(&body).map_err(|_| fail("invalid_response"))
 }
 
 async fn profile(http: &Client, base: &str, token: &str, expected: &str) -> Result<String, Error> {
     let profile: Profile = request(
+        "profile",
         http.get(format!("{base}/v1.0/me"))
             .bearer_auth(token)
             .query(&[("fields", "id,username")]),
     )
     .await?;
-    if profile.id != expected || profile.username.trim().is_empty() {
+    // A partial Graph profile must not revoke a previously verified grant.
+    if !valid_meta_peer_id(&profile.id)
+        || (profile.id == expected && profile.username.trim().is_empty())
+    {
+        report_oauth_failure("threads", "profile", "invalid_response", None, None);
+        return Err(Error::Unavailable);
+    }
+    if profile.id != expected {
+        report_oauth_failure("threads", "profile", "invalid_identity", None, None);
         return Err(Error::Unauthorized);
     }
     Ok(profile.username)
+}
+
+async fn long_token(
+    step: &'static str,
+    request_builder: RequestBuilder,
+) -> Result<LongToken, Error> {
+    let token: LongToken = request(step, request_builder).await?;
+    if token.access_token.trim().is_empty() || !(1..=60 * 86400).contains(&token.expires_in) {
+        report_oauth_failure("threads", step, "invalid_token_response", None, None);
+        return Err(Error::Unavailable);
+    }
+    Ok(token)
 }
 
 async fn verify(
@@ -107,9 +162,6 @@ async fn verify(
     user_id: String,
     now: DateTime<Utc>,
 ) -> Result<Grant, Error> {
-    if token.access_token.trim().is_empty() || !(1..=60 * 86400).contains(&token.expires_in) {
-        return Err(Error::Unavailable);
-    }
     let username = profile(http, base, &token.access_token, &user_id).await?;
     Ok(Grant {
         access_token: token.access_token,
@@ -127,33 +179,55 @@ pub async fn exchange(
     secret: &str,
     redirect: &str,
     code: &str,
-) -> Result<Grant, Error> {
+) -> Result<Grant, ExchangeError> {
     exchange_at(http, GRAPH, app_id, secret, redirect, code).await
 }
 
-async fn exchange_at(
+pub(crate) async fn exchange_at(
     http: &Client,
     base: &str,
     app_id: &str,
     secret: &str,
     redirect: &str,
     code: &str,
-) -> Result<Grant, Error> {
-    let short: ShortToken = request(http.post(format!("{base}/oauth/access_token")).form(
-        &oauth::code_token_form(app_id, Some(secret), redirect, code, None),
-    ))
-    .await?;
+) -> Result<Grant, ExchangeError> {
+    let short: ShortToken = request(
+        "code_exchange",
+        http.post(format!("{base}/oauth/access_token"))
+            .form(&oauth::code_token_form(
+                app_id,
+                Some(secret),
+                redirect,
+                code,
+                None,
+            )),
+    )
+    .await
+    .map_err(|_| ExchangeError::Code)?;
     if short.user_id == 0 || short.access_token.trim().is_empty() {
-        return Err(Error::Unauthorized);
+        report_oauth_failure(
+            "threads",
+            "code_exchange",
+            "invalid_token_response",
+            None,
+            None,
+        );
+        return Err(ExchangeError::Code);
     }
     let now = Utc::now();
-    let long: LongToken = request(http.get(format!("{base}/access_token")).query(&[
-        ("grant_type", "th_exchange_token"),
-        ("client_secret", secret),
-        ("access_token", short.access_token.as_str()),
-    ]))
-    .await?;
-    verify(http, base, long, short.user_id.to_string(), now).await
+    let long = long_token(
+        "long_lived_exchange",
+        http.get(format!("{base}/access_token")).query(&[
+            ("grant_type", "th_exchange_token"),
+            ("client_secret", secret),
+            ("access_token", short.access_token.as_str()),
+        ]),
+    )
+    .await
+    .map_err(|_| ExchangeError::LongLived)?;
+    verify(http, base, long, short.user_id.to_string(), now)
+        .await
+        .map_err(|_| ExchangeError::Profile)
 }
 
 pub async fn check(http: &Client, grant: &mut Grant) -> Result<(), Error> {
@@ -170,10 +244,13 @@ async fn check_at(
         return Err(Error::Unauthorized);
     }
     if grant.should_refresh(now) {
-        let long: LongToken = request(http.get(format!("{base}/refresh_access_token")).query(&[
-            ("grant_type", "th_refresh_token"),
-            ("access_token", grant.access_token.as_str()),
-        ]))
+        let long = long_token(
+            "refresh",
+            http.get(format!("{base}/refresh_access_token")).query(&[
+                ("grant_type", "th_refresh_token"),
+                ("access_token", grant.access_token.as_str()),
+            ]),
+        )
         .await?;
         *grant = verify(http, base, long, grant.user_id.clone(), now).await?;
     } else {
@@ -239,6 +316,16 @@ mod tests {
                 (
                     "GET /v1.0/me?",
                     "authorization: Bearer renewed",
+                    r#"{"id":"17841405793187218","username":" "}"#,
+                ),
+                (
+                    "GET /v1.0/me?",
+                    "authorization: Bearer renewed",
+                    r#"{"id":"","username":"tester"}"#,
+                ),
+                (
+                    "GET /v1.0/me?",
+                    "authorization: Bearer renewed",
                     r#"{"id":"42","username":"other"}"#,
                 ),
             ] {
@@ -289,6 +376,14 @@ mod tests {
         let due = grant.expires_at - TimeDelta::days(3);
         check_at(&http, &base, &mut grant, due).await.unwrap();
         assert_eq!(grant.username, "renamed");
+        for _ in 0..2 {
+            assert_eq!(
+                check_at(&http, &base, &mut grant, due + TimeDelta::minutes(1)).await,
+                Err(Error::Unavailable)
+            );
+            assert_eq!(grant.username, "renamed");
+            assert_eq!(grant.checked_at, due);
+        }
         assert_eq!(
             check_at(&http, &base, &mut grant, due).await,
             Err(Error::Unauthorized)
