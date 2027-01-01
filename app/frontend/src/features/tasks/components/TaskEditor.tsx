@@ -35,6 +35,7 @@ import {
   TASK_PRIORITY_META,
   TASK_STATUS_META,
 } from '../task-status';
+import { shouldUpdateTaskReminder } from '../task-reminder';
 import {
   TaskReminderField,
   toLocalDateTimeInput,
@@ -209,8 +210,9 @@ export function TaskEditor({
       return;
     }
 
+    const reminderChanged = !isEditing || shouldUpdateTaskReminder(reminder, task?.reminder);
     let reminderInput: UpsertTaskReminderInput | undefined;
-    if (reminder.preset !== 'none') {
+    if (reminderChanged && reminder.preset !== 'none') {
       if (reminder.preset === 'custom') {
         const dt = new Date(reminder.customLocal);
         if (!reminder.customLocal || Number.isNaN(dt.getTime())) {
@@ -245,7 +247,7 @@ export function TaskEditor({
             orderRef: orderRef.trim() || null,
             dueAt,
             dueHasTime,
-            reminder: reminderInput ?? { preset: 'none' },
+            ...(reminderChanged ? { reminder: reminderInput ?? { preset: 'none' } } : {}),
           },
         );
       } else {

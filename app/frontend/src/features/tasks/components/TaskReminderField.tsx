@@ -10,18 +10,8 @@ import {
 import type { TaskReminderPreset } from '@/generated/api';
 import { TASK_REMINDER_PRESETS } from '../task-status';
 
-export interface TaskReminderValue {
-  preset: TaskReminderPreset;
-  customLocal: string;
-}
-
-export function toLocalDateTimeInput(iso?: string | null): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
+import type { TaskReminderValue } from '../task-reminder';
+export { toLocalDateTimeInput, type TaskReminderValue } from '../task-reminder';
 
 export function TaskReminderField({
   value,
