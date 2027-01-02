@@ -55,6 +55,7 @@ import {
   exampleChatVisitorSession,
   loadExampleConversations,
   saveExampleConversations,
+  sortExampleConversations,
   type ChatConversationRecord,
 } from '@/services/chat-example-store';
 import { ContactAvatar, chatPresenceLabel } from '@/components/common/ContactAvatar';
@@ -283,6 +284,9 @@ export function ChatWorkspace({
       if (Object.hasOwn(chatStates, filter) && item.status !== filter) return false;
       return matchesChat(item, channel, item.status, q);
     });
+    if (example && sort !== 'unread') {
+      return { visible: sortExampleConversations(visible, sort), unreadByAccount, loadedUnreadCount };
+    }
     if (sort === 'oldest') visible.reverse();
     if (sort === 'unread') visible.sort((a, b) => Number(b.unread) - Number(a.unread));
     return { visible, unreadByAccount, loadedUnreadCount };

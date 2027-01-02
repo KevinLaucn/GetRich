@@ -4,7 +4,7 @@ import { chatStates, normalizeChat } from '../../app/frontend/src/lib/chat-recor
 import { findChatMessageIds, matchesChat } from '../../app/frontend/src/services/chat/chat-state.ts';
 import { chatChannelForTab, chatTabsForConnectedChannels } from '../../app/frontend/src/config/chat-channels.ts';
 import { chatSeed } from '../../app/frontend/src/services/mock/chat-fixtures.ts';
-import { exampleChatHistory, exampleChatVisitorSession, loadExampleConversations, saveExampleConversations } from '../../app/frontend/src/services/chat-example-store.ts';
+import { exampleChatHistory, exampleChatVisitorSession, loadExampleConversations, saveExampleConversations, sortExampleConversations } from '../../app/frontend/src/services/chat-example-store.ts';
 
 test('chat message find treats multiple words as one literal phrase and returns loaded matches in history order', () => {
   const messages = [
@@ -38,6 +38,17 @@ test('chat search matches inbox handles and formatted WhatsApp numbers within th
   assert.ok(!matchesChat(record, 'instagram', 'open', '0146'));
   assert.ok(!matchesChat(record, 'whatsapp', 'open', '12345678'));
   assert.ok(matchesChat({ ...record, channel: 'instagram', accountLabel: '@Print.Studio' }, 'all', 'open', '@print'));
+});
+
+test('example chat sorts clock times and yesterday in both directions', () => {
+  const records = loadExampleConversations({ getItem: () => null, setItem: () => {} });
+  const sample = records.filter(({ id }) => ['LT-002', 'LT-003', 'LT-008'].includes(id));
+  const undated = { ...sample[0], id: 'undated', time: '' };
+  const list = [...sample, undated];
+  const ids = (rows) => rows.map(({ id }) => id);
+  assert.deepEqual(ids(sortExampleConversations(list, 'recent')), ['LT-003', 'LT-008', 'LT-002', 'undated']);
+  assert.deepEqual(ids(sortExampleConversations(list, 'oldest')), ['LT-002', 'LT-008', 'LT-003', 'undated']);
+  assert.deepEqual(ids(list), ['LT-002', 'LT-008', 'LT-003', 'undated']);
 });
 
 test('chat example storage preserves saved replies, old state mappings and extra records', () => {
