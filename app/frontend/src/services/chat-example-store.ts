@@ -47,6 +47,26 @@ export function loadExampleConversations(storage?: StorageLike): ChatConversatio
   return seed;
 }
 
+function exampleTimeOrder(time: unknown): number | null {
+  if (time === '昨天') return -1;
+  if (typeof time !== 'string' || !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(time)) return null;
+  const [hour, minute] = time.split(':').map(Number);
+  return hour * 60 + minute;
+}
+
+export function sortExampleConversations(
+  records: readonly ChatConversationRecord[],
+  direction: 'recent' | 'oldest',
+): ChatConversationRecord[] {
+  return [...records].sort((a, b) => {
+    const left = exampleTimeOrder(a.time);
+    const right = exampleTimeOrder(b.time);
+    if (left === null) return right === null ? 0 : 1;
+    if (right === null) return -1;
+    return direction === 'recent' ? right - left : left - right;
+  });
+}
+
 export function saveExampleConversations(
   records: ChatConversationRecord[],
   storage?: StorageLike,
