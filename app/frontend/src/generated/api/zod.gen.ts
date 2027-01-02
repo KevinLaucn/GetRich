@@ -2420,6 +2420,7 @@ export const zReplyWindow = z.object({
 
 export const zChatConnectionMessagesResponse = z.object({
     hasMore: z.boolean(),
+    historyEpoch: z.string().nullish(),
     items: z.array(zChatMessage),
     nextCursor: z.string().nullish(),
     replyWindow: zReplyWindow.nullish()

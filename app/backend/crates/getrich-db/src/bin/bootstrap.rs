@@ -126,8 +126,8 @@ async fn offline_command(args: &[String]) -> Result<(), String> {
             let target=rotation_crypto(&target_key,&stable_key,&signing_key).map_err(str::to_owned)?;
             let mut owner=open_rotation_owner().await.map_err(|error|error.to_string())?;
             let report=rotate_credentials(&mut owner,&source,&target,mode).await.map_err(|error|error.to_string())?;
-            println!("Credential verification: source={} target={} mode={:?} already_current={} integration={} oauth_intents={} expired_gmail_intents={} gmail={} vault={} webdav={} wechat={} push={}",
-                source.key_id(),target.key_id(),mode,report.already_current,report.integration_settings,report.oauth_intents,report.expired_gmail_intents,report.gmail_tokens,report.vault_passwords,report.webdav_passwords,report.wechat_secrets,report.push_subscriptions);
+            println!("Credential verification: source={} target={} mode={:?} already_current={} integration={} oauth_intents={} expired_gmail_intents={} gmail={} vault={} webdav={} wechat={} push={} instagram_messages={}",
+                source.key_id(),target.key_id(),mode,report.already_current,report.integration_settings,report.oauth_intents,report.expired_gmail_intents,report.gmail_tokens,report.vault_passwords,report.webdav_passwords,report.wechat_secrets,report.push_subscriptions,report.instagram_messages);
             Ok(())
         }
         _=>Err("Usage: getrich-bootstrap --prepare-credential-keys <original-key-file> <new-private-directory> OR --rotate-credentials <dry-run|execute|verify> <source-encryption-file> <target-encryption-file> <stable-id-file> <visitor-signing-file>. Reverse by swapping source and target files.".into()),

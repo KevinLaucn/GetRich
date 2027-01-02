@@ -65,6 +65,14 @@ pub async fn persist_zernio_configuration(
     expected: Option<Uuid>,
     saved: &SavedZernioSettings,
 ) -> Result<Option<Uuid>, IntegrationSettingsError> {
+    // Rebinding a channel under the same settings can recover its files.
+    // A replacement key may refer to an entirely different provider workspace.
+    // The revision CAS below prevents a stale comparison from committing.
+    let same_workspace = admin
+        .store
+        .read::<SavedZernioSettings>(Provider::Zernio)
+        .await?
+        .is_some_and(|(rev, old)| Some(rev) == expected && old.api_key == saved.api_key);
     let store = ChatConnectionStore::new(admin.store.pool().clone());
     let workspace_id = store
         .studio_workspace_id()
@@ -83,6 +91,12 @@ pub async fn persist_zernio_configuration(
         .await?;
     if revision.is_none() {
         return Ok(None);
+    }
+    if !same_workspace {
+        sqlx::query("UPDATE facai.chat_connections SET media_scope=gen_random_uuid(),
+            auth_generation=gen_random_uuid(),configuration_revision=gen_random_uuid(),updated_at=now()
+            WHERE workspace_id=$1 AND provider='zernio' AND provider_integration_ref='zernio'")
+            .bind(workspace_id).execute(&mut *tx).await.map_err(|_|IntegrationSettingsError::Unavailable)?;
     }
     project(&mut tx, workspace_id, saved)
         .await

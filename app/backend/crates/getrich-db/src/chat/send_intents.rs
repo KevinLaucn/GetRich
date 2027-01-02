@@ -3,7 +3,8 @@
 //! might have reached the remote provider even if no receipt was committed.
 use super::connections::checked_stored_policy;
 use chrono::{DateTime, Utc};
-use getrich_core::chat::{ChannelConnection, ChatSendMode, SendMessageReceipt};
+use getrich_core::chat::{ChannelConnection, ChatSendMode, SendMessageCommand, SendMessageReceipt};
+use getrich_core::crypto::CredentialCrypto;
 use sqlx::{FromRow, PgPool, Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
@@ -16,6 +17,11 @@ pub struct ChatSendEffects<'a> {
     pub media: Option<(Uuid, Vec<u8>)>,
     pub sealed: Option<&'a str>,
     pub closed_at: Option<i64>,
+    pub instagram_transcript: Option<(
+        &'a CredentialCrypto,
+        &'a ChannelConnection,
+        &'a SendMessageCommand,
+    )>,
     pub cloud_transcript: Option<(&'a ChannelConnection, &'a str)>,
     /// Template requests are keyed by the configured number, but Graph may
     /// return a canonical wa_id for subsequent history and status callbacks.
@@ -341,6 +347,7 @@ impl ChatSendIntentStore {
             media,
             sealed,
             closed_at,
+            instagram_transcript,
             cloud_transcript,
             cloud_template,
         } = effects;
@@ -352,6 +359,12 @@ impl ChatSendIntentStore {
             "uncertain"
         };
         let mut tx = self.pool.begin().await?;
+        if media.is_some() {
+            // Serialize receipt binding with concurrent echo/history registration.
+            // The network send has already finished before we acquire this lock.
+            sqlx::query("SELECT 1 FROM facai.chat_connections WHERE workspace_id=$1 AND connection_id=$2 FOR NO KEY UPDATE")
+                .bind(intent.workspace_id).bind(intent.connection_id).execute(&mut *tx).await?;
+        }
         let result = sqlx::query(
             "UPDATE facai.chat_send_intents SET status=$7, receipt=$8, updated_at=clock_timestamp()
              WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3 AND external_thread_key=$4
@@ -373,6 +386,26 @@ impl ChatSendIntentStore {
             }
         }
         if result.rows_affected() == 1 && status != "refused" {
+            if let (Some((crypto, conn, command)), Some(receipt)) = (instagram_transcript, receipt)
+            {
+                if conn.workspace_id != intent.workspace_id
+                    || conn.connection_id != intent.connection_id
+                    || conn.auth_generation != intent.auth_generation
+                    || command.connection_id != intent.connection_id
+                    || command.external_thread_key != intent.external_thread_key
+                    || command.idempotency_key != intent.request_id.to_string()
+                    || receipt.external_thread_key != intent.external_thread_key
+                    || receipt
+                        .external_message_id
+                        .as_deref()
+                        .is_none_or(str::is_empty)
+                {
+                    return Err(sqlx::Error::Protocol(
+                        "Instagram receipt scope mismatch".into(),
+                    ));
+                }
+                super::instagram::save_sent(&mut tx, crypto, conn, command, receipt).await?;
+            }
             let cloud = match (cloud_transcript, receipt) {
                 (Some((c, body)), Some(r)) => {
                     let mid = r
@@ -420,13 +453,31 @@ impl ChatSendIntentStore {
                 .await?;
             }
             if let Some((id, mid)) = media {
-                // A fast echo may already have registered the same upstream ID.
-                // In that case keep its authoritative row and let staging expire.
-                sqlx::query("UPDATE facai.chat_attachments a SET remote_mid_hash=$6, send_request=$7, expires_at=now()+interval '7 days'
+                // Prefer the already uploaded original over a transcoded echo
+                // or a link which may expire before the worker can fetch it.
+                sqlx::query("UPDATE facai.chat_attachments e SET retiring=true,
+                      sealed_source=NULL,expires_at=now()
+                    WHERE e.workspace_id=$1 AND e.connection_id=$2 AND e.auth_generation=$3
+                      AND e.thread_key=$4 AND e.remote_mid_hash=$6 AND e.part=0 AND e.send_request IS NULL
+                      AND NOT e.retiring AND EXISTS (SELECT 1 FROM facai.chat_attachments a
+                        WHERE a.workspace_id=$1 AND a.connection_id=$2 AND a.auth_generation=$3
+                        AND a.thread_key=$4 AND a.id=$5 AND a.remote_mid_hash IS NULL AND NOT a.retiring
+                        AND a.content_sha IS NOT NULL AND a.expires_at>now())")
+                    .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.auth_generation)
+                    .bind(intent.external_thread_key).bind(id).bind(&mid).execute(&mut *tx).await?;
+                sqlx::query("WITH binding AS (SELECT media_scope FROM facai.chat_connections
+                      WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3)
+                    UPDATE facai.chat_attachments a SET remote_mid_hash=$6, send_request=$7, expires_at='infinity',
+                      archive_scope=binding.media_scope FROM binding
                     WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3 AND thread_key=$4 AND id=$5
+                    AND content_sha IS NOT NULL AND expires_at>now()
+                    AND NOT EXISTS (SELECT 1 FROM facai.chat_message_state s
+                      WHERE s.workspace_id=$1 AND s.connection_id=$2 AND (s.auth_generation=$3 OR s.deleted_media_scope=binding.media_scope)
+                      AND s.thread_hash=sha256(convert_to($4,'UTF8')) AND s.message_hash=$6 AND s.deleted)
                     AND remote_mid_hash IS NULL AND NOT retiring AND NOT EXISTS (
                       SELECT 1 FROM facai.chat_attachments b WHERE b.workspace_id=$1 AND b.connection_id=$2
-                      AND b.auth_generation=$3 AND b.thread_key=$4 AND b.remote_mid_hash=$6 AND b.part=0)")
+                      AND (b.auth_generation=$3 OR b.archive_scope=binding.media_scope)
+                      AND b.thread_key=$4 AND b.remote_mid_hash=$6 AND b.part=0 AND NOT b.retiring)")
                     .bind(intent.workspace_id).bind(intent.connection_id).bind(intent.auth_generation).bind(intent.external_thread_key)
                     .bind(id).bind(mid).bind(intent.request_id).execute(&mut *tx).await?;
             }

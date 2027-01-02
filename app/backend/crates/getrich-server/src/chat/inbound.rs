@@ -1,6 +1,9 @@
 use super::service::ChatCoreService;
 use crate::state::{AppState, notification_subject, push_encryption_workspace};
-use getrich_core::chat::{ChannelConnection, NormalizedWebhookEvent, NormalizedWebhookEventKind};
+use getrich_core::chat::{
+    ChannelConnection, ChatChannel, ChatProviderKind, NormalizedWebhookEvent,
+    NormalizedWebhookEventKind,
+};
 use getrich_core::contracts::SocialInboxAccount;
 use getrich_db::chat::ChatWebhookReceiptStore;
 use getrich_db::notifications::{NewNotificationEvent, UnifiedNotificationStore};
@@ -11,6 +14,17 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("chat inbound event could not be committed")]
 pub struct InboundEventError;
+
+fn conversation_notice(conn: &ChannelConnection, thread: &str, mid: &str) -> String {
+    format!(
+        "chat:{}:{}:{thread}:{mid}",
+        conn.workspace_id, conn.connection_id
+    )
+}
+
+fn notice_id(key: &str) -> String {
+    hex::encode(Sha256::digest(key.as_bytes()))[..32].to_owned()
+}
 
 /// 统一 Webhook 规范化事件处理器。
 ///
@@ -179,6 +193,31 @@ async fn process_event_within_tx(
     // receipt must not reconstruct a notice whose retention window elapsed.
     // The caller still invalidates the affected cache on every delivery.
     if inserted {
+        if getrich_db::chat::instagram::applies(conn) {
+            let crypto = state.crypto.as_ref().ok_or(InboundEventError)?;
+            let current = getrich_db::chat::instagram::save_event(tx, crypto, conn, event)
+                .await
+                .map_err(|_| InboundEventError)?;
+            if !current {
+                return Ok(());
+            }
+            if event.kind == NormalizedWebhookEventKind::MessageDeleted
+                && let (Some(thread), Some(mid)) =
+                    (&event.external_thread_key, &event.external_message_id)
+            {
+                // Keep delivery deduplication, but never serve the withdrawn
+                // text from a still-pending notification.
+                sqlx::query(
+                    "UPDATE facai.notification_events SET preview_snippet=NULL
+                    WHERE event_key=$1 AND kind='chat_message' AND source_account_id=$2",
+                )
+                .bind(notice_id(&conversation_notice(conn, thread, mid)))
+                .bind(conn.connection_id.to_string())
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| InboundEventError)?;
+            }
+        }
         if super::whatsapp::is_cloud(conn)
             && event.kind == NormalizedWebhookEventKind::MessageReceived
             && !getrich_db::chat::whatsapp::record_inbound(tx, conn, event)
@@ -265,7 +304,13 @@ pub(crate) async fn apply_received_event(
             .await
             .map_err(|_| InboundEventError)?;
     }
-    if notify
+    if (notify
+        || matches!(
+            event.kind,
+            NormalizedWebhookEventKind::MessageDeliveryUpdated(
+                getrich_core::chat::MessageDeliveryStatus::Sent
+            )
+        ))
         && let Some(scope) = remote
         && !event.attachments.is_empty()
     {
@@ -306,12 +351,7 @@ pub(crate) async fn apply_received_event(
                 target["provider"] = serde_json::json!(conn.provider.as_str());
             }
             (
-                format!(
-                    "chat:{}:{}:{}:{mid}",
-                    conn.workspace_id,
-                    conn.connection_id,
-                    thread.unwrap_or("")
-                ),
+                conversation_notice(conn, thread.unwrap_or(""), mid),
                 conn.connection_id.to_string(),
                 &conn.display_name,
                 channel,
@@ -344,7 +384,7 @@ pub(crate) async fn apply_received_event(
             )
         }
     };
-    let event_key = hex::encode(Sha256::digest(key.as_bytes()))[..32].to_owned();
+    let event_key = notice_id(&key);
     let notif = NewNotificationEvent {
         event_key,
         kind: "chat_message".to_owned(),
@@ -362,6 +402,10 @@ pub(crate) async fn apply_received_event(
         preview_snippet: event
             .message_preview
             .as_deref()
+            .map(|text| match (event.provider, event.channel) {
+                (ChatProviderKind::Meta, Some(ChatChannel::Instagram)) => text.trim(),
+                _ => text,
+            })
             .filter(|text| !text.trim().is_empty())
             .map(|text| text.chars().filter(|c| *c != '\0').take(240).collect())
             .or_else(|| (!event.attachments.is_empty()).then(|| "[附件]".into())),

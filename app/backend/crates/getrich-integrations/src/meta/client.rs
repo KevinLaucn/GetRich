@@ -430,11 +430,27 @@ fn photo_url(raw: &str) -> Option<reqwest::Url> {
     Some(url)
 }
 
-async fn profile_photo(url: &str) -> Option<String> {
+async fn profile_photo(
+    peer: &str,
+    url: &str,
+    avatars: Option<&dyn getrich_core::chat::provider::ChatAvatarCache>,
+) -> Option<String> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
-    let _permit = DOWNLOADS.try_acquire().ok()?;
+    // The CDN signature rotates independently of the photo. Never use a
+    // cached image if the current profile has no approved photo source.
+    let source = photo_url(url)?;
+    if let Some(cache) = avatars
+        && let Some(bytes) = cache.get(peer, source.path()).await
+    {
+        return Some(format!("data:image/webp;base64,{}", STANDARD.encode(bytes)));
+    }
+    let permit = DOWNLOADS.try_acquire().ok()?;
     let bytes = crate::contact_avatar::download(url, photo_url).await?;
+    drop(permit);
+    if let Some(cache) = avatars {
+        cache.put(peer, source.path(), &bytes).await;
+    }
     Some(format!("data:image/webp;base64,{}", STANDARD.encode(bytes)))
 }
 
@@ -445,6 +461,7 @@ pub(super) async fn peer_profile(
     token: &str,
     peer: &str,
     instagram: bool,
+    avatars: Option<&dyn getrich_core::chat::provider::ChatAvatarCache>,
 ) -> Result<getrich_core::contracts::ExternalContactProfile, ChatCoreError> {
     if !valid_meta_peer_id(peer) {
         return Err(ChatCoreError::InvalidTarget);
@@ -505,7 +522,7 @@ pub(super) async fn peer_profile(
         )
     };
     let avatar_url = match profile.profile_pic {
-        Some(url) => profile_photo(&url).await,
+        Some(url) => profile_photo(peer, &url, avatars).await,
         None => None,
     };
     Ok(getrich_core::contracts::ExternalContactProfile {
@@ -609,6 +626,34 @@ pub(crate) fn sort_history(items: &mut [getrich_core::chat::ChatMessage]) {
 
 #[cfg(test)]
 mod error_contract_tests {
+    #[tokio::test]
+    async fn avatar_cache_is_only_consulted_with_an_approved_source_without_query() {
+        struct Hit;
+        #[async_trait::async_trait]
+        impl getrich_core::chat::provider::ChatAvatarCache for Hit {
+            async fn get(&self, peer: &str, path: &str) -> Option<Vec<u8>> {
+                assert_eq!((peer, path), ("200", "/photo"));
+                Some(vec![1, 2, 3])
+            }
+            async fn put(&self, _: &str, _: &str, _: &[u8]) {
+                panic!("a hit should not be reuploaded")
+            }
+        }
+        let valid = "https://a.cdninstagram.com/photo?signature=fixture";
+        assert_eq!(
+            super::profile_photo("200", valid, Some(&Hit))
+                .await
+                .as_deref(),
+            Some("data:image/webp;base64,AQID")
+        );
+        let invalid = "https://example.invalid/photo";
+        assert!(
+            super::profile_photo("200", invalid, Some(&Hit))
+                .await
+                .is_none()
+        );
+    }
+
     #[test]
     fn profile_photos_require_a_provider_cdn_and_no_credentials() {
         for raw in [

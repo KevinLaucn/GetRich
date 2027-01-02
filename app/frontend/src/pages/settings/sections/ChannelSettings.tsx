@@ -80,7 +80,7 @@ const metaResults = new Map([
   ['profile_failed', '无法核实企业或 Instagram 专业账号，请核对配置和已分享的账号。'],
   ['expiry_unverified', '令牌有效，但期限尚未核实，原授权未被替换。请核对系统用户令牌期限后重新授权。'],
   ['facebook_pending_verification', 'Facebook 授权已保存，等待各主页的签名事件。'],
-  ['instagram_pending_verification', 'Instagram 授权已保存，等待各账号的签名事件。'],
+  ['instagram_pending_verification', 'Instagram 授权已保存，可以读取会话。实时接收待验证。'],
 ]);
 
 export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: boolean }) {
@@ -126,6 +126,9 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     unavailableProviders,
   } = useChatConnections(managed);
   const controls = useChannelControls(managed, reloadConnections);
+  const pendingInstagram = !connectionsLoading && !connectionsError && connections.some((c) =>
+    c.provider === 'meta' && c.channel === 'instagram' && c.enabled &&
+    c.authorizationState === 'authorized' && c.connectionState === 'pending_verification');
   const [nativeBusy, setNativeBusy] = useState(false);
   const [activeChannel, setActiveChannel] = useState<ChannelMeta | null>(null);
   const [toggleBusy, setToggleBusy] = useState<Partial<Record<SocialInboxChannel, boolean>>>({});
@@ -406,14 +409,16 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
           if (showMeta && meta) {
             const enabledCount = metaConnections.filter((c) => c.enabled && c.authorizationState === 'authorized' &&
               c.connectionState === 'connected').length;
+            const pending = metaConnections.some((c) => c.enabled && c.authorizationState === 'authorized' &&
+              c.connectionState === 'pending_verification');
+            const instagramReadAvailable = channelId === 'instagram' && pendingInstagram;
             const issues = new Set(metaConnections.filter((c) => c.enabled).map((c) => c.authorizationState));
             const summary = [
               enabledCount ? `${enabledCount} 个账号可用` : '',
               issues.has('insufficient_permissions') ? '权限不足' : '',
               issues.has('expired') ? '授权到期' : '',
               issues.has('unavailable') ? '授权不可用，请重新授权' : '',
-              metaConnections.some((c) => c.enabled && c.authorizationState === 'authorized' &&
-                c.connectionState === 'pending_verification') ? '待验签' : '',
+              pending ? (instagramReadAvailable ? '实时接收待验证' : '待验签') : '',
             ].filter(Boolean).join('、');
             const zernioLabel = statusLabel;
             const zernioHealthy = showZernio && connectionStatus === 'healthy';
@@ -448,7 +453,8 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
               statusDetail = '请在配置中连接官方账号';
             } else {
               connectionStatus = enabledCount ? 'healthy' : issues.has('expired') ? 'auth_expired' : 'unverified';
-              statusLabel = enabledCount ? '已启用' : issues.has('expired') ? '授权到期' : '待验证';
+              statusLabel = enabledCount ? '已启用' : instagramReadAvailable ? '已授权，可读取' :
+                issues.has('expired') ? '授权到期' : '待验证';
               statusDetail = summary || '等待官方账号验证';
             }
             if (showZernio) {
@@ -565,6 +571,7 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
               channel={{ ...activeChannel, id: channelId }}
               readMeta={controls[channelId].reload}
               currentMeta={controls[channelId].data}
+              pendingInstagram={channelId === 'instagram' && pendingInstagram}
               onMetaSaved={controls[channelId].refresh}
               channelToggle={{
                 checked: Boolean(!serviceDisabled && config?.serviceEnabled && channelState?.effectiveEnabled),

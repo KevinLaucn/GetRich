@@ -199,7 +199,7 @@ function ChatHistoryMessage({
   const translation = useTextTranslation({
     identity: JSON.stringify([identity, channel, message.id]),
     text,
-    enabled: !example && hasText && !system,
+    enabled: !example && hasText && !system && message.status !== 'deleted',
     preferences,
     preferencesLoading,
     refreshPreferences,
@@ -278,7 +278,7 @@ function ChatHistoryMessage({
           </Bubble>
         )}
         {message.attachments?.map((entry) => (
-          <ChatAttachment key={entry.id} entry={entry} align={align} />
+          <ChatAttachment key={entry.remote?.id ? JSON.stringify(entry.remote) : entry.id} entry={entry} align={align} />
         ))}
         {showMeta && hasFiles && (
           <div data-slot="chat-file-meta">

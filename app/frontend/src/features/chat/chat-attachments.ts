@@ -10,6 +10,8 @@ export interface ChatAttachmentEntry {
   type: string;
   file?: File;
   remote?: import('../../generated/api/types.gen.ts').ChatDownloadData['query'];
+  /** Identity of the attachment in the current in-memory message snapshot. */
+  previewSource?: object;
   pasted?: boolean;
 }
 

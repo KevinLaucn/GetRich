@@ -282,6 +282,7 @@ integrationAudit: try {
           Object.assign(meta.instagram,{hasAccessToken:false,connectedAccounts:0});
           Object.assign(meta.instagram.grants[0],{nonExpiring:false,expiresAtMs:Date.now()-60000});
         }
+        if(channelScenario==='instagram-pending') meta.instagram.connectedAccounts=0;
         if(channelScenario==='legacy-only') Object.assign(meta.facebook,{hasAccessToken:false,grants:[],connectedAccounts:0});
         if(channelScenario==='partial'||channelScenario==='empty') {
           const target=channelScenario==='partial'?meta.facebook:meta.instagram;
@@ -338,7 +339,7 @@ integrationAudit: try {
             workspaceId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',authGeneration:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
             configurationRevision:cfg.revision,enabled:cfg.enabled,createdAt:now,updatedAt:now,
             authorizationState:channel===restricted?'insufficient_permissions':'authorized',
-            connectionState:!cfg.enabled?'disabled':channel===restricted?'pending_verification':'connected',
+            connectionState:!cfg.enabled?'disabled':channel===restricted || (channelScenario==='instagram-pending' && channel==='instagram')?'pending_verification':'connected',
             capabilities:{archiveConversation:false,editMessage:false,fileAttachments:false,historyPagination:false,
               imageAttachments:false,initiateConversation:false,internalNotes:false,presence:false,readReceipts:false,
               replyWindowEnforced:true,textReply:true,unsendMessage:false},
@@ -1697,6 +1698,11 @@ integrationAudit: try {
     await call('Page.navigate',{url:base+'/app/settings/connections?category=social&service=zernio'});
     await check("!!"+card('微信 Bot')+" && !location.search.includes('service=') && !"+dialog);
     await hidden();
+    await scenario('instagram-pending');
+    await check(card('Instagram')+".textContent.includes('已授权，可读取') && "+card('Instagram')+".textContent.includes('实时接收待验证')");
+    await open('Instagram');
+    await check(dialog+"?.textContent.includes('已授权，可读取 · 实时接收待验证')");
+    await close();
     await scenario('live');
     const ig = card('Instagram');
     const fb = card('Facebook');

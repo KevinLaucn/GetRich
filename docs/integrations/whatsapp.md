@@ -27,5 +27,5 @@
 ## 数据与媒体
 
 - 单聊消息以对端号码或平台提供的 BSUID 路由。按已验证的号码、连接、授权代次和消息 ID 归属回执；不凭显示名合并客户。模板受理回传不同 wa_id 时按返回值记录对端。支持引用回复与标读，交互回复仅展示已给出的文字，不接入群聊或营销群发。[身份字段](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)
-- 已配置私有对象存储时使用现有附件机制。图片 JPEG/PNG 至多 5 MiB，音视频与文档受本站 10 MiB 和平台格式限制，含 MP3、MP4、OGG、PDF 和 TXT。Cloud 入站媒体 ID 随当前授权加密保存，以事件时间计算最多 7 天，按需换取短时下载 URL。过期、未配置存储及不兼容格式使用占位，不把临时链接作为永久地址。[媒体说明](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media)
+- 已配置私有对象存储时使用现有附件机制。图片 JPEG/PNG 至多 5 MiB，音视频与文档受本站 10 MiB 和平台格式限制，含 MP3、MP4、OGG、PDF 和 TXT。Cloud 入站媒体 ID 随当前授权加密保存，以事件时间计算最多 7 天，后台换取短时下载 URL 并保存校验后的文件。过期、未配置存储及不兼容格式使用占位，不把临时链接作为永久地址。[媒体说明](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media)
 - 单元测试使用本地 Graph 应答。PostgreSQL 验收覆盖签名事件、去重、暂停、回执、模板请求并发与人工核对。浏览器 `integration-settings.mjs --whatsapp-cloud-only` 使用合成站内 API，追加 `--desktop` 覆盖模拟 Tauri HTTP 桥接。实际授权、第三方回调可达性、媒体传输、模板审批及实机收发须另行联调。

@@ -136,6 +136,7 @@ pub async fn upload(
         &state,
         q.connection_id,
         (q.auth_generation, q.configuration_revision),
+        crate::chat::routing::ChatAccess::Verified,
     )
     .await
     {
@@ -158,6 +159,7 @@ pub async fn download(
         &state,
         q.connection_id,
         (q.auth_generation, q.configuration_revision),
+        crate::chat::routing::ChatAccess::Read,
     )
     .await
     {

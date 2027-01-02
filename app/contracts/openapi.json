@@ -15254,6 +15254,12 @@
           "hasMore": {
             "type": "boolean"
           },
+          "historyEpoch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "type": "array",
             "items": {

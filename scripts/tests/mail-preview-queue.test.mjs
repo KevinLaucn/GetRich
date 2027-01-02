@@ -1,10 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createImageQueue } from '../../app/frontend/src/lib/image-queue.ts';
 import {
   queueMailContactPicture,
   queueMailInlineImage,
   queueMailPreview,
 } from '../../app/frontend/src/features/mail/mail-preview-queue.ts';
+
+test('opening a queued chat participant is bounded even if cancelled IPC calls keep running', async () => {
+  const queue = createImageQueue(2, true);
+  const old = new AbortController();
+  const fresh = new AbortController();
+  const blocked = Promise.withResolvers();
+  const started = [];
+  const work = ['a', 'b', 'c', 'd', 'e'].map((id, i) =>
+    queue(i < 2 ? old.signal : fresh.signal, () => {
+      started.push(id);
+      return blocked.promise;
+    }, false, id));
+  await Promise.resolve();
+  old.abort();
+  queue.select('d');
+  queue.select('e');
+  await Promise.resolve();
+  assert.deepEqual(started, ['a', 'b', 'd']);
+  blocked.resolve();
+  await Promise.all(work);
+  assert.equal(started[3], 'e');
+  assert.equal(started[4], 'c');
+});
 
 test('mail preview work shares a two-job budget and cancelled queued jobs never start', async () => {
   const controller = new AbortController();

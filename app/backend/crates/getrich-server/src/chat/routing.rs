@@ -64,6 +64,35 @@ pub async fn resolve_connection_authority(
     state: &AppState,
     connection: &ChannelConnection,
 ) -> Result<(ProviderAuthContext, Option<Uuid>), ChatCoreError> {
+    resolve_authority(state, connection, ChatAccess::Verified).await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ChatAccess {
+    Read,
+    Verified,
+}
+
+impl ChatAccess {
+    fn allows(
+        self,
+        provider: ChatProviderKind,
+        channel: ChatChannel,
+        state: ConnectionState,
+    ) -> bool {
+        state == ConnectionState::Connected
+            || (matches!(self, Self::Read)
+                && provider == ChatProviderKind::Meta
+                && channel == ChatChannel::Instagram
+                && state == ConnectionState::PendingVerification)
+    }
+}
+
+pub(super) async fn resolve_authority(
+    state: &AppState,
+    connection: &ChannelConnection,
+    access: ChatAccess,
+) -> Result<(ProviderAuthContext, Option<Uuid>), ChatCoreError> {
     if chat_provider_policy(connection.provider, connection.channel)
         .is_none_or(|policy| policy.integration_ref != connection.provider_integration_ref)
     {
@@ -77,7 +106,11 @@ pub async fn resolve_connection_authority(
     if connection.authorization_state != AuthorizationState::Authorized {
         return Err(ChatCoreError::Unauthorized);
     }
-    if connection.connection_state != ConnectionState::Connected {
+    if !access.allows(
+        connection.provider,
+        connection.channel,
+        connection.connection_state,
+    ) {
         return Err(ChatCoreError::Conflict("chat_connection_unverified"));
     }
 
@@ -207,9 +240,10 @@ pub async fn resolve_connection_authority(
 }
 
 /// Explicit transport construction, only after current authority has been checked.
-pub async fn resolve_adapter_and_auth(
+pub(super) async fn resolve_adapter_and_auth(
     state: &AppState,
     connection: &ChannelConnection,
+    access: ChatAccess,
 ) -> Result<
     (
         Arc<dyn ChatProviderAdapter>,
@@ -218,7 +252,7 @@ pub async fn resolve_adapter_and_auth(
     ),
     ChatCoreError,
 > {
-    let (auth, revision) = resolve_connection_authority(state, connection).await?;
+    let (auth, revision) = resolve_authority(state, connection, access).await?;
     let admin = state
         .integrations
         .as_ref()
@@ -251,4 +285,24 @@ pub async fn resolve_adapter_and_auth(
         }
     };
     Ok((adapter, auth, revision))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instagram_pending_webhook_allows_only_read_access() {
+        use ChatChannel::{Facebook, Instagram, Whatsapp};
+        use ChatProviderKind::{Meta, Zernio};
+        use ConnectionState::{Connected, Disabled, Disconnected, PendingVerification};
+        assert!(ChatAccess::Read.allows(Meta, Instagram, PendingVerification));
+        assert!(!ChatAccess::Verified.allows(Meta, Instagram, PendingVerification));
+        assert!(ChatAccess::Verified.allows(Meta, Instagram, Connected));
+        assert!(!ChatAccess::Read.allows(Meta, Instagram, Disabled));
+        assert!(!ChatAccess::Read.allows(Meta, Instagram, Disconnected));
+        assert!(!ChatAccess::Read.allows(Meta, Facebook, PendingVerification));
+        assert!(!ChatAccess::Read.allows(Meta, Whatsapp, PendingVerification));
+        assert!(!ChatAccess::Read.allows(Zernio, Instagram, PendingVerification));
+    }
 }

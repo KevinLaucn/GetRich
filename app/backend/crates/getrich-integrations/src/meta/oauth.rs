@@ -37,6 +37,7 @@ pub(super) enum Exchange<'a> {
         short_token: &'a str,
     },
     InstagramBisu {
+        redirect_uri: &'a str,
         code: &'a str,
     },
 }
@@ -66,11 +67,10 @@ impl Exchange<'_> {
                     ("fb_exchange_token", short_token),
                 ]),
             ),
-            // Instagram Unified Login step 5 differs from manual Facebook login.
-            Self::InstagramBisu { code } => (
+            Self::InstagramBisu { redirect_uri, code } => (
                 "instagram",
                 "bisu_exchange",
-                request.query(&[("code", code)]),
+                request.query(&[("redirect_uri", redirect_uri), ("code", code)]),
             ),
         };
 

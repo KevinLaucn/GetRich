@@ -628,7 +628,6 @@ mod tests {
             thread: peer,
             mid: &mid,
             part: 0,
-            key: "fixture",
             id: Uuid::new_v4(),
             sealed: Some("synthetic"),
             meta: &image.attachments[0],

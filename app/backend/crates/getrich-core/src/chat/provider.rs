@@ -26,6 +26,14 @@ impl std::fmt::Debug for ProviderAuthContext {
     }
 }
 
+/// Only after the provider confirms thread membership and a current photo.
+/// Scope belongs to the server. No upstream URL or token enters storage.
+#[async_trait]
+pub trait ChatAvatarCache: Send + Sync {
+    async fn get(&self, peer: &str, photo_path: &str) -> Option<Vec<u8>>;
+    async fn put(&self, peer: &str, photo_path: &str, webp: &[u8]);
+}
+
 /// 统一 Chat Provider Adapter 契约。
 ///
 /// 职责边界说明：
@@ -63,6 +71,7 @@ pub trait ChatProviderAdapter: Send + Sync {
         _auth: &ProviderAuthContext,
         _connection: &ChannelConnection,
         _thread: &str,
+        _avatars: Option<&dyn ChatAvatarCache>,
     ) -> Result<crate::contracts::ExternalContactProfile, ChatCoreError> {
         Err(ChatCoreError::CapabilityUnsupported("participant_profile"))
     }

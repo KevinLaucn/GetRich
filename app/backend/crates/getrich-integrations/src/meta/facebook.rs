@@ -621,6 +621,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
         auth: &ProviderAuthContext,
         connection: &ChannelConnection,
         thread: &str,
+        avatars: Option<&dyn getrich_core::chat::provider::ChatAvatarCache>,
     ) -> Result<getrich_core::contracts::ExternalContactProfile, ChatCoreError> {
         let account = connection
             .native_account_ref
@@ -634,6 +635,7 @@ impl ChatProviderAdapter for MetaFacebookChatAdapter {
             &auth.access_token,
             thread,
             false,
+            avatars,
         )
         .await
     }

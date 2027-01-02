@@ -45,7 +45,7 @@
 - `config/navigation.tsx` 是导航和页面 TAB 的唯一配置，侧栏和应用共同使用。
 - 页面和功能通过 `services` 获取业务数据，不直接绑定 mock 文件路径。邮件种子数据暂存于邮件功能内部。
 - [聊天互动](contracts/chat-conversations.md#引用快捷回复与已读)沿用 Chat Core 发送记录和状态表。Core 校验目标作用域、按钮、幂等内容、回复时限和已读游标。适配器负责各平台的引用字段、快捷回复、回显和回执协议。前端按连接能力及消息状态渲染，禁止用其他连接代发。
-- [聊天附件](contracts/chat-conversations.md#聊天附件)复用 Chat Core、连接权限、原消息事务和私有 R2 的 `chat/v1/` 前缀。独立站保留原件，社媒按需缓存。工作台按连接能力选择文件，经共享二进制接口上传和预览。真实附件不写入示例库、会话存储或持久化查询缓存。
+- [聊天附件](contracts/chat-conversations.md#聊天附件)复用 Chat Core、连接权限、原消息事务和私有 R2 的 `chat/{渠道}/` 前缀，按 `avatars/`、`attachments/`、`media/` 分类。独立站保留原件，社媒按账号归档已保存的附件，读取时核验当前授权，单独缓存会话对方头像。工作台按连接能力选择文件，经共享二进制接口上传和预览。真实附件不写入示例库、会话存储或持久化查询缓存。
 - 网站消息的样例、旧会话状态兼容和浏览器持久化由 `services/chat-example-store.ts` 负责，真实模式不读取样例消息或访客状态。
 - 颜色和字体值只在 `styles/theme.css` 编辑。功能 CSS 可以定义局部布局变量、引用主题变量，不能另建一套配色。
 - 前端源码不引用后端源码；运行时请求使用 OpenAPI 生成的 SDK，经共享 HTTP 层调用。旧 `app/contracts/http` 仅作兼容检查；后端 `getrich-core` 不导入具体业务模块。

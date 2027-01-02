@@ -10,6 +10,7 @@ export interface ChatMessageAttachment {
   type: string;
   file?: File;
   pasted?: boolean;
+  remote?: import('../../generated/api/types.gen.ts').ChatDownloadData['query'];
 }
 
 export interface ChatReplyEntry {

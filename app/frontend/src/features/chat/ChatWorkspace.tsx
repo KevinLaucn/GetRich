@@ -177,7 +177,7 @@ export function ChatWorkspace({
   const { prefs, nowMs } = useDateTimeState();
   const today = dayKey(new Date(nowMs));
   const openedId = useSyncExternalStore(subscribeToPath, readChatConversationRoute);
-  const participants = useChatParticipants(example ? undefined : inbox?.data?.conversations, openedId);
+  const { participants, observeRow } = useChatParticipants(example ? undefined : inbox?.data?.conversations, openedId);
   const { open: contextOpen, selectTool } = useContextPanel();
   const accounts = useMemo(() => {
     if (example) {
@@ -401,6 +401,7 @@ export function ChatWorkspace({
         attachments: liveRow?.connection ? message.attachments?.map((file, index) => ({
           id: file.id || message.id + '-' + index, type: file.mediaType,
           name: file.filename, size: file.byteSize ?? 0,
+          previewSource: file,
           remote: { ...connectionPrecondition(liveRow.connection!), id: file.id },
         })) : undefined,
         sentAt: message.sentAt ?? undefined,
@@ -457,7 +458,8 @@ export function ChatWorkspace({
   const canReply = !!(
     current &&
     chatStates[currentStatus]?.replyable &&
-    (example || (globalThis.isSecureContext && (!liveRow?.connection || liveRow.connection.capabilities.textReply)))
+    (example || (globalThis.isSecureContext && (!liveRow?.connection ||
+      (liveRow.connection.connectionState === 'connected' && liveRow.connection.capabilities.textReply))))
   );
   const currentId = current?.id ?? '';
   // Configuration changes retire HTTP/cache revisions, not the user's unsent
@@ -577,7 +579,7 @@ export function ChatWorkspace({
       if (!patch(current.id, { starred }, true)) notify.error({ title: '未能保存会话星标' });
       return;
     }
-    if (!liveRow?.connection || !inbox?.setStar) return;
+    if (liveRow?.connection?.connectionState !== 'connected' || !inbox?.setStar) return;
     const scopeKey = getMemoryCacheScope();
     setSavingStar(true);
     try {
@@ -896,7 +898,7 @@ export function ChatWorkspace({
           </span>
         </WorkspaceAction>
         <div className="cx-detail-actions ms-auto flex shrink-0 items-center gap-(--space-workspace-list-gap)">
-          {canStar && (
+          {canStar && (example || liveRow?.connection?.connectionState === 'connected') && (
             <Button
               type="button"
               variant="ghost"
@@ -1048,10 +1050,10 @@ export function ChatWorkspace({
                 <MessageScrollerContent className={undefined}>
                   <div className="cx-thread workspace-content-width" data-content-width="reading">
                     <div data-chat-history-controls="">
-                      {capabilities?.recentHistoryLimit != null && (
+                      {capabilities?.recentHistoryLimit != null &&
+                        history.messages.length >= capabilities.recentHistoryLimit && (
                         <p className="text-xs text-muted-foreground" role="note">
-                          此平台接口仅提供最近 {capabilities.recentHistoryLimit}{' '}
-                          条消息，更早历史目前未接入。
+                          Instagram 仅提供此会话最近 {capabilities.recentHistoryLimit} 条消息的详情。
                         </p>
                       )}
                       {capabilities?.textReply &&
@@ -1482,6 +1484,7 @@ export function ChatWorkspace({
                   <WorkspaceAction
                     type="button"
                     key={x.id}
+                    ref={!example && x.channel === 'instagram' ? observeRow : undefined}
                     data-workspace-row={x.id}
                     data-chat-row-key={x.id}
                     data-account-id={example ? exampleAccount(x).id : String(x.accountId)}

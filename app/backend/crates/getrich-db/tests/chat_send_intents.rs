@@ -6,7 +6,7 @@ use getrich_core::chat::{
 use getrich_db::{
     chat::{
         ChatConnectionStore, ChatSendClaim, ChatSendIntent, ChatSendIntentStore,
-        UpsertChatConnection,
+        UpsertChatConnection, media,
     },
     pool::open_url_pool,
 };
@@ -65,7 +65,73 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
         external_message_id: Some("mock-message".into()),
         delivery_status: MessageDeliveryStatus::Accepted,
     };
-    assert!(store.finish(&intent, Some(&receipt), false).await.unwrap());
+    // An outbound echo arrived before the provider's HTTP response. Keep the
+    // uploaded file, even if that echo has an unusable or expired CDN URL.
+    let original = Uuid::new_v4();
+    let echo = Uuid::new_v4();
+    let mid = vec![13u8; 32];
+    sqlx::query("INSERT INTO facai.chat_attachments(workspace_id,connection_id,auth_generation,id,thread_key,
+        object_key,filename,media_type,expires_at,remote_mid_hash,content_sha,retiring)
+        VALUES ($1,$2,$3,$4,$5,'original','a.txt','text/plain',now()+interval '1 day',NULL,repeat('b',64),false),
+               ($1,$2,$3,gen_random_uuid(),$5,'expired','a.txt','text/plain',now(),$6,NULL,true)")
+        .bind(workspace_id).bind(connection.connection_id).bind(connection.auth_generation)
+        .bind(original).bind(intent.external_thread_key).bind(&mid).execute(&pool).await.unwrap();
+    // A deferred R2 DELETE cannot occupy the slot for a refreshed link or
+    // prevent the send receipt from binding its original to the same part.
+    let staged = media::for_read(&pool, &connection, original, None)
+        .await
+        .unwrap();
+    let refreshed = media::remember(
+        &pool,
+        (
+            workspace_id,
+            connection.connection_id,
+            connection.auth_generation,
+        ),
+        media::RemotePart {
+            cloud_event_at: None,
+            thread: intent.external_thread_key,
+            mid: &mid,
+            part: 0,
+            id: echo,
+            sealed: Some("synthetic-source"),
+            meta: &staged.meta,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(refreshed.meta.id, echo.to_string());
+    let effects = getrich_db::chat::send_intents::ChatSendEffects {
+        media: Some((original, mid.clone())),
+        ..Default::default()
+    };
+    assert!(
+        store
+            .finish_with_effects(&intent, Some(&receipt), false, effects)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM facai.chat_attachments WHERE connection_id=$1
+        AND remote_mid_hash=$2 AND expires_at='infinity' AND NOT retiring"
+        )
+        .bind(connection.connection_id)
+        .bind(mid)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        original
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT retiring AND expires_at<=now() FROM facai.chat_attachments WHERE id=$1"
+        )
+        .bind(echo)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
     assert!(!store.finish(&intent, None, true).await.unwrap());
     match store.claim(&intent).await.unwrap() {
         ChatSendClaim::Accepted(replayed) => {
@@ -88,12 +154,34 @@ async fn meta_send_intent_fences_duplicates_crashes_and_reauthorization() {
         store.claim(&intent).await.unwrap(),
         ChatSendClaim::Conflict
     ));
-    intent.auth_generation = connections
+    let reauthorized = connections
         .get_by_id(workspace_id, connection.connection_id)
         .await
         .unwrap()
-        .unwrap()
-        .auth_generation;
+        .unwrap();
+    intent.auth_generation = reauthorized.auth_generation;
+    assert!(
+        media::for_read(&pool, &reauthorized, original, None)
+            .await
+            .is_ok(),
+        "a same-account reauthorization must preserve the accepted attachment"
+    );
+    assert!(
+        media::for_read(&pool, &connection, original, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        media::for_send(
+            &pool,
+            &reauthorized,
+            "mock-peer",
+            original,
+            intent.request_id
+        )
+        .await
+        .is_err()
+    );
     assert!(matches!(
         store.claim(&intent).await.unwrap(),
         ChatSendClaim::Conflict

@@ -1,3 +1,5 @@
+#[path = "zernio_settings_postgres/chat_avatar.rs"]
+mod chat_avatar;
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
@@ -195,6 +197,550 @@ async fn verify_meta_switch(
         assert!(params["scope"].contains("pages_messaging"));
     }
     uuid::Uuid::parse_str(saved["revision"].as_str().unwrap()).unwrap()
+}
+
+async fn verify_social_storage(
+    app: &Router,
+    cookie: Option<&str>,
+    pool: &sqlx::PgPool,
+    c: &getrich_core::chat::ChannelConnection,
+    state: &AppState,
+    revision: uuid::Uuid,
+) {
+    use getrich_db::chat::media;
+    let id = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM facai.chat_attachments
+        WHERE connection_id=$1 AND thread_key='403'",
+    )
+    .bind(c.connection_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let first = media::claim(pool, Some((c, id))).await.unwrap().unwrap();
+    assert!(media::claim(pool, Some((c, id))).await.unwrap().is_none());
+    media::retry(pool, &first).await.unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT next_fetch_at>now() AND fetch_lease IS NULL
+        FROM facai.chat_attachments WHERE id=$1"
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    );
+    sqlx::query(
+        "UPDATE facai.chat_attachments SET next_fetch_at=now()-interval '2 days' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let job = media::claim(pool, None).await.unwrap().unwrap();
+    assert_eq!(job.id, id);
+    let file = media::for_read(pool, c, id, None).await.unwrap();
+    assert!(!file.sealed.as_ref().unwrap().contains("fbcdn"));
+    // Supply synthetic origin bytes. Inspect, PUT, publication and download
+    // use the real Chat Core path with no external CDN access.
+    use getrich_server::chat::media::persist_remote;
+    let bytes = bytes::Bytes::from_static(b"synthetic social file");
+    assert!(
+        persist_remote(state, c, Some(revision), &first, bytes.clone())
+            .await
+            .is_err()
+    );
+    persist_remote(state, c, Some(revision), &job, bytes.clone())
+        .await
+        .unwrap();
+    let file = media::for_read(pool, c, id, None).await.unwrap();
+    assert_eq!(
+        file.key,
+        format!("chat/instagram/attachments/{}.txt", id.simple())
+    );
+    let photo_id = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM facai.chat_attachments WHERE connection_id=$1 AND thread_key='406'",
+    )
+    .bind(c.connection_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let photo_job = media::claim(pool, Some((c, photo_id)))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut photo = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(8, 8)
+        .write_to(&mut photo, image::ImageFormat::Png)
+        .unwrap();
+    persist_remote(
+        state,
+        c,
+        Some(revision),
+        &photo_job,
+        photo.into_inner().into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        media::for_read(pool, c, photo_id, None).await.unwrap().key,
+        format!("chat/instagram/media/{}.png", photo_id.simple())
+    );
+    assert!(media::claim(pool, Some((c, id))).await.unwrap().is_none());
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT expires_at='infinity' AND sealed_source IS NULL
+        FROM facai.chat_attachments WHERE id=$1"
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    );
+    let scope = format!(
+        "connectionId={}&authGeneration={}&configurationRevision={}",
+        c.connection_id, c.auth_generation, c.configuration_revision
+    );
+    let path = format!("/api/account/chat/attachments/download?{scope}&id={id}");
+    let (status, body) = binary(app, &path, cookie, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, bytes);
+    let upload = format!(
+        "/api/account/chat/attachments/upload?{scope}&externalThreadKey=403&filename=draft.txt"
+    );
+    assert_eq!(
+        binary(app, &upload, cookie, None, Some("no upload while pending"))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+async fn verify_media_reconnect(
+    app: &Router,
+    cookie: Option<&str>,
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    bindings: &mut [getrich_core::chat::ChannelConnection],
+    revision: uuid::Uuid,
+) {
+    use getrich_db::chat::ChatConnectionStore;
+    use sha2::Digest;
+    let old = bindings[0].clone();
+    let connections = ChatConnectionStore::new(pool.clone());
+    let accounts = vec![old.provider_account_id.clone()];
+    let id = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM facai.chat_attachments WHERE connection_id=$1 AND thread_key='403'",
+    )
+    .bind(old.connection_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let download = |c: &getrich_core::chat::ChannelConnection| {
+        format!(
+            "/api/account/chat/attachments/download?connectionId={}&authGeneration={}&configurationRevision={}&id={id}",
+            c.connection_id, c.auth_generation, c.configuration_revision
+        )
+    };
+    let old_path = download(&old);
+    for enabled in [false, true] {
+        let mut tx = pool.begin().await.unwrap();
+        ChatConnectionStore::toggle_meta_accounts_within_tx(
+            &mut tx,
+            old.workspace_id,
+            "meta-instagram",
+            &accounts,
+            enabled,
+        )
+        .await
+        .unwrap();
+        if enabled {
+            ChatConnectionStore::rotate_instagram_accounts_within_tx(
+                &mut tx,
+                old.workspace_id,
+                &accounts,
+            )
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+        getrich_server::chat::media::cleanup(state).await.unwrap();
+        assert!(
+            !binary(app, &old_path, cookie, None, None)
+                .await
+                .0
+                .is_success()
+        );
+        let current = connections
+            .get_by_id(old.workspace_id, old.connection_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let response = binary(app, &download(&current), cookie, None, None).await;
+        if enabled {
+            assert_ne!(current.auth_generation, old.auth_generation);
+            assert_eq!(response.0, StatusCode::OK);
+            assert_eq!(response.1, "synthetic social file");
+            bindings[0] = current;
+        } else {
+            assert!(!response.0.is_success());
+        }
+    }
+    assert_eq!(
+        binary(app, &download(&bindings[1]), cookie, None, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    // The new generation gets its own cursor. The older page is served from
+    // PostgreSQL and still links the original file without a fresh Graph URL.
+    let c = &bindings[0];
+    let first = getrich_db::chat::instagram::history(
+        pool,
+        state.crypto.as_ref().unwrap(),
+        c,
+        "403",
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    let digest = hex::encode(Sha256::digest(format!(
+        "{}:{}:{}:{}:cursor:Some({revision}):messages:403:1",
+        c.workspace_id, c.connection_id, c.auth_generation, c.configuration_revision
+    )));
+    let mut next = first.next_cursor;
+    let mut found = false;
+    for _ in 0..2 {
+        let Some(cursor) = next.take() else { break };
+        let cursor = if cursor.starts_with("chat:cursor:") {
+            cursor
+        } else {
+            format!("chat:cursor:{}:{cursor}", &digest[..32])
+        };
+        let (status,page)=request(app,"POST","/api/account/chat/connections/messages",cookie,ORIGIN,
+            json!({"connectionId":c.connection_id,"configurationRevision":c.configuration_revision,"authGeneration":c.auth_generation,
+                "externalThreadKey":"403","limit":1,"cursor":cursor})).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        if page["items"][0]["externalMessageId"] == "gap-photo" {
+            assert_eq!(page["items"][0]["attachments"][0]["id"], id.to_string());
+            assert!(!page.to_string().contains("fbcdn"));
+            found = true;
+        }
+        next = page["nextCursor"].as_str().map(str::to_owned);
+    }
+    assert!(found);
+    let mut page = getrich_db::chat::instagram::history(
+        pool,
+        state.crypto.as_ref().unwrap(),
+        c,
+        "406",
+        None,
+        10,
+    )
+    .await
+    .unwrap();
+    let message = page
+        .items
+        .iter_mut()
+        .find(|m| m.external_message_id == "gap-photo")
+        .unwrap();
+    let message = std::slice::from_mut(message);
+    getrich_server::chat::media::history(state, c, "406", message)
+        .await
+        .unwrap();
+    assert_eq!(message[0].attachments[0].media_type, "image/png");
+    let file = uuid::Uuid::parse_str(&message[0].attachments[0].id).unwrap();
+    message[0].deleted = true;
+    getrich_db::chat::instagram::sync_history(
+        pool,
+        state.crypto.as_ref().unwrap(),
+        c,
+        "406",
+        message,
+    )
+    .await
+    .unwrap();
+    assert!(
+        getrich_db::chat::media::for_read(pool, c, file, None)
+            .await
+            .is_err()
+    );
+}
+
+async fn verify_instagram_repair(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    conn: &getrich_core::chat::ChannelConnection,
+) {
+    use getrich_db::chat::{ChatConnectionStore, instagram};
+    use getrich_integrations::meta::MetaInstagramChatAdapter;
+    use getrich_server::chat::service::ChatCoreService;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let graph = Router::new().route("/{version}/300/conversations",
+        get(move |Query(q):Query<HashMap<String,String>>, headers:HeaderMap| {
+            let call = observed.fetch_add(1,Ordering::SeqCst);
+            async move {
+                assert_eq!(headers[header::AUTHORIZATION],"Bearer fixture-1");
+                assert_eq!(q["platform"],"instagram");
+                assert!(q["fields"].contains("messages.limit(20)"));
+                assert!(q["fields"].contains("attachments"));
+                assert_eq!(q["limit"],"10");
+                let expected = [None, Some("two"),Some("three"),None,Some("four")];
+                assert_eq!(q.get("after").map(String::as_str),expected[call]);
+                let timestamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%z").to_string();
+                let row = |account:&str, peer:&str, updated:&str| json!({
+                    "id":"thread","updated_time":updated,
+                    "participants":{"data":[{"id":account},{"id":peer}]},
+                    "messages":{"data":[
+                        {"id":"gap-in","from":{"id":peer},"message":"missed incoming","created_time":updated},
+                        {"id":"gap-photo","from":{"id":peer},"created_time":"2020-01-01T00:00:00Z",
+                         "attachments":{"data":[{"image_data":{"url":"https://scontent.fbcdn.net/image?id=private"}}]}},
+                        {"message":"malformed sibling without id"},
+                        {"id":"gap-out","from":{"id":account},"message":"missed echo","created_time":updated},
+                        {"id":"wrong-sender","from":{"id":"909"},"message":"invalid","created_time":updated},
+                        {"id":"no-detail"}
+                    ]}
+                });
+                let (data, after) = match call {
+                    0 | 3 => (json!([row("301","404",&timestamp)]), Some("two")),
+                    1 => (json!([row("300","403",&timestamp),row("300","405","2001-01-01T00:00:00Z")]),Some("three")),
+                    2 => (json!([row("300","403",&timestamp)]),Some("four")),
+                    _ => (json!([row("300","406",&timestamp)]),None),
+                };
+                Json(json!({"data":data,"paging":{"next":"https://example.invalid/ignored","cursors":{"after":after}}}))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let adapter =
+        MetaInstagramChatAdapter::new(Some(format!("http://{}", listener.local_addr().unwrap())))
+            .unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, graph).await.unwrap() });
+    let service = ChatCoreService::new(state);
+    let store = ChatConnectionStore::new(pool.clone());
+    let crypto = state.crypto.as_ref().unwrap();
+    let mut resume = None;
+    for pass in 1..=2 {
+        resume = service
+            .reconcile_instagram(conn, &adapter, resume.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(resume.is_some(), pass == 1);
+        let current = store
+            .get_by_id(conn.workspace_id, conn.connection_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            current.connection_state,
+            getrich_core::chat::ConnectionState::PendingVerification
+        );
+        assert_eq!(current.change_revision, conn.change_revision + pass);
+        let fourth = instagram::history(pool, crypto, &current, "406", None, 50)
+            .await
+            .unwrap();
+        assert_eq!(fourth.items.len(), if pass == 1 { 0 } else { 3 });
+        let messages = instagram::history(pool, crypto, &current, "403", None, 50)
+            .await
+            .unwrap();
+        assert_eq!(messages.items.len(), 3);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM facai.chat_attachments
+          WHERE connection_id=$1 AND thread_key='403' AND sealed_source IS NOT NULL"
+            )
+            .bind(conn.connection_id)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            1
+        );
+        assert!(messages.items.iter().all(|m| !m.can_quote));
+        for peer in ["404", "405"] {
+            assert!(
+                instagram::history(pool, crypto, &current, peer, None, 50)
+                    .await
+                    .unwrap()
+                    .items
+                    .is_empty()
+            );
+        }
+    }
+    let mut stale = conn.clone();
+    stale.auth_generation = uuid::Uuid::new_v4();
+    assert!(
+        service
+            .reconcile_instagram(&stale, &adapter, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    task.abort();
+}
+
+async fn verify_instagram_history(
+    app: &Router,
+    cookie: Option<&str>,
+    revision: uuid::Uuid,
+    pool: &sqlx::PgPool,
+    crypto: &CredentialCrypto,
+    conn: &getrich_core::chat::ChannelConnection,
+    deliver: impl AsyncFn(Value) -> StatusCode,
+) {
+    use getrich_core::chat::{
+        MessageDeliveryStatus, MessageDirection, SendMessageCommand, SendMessageReceipt,
+    };
+    use getrich_db::chat::{
+        ChatSendClaim, ChatSendIntent, ChatSendIntentStore, instagram::history,
+        send_intents::ChatSendEffects,
+    };
+    use sha2::Digest;
+
+    let history = || history(pool, crypto, conn, "401", None, 20);
+    let body = format!("{}\nend", "长文本".repeat(110));
+    let inbound = json!({"sender":{"id":"401"},"recipient":{"id":"300"},
+        "message":{"mid":"ig-in","text":body}});
+    for _ in 0..2 {
+        assert_eq!(deliver(inbound.clone()).await, StatusCode::OK);
+    }
+    let page = history().await.unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].text, body);
+    assert_eq!(page.items[0].direction, MessageDirection::Inbound);
+    let snippets = sqlx::query_scalar::<_, String>(
+        "SELECT preview_snippet FROM facai.notification_events
+         WHERE source_account_id=$1 AND preview_snippet LIKE '长文本%'",
+    )
+    .bind(conn.connection_id.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(snippets, vec!["长文本".repeat(80)]);
+
+    let store = ChatSendIntentStore::new(pool.clone());
+    let request_id = uuid::Uuid::new_v4();
+    let command = SendMessageCommand {
+        connection_id: conn.connection_id,
+        external_thread_key: "401".into(),
+        idempotency_key: request_id.to_string(),
+        text: "outgoing fixture".into(),
+        interaction: None,
+        attachment: None,
+    };
+    let digest = hex::encode(Sha256::digest(command.text.as_bytes()));
+    let intent = ChatSendIntent {
+        workspace_id: conn.workspace_id,
+        connection_id: conn.connection_id,
+        auth_generation: conn.auth_generation,
+        external_thread_key: &command.external_thread_key,
+        request_id,
+        content_digest: &digest,
+    };
+    let effects = || ChatSendEffects {
+        instagram_transcript: Some((crypto, conn, &command)),
+        ..Default::default()
+    };
+    assert!(matches!(
+        store.claim(&intent).await.unwrap(),
+        ChatSendClaim::Claimed
+    ));
+    let mut receipt = SendMessageReceipt {
+        external_thread_key: "wrong-peer".into(),
+        external_message_id: Some("ig-out".into()),
+        delivery_status: MessageDeliveryStatus::Accepted,
+    };
+    // A mismatched receipt must roll back the claim update and the archive.
+    assert!(
+        store
+            .finish_with_effects(&intent, Some(&receipt), false, effects())
+            .await
+            .is_err()
+    );
+    assert_eq!(history().await.unwrap().items.len(), 1);
+    receipt.external_thread_key = command.external_thread_key.clone();
+    assert!(
+        store
+            .finish_with_effects(&intent, Some(&receipt), false, effects())
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        store.claim(&intent).await.unwrap(),
+        ChatSendClaim::Accepted(_)
+    ));
+    let saved = history().await.unwrap();
+    let sent = saved
+        .items
+        .iter()
+        .find(|m| m.external_message_id == "ig-out")
+        .unwrap();
+    assert_eq!(sent.direction, MessageDirection::Outbound);
+    assert_eq!(sent.text, command.text);
+
+    let outbound =
+        |message: Value| json!({"sender":{"id":"300"},"recipient":{"id":"401"},"message":message});
+    let echo = outbound(json!({"mid":"ig-out","is_echo":true,"text":command.text}));
+    assert_eq!(deliver(echo).await, StatusCode::OK);
+    assert_eq!(history().await.unwrap().items.len(), 2);
+    // Simulate the first Graph page with the two already persisted events.
+    // Exercise the real authenticated continuation without contacting Meta.
+    let first = getrich_db::chat::instagram::history(pool, crypto, conn, "401", None, 1)
+        .await
+        .unwrap();
+    let scope = hex::encode(Sha256::digest(format!(
+        "{}:{}:{}:{}:cursor:Some({revision}):messages:401:1",
+        conn.workspace_id, conn.connection_id, conn.auth_generation, conn.configuration_revision
+    )));
+    let cursor = format!(
+        "chat:cursor:{}:{}",
+        &scope[..32],
+        first.next_cursor.unwrap()
+    );
+    let load = |thread: &str| {
+        request(
+            app,
+            "POST",
+            "/api/account/chat/connections/messages",
+            cookie,
+            ORIGIN,
+            json!({"connectionId":conn.connection_id,
+        "configurationRevision":conn.configuration_revision,"authGeneration":conn.auth_generation,
+        "externalThreadKey":thread,"limit":1,"cursor":cursor}),
+        )
+    };
+    let (status, page) = load("401").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["historyEpoch"], "0");
+    assert_eq!(page["hasMore"], false);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_ne!(
+        page["items"][0]["externalMessageId"],
+        first.items[0].external_message_id
+    );
+    assert_eq!(load("402").await.0, StatusCode::CONFLICT);
+    let deletion = outbound(json!({"mid":"ig-out","is_deleted":true}));
+    assert_eq!(deliver(deletion).await, StatusCode::OK);
+    let (status, updated) = load("401").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["historyEpoch"], "1");
+    assert!(!updated.to_string().contains("outgoing fixture"));
+    let remaining = history().await.unwrap();
+    assert_eq!(remaining.items.len(), 1);
+    assert_eq!(remaining.items[0].external_message_id, "ig-in");
+    let unsend = json!({"sender":{"id":"401"},"recipient":{"id":"300"},
+        "message":{"mid":"ig-in","is_deleted":true}});
+    assert_eq!(deliver(unsend).await, StatusCode::OK);
+    assert!(history().await.unwrap().items.is_empty());
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM facai.notification_events
+         WHERE source_account_id=$1 AND preview_snippet LIKE '长文本%')"
+        )
+        .bind(conn.connection_id.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    );
 }
 
 async fn verify_cloud_reconcile(
@@ -1368,13 +1914,19 @@ async fn run_provider_fixture() {
         .route("/fixture-bucket/{*key}",axum::routing::any(move |method:axum::http::Method,headers:HeaderMap,Path(key):Path<String>,body:bytes::Bytes|{
             let objects=objects.clone();
             async move{
-                assert!(key.starts_with("chat/v1/"));
+                let parts:Vec<_>=key.split('/').collect();
+                assert_eq!(parts.len(),4);
+                assert_eq!(parts[0],"chat");
+                assert!(matches!(parts[1],"website"|"whatsapp"|"instagram"|"facebook"));
+                assert!(matches!(parts[2],"attachments"|"media"|"avatars"));
                 assert!(headers[header::AUTHORIZATION].to_str().unwrap().starts_with("AWS4-HMAC-SHA256 "));
                 let mut objects=objects.lock().await;
                 match method {
-                    axum::http::Method::PUT=>{objects.insert(key,body);bytes::Bytes::new()},
-                    axum::http::Method::GET=>objects[&key].clone(),
-                    axum::http::Method::DELETE=>{objects.remove(&key);bytes::Bytes::new()},
+                    axum::http::Method::PUT=>{objects.insert(key,body);(StatusCode::OK,bytes::Bytes::new())},
+                    axum::http::Method::GET=>match objects.get(&key){
+                        Some(body)=>(StatusCode::OK,body.clone()),None=>(StatusCode::NOT_FOUND,bytes::Bytes::new())
+                    },
+                    axum::http::Method::DELETE=>{objects.remove(&key);(StatusCode::OK,bytes::Bytes::new())},
                     _=>panic!("unexpected R2 method")
                 }
             }
@@ -1474,7 +2026,7 @@ async fn run_provider_fixture() {
                     if let Some(url)=body["attachmentUrl"].as_str() {
                         assert_eq!(body["attachmentType"],"file");
                         assert!(body.get("message").is_none());
-                        assert!(url.contains("/fixture-bucket/chat/v1/") && url.contains("X-Amz-Expires=600") && url.contains("X-Amz-Signature="));
+                        assert!(url.contains("/fixture-bucket/chat/whatsapp/attachments/") && url.contains("X-Amz-Expires=600") && url.contains("X-Amz-Signature="));
                         return (StatusCode::OK,Json(json!({"conversationId":"wa-thread","messageId":"wa-media"})));
                     }
                     assert_eq!(body["message"], "private fixture reply");
@@ -2273,9 +2825,17 @@ async fn run_provider_fixture() {
         "failed provider read must not retire its binding"
     );
     Box::pin(assert_chat_sync(&app, cookie, &directory)).await;
-    // Exercise the same bounded sweeper as production. Only the expiring
-    // social cache can disappear, never the two native message attachments.
+    // An accepted social send survives normal cleanup. Simulate retirement.
     assert_eq!(stored.lock().await.len(), 3);
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT expires_at='infinity' FROM facai.chat_attachments
+        WHERE send_request IS NOT NULL"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
     assert_eq!(sqlx::query("UPDATE facai.chat_attachments SET expires_at=now()-interval '1 minute' WHERE send_request IS NOT NULL")
         .execute(&pool).await.unwrap().rows_affected(),1);
     getrich_server::chat::media::cleanup(&state).await.unwrap();
@@ -2587,6 +3147,14 @@ async fn run_provider_fixture() {
         assert_eq!(status, code);
         assert_eq!(data["messages"][0]["text"].as_str(), expected);
     }
+    let current_media_scope = || {
+        sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT media_scope FROM facai.chat_connections
+      WHERE provider='zernio' AND provider_account_id='wa-1'",
+        )
+        .fetch_one(&pool)
+    };
+    let wa_media = current_media_scope().await.unwrap();
     let (code, _) = request(
         &app,
         "PUT",
@@ -2599,6 +3167,7 @@ async fn run_provider_fixture() {
     assert_eq!(code, StatusCode::OK);
     let (_, empty_again) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
     assert_eq!(empty_again["accounts"], json!([]));
+    assert_eq!(current_media_scope().await.unwrap(), wa_media);
     assert!(
         !notice_store
             .zernio_notification_current(zernio_revision, "wa-1", "whatsapp", zernio_projection)
@@ -3065,8 +3634,8 @@ async fn run_provider_fixture() {
         })
         .await
         .unwrap();
-    let deliver_ig = |mid: &str| {
-        let payload = json!({"object":"instagram","entry":[{"id":"300","messaging":[{"sender":{"id":"400"},"recipient":{"id":"300"},"message":{"mid":mid,"text":"hello"}}]}]}).to_string();
+    let deliver_ig_entries = |entries: Value| {
+        let payload = json!({"object":"instagram","entry":entries}).to_string();
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(payload.as_bytes());
         let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
@@ -3077,6 +3646,13 @@ async fn run_provider_fixture() {
                 .header("x-hub-signature-256", sig)
                 .body(Body::from(payload))
                 .unwrap(),
+        )
+    };
+    let deliver_ig_item =
+        |item: Value| deliver_ig_entries(json!([{"id":"300","messaging":[item]}]));
+    let deliver_ig = |mid: &str| {
+        deliver_ig_item(
+            json!({"sender":{"id":"400"},"recipient":{"id":"300"},"message":{"mid":mid,"text":"hello"}}),
         )
     };
     assert_eq!(
@@ -3149,7 +3725,7 @@ async fn run_provider_fixture() {
     unified.verify_token = Some("verify-fixture".into());
     unified.confirm_non_expiring = true;
     unified.config_id = Some("777".into());
-    for (business, accounts) in [("1", vec!["300", "301"]), ("2", vec!["302"])] {
+    for (business, accounts) in [("1", vec!["300", "301"]), ("2", vec!["302", "303"])] {
         unified.bind_grant(
             business.into(),
             getrich_server::integration_settings::InstagramBusinessGrant {
@@ -3206,6 +3782,69 @@ async fn run_provider_fixture() {
         );
         *binding = resumed;
     }
+    Box::pin(chat_avatar::verify(&state, &pool, &stored)).await;
+    verify_instagram_repair(&state, &pool, &bindings[0]).await;
+    Box::pin(verify_social_storage(
+        &app,
+        cookie,
+        &pool,
+        &bindings[0],
+        &state,
+        resumed_revision,
+    ))
+    .await;
+    Box::pin(verify_media_reconnect(
+        &app,
+        cookie,
+        &state,
+        &pool,
+        &mut bindings,
+        resumed_revision,
+    ))
+    .await;
+    // A late signed delivery is still the first real webhook. Its duplicate
+    // cannot create another message or notification after a repair.
+    let late = json!({"sender":{"id":"403"},"recipient":{"id":"300"},
+        "timestamp":chrono::Utc::now().timestamp_millis(),
+        "message":{"mid":"gap-in","text":"missed incoming"}});
+    for _ in 0..2 {
+        assert_eq!(
+            deliver_ig_item(late.clone()).await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+    let repaired = conn_store
+        .get_by_id(workspace, bindings[0].connection_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(repaired.connection_state, ConnectionState::Connected);
+    assert_eq!(
+        getrich_db::chat::instagram::history(
+            &pool,
+            state.crypto.as_ref().unwrap(),
+            &repaired,
+            "403",
+            None,
+            50
+        )
+        .await
+        .unwrap()
+        .items
+        .len(),
+        3
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.notification_events
+        WHERE source_account_id=$1 AND preview_snippet='missed incoming'"
+        )
+        .bind(repaired.connection_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
     assert_eq!(
         deliver_ig("unified-4").await.unwrap().status(),
         StatusCode::OK
@@ -3216,15 +3855,105 @@ async fn run_provider_fixture() {
         .unwrap()
         .unwrap();
     assert_eq!(current.connection_state, ConnectionState::Connected);
+    // A missing connection for a different account requires a retry but
+    // must not block the healthy account or duplicate its messages.
+    let mixed = json!(["303", "300"].map(|account| json!({
+        "id":account,"messaging":[{"sender":{"id":"402"},"recipient":{"id":account},
+            "message":{"mid":"mixed-batch","text":"survives sibling failure"}}]
+    })));
+    for _ in 0..2 {
+        assert_eq!(
+            deliver_ig_entries(mixed.clone()).await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let saved = getrich_db::chat::instagram::history(
+            &pool,
+            state.crypto.as_ref().unwrap(),
+            &current,
+            "402",
+            None,
+            20,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.items.len(), 1);
+        assert_eq!(saved.items[0].text, "survives sibling failure");
+    }
+    verify_instagram_history(
+        &app,
+        cookie,
+        resumed_revision,
+        &pool,
+        state.crypto.as_ref().unwrap(),
+        &current,
+        async |item| deliver_ig_item(item).await.unwrap().status(),
+    )
+    .await;
+    let (id, key) = sqlx::query_as::<_, (uuid::Uuid, String)>(
+        "SELECT id, object_key FROM facai.chat_attachments
+        WHERE connection_id=$1 AND thread_key='403'",
+    )
+    .bind(current.connection_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(stored.lock().await.contains_key(&key));
+    let withdrawn = json!({"sender":{"id":"403"},"recipient":{"id":"300"},
+        "message":{"mid":"gap-photo","is_deleted":true}});
+    assert_eq!(
+        deliver_ig_item(withdrawn).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert!(
+        getrich_db::chat::media::for_read(&pool, &current, id, None)
+            .await
+            .is_err()
+    );
+    getrich_server::chat::media::cleanup(&state).await.unwrap();
+    assert!(!stored.lock().await.contains_key(&key));
     use getrich_server::chat::meta_lifecycle::record_meta_request_error;
     for rev in [legacy_revision, revision, resumed_revision] {
-        record_meta_request_error(
-            &state,
-            &current,
-            Some(rev),
-            &getrich_core::chat::ChatCoreError::Unauthorized,
-        )
-        .await;
+        if rev == resumed_revision {
+            // Exercise the periodic repair path. A rate limit must leave the
+            // grant usable for the next poll, a Graph 190 must retire it.
+            use getrich_core::chat::ChatCoreError;
+            use getrich_integrations::meta::MetaInstagramChatAdapter;
+            use getrich_server::chat::service::ChatCoreService;
+            let calls = Arc::new(AtomicUsize::new(0));
+            let observed = calls.clone();
+            let graph = Router::new().route(
+                "/{version}/300/conversations",
+                get(move || async move {
+                    if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error":{"code":4}})),
+                        )
+                    } else {
+                        (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":190}})))
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let graph_task =
+                tokio::spawn(async move { axum::serve(listener, graph).await.unwrap() });
+            let adapter = MetaInstagramChatAdapter::new(Some(base)).unwrap();
+            let service = ChatCoreService::new(&state);
+            let poll = || Box::pin(service.reconcile_instagram(&current, &adapter, None));
+            assert!(matches!(poll().await, Err(ChatCoreError::RateLimited)));
+            assert!(matches!(poll().await, Err(ChatCoreError::Unauthorized)));
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            graph_task.abort();
+        } else {
+            record_meta_request_error(
+                &state,
+                &current,
+                Some(rev),
+                &getrich_core::chat::ChatCoreError::Unauthorized,
+            )
+            .await;
+        }
         for (i, original) in bindings.iter().enumerate() {
             let refreshed = conn_store
                 .get_by_id(workspace, original.connection_id)
@@ -3252,5 +3981,20 @@ async fn run_provider_fixture() {
         deliver_ig("invalid-5").await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
+    let (rev, mut settings) = verification_settings
+        .read::<getrich_server::integration_settings::SavedZernioSettings>(Provider::Zernio)
+        .await
+        .unwrap()
+        .unwrap();
+    settings.api_key = "replacement-fixture".into();
+    getrich_server::chat::zernio_lifecycle::persist_zernio_configuration(
+        state.integrations.as_ref().unwrap(),
+        Some(rev),
+        &settings,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_ne!(current_media_scope().await.unwrap(), wa_media);
     task.abort();
 }

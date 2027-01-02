@@ -422,6 +422,7 @@ export function MetaChannelConfigurationDialog(
     channel: ChannelMeta & { id: MetaChannelKind };
     readMeta: MetaChannelDialogProps['readConfig'];
     currentMeta: MetaChannelDialogProps['currentConfig'];
+    pendingInstagram: boolean;
     onMetaSaved: NonNullable<MetaChannelDialogProps['onSaved']>;
   },
 ) {
@@ -432,6 +433,7 @@ export function MetaChannelConfigurationDialog(
     channel: props.channel.id,
     readConfig: props.readMeta,
     currentConfig: props.currentMeta,
+    pendingInstagram: props.pendingInstagram,
     onSaved: props.onMetaSaved,
   });
   const zernio = useZernioChannelConfiguration({ ...props, closeOnSave: false });

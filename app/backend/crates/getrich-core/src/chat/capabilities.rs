@@ -169,7 +169,7 @@ impl ChatProviderPolicy {
             cache_remote_inbox: true,
             capabilities: ProviderCapabilities {
                 text_reply: true,
-                history_pagination: !instagram,
+                history_pagination: true,
                 quote_reply: true,
                 quick_reply_limit: 13,
                 read_receipts: true,
@@ -178,7 +178,6 @@ impl ChatProviderPolicy {
                 unread_counts: !instagram,
                 reply_window_enforced: true,
                 manual_send_reconciliation: true,
-                recent_history_limit: if instagram { Some(20) } else { None },
                 ..ProviderCapabilities::none()
             },
         }
@@ -303,8 +302,8 @@ mod policy_tests {
         assert_eq!(meta.send_mode, ChatSendMode::DurableFence);
         assert_eq!(zernio.send_mode, ChatSendMode::UpstreamKey);
         assert_eq!(website.send_mode, ChatSendMode::NativeAtomic);
-        assert!(!meta.capabilities.history_pagination);
-        assert_eq!(meta.capabilities.recent_history_limit, Some(20));
+        assert!(meta.capabilities.history_pagination);
+        assert_eq!(meta.capabilities.recent_history_limit, None);
         assert!(zernio.capabilities.list_archived);
         assert!(!zernio.capabilities.archive_conversation);
         assert!(

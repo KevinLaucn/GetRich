@@ -19,6 +19,7 @@ use uuid::Uuid;
 const TICK: Duration = Duration::from_secs(15 * 60);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const PROBE_BATCH: usize = 8;
+const REPAIR_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// Project the authoritative Meta config onto the read-only public directory.
 /// One unavailable integration must not disable the other channel. Normal
@@ -310,6 +311,75 @@ fn bind_is_current(connection: &ChannelConnection, integration: &str, account: &
         && connection.native_account_ref.as_deref() == Some(account)
 }
 
+// Poll independently of the desktop. Scan a bounded number of accounts per
+// tick, rotating so an unavailable account cannot starve the rest.
+async fn repair_inboxes(
+    state: &AppState,
+    last: &mut Option<Uuid>,
+    cursors: &mut HashMap<Uuid, String>,
+) -> Result<(), ()> {
+    let admin = state.integrations.as_ref().ok_or(())?;
+    let Some((_, saved)) = admin
+        .store
+        .read::<SavedMetaInstagramSettings>(Provider::MetaInstagram)
+        .await
+        .map_err(|_| ())?
+        .filter(|(_, s)| s.enabled && !s.grants.is_empty())
+    else {
+        cursors.clear();
+        return Ok(());
+    };
+    let store = ChatConnectionStore::new(admin.store.pool().clone());
+    let ws = store
+        .studio_workspace_id()
+        .await
+        .map_err(|_| ())?
+        .ok_or(())?;
+    let mut rows = store.list_by_workspace(ws).await.map_err(|_| ())?;
+    rows.retain(|c| {
+        c.channel == ChatChannel::Instagram
+            && bind_is_current(c, "meta-instagram", &c.provider_account_id)
+            && matches!(
+                c.connection_state,
+                ConnectionState::Connected | ConnectionState::PendingVerification
+            )
+            && saved
+                .grant(&c.provider_account_id)
+                .is_some_and(|g| g.usable(chrono::Utc::now().timestamp_millis()))
+    });
+    cursors.retain(|id, _| rows.iter().any(|c| c.connection_id == *id));
+    if rows.is_empty() {
+        return Ok(());
+    }
+    rows.sort_unstable_by_key(|c| c.connection_id);
+    if let Some(id) = *last {
+        let start = rows.partition_point(|c| c.connection_id <= id);
+        rows.rotate_left(start);
+    }
+    let service = ChatCoreService::new(state);
+    let adapter = getrich_integrations::meta::MetaInstagramChatAdapter::with_client(
+        meta_http_client().map_err(|_| ())?,
+        None,
+    );
+    for conn in rows.iter().take(PROBE_BATCH) {
+        *last = Some(conn.connection_id);
+        let resume = cursors.remove(&conn.connection_id);
+        match tokio::time::timeout(
+            Duration::from_secs(20),
+            service.reconcile_instagram(conn, &adapter, resume.as_deref()),
+        )
+        .await
+        {
+            Ok(Ok(Some(cursor))) => {
+                cursors.insert(conn.connection_id, cursor);
+            }
+            Ok(Ok(None)) => {}
+            _ => tracing::warn!("Instagram recent history repair incomplete; retry on next cycle"),
+        }
+    }
+    Ok(())
+}
+
 /// Existing application supervisor; no separate container or always-on work
 /// for disabled integrations. 15-minute maintenance ticks, bounded health probes
 /// every six hours per binding. A BISU never uses the legacy Instagram refresh endpoint.
@@ -322,6 +392,10 @@ pub fn start_meta_lifecycle(
     Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut repair = tokio::time::interval(REPAIR_INTERVAL);
+        repair.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last = None;
+        let mut cursors = HashMap::new();
         let mut next_health = HashMap::<(Uuid, Uuid, Uuid), Instant>::new();
         loop {
             if *stopping.borrow() {
@@ -330,6 +404,17 @@ pub fn start_meta_lifecycle(
             tokio::select! {
                 changed = stopping.changed() => { if changed.is_err() || *stopping.borrow() { break; } continue; }
                 _ = ticker.tick() => {}
+                _ = repair.tick() => {
+                    tokio::select! {
+                        _ = stopping.changed() => break,
+                        result = repair_inboxes(&state, &mut last, &mut cursors) => {
+                            if result.is_err() {
+                                tracing::warn!("Unable to load Instagram accounts for history repair");
+                            }
+                        }
+                    }
+                    continue;
+                }
             }
             let Some(admin) = state.integrations.as_ref() else {
                 break;

@@ -1,16 +1,21 @@
 //! Use only a separately provisioned, migrated isolated fixture. The rotation
 //! tool must never be exercised with production credentials or an active app.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use getrich_core::chat::{
+    AuthorizationState, ChannelConnection, ChatChannel, ChatMessage, ChatProviderKind,
+    ConnectionState, MessageDeliveryStatus, MessageDirection, MessageVisibility,
+};
 use getrich_core::crypto::{
     CredentialCrypto, EncryptionContext, legacy_visitor_signing_key_encoded,
 };
 use getrich_core::webdav_contracts::{WebDavPermission, hash_webdav_app_password};
 use getrich_db::{
+    chat::{ChatConnectionStore, UpsertChatConnection, instagram},
     credential_rotation::{RotationError, RotationMode, rotate_credentials, validate_runtime_keys},
     pool::open_url_pool,
     webdav::WebDavStore,
 };
-use sqlx::{Connection, PgConnection};
+use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
 fn context<'a>(purpose: &'a str, workspace: &'a str, record: &'a str) -> EncryptionContext<'a> {
@@ -30,6 +35,84 @@ async fn webdav_state(owner: &mut PgConnection, id: Uuid) -> (i32, String, Optio
     .fetch_one(owner)
     .await
     .unwrap()
+}
+
+const PEER: &str = "223344";
+
+async fn seed_instagram(pool: &PgPool, ws: Uuid, crypto: &CredentialCrypto) -> ChannelConnection {
+    let conn = ChatConnectionStore::new(pool.clone())
+        .upsert(&UpsertChatConnection {
+            workspace_id: ws,
+            account_subject: None,
+            channel: ChatChannel::Instagram,
+            provider: ChatProviderKind::Meta,
+            provider_integration_ref: "meta-instagram",
+            provider_account_id: "112233",
+            native_account_ref: Some("112233"),
+            display_name: "Rotation fixture",
+            avatar_url: None,
+            enabled: true,
+            authorization_state: AuthorizationState::Authorized,
+            connection_state: ConnectionState::Connected,
+        })
+        .await
+        .unwrap();
+    // Span two rotation batches and include one body-free deletion.
+    let messages: Vec<_> = (0..=130)
+        .map(|i| ChatMessage {
+            connection_id: conn.connection_id,
+            channel: conn.channel,
+            provider: conn.provider,
+            message_id: None,
+            external_thread_key: PEER.into(),
+            external_message_id: format!("mid-{i}"),
+            direction: MessageDirection::Inbound,
+            visibility: MessageVisibility::Public,
+            text: format!("synthetic message {i}"),
+            sent_at: "2026-01-01T00:00:00Z".into(),
+            delivery_status: MessageDeliveryStatus::Sent,
+            interaction: None,
+            echo: false,
+            can_quote: false,
+            deleted: i == 130,
+            attachments: vec![],
+        })
+        .collect();
+    for snapshot in messages.chunks(20) {
+        instagram::sync_history(pool, crypto, &conn, PEER, snapshot)
+            .await
+            .unwrap();
+    }
+    conn
+}
+
+async fn assert_instagram_readable(
+    pool: &PgPool,
+    conn: &ChannelConnection,
+    crypto: &CredentialCrypto,
+) {
+    let first = instagram::history(pool, crypto, conn, PEER, None, 100)
+        .await
+        .unwrap();
+    let cursor = first.next_cursor.as_deref().unwrap();
+    let last = instagram::history(pool, crypto, conn, PEER, Some(cursor), 100)
+        .await
+        .unwrap();
+    assert_eq!((first.items.len(), last.items.len()), (100, 30));
+    assert!(!last.has_more);
+    for item in first.items.iter().chain(&last.items) {
+        let index = item.external_message_id.strip_prefix("mid-").unwrap();
+        assert!(item.text == format!("synthetic message {index}"));
+    }
+    let deleted: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.chat_instagram_history
+         WHERE connection_id=$1 AND deleted AND sealed_message IS NULL AND content_tag IS NULL",
+    )
+    .bind(conn.connection_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(deleted, 1);
 }
 
 #[tokio::test]
@@ -120,6 +203,7 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
     // DB sessions prohibit offline maintenance.
     let app = open_url_pool(&app_url, 1).await.unwrap();
     validate_runtime_keys(&app, Some(&old)).await.unwrap();
+    let instagram_conn = seed_instagram(&app, ws, &old).await;
     let dav = WebDavStore::new(app.clone());
     dav.write_settings(None, true, "fixture@example.test")
         .await
@@ -173,6 +257,7 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
         (1, 1, 1, 1, 1, 1, 1)
     );
     assert!(!dry.already_current);
+    assert_eq!(dry.instagram_messages, 130);
     assert!(webdav_state(&mut owner, credential.id).await == initial);
     // Failure late in the transaction (last store) rolls back earlier writes,
     // including expired pending-consent cleanup and the fingerprint.
@@ -266,6 +351,7 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
         .await
         .unwrap();
     assert!(repeated.already_current);
+    assert_eq!(repeated.instagram_messages, 130);
     assert!(
         rotate_credentials(&mut owner, &old, &new, RotationMode::Verify)
             .await
@@ -274,6 +360,7 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
     );
     let app = open_url_pool(&app_url, 1).await.unwrap();
     validate_runtime_keys(&app, Some(&new)).await.unwrap();
+    assert_instagram_readable(&app, &instagram_conn, &new).await;
     let mut tx = app.begin().await.unwrap();
     let copied = WebDavStore::read_credential_password(&mut tx, &new, credential.id, 1)
         .await
@@ -361,6 +448,7 @@ async fn credential_cutover_retains_all_scopes_and_reverses_without_restoring_da
     );
     let app = open_url_pool(&app_url, 1).await.unwrap();
     validate_runtime_keys(&app, Some(&old)).await.unwrap();
+    assert_instagram_readable(&app, &instagram_conn, &old).await;
     let reversed = webdav_state(&mut owner, credential.id).await;
     assert!(reversed.0 == reset.0 && reversed.1 == reset.1 && reversed.2 != reset.2);
     assert!(webdav_state(&mut owner, legacy_id).await == (1, legacy_verifier, None));

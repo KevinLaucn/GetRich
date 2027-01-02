@@ -16,6 +16,7 @@ use getrich_integrations::meta::webhook::{
     meta_webhook_channel, parse_meta_webhook_events, verify_meta_challenge, verify_meta_signature,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -213,84 +214,76 @@ async fn receive(
     if events.is_empty() {
         return StatusCode::OK;
     }
-    if events.iter().any(|event| {
-        event
-            .provider_account_id
-            .as_ref()
-            .is_some_and(|id| config.missing_credentials.contains(id))
-    }) {
-        // A configured account with a missing credential is inconsistent; do
-        // not acknowledge and silently discard its legitimate signed events.
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
     let conn_store = ChatConnectionStore::new(admin.store.pool().clone());
     let Ok(Some(ws_id)) = conn_store.studio_workspace_id().await else {
         return StatusCode::SERVICE_UNAVAILABLE;
     };
-    let Ok(mut connections) = conn_store.list_by_workspace(ws_id).await else {
+    let Ok(connections) = conn_store.list_by_workspace(ws_id).await else {
         return StatusCode::SERVICE_UNAVAILABLE;
     };
-    // A configured identity missing its connection is a transient consistency
-    // problem. Let the provider retry instead of acknowledging an unrecorded event.
-    if events.iter().any(|event| {
-        !connections.iter().any(|c| {
+    // A delivery can span several unrelated grants. Preserve ordering within
+    // each account, but don't strand its neighbours behind a broken binding.
+    let mut batches = BTreeMap::new();
+    for event in events {
+        if let Some(account) = event.provider_account_id.clone() {
+            batches.entry(account).or_insert_with(Vec::new).push(event);
+        }
+    }
+    let mut retry = false;
+    let mut accepted = false;
+    for (account, batch) in batches {
+        let Some(conn) = connections.iter().find(|c| {
             c.provider == ChatProviderKind::Meta
                 && c.channel == channel
                 && c.provider_integration_ref == integration
-                && event.provider_account_id.as_deref() == Some(c.provider_account_id.as_str())
-        })
-    }) {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
-    connections.retain(|c| {
-        c.provider == ChatProviderKind::Meta
-            && c.channel == channel
-            && c.provider_integration_ref == integration
-            && c.enabled
-            && ((c.authorization_state == AuthorizationState::Authorized
-                && matches!(
-                    c.connection_state,
-                    ConnectionState::Connected | ConnectionState::PendingVerification
-                ))
-                || (c.authorization_state == AuthorizationState::Expired
-                    && c.connection_state != ConnectionState::Disabled))
-            && config.account_ids.contains(&c.provider_account_id)
-    });
-    events.retain(|event| {
-        connections
-            .iter()
-            .any(|c| event.provider_account_id.as_deref() == Some(c.provider_account_id.as_str()))
-    });
-    if events.is_empty() {
-        // Explicitly revoked or disabled local bindings are never eligible.
-        return StatusCode::FORBIDDEN;
-    }
-    // Mixed batches can contain both active and expired grants.
-    let (promote, retain): (Vec<_>, Vec<_>) = events.into_iter().partition(|event| {
-        channel == ChatChannel::Facebook
-            || event
-                .provider_account_id
-                .as_ref()
-                .is_some_and(|id| config.promotable_accounts.contains(id))
-    });
-    for (may_promote, batch) in [(true, promote), (false, retain)] {
-        if !batch.is_empty()
-            && process_normalized_events(
-                &state,
-                integration,
-                generation,
-                Some(config.revision),
-                may_promote,
-                &connections,
-                batch,
-            )
-            .await
-            .is_err()
+                && c.provider_account_id == account
+        }) else {
+            retry = true;
+            continue;
+        };
+        if config.missing_credentials.contains(&account) {
+            retry = true;
+            continue;
+        }
+        let eligible = match conn.authorization_state {
+            AuthorizationState::Authorized => matches!(
+                conn.connection_state,
+                ConnectionState::Connected | ConnectionState::PendingVerification
+            ),
+            AuthorizationState::Expired => conn.connection_state != ConnectionState::Disabled,
+            _ => false,
+        };
+        if !conn.enabled || !eligible {
+            continue;
+        }
+        let may_promote =
+            channel == ChatChannel::Facebook || config.promotable_accounts.contains(&account);
+        if process_normalized_events(
+            &state,
+            integration,
+            generation,
+            Some(config.revision),
+            may_promote,
+            std::slice::from_ref(conn),
+            batch,
+        )
+        .await
+        .is_err()
         {
-            return StatusCode::SERVICE_UNAVAILABLE;
+            retry = true;
+        } else {
+            accepted = true;
         }
     }
-    StatusCode::OK
+    // A retry redelivers the entire envelope. Already committed accounts
+    // are idempotent under their own receipt and authorization generation.
+    if retry {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else if accepted {
+        StatusCode::OK
+    } else {
+        StatusCode::FORBIDDEN
+    }
 }
 
 #[cfg(test)]

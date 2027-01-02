@@ -16,7 +16,8 @@ export function chatCapabilities(connection: ChannelConnection) {
     manualSendReconciliation: caps.manualSendReconciliation ?? meta,
     internalMarkRead: caps.internalMarkRead ?? native,
     listArchived: caps.listArchived ?? (zernio || native),
-    recentHistoryLimit: caps.recentHistoryLimit !== undefined ? caps.recentHistoryLimit : instagram ? 20 : null,
+    recentHistoryLimit: caps.recentHistoryLimit !== undefined ? caps.recentHistoryLimit :
+      instagram && !caps.historyPagination ? 20 : null,
     unreadCounts: caps.unreadCounts ?? (zernio || native || (meta && connection.channel === 'facebook')),
   };
 }

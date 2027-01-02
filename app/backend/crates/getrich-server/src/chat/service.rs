@@ -1,5 +1,6 @@
 use super::routing::{
-    lock_connection_writer, resolve_adapter_and_auth, resolve_connection_authority,
+    ChatAccess, lock_connection_writer, resolve_adapter_and_auth, resolve_authority,
+    resolve_connection_authority,
 };
 use crate::state::AppState;
 use getrich_core::chat::{
@@ -8,10 +9,10 @@ use getrich_core::chat::{
     SendMessageReceipt, chat_provider_policy,
 };
 use getrich_core::chat::{ChatInteraction, MessageDirection, ReplyWindowState};
-use getrich_db::chat::changes;
 use getrich_db::chat::{
     ChatConnectionStore, ChatSendClaim, ChatSendIntent, ChatSendIntentStore, UpsertChatConnection,
 };
+use getrich_db::chat::{changes, instagram};
 use getrich_infra::CachePolicyId;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -198,7 +199,8 @@ impl<'a> ChatCoreService<'a> {
         let connection = self.get_connection(connection_id).await?;
         if !native_only && connection.capabilities.mark_seen {
             let _guard = lock_connection_writer(self.state, &connection).await?;
-            let (adapter, auth, rev) = resolve_adapter_and_auth(self.state, &connection).await?;
+            let (adapter, auth, rev) =
+                resolve_adapter_and_auth(self.state, &connection, ChatAccess::Verified).await?;
             Self::validate_expected(&connection, rev, expected)?;
             let admin = self
                 .state
@@ -309,13 +311,23 @@ impl<'a> ChatCoreService<'a> {
         connection: &ChannelConnection,
         provider_revision: Option<Uuid>,
     ) -> Result<(), ChatCoreError> {
+        self.authority_fence(connection, provider_revision, ChatAccess::Verified)
+            .await
+    }
+
+    pub(super) async fn authority_fence(
+        &self,
+        connection: &ChannelConnection,
+        provider_revision: Option<Uuid>,
+        access: ChatAccess,
+    ) -> Result<(), ChatCoreError> {
         let current = self.get_connection(connection.connection_id).await?;
         if current.configuration_revision != connection.configuration_revision
             || current.auth_generation != connection.auth_generation
         {
             return Err(ChatCoreError::Conflict("integration_changed"));
         }
-        let (_, revision) = resolve_connection_authority(self.state, &current).await?;
+        let (_, revision) = resolve_authority(self.state, &current, access).await?;
         if revision != provider_revision {
             return Err(ChatCoreError::Conflict("integration_changed"));
         }
@@ -396,7 +408,8 @@ impl<'a> ChatCoreService<'a> {
         starred: bool,
     ) -> Result<(), ChatCoreError> {
         let connection = self.get_connection(connection_id).await?;
-        let (adapter, auth, rev) = resolve_adapter_and_auth(self.state, &connection).await?;
+        let (adapter, auth, rev) =
+            resolve_adapter_and_auth(self.state, &connection, ChatAccess::Verified).await?;
         Self::validate_expected(&connection, rev, expected)?;
         // Use the same ownership check as reading a thread. Do not send a read receipt.
         if starred {
@@ -441,7 +454,7 @@ impl<'a> ChatCoreService<'a> {
     ) -> Result<(ConversationPage, std::collections::BTreeMap<String, u64>), ChatCoreError> {
         let connection = self.get_connection(connection_id).await?;
         let (adapter, auth, provider_revision) =
-            resolve_adapter_and_auth(self.state, &connection).await?;
+            resolve_adapter_and_auth(self.state, &connection, ChatAccess::Read).await?;
         Self::validate_expected(&connection, provider_revision, expected)?;
         let cursor_scope = self.cursor_scope(
             &connection,
@@ -518,9 +531,112 @@ impl<'a> ChatCoreService<'a> {
         changes::apply_stars(admin.store.pool(), &connection, &mut page.items)
             .await
             .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
-        self.read_fence(&connection, provider_revision).await?;
+        self.authority_fence(&connection, provider_revision, ChatAccess::Read)
+            .await?;
         page.next_cursor = Self::wrap_cursor(&cursor_scope, page.next_cursor);
         Ok((page, counts))
+    }
+
+    /// A bounded read repair for a missed webhook. It cannot verify the
+    /// subscription, acknowledge a read, notify, or open a reply window.
+    pub async fn reconcile_instagram(
+        &self,
+        connection: &ChannelConnection,
+        adapter: &getrich_integrations::meta::MetaInstagramChatAdapter,
+        resume: Option<&str>,
+    ) -> Result<Option<String>, ChatCoreError> {
+        if !instagram::applies(connection) {
+            return Err(ChatCoreError::InvalidTarget);
+        }
+        let admin = self
+            .state
+            .integrations
+            .as_ref()
+            .ok_or(ChatCoreError::UpstreamUnavailable)?;
+        let crypto = self
+            .state
+            .crypto
+            .as_ref()
+            .ok_or(ChatCoreError::UpstreamUnavailable)?;
+        let (auth, revision) = resolve_authority(self.state, connection, ChatAccess::Read).await?;
+        let since = chrono::Utc::now() - chrono::Duration::hours(24);
+        let scope = self.cursor_scope(connection, revision, "instagram-repair");
+        let mut resume = Self::unwrap_cursor(&scope, resume).ok().flatten();
+        let mut cursor = None;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..3 {
+            self.authority_fence(connection, revision, ChatAccess::Read)
+                .await?;
+            let (messages, next) = match adapter
+                .recent_messages(
+                    &auth,
+                    connection,
+                    cursor.as_deref(),
+                    since,
+                    admin.chat_media.is_some(),
+                )
+                .await
+            {
+                Ok(page) => page,
+                Err(error) => {
+                    super::meta_lifecycle::record_meta_request_error(
+                        self.state, connection, revision, &error,
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
+            if !messages.is_empty() {
+                // Never hold the integration writer while waiting for Meta.
+                let guard = admin.meta_write.lock().await;
+                self.authority_fence(connection, revision, ChatAccess::Read)
+                    .await?;
+                let changed =
+                    instagram::sync_recent(admin.store.pool(), crypto, connection, &messages)
+                        .await
+                        .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+                drop(guard);
+                if changed {
+                    self.invalidate_connection_cache(
+                        connection.workspace_id,
+                        connection.connection_id,
+                    )
+                    .await;
+                }
+                self.register_instagram_media(connection, messages).await;
+            }
+            let Some(after) = next else { return Ok(None) };
+            // Recheck the newest page each cycle, then continue the previous
+            // bounded scan so a busy inbox cannot starve its fourth page.
+            let after = resume.take().map(str::to_owned).unwrap_or(after);
+            if !seen.insert(after.clone()) {
+                return Err(ChatCoreError::UpstreamUnavailable);
+            }
+            cursor = Some(after);
+        }
+        Ok(Self::wrap_cursor(&scope, cursor))
+    }
+
+    /// Preserve available media outside the displayed page before Graph's
+    /// detail window advances. Never split a message's attachment indices.
+    async fn register_instagram_media(
+        &self,
+        connection: &ChannelConnection,
+        mut items: Vec<getrich_core::chat::ChatMessage>,
+    ) {
+        if super::media::store(self.state).is_err() {
+            return;
+        }
+        items.retain(|m| !m.deleted && m.attachments.iter().any(|a| a.source.is_some()));
+        for batch in items.chunk_by_mut(|a, b| a.external_thread_key == b.external_thread_key) {
+            let thread = batch[0].external_thread_key.clone();
+            if super::media::history(self.state, connection, &thread, batch)
+                .await
+                .is_err()
+            {
+                tracing::warn!("Instagram media registration deferred");
+            }
+        }
     }
 
     /// Optional enrichment is independent from history. A missing profile
@@ -532,22 +648,37 @@ impl<'a> ChatCoreService<'a> {
         thread: &str,
     ) -> Result<getrich_core::contracts::ExternalContactProfile, ChatCoreError> {
         let connection = self.get_connection(connection_id).await?;
-        let (adapter, auth, revision) = resolve_adapter_and_auth(self.state, &connection).await?;
+        let (adapter, auth, revision) =
+            resolve_adapter_and_auth(self.state, &connection, ChatAccess::Read).await?;
         Self::validate_expected(&connection, revision, expected)?;
         if !connection.capabilities.participant_profile {
             return Err(ChatCoreError::CapabilityUnsupported("participant_profile"));
         }
         let scope = format!("{}:{}", connection.workspace_id, connection_id);
         let key = self.scoped_cache_key(&connection, "profile", &format!("{revision:?}:{thread}"));
+        let avatars = self.state.integrations.as_ref().and_then(|admin| {
+            admin
+                .chat_media
+                .as_ref()
+                .map(|storage| storage.avatar_cache(admin.store.pool(), &connection, revision))
+        });
         let result = self
             .state
             .infra
             .cache
             .get_or_load(CachePolicyId::ContactProfile, &scope, &key, "v1", || {
-                adapter.participant_profile(&auth, &connection, thread)
+                adapter.participant_profile(
+                    &auth,
+                    &connection,
+                    thread,
+                    avatars
+                        .as_ref()
+                        .map(|cache| cache as &dyn getrich_core::chat::provider::ChatAvatarCache),
+                )
             })
             .await?;
-        self.read_fence(&connection, revision).await?;
+        self.authority_fence(&connection, revision, ChatAccess::Read)
+            .await?;
         Ok(result)
     }
 
@@ -558,10 +689,10 @@ impl<'a> ChatCoreService<'a> {
         external_thread_key: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<MessagePage, ChatCoreError> {
+    ) -> Result<(MessagePage, Option<String>), ChatCoreError> {
         let connection = self.get_connection(connection_id).await?;
         let (adapter, auth, provider_revision) =
-            resolve_adapter_and_auth(self.state, &connection).await?;
+            resolve_adapter_and_auth(self.state, &connection, ChatAccess::Read).await?;
         Self::validate_expected(&connection, provider_revision, expected)?;
         let scope = self.cursor_scope(
             &connection,
@@ -569,21 +700,93 @@ impl<'a> ChatCoreService<'a> {
             &format!("messages:{external_thread_key}:{limit}"),
         );
         let cursor = Self::unwrap_cursor(&scope, cursor)?;
-        let mut page = match adapter
-            .list_messages(&auth, &connection, external_thread_key, cursor, limit)
-            .await
-        {
-            Ok(page) => page,
-            Err(error) => {
-                super::meta_lifecycle::record_meta_request_error(
-                    self.state,
-                    &connection,
-                    provider_revision,
-                    &error,
-                )
-                .await;
-                return Err(error);
+        let retained = instagram::applies(&connection);
+        // The Instagram adapter only knows the provider's latest 20. Older
+        // cursors belong to our database and must never go to Graph.
+        let remote = if retained && cursor.is_some() {
+            None
+        } else {
+            let window = if retained { 20 } else { limit };
+            match adapter
+                .list_messages(&auth, &connection, external_thread_key, cursor, window)
+                .await
+            {
+                Ok(page) => Some(page),
+                Err(error) => {
+                    super::meta_lifecycle::record_meta_request_error(
+                        self.state,
+                        &connection,
+                        provider_revision,
+                        &error,
+                    )
+                    .await;
+                    return Err(error);
+                }
             }
+        };
+        let mut history_epoch = None;
+        let mut verified_inbound = None;
+        let mut page = if retained {
+            let admin = self
+                .state
+                .integrations
+                .as_ref()
+                .ok_or(ChatCoreError::UpstreamUnavailable)?;
+            let crypto = self
+                .state
+                .crypto
+                .as_ref()
+                .ok_or(ChatCoreError::UpstreamUnavailable)?;
+            let pool = admin.store.pool();
+            if let Some(head) = &remote {
+                self.authority_fence(&connection, provider_revision, ChatAccess::Read)
+                    .await?;
+                instagram::sync_history(
+                    pool,
+                    crypto,
+                    &connection,
+                    external_thread_key,
+                    &head.items,
+                )
+                .await
+                .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+            }
+            history_epoch = Some(
+                instagram::history_epoch(pool, &connection, external_thread_key)
+                    .await
+                    .map_err(|_| ChatCoreError::UpstreamUnavailable)?
+                    .to_string(),
+            );
+            let mut saved = instagram::history(
+                pool,
+                crypto,
+                &connection,
+                external_thread_key,
+                cursor,
+                limit,
+            )
+            .await
+            .map_err(|_| ChatCoreError::UpstreamUnavailable)?;
+            if let Some(mut head) = remote {
+                for item in &mut saved.items {
+                    if let Some(current) = head
+                        .items
+                        .iter_mut()
+                        .find(|m| m.external_message_id == item.external_message_id)
+                    {
+                        item.attachments = std::mem::take(&mut current.attachments);
+                        item.can_quote = !item.deleted && !current.deleted;
+                        if item.can_quote {
+                            verified_inbound =
+                                verified_inbound.max(super::interaction::inbound_ms(current));
+                        }
+                    }
+                }
+                self.register_instagram_media(&connection, head.items).await;
+            }
+            saved
+        } else {
+            remote.ok_or(ChatCoreError::UpstreamUnavailable)?
         };
         if connection.provider != ChatProviderKind::NativeWebsite {
             let admin = self
@@ -612,11 +815,14 @@ impl<'a> ChatCoreService<'a> {
             if connection.provider != ChatProviderKind::WechatIlink
                 && !super::whatsapp::is_cloud(&connection)
                 && cursor.is_none()
-                && let Some(ms) = page
-                    .items
-                    .iter()
-                    .filter_map(super::interaction::inbound_ms)
-                    .max()
+                && let Some(ms) = (if retained {
+                    verified_inbound
+                } else {
+                    page.items
+                        .iter()
+                        .filter_map(super::interaction::inbound_ms)
+                        .max()
+                })
             {
                 changes::inbound_time(admin.store.pool(), scope, external_thread_key, ms)
                     .await
@@ -635,16 +841,17 @@ impl<'a> ChatCoreService<'a> {
             &mut page.items,
         )
         .await?;
-        if super::whatsapp::is_cloud(&connection) {
+        if retained || super::whatsapp::is_cloud(&connection) {
             for message in &mut page.items {
                 if !message.deleted && message.text.is_empty() && message.attachments.is_empty() {
                     message.text = "[附件不可用]".to_owned();
                 }
             }
         }
-        self.read_fence(&connection, provider_revision).await?;
+        self.authority_fence(&connection, provider_revision, ChatAccess::Read)
+            .await?;
         page.next_cursor = Self::wrap_cursor(&scope, page.next_cursor);
-        Ok(page)
+        Ok((page, history_epoch))
     }
 
     /// Read-only exact-content reconciliation for a current fenced binding.
@@ -806,7 +1013,7 @@ impl<'a> ChatCoreService<'a> {
             return Err(ChatCoreError::Conflict("integration_changed"));
         }
         let (adapter, auth, provider_revision) =
-            resolve_adapter_and_auth(self.state, &connection).await?;
+            resolve_adapter_and_auth(self.state, &connection, ChatAccess::Verified).await?;
         Self::validate_expected(&connection, provider_revision, expected)?;
         let policy = chat_provider_policy(connection.provider, connection.channel).ok_or(
             ChatCoreError::CapabilityUnsupported("provider_channel_pair"),
@@ -868,6 +1075,16 @@ impl<'a> ChatCoreService<'a> {
             external_thread_key: external_thread_key.to_owned(),
             text: text.to_owned(),
             idempotency_key: request_id.to_string(),
+        };
+        let instagram_transcript = if getrich_db::chat::instagram::applies(&connection) {
+            let crypto = self
+                .state
+                .crypto
+                .as_ref()
+                .ok_or(ChatCoreError::UpstreamUnavailable)?;
+            Some((crypto, &connection, &cmd))
+        } else {
+            None
         };
         let window = changes::window(admin.store.pool(), &connection, external_thread_key)
             .await
@@ -948,6 +1165,7 @@ impl<'a> ChatCoreService<'a> {
                                 .is_some_and(ChatCoreError::is_definitely_not_sent),
                         getrich_db::chat::send_intents::ChatSendEffects {
                             cloud_template: false,
+                            instagram_transcript,
                             cloud_transcript: super::whatsapp::is_cloud(&connection)
                                 .then_some((&connection, text)),
                             media: attachment_id.zip(

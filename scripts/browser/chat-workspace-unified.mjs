@@ -128,6 +128,12 @@ audit: try {
   const draftIdentityAudit = process.argv.includes('--draft-identity');
   const interactionAudit = process.argv.includes('--chat-interactions');
   const mediaAudit = process.argv.includes('--chat-media');
+  const downloadQueries = [];
+  const releaseOldDownload = Promise.withResolvers();
+  let pendingDownload;
+  let imageWithdrawn = false;
+  let denyNote = false;
+  let historyUnverified = false;
   const uploads = [];
   let failFirstUpload = true;
   let videoBytes;
@@ -147,8 +153,17 @@ audit: try {
   const mediaFiles = [
     ['photo.png', 'image/png'], ['note.txt', 'text/plain'], ['voice.wav', 'audio/wav'], ['clip.mp4', 'video/mp4'],
   ].map(([filename, mediaType], index) => ({ filename, mediaType, id: '77777777-7777-4777-8777-77777777777' + index }));
-  const profileAudit = process.argv.includes('--chat-profiles');
+  const pendingInstagramAudit = process.argv.includes('--pending-instagram');
+  const instagramRecoveryAudit = process.argv.includes('--instagram-recovery');
+  const instagramHistoryAudit = process.argv.includes('--instagram-history') || instagramRecoveryAudit;
+  let instagramHead = 0;
+  let holdInstagramHead = false;
+  const releaseInstagramHead = Promise.withResolvers();
+  const profileAudit = process.argv.includes('--chat-profiles') || pendingInstagramAudit;
   const profileBatches = [];
+  let profileGrid = false;
+  let resetInstagramProfile = false;
+  const releaseProfiles = Promise.withResolvers();
   const fixturePhoto = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const syncAudit = process.argv.includes('--chat-sync');
   const wechatAudit = process.argv.includes('--wechat-chat');
@@ -165,7 +180,7 @@ audit: try {
   const layoutAudit = process.argv.includes('--chat-layout');
   const stars = new Set();
   let failNextStar = false;
-  const providerLabelsAudit = process.argv.includes('--provider-labels') || profileAudit || syncAudit || mediaAudit || interactionAudit || wechatAudit || layoutAudit;
+  const providerLabelsAudit = process.argv.includes('--provider-labels') || instagramHistoryAudit || profileAudit || syncAudit || mediaAudit || interactionAudit || wechatAudit || layoutAudit;
   const legacyCapabilitiesAudit = process.argv.includes('--legacy-capabilities');
   const providerUnavailableAudit = process.argv.includes('--provider-unavailable');
   const providerAudit = process.argv.includes('--provider-connections') || partialProviderAudit || gapAudit ||
@@ -222,19 +237,22 @@ audit: try {
     connectionId, provider, channel, displayName,
     ...(syncAudit ? { changeRevision: index === 0 ? Math.min(changeRevision, 2) :
       connectionId === cloudConnectionId ? Math.max(0, changeRevision - 2) : Number(index === 2 && changeRevision > 2) } : {}),
+    ...(instagramRecoveryAudit ? { changeRevision: index === 1 ? changeRevision : 0 } : {}),
     accountSubject: null, workspaceId: '99999999-9999-4999-8999-999999999999',
     providerAccountId: 'same-account', providerIntegrationRef: provider === 'wechat_ilink' ? 'wechat-bot' : provider,
     nativeAccountRef: index === 0 || index === 1 ? 'verified-same-business' : null,
     ...(connectionId === cloudConnectionId ? { nativeAccountRef: '80001', providerAccountId: '80001', providerIntegrationRef: 'meta-whatsapp' } : {}),
     avatarUrl: null, authGeneration: index === 1 ? metaAuthGeneration : 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', configurationRevision: index === 2 ? nativeRevision : index === 1 ? metaRevision : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     enabled: index !== 4 && !(index === 2 && nativeDisabled) && !(providerUnavailableAudit && index === 1), authorizationState: 'authorized',
-    connectionState: index === 4 || (index === 2 && nativeDisabled) || (providerUnavailableAudit && index === 1) ? 'disabled' : 'connected',
+    connectionState: index === 4 || (index === 2 && nativeDisabled) || (providerUnavailableAudit && index === 1)
+      ? 'disabled' : pendingInstagramAudit && index === 1 ? 'pending_verification' : 'connected',
     createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
     capabilities: {
       ...(profileAudit ? { participantProfile: provider === 'meta' } : {}),
-      textReply: index !== 3, historyPagination: index !== 1,
+      textReply: index !== 3, historyPagination: index !== 1 || instagramHistoryAudit,
       archiveConversation: false, editMessage: false, fileAttachments: false, imageAttachments: false,
       ...(interactionAudit ? { quoteReply: index !== 0, quickReplyLimit: 13, markSeen: index === 0 || index === 1 } : {}),
+      ...(instagramHistoryAudit && index === 1 ? { quoteReply: true } : {}),
       ...(connectionId === cloudConnectionId ? { quoteReply: true, quickReplyLimit: 0, markSeen: true } : {}),
       ...(mediaAudit ? { imageAttachments: true, audioAttachments: true, videoAttachments: true,
         fileAttachments: channel !== 'instagram', attachmentMaxBytes: 10485760 } : {}),
@@ -243,7 +261,7 @@ audit: try {
       ...(!legacyCapabilitiesAudit ? {
         listArchived: provider !== 'meta' && provider !== 'wechat_ilink', manualSendReconciliation: provider !== 'native_website',
         internalMarkRead: provider === 'native_website',
-        recentHistoryLimit: provider === 'meta' && channel === 'instagram' ? 20 : null,
+        recentHistoryLimit: provider === 'meta' && channel === 'instagram' && !instagramHistoryAudit ? 20 : null,
         unreadCounts: provider !== 'wechat_ilink' && !(provider === 'meta' && channel === 'instagram'),
       } : {}),
     },
@@ -328,7 +346,7 @@ audit: try {
       }
       return reply(200, { matches: [], hasConflict: false });
     }
-    if (syncAudit && path.endsWith('/chat/connections/changes')) {
+    if ((syncAudit || instagramRecoveryAudit) && path.endsWith('/chat/connections/changes')) {
       const { cursor } = JSON.parse(request.postData);
       if (cursor === String(changeRevision)) await wait(200);
       return reply(200, { cursor: String(changeRevision) });
@@ -349,6 +367,14 @@ audit: try {
         return reply(201, { ...mediaFiles.find((row) => row.filename === q.filename), byteSize: 7 });
       }
       const media = mediaFiles.find((row) => row.id === q.id);
+      downloadQueries.push(q);
+      if (denyNote && media.filename === 'note.txt') return reply(403, { error: 'inbox_conversation_unavailable' });
+      if (imageWithdrawn && media.filename === 'photo.png') return reply(404, { error: 'inbox_conversation_unavailable' });
+      const hold = q.connectionId === responses[1][0] && media.filename === 'note.txt' && !pendingDownload;
+      if (hold) {
+        pendingDownload = Promise.withResolvers();
+        await releaseOldDownload.promise;
+      }
       const binary = media.mediaType === 'image/png'
         ? 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAwUBAScY42YAAAAASUVORK5CYII='
         : media.mediaType === 'audio/wav' ? silence.toString('base64')
@@ -356,7 +382,9 @@ audit: try {
         : Buffer.from('fixture note body').toString('base64');
       return call('Fetch.fulfillRequest', { requestId, responseCode: 200, body: binary,
         responseHeaders: [{ name: 'content-type', value: 'application/octet-stream' },
-          { name: 'x-chat-media-type', value: media.mediaType }] });
+          { name: 'x-chat-media-type', value: media.mediaType }] }).catch(error => {
+          if (!hold || !/Invalid (?:InterceptionId|requestId)|No resource with given identifier|Invalid state for continue intercepting/i.test(error?.message ?? '')) throw error;
+        }).finally(() => { if (hold) pendingDownload.resolve(); });
     }
     if (providerAudit && path.startsWith('/api/account/chat/connections/')) {
       const body = request.postData ? JSON.parse(request.postData) : {};
@@ -378,9 +406,26 @@ audit: try {
       }
       if (path.endsWith('/participant') && profileAudit) {
         if (connection.channel === 'facebook') return reply(403, { error: 'permission_missing' });
+        if (resetInstagramProfile) return reply(200, { externalId: 'shared-person', displayName: 'New visitor' });
+        if (profileGrid) {
+          await releaseProfiles.promise;
+          const peer = body.externalThreadKey;
+          if (peer === 'peer-39') return reply(403, { error: 'permission_missing' });
+          return reply(200, { externalId: peer, displayName: 'Name ' + peer, avatarUrl: fixturePhoto });
+        }
         return reply(200, { externalId: 'shared-person', displayName: 'Meta visitor', username: 'scoped_handle', avatarUrl: fixturePhoto });
       }
       if (path.endsWith('/conversations')) {
+        if (profileGrid && connection.connectionId === responses[1][0]) {
+          const items = Array.from({ length: 40 }, (_, i) => ({
+            connectionId: connection.connectionId, provider: 'meta', channel: 'instagram',
+            externalAccountId: connection.providerAccountId, externalThreadKey: 'peer-' + i,
+            participantId: 'peer-' + i, participantUsername: 'customer_' + i,
+            participantName: null, participantAvatar: null, archived: false, unreadCount: 0,
+            updatedAt: new Date(Date.UTC(2026, 6, 1) - i * 60000).toISOString(),
+          }));
+          return reply(200, { items, hasMore: false, nextCursor: null });
+        }
         if (partialProviderAudit) {
           if (connection.provider === 'meta' && !body.archived) return reply(503, { error: 'provider_unavailable' });
           if (partialBlank) return reply(200, { items: [], hasMore: false, nextCursor: null });
@@ -487,12 +532,48 @@ audit: try {
           deliveryStatus: outgoing ? offset ? 'read' : 'delivered' : 'sent',
         })), hasMore: false, nextCursor: null, replyWindow: { state: 'open', expiresAtMs: cloudTime + 86340000 } });
       }
+      if (path.endsWith('/messages') && (process.argv.includes('--provider-labels') || instagramHistoryAudit) &&
+          connection.provider === 'meta' && connection.channel === 'instagram') {
+        if (instagramRecoveryAudit && body.cursor && !instagramHead) {
+          return reply(403, { error: 'chat_permission_denied' });
+        }
+        // Overlapping pages include a retraction alongside an older copy of a live message.
+        if (body.cursor === 'older-7') instagramHead = 4; // Another withdrawal races the continuation.
+        const [start, count, nextCursor] = !instagramHistoryAudit ? [0, 20, null]
+          : body.cursor === 'older-4' ? [2, 4, 'older-2']
+          : body.cursor === 'older-2' ? [0, 2, null]
+          : body.cursor === 'older-7' ? [2, 5, null]
+          : body.cursor === 'older-8' ? [2, 6, null]
+          : [4 + instagramHead, 20, 'older-' + (4 + instagramHead)];
+        const items = Array.from({ length: count }, (_, offset) => start + offset).map(index => ({
+          connectionId: connection.connectionId, channel: connection.channel, provider: connection.provider,
+          externalThreadKey: body.externalThreadKey, externalMessageId: 'ig-history-' + index,
+          messageId: null, text: body.cursor === 'older-4' && index === 5 ? 'Stale duplicate' : 'Instagram history ' + index,
+          attachments: [], deliveryStatus: 'delivered',
+          ...((body.cursor && index === 4) || (instagramHead !== 0 && instagramHead !== 2 && index === 10)
+            ? { deleted: true, echo: true, canQuote: true } : {}),
+          direction: instagramHead === 2 && index === 10 ? 'outbound' : 'inbound',
+          visibility: 'public', sentAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+        }));
+        const snapshot = { items, hasMore: Boolean(nextCursor), nextCursor,
+          ...(instagramHistoryAudit ? { historyEpoch: String(Math.max(0, instagramHead - 2)) } : {}) };
+        if (holdInstagramHead && !body.cursor) {
+          holdInstagramHead = false;
+          await releaseInstagramHead.promise;
+        }
+        return reply(200, snapshot);
+      }
+      if (historyUnverified && path.endsWith('/messages')) return reply(409, { error: 'chat_connection_unverified' });
       if (path.endsWith('/messages')) return reply(200, { items: [{
         connectionId: connection.connectionId, channel: connection.channel, provider: connection.provider,
         externalThreadKey: body.externalThreadKey, externalMessageId: 'same-message',
         messageId: connection.provider === 'native_website' ? '66666666-6666-4666-8666-666666666666' : null,
         text: 'History from ' + connection.displayName + (syncAudit ? ' v' + connection.changeRevision : ''),
-        attachments: mediaAudit && connection.channel === 'website' ? mediaFiles : [], deliveryStatus: syncAudit && connection.changeRevision === 1 ? 'read' : 'delivered',
+        attachments: mediaAudit && connection.channel === 'website' ? mediaFiles :
+          mediaAudit && connection.connectionId === responses[1][0] ? [mediaFiles[0], {
+            ...mediaFiles[1], filename: pendingDownload ? 'renewed.txt' : 'note.txt',
+          }] : [],
+        deliveryStatus: syncAudit && connection.changeRevision === 1 ? 'read' : 'delivered',
         direction: syncAudit ? 'outbound' : 'inbound', visibility: 'public', sentAt: '2026-01-01T00:00:00Z',
       }], hasMore: false, nextCursor: null });
       if (path.endsWith('/mark-read')) {
@@ -634,6 +715,103 @@ audit: try {
     const meta = responses[1][0];
     await call('Page.navigate', { url: BASE_URL + (draftIdentityAudit
       ? '/app/chat?conversation=' + encodeURIComponent(meta + ':same-thread') : '/app/chat') });
+    if (instagramHistoryAudit) {
+      const row = `document.querySelector('[data-chat-row-key="${meta}:same-thread"]')`;
+      const older = "[...document.querySelectorAll('.cx-thread button')].find(b=>b.textContent.trim()==='加载更早消息'&&!b.disabled)";
+      const rows = "[...document.querySelectorAll('.cx-thread .cx-turn-row')]";
+      const checkHistory = async (start, end, deleted) => {
+        await until(`${rows}.at(-1)?.innerText.includes('Instagram history ${end}') && ${rows}.length >= ${end - start + 1}`);
+        const actual = await evaluate(`${rows}.map(row=>row.innerText.match(/Instagram history [0-9]+|消息已删除/)?.[0])`);
+        assert.deepEqual(actual, Array.from({ length: end - start + 1 }, (_, i) =>
+          deleted.includes(i + start) ? '消息已删除' : 'Instagram history ' + (i + start)));
+        assert.ok(!await evaluate(`${rows}.some(row=>row.innerText.includes('消息已删除') &&
+          row.querySelector('[data-chat-echo], [aria-label=引用回复], [aria-label=翻译消息]'))`));
+      };
+      const refresh = async () => {
+        instagramHead++;
+        await evaluate(`import('/src/services/chat/cache.ts').then(m=>m.refreshChatConnection('${meta}','same-thread'))`);
+      };
+      await until(row);
+      await evaluate(row + '.click()');
+      await checkHistory(4, 23, []);
+      assert.ok(!await evaluate("document.body.innerText.includes('最近 20 条消息')"));
+      await until(older);
+      await evaluate(older + '.click()');
+      if (instagramRecoveryAudit) {
+        await until("document.body.innerText.includes('渠道权限不足') && !document.body.innerText.includes('Instagram history 23')");
+        // The next valid head is authoritative, even without rotating the connection.
+        await refresh();
+        await checkHistory(5, 24, [10]);
+        await until(older);
+        assert.ok(!await evaluate("document.body.innerText.includes('渠道权限不足')"));
+        const unrelated = () => unifiedRequests.filter(({path, body}) =>
+          body.connectionId !== meta && /\/(messages|conversations)$/.test(path)).length;
+        const before = unrelated();
+        // No notification, no directory revision change. The visible thread
+        // was a cache hit only milliseconds ago when the outage began.
+        await evaluate("window.dispatchEvent(new Event('offline'))");
+        instagramHead++;
+        await evaluate("window.dispatchEvent(new Event('online'))");
+        await checkHistory(6, 25, [10]);
+        await call('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await evaluate("window.dispatchEvent(new Event('blur'))");
+        instagramHead++;
+        await evaluate("window.dispatchEvent(new Event('focus'))");
+        await checkHistory(7, 26, [10]);
+        // No toast or sound is needed: a new revision from /changes must
+        // refresh the open thread and only the matching list.
+        instagramHead++;
+        changeRevision++;
+        await checkHistory(8, 27, [10]);
+        // A read started before losing focus cannot prove catch-up.
+        holdInstagramHead = true;
+        await evaluate(`import('/src/services/chat/cache.ts').then(m=>m.refreshChatConnection('${meta}','same-thread'))`);
+        for (let i = 0; i < 100 && holdInstagramHead; i++) await wait(30);
+        assert.ok(!holdInstagramHead);
+        await evaluate("window.dispatchEvent(new Event('blur'))");
+        instagramHead++;
+        await evaluate("window.dispatchEvent(new Event('focus'))");
+        releaseInstagramHead.resolve();
+        await checkHistory(9, 28, [10]);
+        assert.equal(unrelated(), before, 'foreground catch-up must not poll unrelated accounts');
+        console.log('Instagram recovers the active thread after a denied continuation, missed event, reconnect and desktop focus.');
+        break audit;
+      }
+      await checkHistory(2, 23, [4]);
+      await refresh();
+      await checkHistory(2, 24, [4, 10]);
+      await until(older);
+      await evaluate(older + '.click()');
+      await checkHistory(0, 24, [4, 10]);
+      await refresh();
+      await checkHistory(0, 25, [4, 10]);
+      assert.ok(!await evaluate(older));
+      // The server removed an older row absent from the refreshed head.
+      await refresh();
+      await checkHistory(7, 26, [10]);
+      await until(older);
+      await evaluate(older + '.click()');
+      await checkHistory(8, 27, [10]);
+      await until(older);
+      await evaluate(older + '.click()');
+      await checkHistory(2, 27, [4, 10]);
+      assert.ok(!await evaluate(older));
+      assert.deepEqual(unifiedRequests.filter(({ path, body }) => path.endsWith('/messages') && body.cursor)
+        .map(({ body }) => body.cursor), ['older-4', 'older-2', 'older-7', 'older-8']);
+      await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+      await until("!document.body.innerText.includes('Instagram history 27')");
+      holdInstagramHead = true;
+      await refresh();
+      await evaluate(row + '.click()');
+      for (let i = 0; i < 100 && holdInstagramHead; ++i) await wait(20);
+      assert.equal(holdInstagramHead, false);
+      assert.ok(!await evaluate("document.body.innerText.includes('Instagram history 27')"),
+        'invalidated inactive history must not flash while its replacement is loading');
+      releaseInstagramHead.resolve();
+      await checkHistory(9, 28, [10]);
+      console.log('Instagram stored history pages beyond 20, retains its cursor across refresh and preserves retractions.');
+      break audit;
+    }
     if (layoutAudit) {
       const resize = async (width, height) => {
         await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -817,7 +995,10 @@ audit: try {
       const row = (index) => 'document.querySelector(' + JSON.stringify('[data-chat-row-key="' + responses[index][0] + ':same-thread"]') + ')';
       const calls = () => unifiedRequests.filter(({ path }) => path.endsWith('/participant'));
       await until(row(0) + "?.innerText.includes('Linked visitor')");
-      assert.equal(calls().length, 0, 'loading the list must not fan out to Meta');
+      const photo = 'img[src="' + fixturePhoto + '"]';
+      await until(row(1) + '?.querySelector(' + JSON.stringify(photo) + ')?.naturalWidth === 1');
+      assert.deepEqual(calls().map(r => r.body.connectionId), [meta], 'only visible Instagram profiles are prefetched');
+      assert.ok(!unifiedRequests.some(r => r.path.endsWith('/messages') || r.path.endsWith('/mark-read')));
       assert.ok(!await evaluate(row(1) + ".innerText.includes('Linked visitor')"));
       assert.ok(profileBatches.every(batch => batch.length > 0 && batch.length <= 100));
       const keys = profileBatches.flat();
@@ -828,11 +1009,17 @@ audit: try {
       await evaluate("document.querySelector('button[aria-label=联系人信息]').click()");
       await until("document.querySelector('[aria-label=对话信息]')?.innerText.includes('scoped_handle')");
       await assertContextPanelHeader(evaluate, '.cx-detail-head', '联系人信息');
-      const photo = 'img[src="' + fixturePhoto + '"]';
       await until('document.querySelectorAll(' + JSON.stringify(photo) + ').length >= 2');
       await until('document.querySelector(' + JSON.stringify('[aria-label=联系人资料] ' + photo) + ')?.naturalWidth === 1');
       assert.equal(calls().length, 1);
       assert.equal(calls()[0].body.connectionId, meta);
+      if (pendingInstagramAudit) {
+        await until("document.querySelector('.cx-thread')?.innerText.includes('History from')");
+        assert.equal(await evaluate("!!document.querySelector('textarea[aria-label=输入回复], [aria-label=标记星标]')"), false);
+        assert.ok(!receipts().includes(meta), 'preview must not emit a read receipt before webhook verification');
+        console.log('Pending Instagram: inbox, history and participant profile read without enabling writes or read receipts.');
+        break audit;
+      }
       await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
       await until(row(1) + '?.querySelector(' + JSON.stringify(photo) + ')?.naturalWidth === 1');
       await evaluate(row(3) + '.click()');
@@ -849,7 +1036,35 @@ audit: try {
       await until("document.querySelector('[aria-label=联系人资料] .cx-avatar-gradient')?.innerText === 'LV'");
       assert.equal(await evaluate("document.querySelector('[aria-label=联系人资料] .cx-avatar-gradient').getAttribute('style')"), avatarStyle);
       assert.equal(calls().length, 2);
-      console.log('Scoped CRM matching, on-demand profile, shared avatar, and picture/permission fallback passed.');
+      await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+      await until("document.querySelector('[aria-label=刷新会话]')");
+      await evaluate(`document.querySelector('[aria-label=聊天账号筛选] [data-workspace-row="${meta}"]').click()`);
+      profileGrid = true;
+      await evaluate("document.querySelector('[aria-label=刷新会话]').click()");
+      const peerRow = i => "document.querySelector('[data-chat-row-key=\"" + meta + ":peer-" + i + "\"]')";
+      await until(peerRow(0) + "?.querySelector('strong').innerText === 'customer_0'");
+      const gridCalls = () => calls().slice(2).map(r => r.body.externalThreadKey);
+      for (let i = 0; i < 100 && gridCalls().length < 2; i++) await wait(30);
+      assert.equal(gridCalls().length, 2, 'limit concurrent requests for visible rows');
+      assert.ok(!gridCalls().includes('peer-39'));
+      await evaluate("document.querySelector('.cx-list-scroll').scrollTop = document.querySelector('.cx-list-scroll').scrollHeight");
+      await until(peerRow(39) + "?.querySelector('strong').innerText === 'customer_39'");
+      for (let i = 0; i < 100 && gridCalls().length < 4; i++) await wait(30);
+      assert.equal(gridCalls().length, 4, 'new visible rows replace cancelled work before blocked responses arrive');
+      releaseProfiles.resolve();
+      await until(peerRow(38) + '?.querySelector(' + JSON.stringify(photo) + ')?.naturalWidth === 1');
+      await until(peerRow(39) + "?.querySelector('.cx-avatar-gradient')?.innerText === 'C'");
+      assert.ok(gridCalls().includes('peer-39') && !gridCalls().includes('peer-19'));
+      // The same peer ID and connection under a new grant must not reuse
+      // the previous display name or image, even inside the 5-minute TTL.
+      profileGrid = false;
+      resetInstagramProfile = true;
+      metaAuthGeneration = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+      await evaluate("import('/src/lib/query-client.ts').then(m=>m.appQueryClient.invalidateQueries({queryKey:m.queryKeys.social.connections(m.getActiveCacheScopeKey())}))");
+      await until(row(1) + "?.querySelector('strong').innerText === 'New visitor'");
+      assert.ok(!await evaluate(row(1) + '?.querySelector(' + JSON.stringify(photo) + ')'));
+      assert.ok(calls().some(r => r.body.authGeneration === metaAuthGeneration && r.body.externalThreadKey === 'same-thread'));
+      console.log('Scoped CRM matching, visible Instagram avatars, scroll cancellation and permission fallback passed.');
       break audit;
     }
     if (interactionAudit) {
@@ -915,8 +1130,20 @@ audit: try {
         if (index === 2) {
           await until("document.querySelector('[data-chat-image] img')?.naturalWidth === 1");
           await until("document.body.innerText.includes('voice.wav') && document.body.innerText.includes('clip.mp4')");
+          const imageReads = () => downloadQueries.filter(q => q.connectionId === responses[2][0] && q.id === mediaFiles[0].id).length;
+          const beforeReturn = imageReads();
+          await evaluate("document.querySelector('[aria-label=返回会话列表]').click()");
+          await until("!document.querySelector('[data-chat-image] img')");
+          await evaluate('document.querySelector(' + row + ').click()');
+          await until("document.querySelector('[data-chat-image] img')?.naturalWidth === 1");
+          assert.equal(imageReads(), beforeReturn, 'returning to the same history snapshot should reuse the image');
+          denyNote = true;
+          await evaluate("document.querySelector('[aria-label=\"下载 note.txt\"]').click()");
+          await until("document.body.innerText.includes('附件暂不可用')");
+          denyNote = false;
           await evaluate("document.querySelector('[aria-label=\"预览 note.txt\"]').click()");
           await until("document.body.innerText.includes('fixture note body')");
+          assert.ok(!await evaluate("document.body.innerText.includes('附件暂不可用')"));
           await evaluate("document.querySelector('[aria-label=\"预览 voice.wav\"]').click()");
           await until("document.querySelector('audio[controls]')?.readyState > 0");
           // Use Chromium's own silent canvas recorder for a decodable local fixture.
@@ -978,6 +1205,44 @@ audit: try {
       assert.equal(chatReplyRequests.length, 4);
       assert.equal(chatReplyRequests[0].idempotencyKey, chatReplyRequests[1].idempotencyKey);
       assert.equal(chatReplyRequests[0].attachmentId, chatReplyRequests[1].attachmentId);
+      // The same message, file and thread remain visible after reauthorization.
+      // An old response must not save anything under the new authority.
+      const peerRow = JSON.stringify('[data-chat-row-key="' + meta + ':same-thread"]');
+      await evaluate('document.querySelector(' + peerRow + ').click()');
+      await until("document.querySelector('[data-chat-image] img')?.naturalWidth === 1");
+      const oldImage = await evaluate("document.querySelector('[data-chat-image] img').src");
+      await evaluate(`(() => {
+        window.savedChatFiles = [];
+        document.addEventListener('click', e => {
+          if (e.target instanceof HTMLAnchorElement && e.target.download) {
+            e.preventDefault();
+            window.savedChatFiles.push(e.target.download);
+          }
+        }, true);
+        document.querySelector('[aria-label="下载 note.txt"]').click();
+      })()`);
+      for (let i = 0; i < 100 && !pendingDownload; ++i) await wait(30);
+      assert.ok(pendingDownload);
+      metaAuthGeneration = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+      await evaluate("import('/src/lib/query-client.ts').then(m=>m.appQueryClient.invalidateQueries({queryKey:m.queryKeys.social.connections(m.getActiveCacheScopeKey())}))");
+      await until("document.querySelector('[data-chat-image] img')?.naturalWidth === 1 && document.querySelector('[data-chat-image] img').src !== " + JSON.stringify(oldImage));
+      assert.ok(downloadQueries.some(q => q.authGeneration === metaAuthGeneration && q.id === mediaFiles[0].id));
+      releaseOldDownload.resolve();
+      await pendingDownload.promise;
+      await evaluate("document.querySelector('[aria-label=\"下载 renewed.txt\"]').click()");
+      await until("window.savedChatFiles.includes('renewed.txt')");
+      assert.deepEqual(await evaluate('window.savedChatFiles'), ['renewed.txt']);
+      assert.ok(downloadQueries.some(q => q.authGeneration === metaAuthGeneration && q.id === mediaFiles[1].id));
+      imageWithdrawn = true;
+      await evaluate("document.querySelector('[aria-label=\"下载 photo.png\"]').click()");
+      await until("document.body.innerText.includes('附件暂不可用')");
+      assert.ok(!await evaluate("document.querySelector('[data-chat-image] img')"));
+      assert.deepEqual(await evaluate('window.savedChatFiles'), ['renewed.txt'], 'preview bytes cannot bypass a withdrawn file');
+      historyUnverified = true;
+      await evaluate(`import('/src/lib/query-client.ts').then(m=>m.appQueryClient.invalidateQueries({
+        queryKey:m.queryKeys.social.connectionMessagesScope(m.getActiveCacheScopeKey(),${JSON.stringify(meta)})
+      }))`);
+      await until("!document.querySelector('[aria-label=\"下载 renewed.txt\"]')");
       console.log('Chat media validated scoped binary transfers, image and text previews, platform file filters and attachment-only sends.');
       break audit;
     }
@@ -1126,7 +1391,7 @@ audit: try {
       assert.ok(await evaluate(`document.querySelector(${JSON.stringify(metaRow)}).innerText.includes('Meta 官方')`));
       await evaluate(`document.querySelector(${JSON.stringify(metaRow)}).click()`);
       await until("document.querySelector('.cx-visitor')?.innerText.includes('Meta 官方')");
-      await until("document.body.innerText.includes('最近 20 条消息') && document.body.innerText.includes('回复须符合平台规定的时限')");
+      await until("document.body.innerText.includes('Instagram 仅提供此会话最近 20 条消息的详情') && document.body.innerText.includes('回复须符合平台规定的时限')");
       assert.ok(!unifiedRequests.some(({ body, path }) => path.endsWith('/messages') && body.connectionId === responses[0][0]));
       assert.ok(!unifiedRequests.some(({ body, path }) => path.endsWith('/conversations') && body.connectionId === meta && body.archived));
       const cadence = await evaluate(`Promise.all([import('/src/services/chat/cache.ts'),import('/src/lib/query-client.ts')]).then(([chat, cache]) => {
@@ -1157,6 +1422,7 @@ audit: try {
     const refreshDirectory = () => evaluate("import('/src/lib/query-client.ts').then(m=>m.appQueryClient.invalidateQueries({queryKey:m.queryKeys.social.connections(m.getActiveCacheScopeKey())}))");
     await refreshDirectory();
     await until("document.body.innerText.includes('History from Meta Studio') && !!document.querySelector('[aria-label=输入回复]')");
+    assert.equal(await evaluate("document.body.innerText.includes('最近 20 条消息')"), false, 'Short Instagram threads should not imply that history is missing');
     for (let i = 0; i < 60 && !unifiedRequests.some(({ body })=>body.connectionId===meta&&body.configurationRevision===metaRevision); i++) await wait(50);
     assert.ok(unifiedRequests.some(({ body })=>body.connectionId===meta&&body.configurationRevision===metaRevision));
     await until("document.body.innerText.includes('History from Meta Studio') && !!document.querySelector('[aria-label=输入回复]')");

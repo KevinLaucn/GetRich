@@ -193,15 +193,60 @@ pub async fn apply_event(
     if event.kind == Kind::MessageDeleted
         && let (Some(thread), Some(mid)) = (&event.external_thread_key, &event.external_message_id)
     {
-        sqlx::query("UPDATE facai.chat_attachments SET expires_at=now(), retiring=true,sealed_source=NULL
-             WHERE workspace_id=$1 AND connection_id=$2 AND auth_generation=$3 AND thread_key=$4 AND remote_mid_hash=$5")
-            .bind(workspace).bind(connection).bind(generation).bind(thread).bind(key(mid)).execute(&mut **tx).await?;
+        retire_media(tx, (workspace, connection, generation), thread, &[key(mid)]).await?;
     }
     bump(tx, workspace, connection).await?;
     Ok(received)
 }
 
 type Scope = (Uuid, Uuid, Uuid);
+
+// Remember the removal under the actual account even after a credential
+// change. Delivery, quote and reply evidence stays generation-specific.
+async fn retire_media(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: Scope,
+    thread: &str,
+    mids: &[Vec<u8>],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("WITH removed AS (
+        UPDATE facai.chat_message_state s SET deleted_media_scope=c.media_scope
+        FROM facai.chat_connections c
+        WHERE c.workspace_id=$1 AND c.connection_id=$2 AND c.auth_generation=$3
+          AND s.workspace_id=$1 AND s.connection_id=$2 AND s.auth_generation=$3
+          AND s.thread_hash=sha256(convert_to($4,'UTF8')) AND s.message_hash=ANY($5::bytea[]) AND s.deleted
+        RETURNING s.message_hash,s.deleted_media_scope
+      ) UPDATE facai.chat_attachments a SET expires_at=now(),retiring=true,sealed_source=NULL
+        FROM removed r WHERE a.workspace_id=$1 AND a.connection_id=$2 AND a.thread_key=$4
+        AND a.remote_mid_hash=r.message_hash AND (a.auth_generation=$3 OR a.archive_scope=r.deleted_media_scope)")
+        .bind(scope.0).bind(scope.1).bind(scope.2).bind(thread).bind(mids).execute(&mut **tx).await?;
+    Ok(())
+}
+
+pub(super) async fn mark_deleted(
+    tx: &mut Transaction<'_, Postgres>,
+    connection: &ChannelConnection,
+    thread: &str,
+    tombstones: &[Vec<u8>],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO facai.chat_message_state AS m(workspace_id,connection_id,auth_generation,thread_hash,message_hash,deleted)
+        SELECT $1,$2,$3,$4,h,true FROM (SELECT DISTINCT unnest($5::bytea[]) AS h) ids
+        ON CONFLICT(workspace_id,connection_id,auth_generation,thread_hash,message_hash)
+        DO UPDATE SET deleted=true,sealed_interaction=NULL WHERE NOT m.deleted")
+        .bind(connection.workspace_id).bind(connection.connection_id).bind(connection.auth_generation).bind(key(thread)).bind(tombstones)
+        .execute(&mut **tx).await?;
+    retire_media(
+        tx,
+        (
+            connection.workspace_id,
+            connection.connection_id,
+            connection.auth_generation,
+        ),
+        thread,
+        tombstones,
+    )
+    .await
+}
 pub async fn inbound_time<'a>(
     db: impl sqlx::Executor<'a, Database = Postgres>,
     scope: Scope,
@@ -307,6 +352,7 @@ pub async fn merge_history(
     let mut tombstones = vec![];
     let cloud = connection.provider == getrich_core::chat::ChatProviderKind::Meta
         && connection.channel == getrich_core::chat::ChatChannel::Whatsapp;
+    let instagram = super::instagram::applies(connection);
     for (index, delivery, deleted, delivered_ms, read_ms, echo, observed, secret, received) in
         evidence
     {
@@ -331,10 +377,13 @@ pub async fn merge_history(
         {
             secrets[(index - 1) as usize] = secret;
             message.echo = echo.unwrap_or(false) && message.direction == MessageDirection::Outbound;
-            // Cloud history outlives its credentials. A delivery status for
-            // an older message alone cannot confer fresh quote authority.
+            // Only a verified current poll, inbound event or observation under
+            // this generation can grant quote authority for retained history.
             message.can_quote = connection.capabilities.quote_reply
-                && (!cloud || received || observed == Some(true))
+                && ((!cloud && !instagram)
+                    || (instagram && message.can_quote)
+                    || received
+                    || observed == Some(true))
                 && message.external_message_id.len() <= 1024
                 && getrich_core::chat::interaction::bounded(&message.external_message_id, 1024);
             if message.can_quote && !observed.unwrap_or(false) {
@@ -359,11 +408,9 @@ pub async fn merge_history(
     // History can expose a deletion before the webhook arrives. Invalidate a
     // previously observed quote target even for a different open client.
     if !tombstones.is_empty() {
-        sqlx::query("INSERT INTO facai.chat_message_state AS m(workspace_id,connection_id,auth_generation,thread_hash,message_hash,deleted)
-            SELECT $1,$2,$3,$4,h,true FROM (SELECT DISTINCT unnest($5::bytea[]) AS h) ids
-            ON CONFLICT(workspace_id,connection_id,auth_generation,thread_hash,message_hash)
-            DO UPDATE SET deleted=true,sealed_interaction=NULL WHERE NOT m.deleted")
-            .bind(connection.workspace_id).bind(connection.connection_id).bind(connection.auth_generation).bind(key(thread)).bind(tombstones).execute(pool).await?;
+        let mut tx = pool.begin().await?;
+        mark_deleted(&mut tx, connection, thread, &tombstones).await?;
+        tx.commit().await?;
     }
     if !fresh.is_empty() {
         sqlx::query("INSERT INTO facai.chat_message_state AS m(workspace_id,connection_id,auth_generation,thread_hash,message_hash,observed)

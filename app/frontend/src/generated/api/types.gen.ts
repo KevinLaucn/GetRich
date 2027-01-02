@@ -422,6 +422,7 @@ export type ChatConnectionMessagesRequest = {
 
 export type ChatConnectionMessagesResponse = {
     hasMore: boolean;
+    historyEpoch?: string | null;
     items: Array<ChatMessage>;
     nextCursor?: string | null;
     replyWindow?: null | ReplyWindow;

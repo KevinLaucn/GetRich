@@ -1067,7 +1067,10 @@ pub async fn meta_instagram_oauth_callback(
         if saved.config_id.is_none() {
             return callback_error("meta_not_configured");
         }
-        let Ok(token) = exchange_instagram_code(&http, &app_id, &app_secret, &code).await else {
+        let Ok(token) =
+            exchange_instagram_code(&http, &app_id, &app_secret, &pending.redirect_uri, &code)
+                .await
+        else {
             return callback_error("instagram_code_exchange_failed");
         };
         let grant =

@@ -4,6 +4,18 @@ import {
 } from '@/lib/query-client';
 import type { ChatConnectionsResponse, WorkspaceNotificationPayload } from '@/services/http-client';
 
+// An explicit change can mean a withdrawal. Preserve an open thread while
+// reconciling, but never paint an invalidated snapshot on the next open.
+// This also covers cross-window invalidations and leaving mid-refresh.
+const historyCache = appQueryClient.getQueryCache();
+const stopHistoryWatch = historyCache.subscribe((event) => {
+  if (event.type !== 'observerRemoved' && !(event.type === 'updated' && event.action.type === 'invalidate')) return;
+  const { query } = event;
+  if (query.queryKey[0] === 'social' && query.queryKey[1] === 'connectionMessages' &&
+      query.state.isInvalidated && !query.getObserversCount()) historyCache.remove(query);
+});
+if (import.meta.hot) import.meta.hot.dispose(stopHistoryWatch);
+
 // Transport health is not provider health. Slow the bounded polling fallback
 // only for a connection that recently delivered an actual notification while
 // the foreground stream is open. Desktop/unknown providers remain on 30s.

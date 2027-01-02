@@ -10,6 +10,9 @@ use getrich_db::{
 };
 use uuid::Uuid;
 
+#[path = "chat_changes/instagram.rs"]
+mod instagram;
+
 #[tokio::test]
 #[ignore = "requires isolated migrated GETRICH_CHAT_CORE_TEST_DB_URL"]
 async fn receipts_reconcile_out_of_order_and_never_cross_identity() {
@@ -197,11 +200,28 @@ async fn receipts_reconcile_out_of_order_and_never_cross_identity() {
             .await
             .unwrap()
     );
+    // A deletion observed by history first must also retire the R2 pointer,
+    // even if no subsequent webhook is delivered.
+    let file = Uuid::new_v4();
+    sqlx::query("INSERT INTO facai.chat_attachments(workspace_id,connection_id,auth_generation,id,thread_key,
+        object_key,filename,media_type,expires_at,remote_mid_hash,content_sha,archive_scope)
+        SELECT workspace_id,connection_id,auth_generation,$2,'peer','fixture','a.txt','text/plain',
+        'infinity',sha256(convert_to('new','UTF8')),repeat('a',64),media_scope FROM facai.chat_connections
+        WHERE connection_id=$1").bind(id).bind(file).execute(&pool).await.unwrap();
     rows[1].deleted = true;
     changes::merge_history(&pool, &conn, "peer", &mut rows)
         .await
         .unwrap();
     assert!(!rows[1].can_quote && !rows[1].echo);
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT retiring AND expires_at<=now() FROM facai.chat_attachments WHERE id=$1"
+        )
+        .bind(file)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
     assert!(
         !changes::check_target(&pool, &conn, "peer", "new")
             .await

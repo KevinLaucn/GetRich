@@ -18,7 +18,7 @@ Instagram 还要确认 [Allow access to messages](https://developers.facebook.co
 | --- | --- | --- |
 | [会话](https://developers.facebook.com/documentation/business-messaging/messenger-platform/conversations) | Page + PSID。按 `after` 续页，`unread_count` 缺失时未知 | IG 账号 + IGSID。会话按 `after` 续页，未读数未知。不能据此推定已读 |
 | 参与人信息 | [PSID](https://developers.facebook.com/documentation/business-messaging/messenger-platform/identity/user-profile) 的 `id,first_name,last_name,profile_pic` | [IGSID](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/user-profile) 的 `name,username,profile_pic` |
-| [历史消息](https://developers.facebook.com/docs/graph-api/reference/message/) | 会话 `/messages` 按游标续页 | [仅最近 20 条有详情](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/conversations-api)，不展示只有 ID 的更早页 |
+| [历史消息](https://developers.facebook.com/docs/graph-api/reference/message/) | 会话 `/messages` 按游标续页 | [仅最近 20 条有详情](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/conversations-api)，更早的正文从已保存历史翻页，无法回填仅有 ID 的消息 |
 | [发送](https://developers.facebook.com/documentation/business-messaging/messenger-platform/send-messages) | `/{page-id}/messages`，`recipient.id=PSID`、`messaging_type=RESPONSE` | `/{ig-user-id}/messages`，`recipient.id=IGSID`。不套用 Page 参数 |
 | 附件发送 | 图片、音频、视频，另可发 PDF、TXT、ZIP | 图片、音频、视频，关闭通用文件 |
 | [消息事件](https://developers.facebook.com/documentation/business-messaging/messenger-platform/webhooks/webhook-events/messages) | `messages`、`message_echoes` | [messages](https://developers.facebook.com/documentation/instagram-platform/webhooks/examples) 含回声和删除，忽略 `is_self` 测试消息 |

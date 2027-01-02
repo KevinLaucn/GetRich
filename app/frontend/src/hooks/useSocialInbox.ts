@@ -18,6 +18,7 @@ import {
   type ApiContractError,
   type ChannelConnection,
   type ChatConnectionsResponse,
+  type ChatConnectionMessagesResponse,
   type ChatProviderKind,
   type ChatConversation,
   type ChatMessage,
@@ -30,7 +31,7 @@ import {
 } from '@/services/http-client';
 import { connectionPrecondition, fetchChatConnections, fetchConnectionConversations, fetchChatHistory, setChatStar, waitForChatChange } from '@/services/chat';
 import { broadcastChatDirectoryChange, chatPollingInterval, chatTransportOpen, chatTransportVersion,
-  refreshChatConnection, refreshChatKeys, subscribeChatTransport } from '@/services/chat/cache';
+  refreshChatConnection, refreshChatKeys, requestChatSync, subscribeChatTransport } from '@/services/chat/cache';
 import { chatCapabilities, chatProviderLabel } from '@/services/chat/capabilities';
 import { initialChatPage, readChatPage, type ChatPageProgress, type ChatPageResult } from '@/services/chat/pagination';
 import { integrationStatuses } from '@/services/integrations/connection-state';
@@ -398,7 +399,10 @@ export const connectionIdentity = (connection: ChannelConnection) =>
   JSON.stringify([connection.connectionId, connection.authGeneration, connection.configurationRevision]);
 export { connectionPrecondition };
 const connectionUsable = (connection: ChannelConnection) => connection.enabled &&
-  connection.connectionState === 'connected' && connection.authorizationState === 'authorized';
+  connection.authorizationState === 'authorized' &&
+  (connection.connectionState === 'connected' ||
+    (connection.provider === 'meta' && connection.channel === 'instagram' &&
+      connection.connectionState === 'pending_verification'));
 const workspaceChannel = (channel: ChatChannel): WorkspaceChatChannel => channel === 'website' ? 'web' : channel;
 
 interface ConnectionListState extends ChatPageProgress {
@@ -686,7 +690,10 @@ export function useSocialInbox(
         const countsKnown = chatCapabilities(connection).unreadCounts && row.unreadCountKnown !== false;
         const projected: WorkspaceChatConversation = {
           accountId: connection.connectionId, id: row.externalThreadKey, connection,
-          name: row.participantName ?? '访客', preview: row.lastMessagePreview ?? '',
+          name: row.channel === 'instagram'
+            ? row.participantName?.trim() || row.participantUsername?.trim().replace(/^@/, '') || '访客'
+            : row.participantName ?? '访客',
+          preview: row.lastMessagePreview ?? '',
           accountUsername: row.accountDisplayName ?? connection.displayName,
           archived: row.archived, starred: row.starred, unread: countsKnown && row.unreadCount > 0,
           unreadCount: countsKnown ? row.unreadCount : undefined,
@@ -758,9 +765,9 @@ export type SocialInboxState = Omit<ReturnType<typeof useLegacySocialInbox>, 'da
 type WorkspaceChatMessage = SocialInboxMessage & { messageId?: string | null; direction?: ChatMessage['direction']; attachments?: ChatMessage['attachments'];
   interaction?: ChatMessage['interaction']; canQuote?: boolean; echo?: boolean;
 };
-type ChatWindow = { replyWindow?: import('@/services/http-client').ReplyWindow | null };
-type WorkspaceChatMessages = Omit<SocialInboxMessages, 'messages'> & ChatWindow & { messages: WorkspaceChatMessage[] };
-interface MessagePageState extends ChatWindow, ChatPageProgress {
+type ChatHistoryMeta = Pick<ChatConnectionMessagesResponse, 'replyWindow' | 'historyEpoch'>;
+type WorkspaceChatMessages = Omit<SocialInboxMessages, 'messages'> & ChatHistoryMeta & { messages: WorkspaceChatMessage[] };
+interface MessagePageState extends ChatHistoryMeta, ChatPageProgress {
   messages: WorkspaceChatMessage[];
 }
 
@@ -768,7 +775,7 @@ const EMPTY_MESSAGES: WorkspaceChatMessage[] = [];
 const historyUnavailable = (error: unknown) => [
   'integration_changed', 'integration_disabled', 'inbox_access_unavailable',
   'inbox_account_unavailable', 'inbox_conversation_unavailable',
-  'login_required', 'request_not_allowed', 'chat_unauthorized', 'chat_permission_denied',
+  'login_required', 'request_not_allowed', 'chat_unauthorized', 'chat_permission_denied', 'chat_connection_unverified',
 ].includes((error as Partial<ApiContractError> | undefined)?.code ?? '');
 
 function combineMessages(
@@ -779,57 +786,56 @@ function combineMessages(
   // Preserve the server's cursor order for ties. In particular Cloud API
   // timestamps have second precision and wamids are not ordered by time.
   for (const message of newer) {
+    const prior = messages.get(message.id);
     messages.delete(message.id);
-    messages.set(message.id, message);
+    messages.set(message.id, retainReceipt(prior, message));
   }
   return Array.from(messages.values()).sort((a, b) => timestamp(a.sentAt ?? '') - timestamp(b.sentAt ?? ''));
 }
 
 // An upstream history replica can lag a previously observed receipt. Keep
 // terminal evidence only within the same scoped conversation, never old text.
-function retainReceipts(previous: MessagePageState | undefined, page: WorkspaceChatMessages) {
-  if (!previous?.messages.length) return page;
-  const known = new Map(previous.messages.map((message) => [message.id, message]));
-  const messages = page.messages.map((message) => {
-    const prior = known.get(message.id);
-    if (!prior || prior.outgoing !== message.outgoing || message.deliveryStatus === 'deleted') return message;
-    if (prior.deliveryStatus === 'deleted') {
-      return { ...message, text: '消息已删除', attachments: [], interaction: undefined, canQuote: false, echo: false, deliveryStatus: 'deleted' };
-    }
-    if (!message.outgoing) return message;
-    const status = message.deliveryStatus;
-    if (status === 'read' || status === 'played') return message;
-    const observed = prior.deliveryStatus;
-    if (observed === 'read' || observed === 'played' ||
-        (status !== 'delivered' && (observed === 'delivered' || observed === 'failed'))) {
-      return { ...message, deliveryStatus: observed };
-    }
-    return message;
-  });
-  return { ...page, messages };
+function retainReceipt(prior: WorkspaceChatMessage | undefined, message: WorkspaceChatMessage): WorkspaceChatMessage {
+  if (!prior || message.deliveryStatus === 'deleted') return message;
+  // A retraction can arrive on either side of a page boundary, even without
+  // the original sender. Never restore the body from a stale duplicate.
+  if (prior.deliveryStatus === 'deleted') return prior;
+  if (!prior.outgoing || !message.outgoing) return message;
+  const status = message.deliveryStatus;
+  if (status === 'read' || status === 'played') return message;
+  const observed = prior.deliveryStatus;
+  if (observed === 'read' || observed === 'played' ||
+      (status !== 'delivered' && (observed === 'delivered' || observed === 'failed'))) {
+    return { ...message, deliveryStatus: observed };
+  }
+  return message;
 }
 
 function updateMessageHistory(
   { first, page, progress }: ChatPageResult<WorkspaceChatMessages>,
   previous: MessagePageState | undefined,
 ): MessagePageState {
-  const fresh = retainReceipts(previous, page);
   if (progress.loadedOlder) {
     // Newer authoritative data beats a duplicate row from an older response.
     return {
       replyWindow: previous?.replyWindow,
-      messages: combineMessages(fresh.messages, previous?.messages ?? EMPTY_MESSAGES),
+      historyEpoch: previous?.historyEpoch,
+      messages: combineMessages(page.messages, previous?.messages ?? EMPTY_MESSAGES),
       ...progress,
     };
   }
 
-  // A terminal head response covers the whole history and may remove old rows.
-  const oldIds = new Set(previous?.messages.map((item) => item.id));
-  const overlap = fresh.messages.some((item) => oldIds.has(item.id));
-  if (!previous?.loadedOlder || !progress.cursor || !fresh.messages.length || !overlap) {
+  // A withdrawal can affect any previously loaded page, outside the head.
+  // Restart from the authoritative head instead of retaining stale content.
+  const known = new Map(previous?.messages.map((item) => [item.id, item]));
+  const fresh = page.messages.map((item) => retainReceipt(known.get(item.id), item));
+  const overlap = fresh.some((item) => known.has(item.id));
+  if (!previous?.loadedOlder || previous.historyEpoch !== first.historyEpoch ||
+      !progress.cursor || !fresh.length || !overlap) {
     return {
       replyWindow: first.replyWindow,
-      messages: combineMessages(EMPTY_MESSAGES, fresh.messages),
+      historyEpoch: first.historyEpoch,
+      messages: combineMessages(EMPTY_MESSAGES, fresh),
       ...progress,
     };
   }
@@ -838,7 +844,7 @@ function updateMessageHistory(
   // moved beyond the head when new messages arrived is still part of history.
   // Keep ties and unknown timestamps conservatively: the provider's cursor
   // may split equal times; matching fresh IDs still replace old values.
-  const boundary = fresh.messages.reduce<number | undefined>((oldest, item) => {
+  const boundary = fresh.reduce<number | undefined>((oldest, item) => {
     if (!item.sentAt) return oldest;
     const when = timestamp(item.sentAt);
     return oldest === undefined || when < oldest ? when : oldest;
@@ -846,7 +852,8 @@ function updateMessageHistory(
   const preserved = previous.messages.filter((item) => boundary === undefined || !item.sentAt || timestamp(item.sentAt) <= boundary);
   return {
     replyWindow: first.replyWindow,
-    messages: combineMessages(preserved, fresh.messages),
+    historyEpoch: first.historyEpoch,
+    messages: combineMessages(preserved, fresh),
     cursor: previous.cursor,
     seenCursors: previous.seenCursors,
     loadedOlder: true,
@@ -869,7 +876,7 @@ export function useSocialInboxMessages(
   );
   const key = JSON.stringify(queryKey);
   const inFlight = useRef<{ key: string; controller: AbortController } | null>(null);
-  const [paging, setPaging] = useState<{ key: string; pending: boolean; error?: unknown }>();
+  const [paging, setPaging] = useState<{ key: string; pending: boolean; error?: unknown; failedAtUpdate?: number }>();
   const read = useCallback((signal: AbortSignal, previous?: ChatPageProgress) =>
     readChatPage<WorkspaceChatMessages>(async (cursor) => {
       signal.throwIfAborted();
@@ -883,6 +890,36 @@ export function useSocialInboxMessages(
   useChatTransportRecovery(() => {
     if (connection && enabled) void refreshChatKeys([queryKey], queryClient);
   });
+  const instagram = enabled && connection?.provider === 'meta' && connection.channel === 'instagram';
+  useEffect(() => {
+    if (!instagram) return;
+    // Desktop windows can lose focus without becoming hidden. A fast return
+    // or reconnection happens inside the cache freshness window, even when a
+    // webhook was missed. Recheck only the open thread and its own inbox.
+    let away = document.hidden || !navigator.onLine;
+    const pause = () => { away = true; };
+    const resume = () => {
+      if (document.hidden || !navigator.onLine) return pause();
+      if (!away || getMemoryCacheScope() !== scope) return;
+      away = false;
+      const workspace = getActiveCacheScopeKey();
+      if (!workspace) return;
+      requestChatSync();
+      void refreshChatKeys([queryKey, queryKeys.social.connectionInboxScope(workspace, connection.connectionId)], queryClient);
+    };
+    window.addEventListener('blur', pause);
+    window.addEventListener('offline', pause);
+    window.addEventListener('focus', resume);
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      window.removeEventListener('blur', pause);
+      window.removeEventListener('offline', pause);
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('online', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [instagram, connection?.connectionId, scope, queryKey, queryClient]);
   const query = useQuery({
     queryKey,
     enabled,
@@ -927,8 +964,14 @@ export function useSocialInboxMessages(
         const previous = queryClient.getQueryState<MessagePageState>(queryKey);
         // A replacement head can reuse the same token for a different page.
         if (previous?.data === base) {
-          queryClient.setQueryData(queryKey, updateMessageHistory(fresh, base),
-            { updatedAt: previous.dataUpdatedAt });
+          if (base.historyEpoch !== fresh.first.historyEpoch || base.historyEpoch !== fresh.page.historyEpoch) {
+            // A retraction raced this continuation. Clear the scoped snapshot
+            // before refetching; the old cursor can no longer extend it.
+            void queryClient.resetQueries({ queryKey, exact: true });
+          } else {
+            queryClient.setQueryData(queryKey, updateMessageHistory(fresh, base),
+              { updatedAt: previous.dataUpdatedAt });
+          }
         }
         setPaging({ key, pending: false });
       },
@@ -936,26 +979,31 @@ export function useSocialInboxMessages(
         if (controller.signal.aborted || inFlight.current !== pending || getMemoryCacheScope() !== scope) return;
         const current = queryClient.getQueryData(queryKey);
         if (current && historyUnavailable(error)) {
+          void queryClient.cancelQueries({ queryKey, exact: true });
           queryClient.setQueryData<MessagePageState>(queryKey, { messages: [], ...initialChatPage });
         } else if (current !== base) {
           setPaging({ key, pending: false });
           return;
         }
-        setPaging({ key, pending: false, error });
+        setPaging({ key, pending: false, error,
+          failedAtUpdate: queryClient.getQueryState(queryKey)?.dataUpdateCount });
       },
     ).finally(() => {
       if (inFlight.current === pending) inFlight.current = null;
     });
   }, [enabled, key, queryClient, queryKey, read, scope]);
 
-  const currentPaging = paging?.key === key ? paging : undefined;
+  // A denied continuation must hide old data immediately, but must not mask
+  // a later successful head refresh under the same authorization.
+  const currentPaging = paging?.key === key && (!paging.error ||
+    paging.failedAtUpdate === queryClient.getQueryState(queryKey)?.dataUpdateCount) ? paging : undefined;
   const error = currentPaging?.error ?? query.error;
   const unavailable = historyUnavailable(error);
   // Accepted provider receipts are a transient view overlay, not stored
   // history. Match on the real remote message ID and retire on observation.
   const [accepted, setAccepted] = useState<Record<string, WorkspaceChatMessage[]>>({});
   const acceptedAuthority = connection ? connectionAuthority(connection) : accountId;
-  const acceptedKey = JSON.stringify([scope, acceptedAuthority, conversationId]);
+  const acceptedKey = JSON.stringify([scope, acceptedAuthority, conversationId, query.data?.historyEpoch]);
   useEffect(() => {
     setAccepted({});
   }, [scope, acceptedAuthority]);
@@ -969,9 +1017,12 @@ export function useSocialInboxMessages(
       return { ...previous, [acceptedKey]: next };
     });
   }, [acceptedKey, query.data?.messages, unavailable]);
-  const messages = useMemo(() => enabled && !unavailable
-    ? combineMessages(accepted[acceptedKey] ?? EMPTY_MESSAGES, query.data?.messages ?? EMPTY_MESSAGES)
-    : EMPTY_MESSAGES, [accepted, enabled, acceptedKey, query.data?.messages, unavailable]);
+  const messages = useMemo(() => {
+    if (!enabled || unavailable) return EMPTY_MESSAGES;
+    const page = query.data?.messages ?? EMPTY_MESSAGES;
+    const receipts = accepted[acceptedKey];
+    return receipts?.length ? combineMessages(receipts, page) : page;
+  }, [accepted, enabled, acceptedKey, query.data?.messages, unavailable]);
   const recordAccepted = (message: WorkspaceChatMessage) => {
     if (getMemoryCacheScope() !== scope || !enabled || unavailable) return;
     setAccepted((previous) => ({ ...previous, [acceptedKey]: combineMessages(previous[acceptedKey] ?? EMPTY_MESSAGES, [message]) }));

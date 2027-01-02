@@ -173,12 +173,12 @@ struct IgCursors {
 }
 
 #[derive(Deserialize)]
-struct IgConversation {
+struct IgConversation<T = IgMessage> {
     #[serde(rename = "id")]
     _id: String,
     updated_time: Option<String>,
     participants: Option<IgList<IgParticipant>>,
-    messages: Option<IgList<IgMessage>>,
+    messages: Option<IgList<T>>,
 }
 
 #[derive(Deserialize)]
@@ -220,9 +220,10 @@ pub async fn exchange_instagram_code(
     http: &reqwest::Client,
     app_id: &str,
     app_secret: &str,
+    redirect_uri: &str,
     code: &str,
 ) -> Result<InstagramToken, ChatCoreError> {
-    fetch_bisu(http, IG_GRAPH_BASE, app_id, app_secret, code).await
+    fetch_bisu(http, IG_GRAPH_BASE, app_id, app_secret, redirect_uri, code).await
 }
 
 async fn fetch_bisu(
@@ -230,9 +231,10 @@ async fn fetch_bisu(
     base: &str,
     app_id: &str,
     app_secret: &str,
+    redirect_uri: &str,
     code: &str,
 ) -> Result<InstagramToken, ChatCoreError> {
-    let token = super::oauth::Exchange::InstagramBisu { code }
+    let token = super::oauth::Exchange::InstagramBisu { redirect_uri, code }
         .run(http, base, app_id, app_secret)
         .await?;
     Ok(InstagramToken {
@@ -358,6 +360,73 @@ pub async fn subscribe_instagram_account(
         .await
 }
 
+impl IgMessage {
+    fn from_row(row: serde_json::Value) -> Option<Self> {
+        let msg: Self = serde_json::from_value(row).ok()?;
+        (!msg.id.trim().is_empty()).then_some(msg)
+    }
+
+    fn into_chat(
+        self,
+        connection: &ChannelConnection,
+        ig_id: &str,
+        external_thread_key: &str,
+    ) -> ChatMessage {
+        let attachments = super::client::history_media(&self.attachments);
+        let (direction, text, sent_at, delivery_status) = super::client::history_message_fields(
+            self.from.as_ref().and_then(|from| from.id.as_deref()),
+            ig_id,
+            external_thread_key,
+            super::client::message_text(self.message, self.is_unsupported)
+                .or_else(|| (!attachments.is_empty()).then(String::new)),
+            self.created_time,
+        );
+        ChatMessage {
+            interaction: if direction == getrich_core::chat::MessageDirection::System {
+                None
+            } else {
+                super::client::interaction(&self.reply_to, &self.quick_reply)
+            },
+            echo: false,
+            can_quote: false,
+            connection_id: connection.connection_id,
+            message_id: None,
+            external_message_id: self.id,
+            external_thread_key: external_thread_key.to_owned(),
+            channel: ChatChannel::Instagram,
+            provider: ChatProviderKind::Meta,
+            direction,
+            visibility: MessageVisibility::Public,
+            text,
+            sent_at,
+            delivery_status,
+            deleted: false,
+            attachments: if direction == getrich_core::chat::MessageDirection::System {
+                Vec::new()
+            } else {
+                attachments
+            },
+        }
+    }
+}
+
+impl<T> IgConversation<T> {
+    fn peer(&self, account: &str) -> Result<&IgParticipant, ChatCoreError> {
+        let participants = &self
+            .participants
+            .as_ref()
+            .ok_or(ChatCoreError::UpstreamUnavailable)?
+            .data;
+        if participants.len() != 2 || !participants.iter().any(|p| p.id == account) {
+            return Err(ChatCoreError::InvalidTarget);
+        }
+        participants
+            .iter()
+            .find(|p| p.id != account && super::client::valid_meta_peer_id(&p.id))
+            .ok_or(ChatCoreError::InvalidTarget)
+    }
+}
+
 pub struct MetaInstagramChatAdapter {
     http: reqwest::Client,
     graph_base: String,
@@ -377,6 +446,137 @@ impl MetaInstagramChatAdapter {
             graph_base: override_base.unwrap_or_else(|| IG_GRAPH_BASE.to_owned()),
         }
     }
+    /// Repair missed deliveries without opening a thread, marking read or
+    /// fetching a separate profile or attachment for every conversation.
+    pub async fn recent_messages(
+        &self,
+        auth: &ProviderAuthContext,
+        conn: &ChannelConnection,
+        cursor: Option<&str>,
+        since: chrono::DateTime<chrono::Utc>,
+        include_media: bool,
+    ) -> Result<(Vec<ChatMessage>, Option<String>), ChatCoreError> {
+        let account = &conn.provider_account_id;
+        if conn.channel != ChatChannel::Instagram
+            || conn.provider != ChatProviderKind::Meta
+            || conn.native_account_ref.as_ref() != Some(account)
+            || !super::client::valid_meta_peer_id(account)
+        {
+            return Err(ChatCoreError::InvalidTarget);
+        }
+        let request = |media: bool| {
+            let optional = if media { ",attachments" } else { "" };
+            let fields = format!(
+                "id,updated_time,participants,messages.limit(20){{id,message,from,created_time,reply_to,is_unsupported{optional}}}"
+            );
+            let mut request = self
+                .http
+                .get(format!(
+                    "{}/{META_GRAPH_VERSION}/{account}/conversations",
+                    self.graph_base
+                ))
+                .bearer_auth(&auth.access_token)
+                .query(&[
+                    ("platform", "instagram"),
+                    ("fields", fields.as_str()),
+                    ("limit", "10"),
+                ]);
+            if let Some(after) = cursor {
+                request = request.query(&[("after", after)]);
+            }
+            request
+        };
+        // Keep text repair working if the nested attachment field is unavailable
+        // or the expanded response exceeds the normal Graph response limit.
+        let page: IgList<serde_json::Value> = match graph_json(request(include_media)).await {
+            Err(
+                ChatCoreError::Refused { status: 400, .. }
+                | ChatCoreError::PermissionDenied
+                | ChatCoreError::UpstreamUnavailable,
+            ) if include_media => graph_json(request(false)).await?,
+            result => result?,
+        };
+        let mut items = Vec::new();
+        let mut continue_scan = page.data.is_empty();
+        let mut skipped = 0;
+        for row in page.data.into_iter().take(10) {
+            let Ok(thread) = serde_json::from_value::<IgConversation<serde_json::Value>>(row)
+            else {
+                continue_scan = true;
+                skipped += 1;
+                continue;
+            };
+            let Ok(peer) = thread.peer(account) else {
+                continue_scan = true;
+                skipped += 1;
+                continue;
+            };
+            let peer = peer.id.clone();
+            let messages: Vec<IgMessage> = thread
+                .messages
+                .into_iter()
+                .flat_map(|list| list.data)
+                .take(20)
+                .filter_map(|value| {
+                    let msg = IgMessage::from_row(value);
+                    skipped += usize::from(msg.is_none());
+                    msg
+                })
+                .collect();
+            let latest = thread
+                .updated_time
+                .as_deref()
+                .into_iter()
+                .chain(messages.iter().filter_map(|m| m.created_time.as_deref()))
+                .filter_map(|raw| {
+                    chrono::DateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f%#z").ok()
+                })
+                .max();
+            // Only a page known to be entirely outside the window is a
+            // stopping point. A malformed page may precede healthy peers.
+            if latest.is_some_and(|time| time < since) {
+                continue;
+            }
+            continue_scan = true;
+            if latest.is_none() {
+                continue;
+            }
+            for m in messages {
+                if !m
+                    .from
+                    .as_ref()
+                    .and_then(|from| from.id.as_ref())
+                    .is_some_and(|id| id == account || id == &peer)
+                {
+                    continue;
+                }
+                let has_text = m
+                    .message
+                    .as_deref()
+                    .is_some_and(|body| !body.trim().is_empty());
+                let item = m.into_chat(conn, account, &peer);
+                if has_text
+                    || (include_media && item.attachments.iter().any(|a| a.source.is_some()))
+                {
+                    items.push(item);
+                }
+            }
+        }
+        if skipped > 0 {
+            tracing::warn!(skipped, "Skipped invalid Instagram history records");
+        }
+        let next = validated_next_cursor(
+            continue_scan && page.paging.as_ref().is_some_and(|p| p.next.is_some()),
+            page.paging.and_then(|p| p.cursors).and_then(|c| c.after),
+            cursor,
+        )
+        .unwrap_or_else(|_| {
+            tracing::warn!("Stopped Instagram history repair at invalid continuation");
+            None
+        });
+        Ok((items, next))
+    }
+
     async fn resolve_peer_conversation(
         &self,
         auth: &ProviderAuthContext,
@@ -466,7 +666,7 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
             ("platform", "instagram"),
             (
                 "fields",
-                "id,updated_time,participants,messages.limit(1){message,from,created_time,is_unsupported}",
+                "id,updated_time,participants,messages.limit(1){id,message,from,created_time,is_unsupported}",
             ),
             ("limit", &limit_str),
         ];
@@ -503,19 +703,10 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
         )?;
         let has_more = next_cursor.is_some();
         let items = super::client::conversation_items(list.data, |c: IgConversation| {
-            let participants = c
-                .participants
-                .ok_or(ChatCoreError::UpstreamUnavailable)?
-                .data;
-            if participants.iter().filter(|p| p.id == ig_id).count() != 1 {
-                return Err(ChatCoreError::InvalidTarget);
-            }
-            let mut peers = participants.into_iter().filter(|p| p.id != ig_id);
-            let participant = peers.next().ok_or(ChatCoreError::UpstreamUnavailable)?;
-            if peers.next().is_some() || !super::client::valid_meta_peer_id(&participant.id) {
-                return Err(ChatCoreError::InvalidTarget);
-            }
+            let participant = c.peer(ig_id)?;
             let peer_id = participant.id.clone();
+            let participant_name = participant.name.clone();
+            let participant_username = participant.username.clone();
             let preview = c
                 .messages
                 .and_then(|m| m.data.into_iter().next())
@@ -534,11 +725,11 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
                 channel: ChatChannel::Instagram,
                 provider: ChatProviderKind::Meta,
                 external_account_id: ig_id.to_owned(),
-                external_thread_key: peer_id,
+                external_thread_key: peer_id.clone(),
                 account_display_name: Some(connection.display_name.clone()),
-                participant_name: participant.name,
-                participant_id: Some(participant.id),
-                participant_username: participant.username,
+                participant_name,
+                participant_id: Some(peer_id),
+                participant_username,
                 participant_avatar: None,
                 last_message_preview: preview,
                 updated_at: c
@@ -563,6 +754,7 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
         auth: &ProviderAuthContext,
         connection: &ChannelConnection,
         thread: &str,
+        avatars: Option<&dyn getrich_core::chat::provider::ChatAvatarCache>,
     ) -> Result<getrich_core::contracts::ExternalContactProfile, ChatCoreError> {
         let account = connection
             .native_account_ref
@@ -576,6 +768,7 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
             &auth.access_token,
             thread,
             true,
+            avatars,
         )
         .await
     }
@@ -629,54 +822,28 @@ impl ChatProviderAdapter for MetaInstagramChatAdapter {
         }
         #[derive(Deserialize)]
         struct History {
-            messages: IgList<IgMessage>,
+            messages: IgList<serde_json::Value>,
         }
         let History { messages: list } = read_bounded_json(resp).await?;
         // Deliberately do not expose Graph's older ID-only pagination.
         let next_cursor = None;
         let has_more = false;
+        let total = list.data.len();
         let mut items: Vec<ChatMessage> = list
             .data
             .into_iter()
-            .map(|m| {
-                let attachments = super::client::history_media(&m.attachments);
-                let (direction, text, sent_at, delivery_status) =
-                    super::client::history_message_fields(
-                        m.from.as_ref().and_then(|from| from.id.as_deref()),
-                        ig_id,
-                        external_thread_key,
-                        super::client::message_text(m.message, m.is_unsupported)
-                            .or_else(|| (!attachments.is_empty()).then(String::new)),
-                        m.created_time,
-                    );
-                ChatMessage {
-                    interaction: if direction == getrich_core::chat::MessageDirection::System {
-                        None
-                    } else {
-                        super::client::interaction(&m.reply_to, &m.quick_reply)
-                    },
-                    echo: false,
-                    can_quote: false,
-                    connection_id: connection.connection_id,
-                    message_id: None,
-                    external_message_id: m.id,
-                    external_thread_key: external_thread_key.to_owned(),
-                    channel: ChatChannel::Instagram,
-                    provider: ChatProviderKind::Meta,
-                    direction,
-                    visibility: MessageVisibility::Public,
-                    text,
-                    sent_at,
-                    delivery_status,
-                    deleted: false,
-                    attachments: if direction == getrich_core::chat::MessageDirection::System {
-                        Vec::new()
-                    } else {
-                        attachments
-                    },
-                }
-            })
+            .filter_map(IgMessage::from_row)
+            .map(|m| m.into_chat(connection, ig_id, external_thread_key))
             .collect();
+        if items.len() < total {
+            tracing::warn!(
+                skipped = total - items.len(),
+                "Skipped invalid Instagram history records"
+            );
+            if items.is_empty() {
+                return Err(ChatCoreError::UpstreamUnavailable);
+            }
+        }
         super::client::sort_history(&mut items);
         Ok(MessagePage {
             reply_window: None,
@@ -778,7 +945,16 @@ mod oauth_contract_tests {
         ])
         .await;
         let http = build_meta_http_client().unwrap();
-        let token = fetch_bisu(&http, &base, "123", "fixture", "test-code")
+        let redirect_uri =
+            "https://example.test/api/account/integrations/meta/instagram/oauth/callback";
+        let authorization = url::Url::parse(&build_instagram_oauth_url(
+            "123",
+            "456",
+            redirect_uri,
+            "test-state",
+        ))
+        .unwrap();
+        let token = fetch_bisu(&http, &base, "123", "fixture", redirect_uri, "test-code")
             .await
             .unwrap();
         assert_eq!(token.expires_in, None);
@@ -793,9 +969,22 @@ mod oauth_contract_tests {
         assert!(grant.non_expiring);
         assert_eq!(grant.expires_at_ms, None);
         let requests = fixture.await.unwrap();
-        assert!(requests[0].starts_with(
-            "GET /v27.0/oauth/access_token?client_id=123&client_secret=fixture&code=test-code "
-        ));
+        assert!(requests[0].starts_with("GET /v27.0/oauth/access_token?"));
+        let target = requests[0].split_whitespace().nth(1).unwrap();
+        let exchange = url::Url::parse(&format!("{base}{target}")).unwrap();
+        assert_eq!(
+            exchange
+                .query_pairs()
+                .find(|(key, _)| key == "redirect_uri"),
+            authorization
+                .query_pairs()
+                .find(|(key, _)| key == "redirect_uri")
+        );
+        assert!(
+            exchange
+                .query_pairs()
+                .any(|(key, value)| key == "code" && value == "test-code")
+        );
         assert!(requests[1].contains("grant_type=client_credentials"));
         assert!(requests[2].starts_with("GET /v27.0/debug_token?input_token=bisu-fixture "));
         assert!(requests[2].contains("Bearer app-fixture"));

@@ -23,6 +23,7 @@ pub struct RotationReport {
     pub vault_passwords: usize,
     pub webdav_passwords: usize,
     pub wechat_secrets: usize,
+    pub instagram_messages: usize,
     pub push_subscriptions: usize,
     pub already_current: bool,
 }
@@ -175,6 +176,95 @@ fn verify_written(
     Ok(())
 }
 
+async fn rotate_instagram_history(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &CredentialCrypto,
+    target: &CredentialCrypto,
+    verify_only: bool,
+    execute: bool,
+) -> Result<usize, RotationError> {
+    const STORE: &str = "chat_instagram_history";
+    type Row = (Uuid, Uuid, Vec<u8>, Vec<u8>, Vec<u8>, String);
+    // History can be much larger than the credential stores. Stream one snapshot
+    // under the cutover lock and check each batch before advancing the cursor.
+    sqlx::query(
+        "DECLARE instagram_rotation NO SCROLL CURSOR FOR
+         SELECT workspace_id,connection_id,account_hash,thread_hash,message_hash,sealed_message
+         FROM facai.chat_instagram_history WHERE sealed_message IS NOT NULL",
+    )
+    .execute(&mut **tx)
+    .await?;
+    let mut count = 0;
+    loop {
+        let rows: Vec<Row> = sqlx::query_as("FETCH FORWARD 128 FROM instagram_rotation")
+            .fetch_all(&mut **tx)
+            .await?;
+        if rows.is_empty() {
+            break;
+        }
+        count += rows.len();
+        let mut updates = Vec::with_capacity(rows.len());
+        for (workspace, connection, account, thread, message, sealed) in &rows {
+            let workspace = workspace.to_string();
+            let record = crate::chat::instagram::record_id(*connection, account, thread, message);
+            let context = EncryptionContext {
+                purpose: "instagram-message",
+                workspace_id: &workspace,
+                record_id: &record,
+            };
+            if let Some(next) = transformed(sealed, &context, source, target, verify_only, STORE)?
+                && execute
+            {
+                updates.push((workspace, record, next));
+            }
+        }
+        if !execute {
+            continue;
+        }
+        if updates.len() != rows.len() {
+            return Err(RotationError::Credential(STORE));
+        }
+        let mut query = sqlx::QueryBuilder::<Postgres>::new(
+            "WITH written AS (UPDATE facai.chat_instagram_history h SET sealed_message=b.new_value
+             FROM (",
+        );
+        query.push_values(rows.iter().enumerate(), |mut binds, (i, row)| {
+            binds
+                .push_bind(i as i32)
+                .push_bind(row.0)
+                .push_bind(row.1)
+                .push_bind(&row.2)
+                .push_bind(&row.3)
+                .push_bind(&row.4)
+                .push_bind(&row.5)
+                .push_bind(&updates[i].2);
+        });
+        query.push(
+            ") b(idx,ws,conn,account,thread,mid,old_value,new_value)
+             WHERE (h.workspace_id,h.connection_id,h.account_hash,h.thread_hash,h.message_hash)
+                 = (b.ws,b.conn,b.account,b.thread,b.mid) AND h.sealed_message=b.old_value
+             RETURNING b.idx,h.sealed_message)
+             SELECT sealed_message FROM written ORDER BY idx",
+        );
+        let written: Vec<String> = query.build_query_scalar().fetch_all(&mut **tx).await?;
+        if written.len() != rows.len() {
+            return Err(RotationError::Credential(STORE));
+        }
+        for (value, (workspace, record, next)) in written.into_iter().zip(updates) {
+            let context = EncryptionContext {
+                purpose: "instagram-message",
+                workspace_id: &workspace,
+                record_id: &record,
+            };
+            verify_written(value, &next, target, &context, STORE)?;
+        }
+    }
+    sqlx::query("CLOSE instagram_rotation")
+        .execute(&mut **tx)
+        .await?;
+    Ok(count)
+}
+
 fn push_scope(subject: Option<&str>) -> Result<&'static str, RotationError> {
     match subject {
         Some(value)
@@ -220,7 +310,8 @@ pub async fn rotate_credentials(
     sqlx::query(
         "LOCK TABLE facai.credential_key_state, facai.integration_settings, facai.integration_oauth_intents,
         facai.gmail_oauth_credentials, facai.gmail_oauth_pending_states, facai.vaultwarden_connection,
-        facai.webdav_credentials, facai.wechat_bot_accounts, facai.mail_push_subscriptions, facai.users IN ACCESS EXCLUSIVE MODE NOWAIT",
+        facai.webdav_credentials, facai.wechat_bot_accounts, facai.chat_instagram_history,
+        facai.mail_push_subscriptions, facai.users IN ACCESS EXCLUSIVE MODE NOWAIT",
     )
     .execute(&mut *tx)
     .await?;
@@ -443,6 +534,8 @@ pub async fn rotate_credentials(
             }
         }
     }
+    report.instagram_messages =
+        rotate_instagram_history(&mut tx, source, target, verify_only, execute).await?;
     let push:Vec<(Uuid,Option<String>,String)>=sqlx::query_as(
         "SELECT s.id,u.auth_subject,s.encrypted_subscription FROM facai.mail_push_subscriptions s JOIN facai.users u ON u.id=s.user_id",
     ).fetch_all(&mut *tx).await?;

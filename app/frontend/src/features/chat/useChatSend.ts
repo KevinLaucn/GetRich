@@ -349,7 +349,7 @@ export function useChatRead(
     if (seenRead.current?.cloud && !liveRow?.unread) {
       seenRead.current = null;
     }
-    if (!connection || !liveRow || liveRow.archived || history.error || (!remote && !chatCapabilities(connection).internalMarkRead) ||
+    if (!connection || connection.connectionState !== 'connected' || !liveRow || liveRow.archived || history.error || (!remote && !chatCapabilities(connection).internalMarkRead) ||
         (!liveRow.unread && !canAcknowledgeWithoutCount) || !seenMessageId ||
         !viewport || history.loading || history.refreshing) return;
     const scope = getActiveCacheScopeKey();

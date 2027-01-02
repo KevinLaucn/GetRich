@@ -39,6 +39,7 @@ export interface MetaChannelDialogProps {
   channel: MetaChannelKind;
   readConfig: () => Promise<MetaIntegrationConfigurationResponse>;
   currentConfig?: MetaIntegrationConfigurationResponse;
+  pendingInstagram?: boolean;
   onSaved?: (config: MetaIntegrationConfigurationResponse) => Promise<void>;
 }
 
@@ -48,6 +49,7 @@ export function useMetaChannelConfiguration({
   channel,
   readConfig,
   currentConfig,
+  pendingInstagram,
   onSaved,
 }: MetaChannelDialogProps) {
   const [config, setConfig] = useState<MetaIntegrationConfigurationResponse | null>(null);
@@ -279,7 +281,12 @@ export function useMetaChannelConfiguration({
   }
 
   const connectedLabel = config?.hasAccessToken
-    ? !config.enabled ? '已暂停，保留授权' : config.connectedAccounts > 0
+    ? !config.enabled ? '已暂停，保留授权'
+      : pendingInstagram && config.revision === currentConfig?.revision
+      ? config.connectedAccounts > 0
+        ? `已验证 ${config.connectedAccounts} 个账号，另有账号实时接收待验证`
+        : '已授权，可读取 · 实时接收待验证'
+      : config.connectedAccounts > 0
       ? `已验证 ${config.connectedAccounts} 个官方账号`
       : '已保存授权，待验证或重新授权'
     : config?.grants.length ? '已保存的授权不可用，请重新授权' : '未保存账号授权';

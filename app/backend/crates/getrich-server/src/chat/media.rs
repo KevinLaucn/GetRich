@@ -1,6 +1,10 @@
 //! Only Chat Core can resolve media IDs to private storage. Provider URLs
 //! are sealed with a connection-specific context, never returned to a client.
-use super::{routing::resolve_connection_authority, service::ChatCoreService};
+pub(super) mod avatar;
+use super::{
+    routing::{ChatAccess, resolve_authority, resolve_connection_authority},
+    service::ChatCoreService,
+};
 use crate::{
     r2_storage::{SharedR2Config, sha256_hex},
     state::AppState,
@@ -41,8 +45,47 @@ type Scope = (Uuid, Uuid, Uuid);
 fn scope(c: &ChannelConnection) -> Scope {
     (c.workspace_id, c.connection_id, c.auth_generation)
 }
-fn object_key((workspace, connection, generation): Scope, id: Uuid, ext: &str) -> String {
-    format!("chat/v1/{workspace}/{connection}/{generation}/{id}.{ext}")
+fn object_key(c: &ChannelConnection, id: Uuid, mime: &str, ext: &str) -> String {
+    let folder = if kind(mime) == "file" {
+        "attachments"
+    } else {
+        "media"
+    };
+    format!("chat/{}/{folder}/{}.{ext}", c.channel.as_str(), id.simple())
+}
+
+fn valid_key(key: &str) -> bool {
+    let mut parts = key.split('/');
+    let (
+        Some("chat"),
+        Some("website" | "instagram" | "facebook" | "whatsapp" | "wechat"),
+        Some(folder),
+        Some(filename),
+        None,
+    ) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    )
+    else {
+        return false;
+    };
+    let Some((id, ext)) = filename.split_once('.') else {
+        return false;
+    };
+    id.len() == 32
+        && id.bytes().all(|v| v.is_ascii_hexdigit())
+        && matches!(
+            (folder, ext),
+            ("avatars", "webp")
+                | ("attachments", "txt" | "pdf" | "zip")
+                | (
+                    "media",
+                    "jpg" | "png" | "webp" | "mp4" | "m4a" | "mp3" | "wav" | "ogg"
+                )
+        )
 }
 
 impl MediaStore {
@@ -61,7 +104,7 @@ impl MediaStore {
         data: Bytes,
         mime: Option<&str>,
     ) -> Result<reqwest::Response, Error> {
-        if !key.starts_with("chat/v1/") {
+        if !valid_key(key) {
             return Err(Error::InvalidTarget);
         }
         let headers = self.storage.sign_s3_v4_request(
@@ -83,6 +126,9 @@ impl MediaStore {
         }
         let res = req.send().await.map_err(unavailable)?;
         let status = res.status();
+        if method == reqwest::Method::GET && status == reqwest::StatusCode::NOT_FOUND {
+            return Err(Error::InvalidTarget);
+        }
         if status.is_success()
             || (method == reqwest::Method::DELETE && status == reqwest::StatusCode::NOT_FOUND)
         {
@@ -99,12 +145,13 @@ impl MediaStore {
         key: &str,
         meta: &ChatAttachmentMeta,
         data: Bytes,
+        lease: Option<Uuid>,
     ) -> Result<(), Error> {
         let id = Uuid::parse_str(&meta.id).map_err(unavailable)?;
         let sha = sha256_hex(&data);
         self.object(reqwest::Method::PUT, key, data, Some(&meta.media_type))
             .await?;
-        db::ready(pool, c, id, meta, &sha)
+        db::ready(pool, c, id, meta, &sha, lease)
             .await
             .map_err(storage_error)
     }
@@ -186,9 +233,14 @@ pub(crate) struct MediaAccess {
     auth: getrich_core::chat::ProviderAuthContext,
 }
 impl MediaAccess {
-    pub async fn staff(state: &AppState, id: Uuid, expected: (Uuid, Uuid)) -> Result<Self, Error> {
+    pub async fn staff(
+        state: &AppState,
+        id: Uuid,
+        expected: (Uuid, Uuid),
+        access: ChatAccess,
+    ) -> Result<Self, Error> {
         let connection = ChatCoreService::new(state).get_connection(id).await?;
-        let (auth, revision) = resolve_connection_authority(state, &connection).await?;
+        let (auth, revision) = resolve_authority(state, &connection, access).await?;
         ChatCoreService::validate_expected(&connection, revision, expected)?;
         Ok(Self {
             connection,
@@ -245,11 +297,11 @@ pub(crate) async fn upload(
     }
     let id = Uuid::new_v4();
     let (meta, extension) = metadata(c, id, filename, &data, true).await?;
-    let key = object_key(scope(c), id, extension);
+    let key = object_key(c, id, &meta.media_type, extension);
     db::stage(db, c, thread, visitor, &key, &meta)
         .await
         .map_err(storage_error)?;
-    storage.put(db, c, &key, &meta, data).await?;
+    storage.put(db, c, &key, &meta, data, None).await?;
     ChatCoreService::new(state)
         .read_fence(c, access.revision)
         .await?;
@@ -271,6 +323,9 @@ pub async fn prepare(
     let asset = db::for_send(pool(state)?, c, thread, id, request)
         .await
         .map_err(storage_error)?;
+    if !valid_key(&asset.key) {
+        return Err(Error::InvalidTarget);
+    }
     let kind = kind(&asset.meta.media_type);
     if c.channel == getrich_core::chat::ChatChannel::Instagram && kind == "file" {
         return Err(Error::CapabilityUnsupported("media_format"));
@@ -355,8 +410,7 @@ pub async fn remember_inbound(
                 &context,
             )
             .map_err(unavailable)?;
-        let key = object_key(scope, id, "media");
-        db::remember(
+        let registered = db::remember(
             &mut **tx,
             scope,
             db::RemotePart {
@@ -366,12 +420,16 @@ pub async fn remember_inbound(
                 id,
                 part: index as i32,
                 meta,
-                key: &key,
                 sealed: Some(&sealed),
             },
         )
-        .await
-        .map_err(storage_error)?;
+        .await;
+        // A late echo may arrive after an unsend or a generation switch.
+        if let Err(e) = registered
+            && !matches!(e, sqlx::Error::RowNotFound)
+        {
+            return Err(storage_error(e));
+        }
     }
     Ok(())
 }
@@ -434,6 +492,7 @@ pub async fn history(
             msg.attachments = cached.into_iter().map(|(_, m)| m).collect();
             continue;
         }
+        let supplied = msg.attachments.len() as i32;
         for (index, meta) in msg.attachments.iter_mut().enumerate() {
             if meta.external_only {
                 continue;
@@ -468,22 +527,27 @@ pub async fn history(
                 tracing::warn!("Chat media source encryption unavailable");
                 continue;
             };
-            let key = object_key(scope(c), id, "media");
             let part = db::RemotePart {
                 cloud_event_at: None,
                 thread,
                 mid: &mid,
                 part: index as i32,
-                key: &key,
                 id,
                 sealed: Some(&sealed),
                 meta,
             };
             match db::remember(db, scope(c), part).await {
                 Ok(stored) => *meta = stored.meta,
+                Err(sqlx::Error::RowNotFound) => {}
                 Err(_) => tracing::warn!("Chat media reference could not be registered"),
             }
         }
+        // A provider may return a shorter list than the signed event.
+        // Preserve missing trailing parts, but never replace external-only slots.
+        msg.attachments
+            .extend(cached.into_iter().filter_map(|(part, meta)| {
+                (part >= supplied && meta.byte_size.is_some()).then_some(meta)
+            }));
     }
     Ok(())
 }
@@ -582,6 +646,101 @@ async fn from_origin(
     Err(Error::UpstreamUnavailable)
 }
 
+// Both the durable queue and an early download use the same validator,
+// storage key and publication fence. No SQL locks span network requests.
+async fn fetch_media(
+    state: &AppState,
+    access: &MediaAccess,
+    item: &db::Fetch,
+) -> Result<(String, Bytes), Error> {
+    let c = &access.connection;
+    let db = pool(state)?;
+    let id = item.id;
+    let file = db::for_read(db, c, id, None).await.map_err(storage_error)?;
+    let source = file.sealed.ok_or(Error::InvalidTarget)?;
+    let bytes = match tokio::time::timeout(
+        Duration::from_secs(18),
+        from_origin(state, c, &source, &access.auth.access_token),
+    )
+    .await
+    .map_err(unavailable)?
+    {
+        Ok(data) => data,
+        Err(error) => {
+            if super::whatsapp::is_cloud(c) {
+                super::meta_lifecycle::record_meta_request_error(state, c, access.revision, &error)
+                    .await;
+            }
+            return Err(error);
+        }
+    };
+    persist_remote(state, c, access.revision, item, bytes).await
+}
+
+/// Publish only a claimed attachment whose connection is still readable.
+pub async fn persist_remote(
+    state: &AppState,
+    c: &ChannelConnection,
+    revision: Option<Uuid>,
+    item: &db::Fetch,
+    bytes: Bytes,
+) -> Result<(String, Bytes), Error> {
+    if scope(c) != (item.workspace_id, item.connection_id, item.auth_generation)
+        || bytes.len() > CHAT_FILE_BYTES
+    {
+        return Err(Error::InvalidTarget);
+    }
+    let db = pool(state)?;
+    let file = db::for_read(db, c, item.id, None)
+        .await
+        .map_err(storage_error)?;
+    let (meta, extension) = metadata(c, item.id, &file.meta.filename, &bytes, false).await?;
+    let key = object_key(c, item.id, &meta.media_type, extension);
+    ChatCoreService::new(state)
+        .authority_fence(c, revision, ChatAccess::Read)
+        .await?;
+    db::reserve_key(db, item, &key)
+        .await
+        .map_err(storage_error)?;
+    store(state)?
+        .put(db, c, &key, &meta, bytes.clone(), Some(item.lease))
+        .await?;
+    Ok((meta.media_type, bytes))
+}
+
+async fn archive_one(state: &AppState) -> Result<bool, Error> {
+    let storage = store(state)?;
+    let _permit = storage.acquire()?;
+    let db = pool(state)?;
+    let Some(item) = db::claim(db, None).await.map_err(storage_error)? else {
+        return Ok(false);
+    };
+    let task = async {
+        let connection = ChatCoreService::new(state)
+            .get_connection(item.connection_id)
+            .await?;
+        if scope(&connection) != (item.workspace_id, item.connection_id, item.auth_generation) {
+            return Err(Error::InvalidTarget);
+        }
+        let (auth, revision) = resolve_authority(state, &connection, ChatAccess::Read).await?;
+        let access = MediaAccess {
+            connection,
+            auth,
+            revision,
+            visitor: None,
+        };
+        fetch_media(state, &access, &item).await.map(|_| ())
+    };
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(75), task).await,
+        Ok(Ok(()))
+    ) {
+        db::retry(db, &item).await.map_err(storage_error)?;
+        tracing::debug!("Chat attachment retrieval deferred");
+    }
+    Ok(true)
+}
+
 pub(crate) async fn download(
     state: &AppState,
     access: &MediaAccess,
@@ -595,54 +754,53 @@ pub(crate) async fn download(
     let mut file = db::for_read(db, c, id, visitor)
         .await
         .map_err(storage_error)?;
-    let data = if let Some(sha) = file.sha {
-        let bytes = bounded(
-            storage
-                .object(reqwest::Method::GET, &file.key, Bytes::new(), None)
-                .await?,
-        )
-        .await?;
-        if sha256_hex(&bytes) != sha {
-            return Err(Error::UpstreamUnavailable);
-        }
-        bytes
-    } else {
-        let source = file.sealed.ok_or(Error::InvalidTarget)?;
-        let bytes = match tokio::time::timeout(
-            Duration::from_secs(18),
-            from_origin(state, c, &source, &access.auth.access_token),
-        )
-        .await
-        .map_err(unavailable)?
-        {
-            Ok(data) => data,
-            Err(error) => {
-                if super::whatsapp::is_cloud(c) {
-                    super::meta_lifecycle::record_meta_request_error(
-                        state,
-                        c,
-                        access.revision,
-                        &error,
-                    )
-                    .await;
-                }
-                return Err(error);
+
+    let mut waits = 0;
+    let result = loop {
+        if let Some(sha) = file.sha {
+            let bytes = bounded(
+                storage
+                    .object(reqwest::Method::GET, &file.key, Bytes::new(), None)
+                    .await?,
+            )
+            .await?;
+            if sha256_hex(&bytes) != sha {
+                return Err(Error::UpstreamUnavailable);
             }
-        };
-        let (meta, _) = metadata(c, id, &file.meta.filename, &bytes, false).await?;
-        storage.put(db, c, &file.key, &meta, bytes.clone()).await?;
-        file.meta = meta;
-        bytes
+
+            break (file.meta.media_type, bytes);
+        }
+        if visitor.is_some() || file.sealed.is_none() {
+            return Err(Error::InvalidTarget);
+        }
+        if let Some(item) = db::claim(db, Some((c, id))).await.map_err(storage_error)? {
+            let outcome =
+                tokio::time::timeout(Duration::from_secs(75), fetch_media(state, access, &item))
+                    .await
+                    .unwrap_or(Err(Error::UpstreamUnavailable));
+            if outcome.is_err() {
+                db::retry(db, &item).await.map_err(storage_error)?;
+            }
+            break outcome?;
+        }
+        if waits >= 20 {
+            return Err(Error::RateLimited);
+        }
+        waits += 1;
+        tokio::time::sleep(Duration::from_millis(100 * waits.min(5))).await;
+        file = db::for_read(db, c, id, visitor)
+            .await
+            .map_err(storage_error)?;
     };
     ChatCoreService::new(state)
-        .read_fence(c, access.revision)
+        .authority_fence(c, access.revision, ChatAccess::Read)
         .await?;
     if file.remote {
         db::for_read(db, c, id, visitor)
             .await
             .map_err(storage_error)?;
     }
-    Ok((file.meta.media_type, data))
+    Ok(result)
 }
 
 /// Retire before deleting. Interrupted operations leave an inaccessible row
@@ -651,6 +809,25 @@ pub fn start_cleanup(state: &Arc<AppState>, mut stop: tokio::sync::watch::Receiv
     if store(state).is_err() {
         return;
     }
+    let worker = Arc::clone(state);
+    let mut stopped = stop.clone();
+    tokio::spawn(async move {
+        // One background transfer leaves three slots for interactive use.
+        loop {
+            let delay = match archive_one(&worker).await {
+                Ok(true) => Duration::from_millis(150),
+                Ok(false) | Err(Error::RateLimited) => Duration::from_secs(5),
+                Err(_) => {
+                    tracing::warn!("Chat media queue temporarily unavailable");
+                    Duration::from_secs(30)
+                }
+            };
+            tokio::select! {
+                _=stopped.wait_for(|flag|*flag)=>break,
+                _=tokio::time::sleep(delay)=>{}
+            }
+        }
+    });
     let state = Arc::clone(state);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(300));
@@ -670,16 +847,27 @@ pub fn start_cleanup(state: &Arc<AppState>, mut stop: tokio::sync::watch::Receiv
 pub async fn cleanup(state: &AppState) -> Result<(), Error> {
     let db = pool(state)?;
     let storage = store(state)?;
+    if avatar::cleanup(state).await.is_err() {
+        tracing::warn!("Chat avatar cleanup deferred");
+    }
+    // A staged upload has no fetch lease. Keep its pointer until the PUT
+    // publishes a digest or the stage expires, including across a rebind.
     let rows=sqlx::query_as::<_,(Uuid,Uuid,String)>("UPDATE facai.chat_attachments a SET retiring=true,sealed_source=NULL WHERE (workspace_id,id) IN (
         SELECT f.workspace_id,f.id FROM facai.chat_attachments f JOIN facai.chat_connections c USING(workspace_id,connection_id)
-        WHERE f.expires_at IS NOT NULL AND (f.expires_at<=now() OR f.auth_generation<>c.auth_generation)
+        WHERE f.expires_at IS NOT NULL AND (f.expires_at<=now()
+          OR (f.archive_scope IS NULL AND f.auth_generation<>c.auth_generation
+              AND (f.remote_mid_hash IS NOT NULL OR f.content_sha IS NOT NULL))
+          OR f.archive_scope<>c.media_scope)
+          AND (f.object_key='' OR f.object_key ~ '^chat/[^/]+/(media|attachments)/[^/]+$')
+          AND (f.fetch_lease IS NULL OR f.next_fetch_at<=now())
         ORDER BY f.expires_at LIMIT 50 FOR UPDATE OF f SKIP LOCKED) AND a.expires_at IS NOT NULL
         RETURNING workspace_id,id,object_key").fetch_all(db).await.map_err(storage_error)?;
     for (ws, id, key) in rows {
-        if storage
-            .object(reqwest::Method::DELETE, &key, Bytes::new(), None)
-            .await
-            .is_err()
+        if !key.is_empty()
+            && storage
+                .object(reqwest::Method::DELETE, &key, Bytes::new(), None)
+                .await
+                .is_err()
         {
             tracing::warn!("Chat attachment delete deferred");
             continue;
@@ -688,4 +876,26 @@ pub async fn cleanup(state: &AppState) -> Result<(), Error> {
             .bind(ws).bind(id).execute(db).await.map_err(storage_error)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod key_tests {
+    #[test]
+    fn keys_have_only_channel_kind_and_opaque_file() {
+        let id = uuid::Uuid::new_v4().simple();
+        for path in ["instagram/avatars", "facebook/media", "website/media"] {
+            assert!(super::valid_key(&format!("chat/{path}/{id}.webp")));
+        }
+        assert!(super::valid_key(&format!(
+            "chat/whatsapp/attachments/{id}.pdf"
+        )));
+        for path in [
+            "../mail/avatars",
+            "instagram/other",
+            "instagram/account/media",
+            "instagram/attachments",
+        ] {
+            assert!(!super::valid_key(&format!("chat/{path}/{id}.webp")));
+        }
+    }
 }

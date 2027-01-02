@@ -138,6 +138,8 @@ pub struct ChatConnectionMessagesRequest {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatConnectionMessagesResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_epoch: Option<String>,
     pub reply_window: Option<getrich_core::chat::ReplyWindow>,
     pub items: Vec<ChatMessage>,
     pub next_cursor: Option<String>,
@@ -794,9 +796,10 @@ pub async fn post_connection_messages(
     )
     .await
     {
-        Ok(Ok(page)) => json_ok(
+        Ok(Ok((page, history_epoch))) => json_ok(
             StatusCode::OK,
             &ChatConnectionMessagesResponse {
+                history_epoch,
                 reply_window: page.reply_window,
                 items: page.items,
                 next_cursor: page.next_cursor,

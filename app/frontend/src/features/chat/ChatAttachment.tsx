@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Progress } from '@base-ui/react/progress';
 import { Download, Eye, File, Image, X } from 'lucide-react';
 import {
@@ -8,6 +8,9 @@ import {
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { ImageLightbox } from '@/components/common/ImageLightbox';
 import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
+import { getMemoryCacheScope } from '@/lib/query-client';
+import { createImageQueue } from '@/lib/image-queue';
+import { discardChatImage, readChatImage, rememberChatImage } from './chat-image-snapshots';
 import { downloadChatAttachment } from '@/services/chat';
 import { cn } from 'cn';
 import {
@@ -79,42 +82,47 @@ function useAttachmentImage(
 }
 
 // Keep scrollback from starting a full history page of R2 reads at once.
-const previewSlots: Promise<void>[] = [Promise.resolve(), Promise.resolve()];
-function queuePreview(load: () => Promise<void>) {
-  const previous = previewSlots.shift()!;
-  previewSlots.push(previous.then(load, load));
-}
+const queuePreview = createImageQueue(2);
 
-function useRemotePreview(entry: ChatAttachmentEntry, opened: boolean) {
+function useRemotePreview(entry: ChatAttachmentEntry, opened: boolean, denied: boolean) {
   const card = useRef<HTMLDivElement>(null);
   const image = canPreviewChatImage(entry.type);
   const { id, connectionId, authGeneration, configurationRevision } = entry.remote ?? {};
   const [preview, setPreview] = useState<{
-    key: string; blob?: Blob; suffix?: string; src?: string; text?: string; failed?: boolean;
+    key: string; blob?: Blob; src?: string; text?: string; failed?: boolean;
   }>();
-  const key = JSON.stringify([connectionId, authGeneration, configurationRevision, id]);
+  const scope = getMemoryCacheScope();
+  const key = JSON.stringify([scope, connectionId, authGeneration, configurationRevision, id]);
+  const source = image ? entry.previewSource : undefined;
   useEffect(() => {
+    if (denied) {
+      setPreview(undefined);
+      return;
+    }
     if ((!image && !opened) || !id || !connectionId || !authGeneration || !configurationRevision) return;
     const controller = new AbortController();
     let src: string | undefined;
-    const load = () => queuePreview(async () => {
+    const load = async () => {
       if (controller.signal.aborted) return;
       try {
-        const { blob, suffix } = await downloadChatAttachment({ id, connectionId, authGeneration, configurationRevision }, controller.signal);
-        if (controller.signal.aborted) return;
+        const cached = readChatImage(source, key);
+        const blob = cached ?? (await queuePreview(controller.signal, () =>
+          downloadChatAttachment({ id, connectionId, authGeneration, configurationRevision }, controller.signal), opened)).blob;
+        if (controller.signal.aborted || scope !== getMemoryCacheScope()) return;
         if (blob.type === 'text/plain') {
           const text = await blob.slice(0, 4096).text();
-          if (!controller.signal.aborted) setPreview({ key, blob, suffix, text: text + (blob.size > 4096 ? '…' : '') });
+          if (!controller.signal.aborted) setPreview({ key, blob, text: text + (blob.size > 4096 ? '…' : '') });
         } else if (canPreviewChatImage(blob.type) || /^(video|audio)\//.test(blob.type)) {
+          if (source && !cached && canPreviewChatImage(blob.type)) rememberChatImage(source, key, blob);
           src = URL.createObjectURL(blob);
-          setPreview({ key, blob, suffix, src });
+          setPreview({ key, blob, src });
         } else {
-          setPreview({ key, blob, suffix, failed: true });
+          setPreview({ key, blob, failed: true });
         }
       } catch {
         if (!controller.signal.aborted) setPreview({ key, failed: true });
       }
-    });
+    };
     let observer: IntersectionObserver | undefined;
     if (image && card.current && typeof IntersectionObserver !== 'undefined') {
       observer = new IntersectionObserver(([item]) => {
@@ -130,8 +138,8 @@ function useRemotePreview(entry: ChatAttachmentEntry, opened: boolean) {
       controller.abort();
       if (src) URL.revokeObjectURL(src);
     };
-  }, [id, connectionId, authGeneration, configurationRevision, image, opened, key]);
-  return { card, remote: preview?.key === key ? preview : undefined };
+  }, [id, connectionId, authGeneration, configurationRevision, image, opened, key, denied, source, scope]);
+  return { card, remote: !denied && preview?.key === key ? preview : undefined };
 }
 
 export interface ChatAttachmentProps {
@@ -155,25 +163,41 @@ export function ChatAttachment({
   const compact = draft && !!entry.pasted;
   const local = useAttachmentImage(entry, compact);
   const [opened, setOpened] = useState(false);
-  const { card, remote } = useRemotePreview(entry, opened);
+  const [denied, setDenied] = useState(false);
+  const { card, remote } = useRemotePreview(entry, opened, denied);
   const preview = entry.remote ? remote : local;
   const unavailable = entry.remote && !entry.remote.id;
   const canOpen = !!entry.remote?.id && /^(video\/|audio\/|text\/plain)/.test(entry.type);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = preview?.src && preview.src !== failedSrc ? preview.src : null;
   const [error, setError] = useState(false);
+  const transfer = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => transfer.current?.abort(), []);
   const errorText = entry.remote ? '附件暂不可用，请刷新后重试' : '找不到本地文件';
   async function download() {
+    if (transfer.current) return;
     setError(false);
+    const controller = new AbortController();
+    transfer.current = controller;
+    const scope = getMemoryCacheScope();
     try {
       if (entry.remote) {
-        const { blob, suffix } = remote?.blob && remote.suffix
-          ? { blob: remote.blob, suffix: remote.suffix }
-          : await downloadChatAttachment(entry.remote);
+        // A withdrawal or a new grant can invalidate an already visible preview.
+        const { blob, suffix } = await downloadChatAttachment(entry.remote, controller.signal);
+        if (controller.signal.aborted || scope !== getMemoryCacheScope()) return;
+        setDenied(false);
         downloadAttachmentBlob(blob, (entry.name.replace(/\.[^.]*$/, '') || '附件') + '.' + suffix);
       } else await chatAttachmentStore.downloadLocalAttachment(entry);
-    } catch {
+    } catch (failure) {
+      if (controller.signal.aborted || scope !== getMemoryCacheScope()) return;
+      if (entry.remote && [401, 403, 404, 409].includes((failure as { status?: number })?.status ?? 0)) {
+        discardChatImage(entry.previewSource);
+        setDenied(true);
+        setOpened(false);
+      }
       setError(true);
+    } finally {
+      transfer.current = null;
     }
   }
   if (src && !draft && (!remote || canPreviewChatImage(remote.blob?.type ?? ''))) {
@@ -187,7 +211,7 @@ export function ChatAttachment({
             loading="lazy"
             decoding="async"
             className="block h-auto w-auto max-h-[65dvh] max-w-full rounded-md object-contain"
-            onError={() => setFailedSrc(src)}
+            onError={() => { discardChatImage(entry.previewSource); setFailedSrc(src); }}
           />
           <ImageLightbox
             src={src}
@@ -283,7 +307,11 @@ export function ChatAttachment({
         )}
         <AttachmentActions className={undefined}>
           {canOpen && !opened && <AttachmentAction type="button" variant="ghost" size={undefined}
-            className={undefined} aria-label={'预览 ' + entry.name} onClick={() => setOpened(true)}>
+            className={undefined} aria-label={'预览 ' + entry.name} onClick={() => {
+              setError(false);
+              setDenied(false);
+              setOpened(true);
+            }}>
             <Eye aria-hidden="true" />
           </AttachmentAction>}
           <AttachmentAction

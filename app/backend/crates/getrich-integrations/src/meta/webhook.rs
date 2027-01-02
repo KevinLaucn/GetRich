@@ -200,9 +200,21 @@ pub fn parse_meta_webhook_events(
                 {
                     continue;
                 }
-                let Some(mid) = msg.mid.filter(|id| !id.is_empty()) else {
+                let Some(mid) = msg.mid.filter(|id| !id.trim().is_empty()) else {
                     malformed += 1;
                     continue;
+                };
+                let text = super::client::message_text(msg.text, msg.is_unsupported);
+                // Instagram archives this value before the notification layer
+                // builds its own bounded snippet. Do not clip the stored text.
+                let message_preview = if channel == ChatChannel::Instagram {
+                    text.filter(|_| msg.is_deleted != Some(true))
+                        .map(|mut body| {
+                            body.retain(|c| c != '\0');
+                            body
+                        })
+                } else {
+                    text.map(|t| t.trim().chars().filter(|c| *c != '\0').take(240).collect())
                 };
                 events.push(NormalizedWebhookEvent {
                     interaction: super::client::interaction(&msg.reply_to, &msg.quick_reply),
@@ -226,8 +238,7 @@ pub fn parse_meta_webhook_events(
                     external_message_id: Some(mid),
                     sender_name: None,
                     attachments: super::client::history_media(&msg.attachments),
-                    message_preview: super::client::message_text(msg.text, msg.is_unsupported)
-                        .map(|t| t.trim().chars().filter(|c| *c != '\0').take(240).collect()),
+                    message_preview,
                     kind: if msg.is_deleted == Some(true) {
                         NormalizedWebhookEventKind::MessageDeleted
                     } else if is_echo {
@@ -307,6 +318,11 @@ pub fn parse_meta_webhook_events(
                 };
                 let (event_id, external_message_id, kind) = match channel {
                     ChatChannel::Instagram => {
+                        // A dashboard self-test may also produce a read event
+                        // without message.is_self. It has no distinct customer.
+                        if peer == entry.id {
+                            continue;
+                        }
                         let Some(mid) = read.mid.filter(|s| !s.trim().is_empty()) else {
                             continue;
                         };
@@ -418,6 +434,18 @@ mod tests {
         assert_eq!(events[0].kind, NormalizedWebhookEventKind::MessageReceived);
     }
     #[test]
+    fn instagram_self_seen_and_blank_message_ids_do_not_confirm_real_delivery() {
+        let body = br#"{"object":"instagram","entry":[{"id":"100","messaging":[
+          {"sender":{"id":"100"},"recipient":{"id":"100"},"read":{"mid":"self"}},
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"  ","text":"no identity"}},
+          {"sender":{"id":"200"},"recipient":{"id":"100"},"read":{"mid":"real"}}
+        ]}]}"#;
+        let events = parse_meta_webhook_events(body).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].external_message_id.as_deref(), Some("real"));
+    }
+
+    #[test]
     fn receipts_keep_instagram_message_ids_separate_from_page_watermarks() {
         let ig = parse_meta_webhook_events(
             br#"{"object":"instagram","entry":[{"id":"100","messaging":[
@@ -509,6 +537,32 @@ mod tests {
         let a = bounded_event_id("message", &["100", "bad\0mid"]);
         assert!(!a.contains('\0'));
         assert_ne!(a, bounded_event_id("message", &["100", "badmid"]));
+    }
+
+    #[test]
+    fn instagram_history_preserves_full_text_and_classifies_echo_and_deletion() {
+        let long = format!("  {}\n尾行  ", "甲".repeat(300));
+        let payload = serde_json::json!({"object":"instagram","entry":[{"id":"100","messaging":[
+            {"sender":{"id":"200"},"recipient":{"id":"100"},"message":{"mid":"a","text":long}},
+            {"sender":{"id":"100"},"recipient":{"id":"200"},"message":{"mid":"b","text":long,"is_echo":true}},
+            {"sender":{"id":"100"},"recipient":{"id":"200"},"message":{"mid":"b","text":"discard","is_deleted":true}}
+        ]}]});
+        let events = parse_meta_webhook_events(payload.to_string().as_bytes()).unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(
+            events
+                .iter()
+                .all(|e| e.external_thread_key.as_deref() == Some("200"))
+        );
+        assert_eq!(events[0].kind, NormalizedWebhookEventKind::MessageReceived);
+        assert_eq!(events[0].message_preview.as_deref(), Some(long.as_str()));
+        assert_eq!(
+            events[1].kind,
+            NormalizedWebhookEventKind::MessageDeliveryUpdated(MessageDeliveryStatus::Sent)
+        );
+        assert_eq!(events[1].message_preview.as_deref(), Some(long.as_str()));
+        assert_eq!(events[2].kind, NormalizedWebhookEventKind::MessageDeleted);
+        assert!(events[2].message_preview.is_none());
     }
 
     #[test]

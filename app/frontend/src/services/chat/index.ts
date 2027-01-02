@@ -97,6 +97,7 @@ export async function downloadChatAttachment(query: ChatDownloadData['query'], s
   const { response } = await requestApi('chatDownload', { query, signal });
   if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream') {
     void response.body?.cancel().catch(() => {});
+    if (!response.ok) throw Object.assign(new Error('Chat attachment unavailable'), { status: response.status });
     throw invalidChatResponse();
   }
   const blob = await response.blob();
@@ -163,9 +164,10 @@ export async function fetchChatHistory(target: ChatTarget, signal: AbortSignal, 
       sentAt: message.sentAt, deliveryStatus: message.deleted ? 'deleted' : message.deliveryStatus,
       attachments: message.deleted ? [] : message.attachments,
       interaction: message.deleted ? undefined : message.interaction,
-      canQuote: !message.deleted && message.canQuote, echo: message.echo,
+      canQuote: !message.deleted && message.canQuote, echo: !message.deleted && message.echo,
     })),
     replyWindow: page.replyWindow,
+    historyEpoch: page.historyEpoch ?? undefined,
     nextCursor: page.hasMore ? page.nextCursor : null,
   };
 }

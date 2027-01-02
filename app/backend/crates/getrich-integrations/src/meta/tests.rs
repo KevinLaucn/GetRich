@@ -118,6 +118,7 @@ async fn oauth_exchange_diagnostics_include_only_stage_and_numeric_failure_data(
         short_token: "sensitive-short",
     };
     let ig = Exchange::InstagramBisu {
+        redirect_uri: "https://example.test/instagram/oauth/callback",
         code: "sensitive-ig",
     };
     assert!(matches!(
@@ -142,7 +143,9 @@ async fn oauth_exchange_diagnostics_include_only_stage_and_numeric_failure_data(
         "redirect_uri=https%3A%2F%2Fexample.test%2Ffacebook%2Foauth%2Fcallback&code=sensitive-code"
     ));
     assert!(requests[1].contains("grant_type=fb_exchange_token&fb_exchange_token=sensitive-short"));
-    assert!(!requests[2].contains("redirect_uri="));
+    assert!(requests[2].contains(
+        "redirect_uri=https%3A%2F%2Fexample.test%2Finstagram%2Foauth%2Fcallback&code=sensitive-ig"
+    ));
 
     // Keep a local listener open with no responder to exercise the HTTP timeout.
     let hanging = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -201,6 +204,118 @@ async fn oauth_exchange_diagnostics_include_only_stage_and_numeric_failure_data(
         r#"channel="threads" step="profile" category="invalid_identity""#,
     ]) {
         assert_eq!(record, &format!("message=Meta OAuth exchange failed {expected}"));
+    }
+}
+
+fn meta_connection(channel: ChatChannel) -> ChannelConnection {
+    let now = chrono::Utc::now();
+    ChannelConnection {
+        connection_id: uuid::Uuid::new_v4(),
+        workspace_id: uuid::Uuid::new_v4(),
+        account_subject: None,
+        channel,
+        provider: ChatProviderKind::Meta,
+        provider_integration_ref: format!("meta-{}", channel.as_str()),
+        provider_account_id: "100".to_owned(),
+        native_account_ref: Some("100".to_owned()),
+        display_name: "Account".to_owned(),
+        avatar_url: None,
+        enabled: true,
+        authorization_state: AuthorizationState::Authorized,
+        connection_state: ConnectionState::Connected,
+        auth_generation: uuid::Uuid::new_v4(),
+        configuration_revision: uuid::Uuid::new_v4(),
+        change_revision: 0,
+        capabilities: chat_provider_policy(ChatProviderKind::Meta, channel)
+            .unwrap()
+            .capabilities,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+#[tokio::test]
+async fn instagram_history_skips_invalid_ids_without_faking_an_empty_page() {
+    let lookup =
+        r#"{"data":[{"id":"thread","participants":{"data":[{"id":"100"},{"id":"200"}]}}]}"#;
+    let (base, fixture) = graph_fixture([
+        lookup,
+        r#"{"messages":{"data":[
+            {"from":{"id":"200"},"message":"missing ID"},
+            {"id":"  ","message":"blank ID"},
+            {"id":"ok","from":{"id":"200"},"message":"hello"}
+        ]}}"#,
+        lookup,
+        r#"{"messages":{"data":[{"id":"","message":"missing ID"}]}}"#,
+    ])
+    .await;
+    let adapter = MetaInstagramChatAdapter::new(Some(base)).unwrap();
+    let connection = meta_connection(ChatChannel::Instagram);
+    let auth = ProviderAuthContext {
+        access_token: "fixture".to_owned(),
+        secondary_secret: None,
+    };
+    let read = || adapter.list_messages(&auth, &connection, "200", None, 20);
+    let page = read().await.unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].text, "hello");
+    assert!(matches!(
+        read().await,
+        Err(getrich_core::chat::ChatCoreError::UpstreamUnavailable)
+    ));
+    fixture.await.unwrap();
+}
+
+#[tokio::test]
+async fn instagram_repair_includes_trusted_media_and_falls_back_to_text() {
+    let (base, fixture) = graph_status_fixture([
+        (200, r#"{"data":[{"id":"thread","updated_time":"2026-12-26T12:00:00Z",
+            "participants":{"data":[{"id":"100"},{"id":"200"}]},"messages":{"data":[
+            {"id":"photo","from":{"id":"200"},"attachments":{"data":[{"image_data":{"url":"https://scontent.fbcdn.net/image?private=fixture"}}]}},
+            {"id":"other","from":{"id":"300"},"attachments":{"data":[{"image_data":{"url":"https://scontent.fbcdn.net/image"}}]}},
+            {"id":"external","from":{"id":"200"},"attachments":{"data":[{"image_data":{"url":"https://example.invalid/photo"}}]}}
+        ]}}]}"#),
+        (400, r#"{"error":{"code":100}}"#),
+        (200, r#"{"data":[{"id":"thread","updated_time":"2026-12-26T12:00:00Z",
+            "participants":{"data":[{"id":"100"},{"id":"200"}]},"messages":{"data":[
+            {"id":"plain","from":{"id":"200"},"message":"hello"}
+        ]}}]}"#),
+        (429, r#"{"error":{"code":4}}"#),
+    ]).await;
+    let adapter = MetaInstagramChatAdapter::new(Some(base)).unwrap();
+    let connection = meta_connection(ChatChannel::Instagram);
+    let auth = ProviderAuthContext {
+        access_token: "fixture".to_owned(),
+        secondary_secret: None,
+    };
+    let read = || {
+        adapter.recent_messages(
+            &auth,
+            &connection,
+            Some("same"),
+            chrono::DateTime::UNIX_EPOCH,
+            true,
+        )
+    };
+    let (items, _) = read().await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].external_message_id, "photo");
+    assert!(items[0].attachments[0].source.is_some());
+    assert!(
+        !serde_json::to_string(&items[0])
+            .unwrap()
+            .contains("private=fixture")
+    );
+    let (items, _) = read().await.unwrap();
+    assert_eq!(items[0].text, "hello");
+    assert!(matches!(
+        read().await,
+        Err(getrich_core::chat::ChatCoreError::RateLimited)
+    ));
+    let requests = fixture.await.unwrap();
+    for (index, request) in requests.iter().enumerate() {
+        assert_eq!(request.contains("attachments"), index != 2);
+        assert!(request.contains("after=same"));
     }
 }
 
@@ -333,30 +448,7 @@ async fn run_peer_identity_roundtrip(channel: ChatChannel) {
         ChatChannel::Instagram => Box::new(MetaInstagramChatAdapter::new(Some(base)).unwrap()),
         _ => unreachable!(),
     };
-    let now = chrono::Utc::now();
-    let connection = ChannelConnection {
-        connection_id: uuid::Uuid::new_v4(),
-        workspace_id: uuid::Uuid::new_v4(),
-        account_subject: None,
-        channel,
-        provider: ChatProviderKind::Meta,
-        provider_integration_ref: format!("meta-{}", channel.as_str()),
-        provider_account_id: "100".to_owned(),
-        native_account_ref: Some("100".to_owned()),
-        display_name: "Account".to_owned(),
-        avatar_url: None,
-        enabled: true,
-        authorization_state: AuthorizationState::Authorized,
-        connection_state: ConnectionState::Connected,
-        auth_generation: uuid::Uuid::new_v4(),
-        configuration_revision: uuid::Uuid::new_v4(),
-        change_revision: 0,
-        capabilities: chat_provider_policy(ChatProviderKind::Meta, channel)
-            .unwrap()
-            .capabilities,
-        created_at: now,
-        updated_at: now,
-    };
+    let connection = meta_connection(channel);
     let auth = ProviderAuthContext {
         access_token: "fixture".to_owned(),
         secondary_secret: None,
@@ -456,7 +548,7 @@ async fn run_peer_identity_roundtrip(channel: ChatChannel) {
         Err(getrich_core::chat::ChatCoreError::Unauthorized)
     ));
     let profile = adapter
-        .participant_profile(&auth, &connection, "200")
+        .participant_profile(&auth, &connection, "200", None)
         .await
         .unwrap();
     assert_eq!(profile.external_id, "200");
