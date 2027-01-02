@@ -1852,6 +1852,87 @@ export const apiOperationMetadata = {
       "application/json"
     ]
   },
+  "routinesHistory": {
+    "method": "GET",
+    "path": "/api/account/routines/history",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": [],
+    "queryTypes": {
+      "ruleId": "string",
+      "taskId": "string",
+      "before": "string"
+    }
+  },
+  "routinesList": {
+    "method": "GET",
+    "path": "/api/account/routines",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": []
+  },
+  "routinesPreview": {
+    "method": "POST",
+    "path": "/api/account/routines/preview",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "routinesRetry": {
+    "method": "POST",
+    "path": "/api/account/routines/{runId}/retry",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": [],
+    "pathTypes": {
+      "runId": "string"
+    }
+  },
+  "routinesRotateKey": {
+    "method": "POST",
+    "path": "/api/account/routines/{id}/rotate-key",
+    "transport": "json",
+    "bodyRequired": false,
+    "bodyContentTypes": [],
+    "pathTypes": {
+      "id": "string"
+    }
+  },
+  "routinesRun": {
+    "method": "POST",
+    "path": "/api/account/routines/{id}/run",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ],
+    "pathTypes": {
+      "id": "string"
+    }
+  },
+  "routinesSave": {
+    "method": "POST",
+    "path": "/api/account/routines",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ]
+  },
+  "routinesToggle": {
+    "method": "POST",
+    "path": "/api/account/routines/{id}/toggle",
+    "transport": "json",
+    "bodyRequired": true,
+    "bodyContentTypes": [
+      "application/json"
+    ],
+    "pathTypes": {
+      "id": "string"
+    }
+  },
   "saveMailDraft": {
     "method": "POST",
     "path": "/api/mail/drafts/save",

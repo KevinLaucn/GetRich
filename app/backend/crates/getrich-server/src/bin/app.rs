@@ -46,6 +46,16 @@ fn merge_credential_key_env(
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--routine-script") {
+        #[cfg(not(target_os = "linux"))]
+        if ALLOCATOR
+            .set_limit(getrich_server::routine_script::MAX_PROCESS_DATA)
+            .is_err()
+        {
+            std::process::exit(1);
+        }
+        std::process::exit(getrich_server::routine_script::run_stdio());
+    }
     if std::env::args().nth(1).as_deref() == Some("--render-mail-thumbnail") {
         #[cfg(not(target_os = "linux"))]
         if ALLOCATOR
@@ -578,6 +588,7 @@ async fn serve() {
     let _wechat = getrich_server::wechat_bot::start(&state, stop_rx.clone());
     let _notification_worker = notifications::start(&state, stop_rx.clone());
     let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());
+    let _routine_worker = getrich_server::routines::start(&state, stop_rx.clone());
     let _instagram_token_worker =
         getrich_server::chat::meta_lifecycle::start_meta_lifecycle(&state, stop_rx.clone());
     let translation_worker = getrich_server::mail_translation::start(&state, stop_rx.clone());

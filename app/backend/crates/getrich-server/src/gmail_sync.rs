@@ -6,7 +6,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use getrich_db::gmail::{ClaimedPubSubNotification, PostgresGmailStore, StoredGmailAccount};
+use getrich_db::gmail::{
+    ClaimedPubSubNotification, GmailArchiveEvent, PostgresGmailStore, StoredGmailAccount,
+};
 use getrich_db::notifications::NewNotificationEvent;
 use getrich_integrations::gmail::types::{
     GmailError, GmailErrorKind, GmailSettings, HistoryRecord, MessageResource,
@@ -62,6 +64,12 @@ enum HistoryOp {
     FullFetch { added: bool },
     LabelSnapshot,
     Delete,
+}
+
+#[derive(Clone, Copy)]
+enum ArrivalEvidence {
+    MessagesAdded,
+    Repair,
 }
 
 /// The generic History messages array can duplicate the specific change
@@ -1097,7 +1105,7 @@ impl GmailSyncEngine {
                         settings,
                         access_token,
                         id,
-                        false,
+                        None,
                         None,
                         None,
                     ));
@@ -1365,7 +1373,7 @@ impl GmailSyncEngine {
                                 &account.email,
                                 &msg,
                                 Some(request_started),
-                                notify.then_some(account),
+                                notify.then_some((account, ArrivalEvidence::Repair)),
                                 cutoff,
                             )
                             .await
@@ -1718,8 +1726,7 @@ impl GmailSyncEngine {
                             // arrival after the observed baseline, even if a
                             // concurrent first list page archived it earlier.
                             // persist enforces the fresh/human inbound cutoff.
-                            let notify = added;
-                            may_notify |= notify;
+                            may_notify |= added;
                             page_mutated |= self
                                 .fetch_and_store_message_with_lease(
                                     ws,
@@ -1729,7 +1736,7 @@ impl GmailSyncEngine {
                                     settings,
                                     access_token,
                                     &msg_id,
-                                    notify,
+                                    added.then_some(ArrivalEvidence::MessagesAdded),
                                     Some(event_id),
                                     if added { history_notice_cutoff } else { None },
                                 )
@@ -2008,7 +2015,7 @@ impl GmailSyncEngine {
             settings,
             access_token,
             message_id,
-            false,
+            None,
             Some(event_id),
             None,
         )
@@ -2025,7 +2032,7 @@ impl GmailSyncEngine {
         settings: &GmailSettings,
         access_token: &str,
         message_id: &str,
-        notify_on_persist: bool,
+        evidence: Option<ArrivalEvidence>,
         required_history_id: Option<u64>,
         notice_not_before: Option<DateTime<Utc>>,
     ) -> Result<bool, GmailError> {
@@ -2041,8 +2048,13 @@ impl GmailSyncEngine {
             .map_err(|_| db_err("pending_message_repair"))?;
         let new_repair = pending.is_none();
         let notify_from_prior =
-            !notify_on_persist && pending.as_ref().is_some_and(|(notify, _, _)| *notify);
-        let notify_on_persist = notify_on_persist || notify_from_prior;
+            evidence.is_none() && pending.as_ref().is_some_and(|(notify, _, _)| *notify);
+        let notify_on_persist = evidence.is_some() || notify_from_prior;
+        let arrival = if new_repair {
+            evidence
+        } else {
+            notify_on_persist.then_some(ArrivalEvidence::Repair)
+        };
         let prior_cutoff = pending.as_ref().and_then(|(_, _, cutoff)| *cutoff);
         let notice_not_before = match (notice_not_before, prior_cutoff) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -2172,7 +2184,7 @@ impl GmailSyncEngine {
                 &account.email,
                 &msg,
                 Some(request_started),
-                notify_on_persist.then_some(account),
+                arrival.map(|source| (account, source)),
                 notice_not_before,
             )
             .await;
@@ -2624,7 +2636,7 @@ impl GmailSyncEngine {
                     settings,
                     access_token,
                     &mid,
-                    notify_on_persist,
+                    notify_on_persist.then_some(ArrivalEvidence::Repair),
                     required_history,
                     cutoff,
                 )
@@ -2683,7 +2695,7 @@ impl GmailSyncEngine {
         account_email: &str,
         msg: &MessageResource,
         repair_observed_before: Option<DateTime<Utc>>,
-        notify_account: Option<&StoredGmailAccount>,
+        candidate: Option<(&StoredGmailAccount, ArrivalEvidence)>,
         notice_not_before: Option<DateTime<Utc>>,
     ) -> Result<bool, GmailError> {
         let parsed = normalize_archive_message(msg)?;
@@ -2699,7 +2711,7 @@ impl GmailSyncEngine {
         };
 
         let date_secs = (parsed.internal_date_ms / 1000).max(0);
-        let notice = notify_account.and_then(|account| {
+        let incoming = candidate.and_then(|(account, evidence)| {
             let (workspace_scope, recipient_subject) = self.notice_context.as_ref()?;
             // Preserve the existing 30-minute delivery horizon: no historical
             // bootstrap/backfill or own sent copies, spam, trash, drafts or DSNs.
@@ -2708,7 +2720,6 @@ impl GmailSyncEngine {
             let justified_recovery = notice_not_before
                 .is_some_and(|cutoff| parsed.internal_date_ms >= cutoff.timestamp_millis());
             if direction != "inbound"
-                || !parsed.unread
                 || !parsed.label_ids.iter().any(|l| l == "INBOX")
                 || parsed
                     .label_ids
@@ -2726,6 +2737,21 @@ impl GmailSyncEngine {
             {
                 return None;
             }
+            let intent = if matches!(evidence, ArrivalEvidence::MessagesAdded)
+                && !recovered
+                && !is_delivery_report(msg)
+            {
+                GmailArchiveEvent::Arrival {
+                    received_at: DateTime::from_timestamp_millis(parsed.internal_date_ms)?,
+                    unread: parsed.unread,
+                }
+            } else if parsed.unread {
+                GmailArchiveEvent::NoticeOnly {
+                    recovery: recovered,
+                }
+            } else {
+                return None;
+            };
             Some((
                 NewNotificationEvent {
                     event_key: self.store.mail_notification_key(
@@ -2756,7 +2782,7 @@ impl GmailSyncEngine {
                     title_label: Some(parsed.subject.chars().take(180).collect()),
                     preview_snippet: Some(parsed.snippet.chars().take(240).collect()),
                 },
-                recovered,
+                intent,
             ))
         });
         let json_msg = serde_json::json!({
@@ -2794,7 +2820,7 @@ impl GmailSyncEngine {
             })).collect::<Vec<_>>(),
         });
 
-        let persisted = if let Some((event, recovered)) = notice {
+        let persisted = if let Some((event, intent)) = incoming {
             let (_, changed) = self
                 .store
                 .upsert_archived_message_and_stage_notice_with_change(
@@ -2803,7 +2829,7 @@ impl GmailSyncEngine {
                     &json_msg,
                     repair_observed_before.unwrap_or_else(Utc::now),
                     event,
-                    recovered,
+                    intent,
                 )
                 .await
                 .map_err(|err| archive_write_error(err, "upsert_archived_message_and_notify"))?;
@@ -3213,6 +3239,28 @@ fn invalid_archive_content(message: &str) -> GmailError {
         "gmail_invalid_archive_content",
         message,
     )
+}
+
+// parse_dsn_message only returns actionable failures and delays. A positive
+// delivery receipt must also stay out of routines, without changing notices.
+fn is_delivery_report(msg: &MessageResource) -> bool {
+    msg.payload.as_ref().is_some_and(|root| {
+        std::iter::once(root).chain(&root.parts).any(|part| {
+            part.mime_type.as_deref().is_some_and(|mime| {
+                mime.eq_ignore_ascii_case("message/delivery-status")
+                    || mime.eq_ignore_ascii_case("message/global-delivery-status")
+            })
+        }) || root.mime_type.as_deref().is_some_and(|mime| {
+            mime.eq_ignore_ascii_case("multipart/report")
+                && root.headers.iter().any(|header| {
+                    header.name.eq_ignore_ascii_case("Content-Type")
+                        && header
+                            .value
+                            .to_ascii_lowercase()
+                            .contains("delivery-status")
+                })
+        })
+    })
 }
 
 fn normalize_archive_message(

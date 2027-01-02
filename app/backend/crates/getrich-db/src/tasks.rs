@@ -435,6 +435,23 @@ impl TaskStore {
         account_subject: &str,
         req: &CreateTaskRequest,
     ) -> Result<TaskRecord, TaskStoreError> {
+        let mut tx = self.pool.begin().await?;
+        let workspace_id = resolve_workspace_id_tx(&mut tx, account_subject).await?;
+        let (created, scheduled_reminder) =
+            Self::create_task_tx(&mut tx, workspace_id, account_subject, req).await?;
+        tx.commit().await?;
+        if scheduled_reminder {
+            let _ = self.reminder_job_queue().notify_due().await;
+        }
+        Ok(created)
+    }
+
+    pub(crate) async fn create_task_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        workspace_id: Uuid,
+        account_subject: &str,
+        req: &CreateTaskRequest,
+    ) -> Result<(TaskRecord, bool), TaskStoreError> {
         let title = validate_task_title(&req.title)
             .map_err(|e| TaskStoreError::Validation(e.to_string()))?;
         let description = clean_optional_text(req.description.as_deref(), 8000);
@@ -453,33 +470,13 @@ impl TaskStore {
         let completed_at = (status == TaskStatus::Completed).then_some(now);
         let cancelled_at = (status == TaskStatus::Cancelled).then_some(now);
 
-        let mut tx = self.pool.begin().await?;
-        let workspace_id = resolve_workspace_id_tx(&mut tx, account_subject).await?;
-
-        if let Some(ref key) = idempotency_key
-            && let Some(existing_id) = sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM facai.tasks
-                 WHERE workspace_id = $1 AND account_subject = $2 AND idempotency_key = $3",
-            )
-            .bind(workspace_id)
-            .bind(account_subject)
-            .bind(key)
-            .fetch_optional(&mut *tx)
-            .await?
-        {
-            let existing = fetch_task_by_id_tx(&mut tx, workspace_id, account_subject, existing_id)
-                .await?
-                .ok_or(TaskStoreError::NotFound)?;
-            tx.commit().await?;
-            return Ok(existing);
-        }
-
         let row = sqlx::query(
             "INSERT INTO facai.tasks (
                 workspace_id, account_subject, created_by, assignee, title, description,
                 status, priority, action_type, origin_type, customer_label, order_ref,
                 due_at, due_has_time, completed_at, cancelled_at, idempotency_key
              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+             ON CONFLICT (workspace_id, account_subject, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
              RETURNING id",
         )
         .bind(workspace_id)
@@ -499,17 +496,28 @@ impl TaskStore {
         .bind(completed_at)
         .bind(cancelled_at)
         .bind(&idempotency_key)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
 
+        let Some(row) = row else {
+            // A concurrent insert can commit while ON CONFLICT waits. Read it in a fresh statement.
+            let id = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM facai.tasks WHERE workspace_id=$1 AND account_subject=$2 AND idempotency_key=$3"
+            ).bind(workspace_id).bind(account_subject).bind(&idempotency_key)
+             .fetch_one(&mut **tx).await?;
+            let existing = fetch_task_by_id_tx(tx, workspace_id, account_subject, id)
+                .await?
+                .ok_or(TaskStoreError::NotFound)?;
+            return Ok((existing, false));
+        };
         let task_id: Uuid = row.try_get("id")?;
 
         for link in &req.links {
-            insert_task_link_tx(&mut tx, workspace_id, task_id, link).await?;
+            insert_task_link_tx(tx, workspace_id, task_id, link).await?;
         }
 
         insert_activity_tx(
-            &mut tx,
+            tx,
             workspace_id,
             task_id,
             account_subject,
@@ -524,7 +532,7 @@ impl TaskStore {
             && status.is_open()
         {
             upsert_reminder_tx(
-                &mut tx,
+                tx,
                 workspace_id,
                 task_id,
                 account_subject,
@@ -535,17 +543,11 @@ impl TaskStore {
             scheduled_reminder = true;
         }
 
-        let created = fetch_task_by_id_tx(&mut tx, workspace_id, account_subject, task_id)
+        let created = fetch_task_by_id_tx(tx, workspace_id, account_subject, task_id)
             .await?
             .ok_or(TaskStoreError::NotFound)?;
 
-        tx.commit().await?;
-
-        if scheduled_reminder {
-            let _ = self.reminder_job_queue().notify_due().await;
-        }
-
-        Ok(created)
+        Ok((created, scheduled_reminder))
     }
 
     pub async fn update_task(

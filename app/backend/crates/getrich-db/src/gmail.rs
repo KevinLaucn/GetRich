@@ -190,6 +190,17 @@ pub struct PostgresGmailStore {
     crypto: CredentialCrypto,
 }
 
+#[derive(Clone, Copy)]
+pub enum GmailArchiveEvent {
+    Arrival {
+        received_at: DateTime<Utc>,
+        unread: bool,
+    },
+    NoticeOnly {
+        recovery: bool,
+    },
+}
+
 impl PostgresGmailStore {
     pub fn new(pool: PgPool, crypto: CredentialCrypto) -> Self {
         Self { pool, crypto }
@@ -2076,7 +2087,7 @@ impl PostgresGmailStore {
             message_json,
             observed,
             event,
-            false,
+            GmailArchiveEvent::NoticeOnly { recovery: false },
         )
         .await
     }
@@ -2088,7 +2099,7 @@ impl PostgresGmailStore {
         message_json: &serde_json::Value,
         observed: DateTime<Utc>,
         mut event: NewNotificationEvent,
-        recovery: bool,
+        intent: GmailArchiveEvent,
     ) -> Result<(bool, bool), DbError> {
         let mut tx = self.pool.begin().await?;
         let before: Option<i64> = sqlx::query_scalar("SELECT facai.gmail_lock_semantic_revision($1,$2,nullif($3::jsonb->>'expected_lease_token','')::uuid)")
@@ -2103,8 +2114,27 @@ impl PostgresGmailStore {
         .bind(observed)
         .fetch_optional(&mut *tx)
         .await?;
+        // A read message can still be a new arrival. Its routine event must not
+        // create a notification receipt or depend on delivery preferences.
+        if let Some((message_id, thread_id, true)) = row
+            && let GmailArchiveEvent::Arrival { received_at, .. } = intent
+        {
+            crate::routines::stage_mail(
+                &mut tx,
+                &event,
+                ws,
+                acct,
+                message_id,
+                thread_id,
+                received_at,
+            )
+            .await?;
+        }
         let mut created = false;
-        if let Some((_, thread_id, _)) = row {
+        if let Some((_, thread_id, _)) = row
+            && !matches!(intent, GmailArchiveEvent::Arrival { unread: false, .. })
+        {
+            let recovery = matches!(intent, GmailArchiveEvent::NoticeOnly { recovery: true });
             let external_id = message_json
                 .get("id")
                 .and_then(serde_json::Value::as_str)

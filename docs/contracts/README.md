@@ -6,6 +6,8 @@
 
 这个目录收纳契约说明。运行代码留在仓库根目录的 [app/contracts/](../../app/contracts/)，不是第三方连接器。
 
+[例行任务与待办](routines.md) 说明发布、试运行、签名 Webhook、消息触发、动作输出引用与发送结果核对。
+
 [OpenAPI 产物](../../app/contracts/openapi.json) 由 Rust 路由和 DTO 生成。每个操作有固定 ID、HTTP 方法、路径及适用的请求和响应契约。旧 [HTTP 兼容表](../../app/contracts/http/routes.mjs) 不登记新接口；权限、密钥和数据库代码不放进契约。
 
 - **新增 JSON API**：在 Rust 的 `utoipa-axum` 路由注册中定义操作和 DTO，运行 `npm run api:generate`。前端从 `services/http-client.ts` 通过生成的 SDK 请求；不手改生成产物，不在业务组件直接调用 SDK、`fetch` 或拼接 API 地址。

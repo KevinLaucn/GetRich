@@ -270,6 +270,23 @@ pub(super) async fn commit(
         if msg.timestamp_ms < after {
             continue;
         }
+        // iLink uses a polling cursor instead of the HTTP webhook receipt.
+        // Only newly inserted, owner-verified messages reach this point.
+        if let (Some(owner), Some(received)) = (
+            conn.account_subject.as_deref(),
+            DateTime::from_timestamp_millis(msg.timestamp_ms),
+        ) {
+            getrich_db::routines::stage_chat(&mut tx,Some(conn.workspace_id),owner,
+                &format!("wechat:{id}"),received,
+                serde_json::json!({
+                    "name":conn.display_name,"text":msg.text.chars().filter(|c|*c!='\0').take(240).collect::<String>(),
+                    "sourceAccountId":conn.connection_id
+                }),
+                &serde_json::json!({"connectionId":conn.connection_id,"authGeneration":conn.auth_generation,
+                    "provider":conn.provider.as_str(),"accountId":conn.provider_account_id,
+                    "channel":conn.channel.as_str(),"conversationId":thread})
+            ).await?;
+        }
         if let Some(context) = msg.context_token {
             let sealed = crypto
                 .encrypt(&context, &binding.context())

@@ -206,6 +206,11 @@ impl AccountSessionStore {
         self.verifier.is_some()
     }
 
+    /// Background work outlives the browser session, but not the account's access.
+    pub(crate) fn allows_account(&self, email: &str) -> bool {
+        self.is_configured() && (!self.administrator_only || self.is_super_admin(email))
+    }
+
     pub fn super_admin_email(&self) -> Option<&str> {
         self.super_admin_email.as_deref()
     }
@@ -336,7 +341,7 @@ impl AccountSessionStore {
             _ => false,
         };
 
-        if !matched || (self.administrator_only && !self.is_super_admin(email)) {
+        if !matched || !self.allows_account(email) {
             return Err(AuthFailure::InvalidCredentials);
         }
 

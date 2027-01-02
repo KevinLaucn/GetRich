@@ -2279,11 +2279,18 @@ pub async fn enqueue_gmail_send(
     if !saved.enabled {
         return Err("integration_disabled");
     }
-    let (ws, account_uuid, _, _, _, auth_gen) = store
+    let (ws, account_uuid, email, status, _, auth_gen) = store
         .resolve_account_identity(&account.grant_id)
         .await
         .map_err(|_| "database_unavailable")?
         .ok_or("mail_not_connected")?;
+    if account_uuid != account.account_id
+        || !email.eq_ignore_ascii_case(&account.email)
+        || status != "active"
+        || settings.client_id != app_id
+    {
+        return Err("identity_changed_reauth_required");
+    }
 
     let creds = store
         .read_credentials(ws, account_uuid)

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
+import { Modal } from '@/components/common/Modal';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
@@ -27,13 +28,15 @@ import type {
   UpsertTaskReminderInput,
 } from '@/services/tasks';
 import type { RoutineRule } from '@/services/mock/routine-fixtures';
+import type { RoutineRecord } from '@/generated/api/types.gen';
+import { previewRoutine, saveRoutine } from '@/services/routines';
+import { refreshRoutines, useRoutines } from '@/features/routines/useRoutines';
+import { RoutineGallery, type LiveRoutineFilter } from '@/features/routines/RoutineGallery';
+import { RoutineHistoryDialog, type HistoryTarget } from '@/features/routines/RoutineHistoryDialog';
 import { RoutineEditor } from '@/features/routines/RoutineEditor';
 import { RoutineList } from '@/features/routines/RoutineList';
 import { RoutineRunHistory } from '@/features/routines/RoutineRunHistory';
-import {
-  useRoutinePreview,
-  type RoutineFilterKey,
-} from '@/features/routines/useRoutinePreview';
+import { useRoutinePreview } from '@/features/routines/useRoutinePreview';
 import { TaskBoard } from '@/features/tasks/components/TaskBoard';
 import { TaskDetailView } from '@/features/tasks/components/TaskDetailView';
 import {
@@ -50,6 +53,12 @@ import {
 } from '@/features/tasks/hooks/useTasks';
 import { isTaskDueToday, isTaskOpen } from '@/features/tasks/task-status';
 import type { WorkspacePageProps } from '../WorkspacePage';
+
+const RoutineStudio = lazy(() =>
+  import('@/features/routines/studio/RoutineStudio').then(({ RoutineStudio }) => ({
+    default: RoutineStudio,
+  })),
+);
 
 type TaskCenterCategory = 'todos' | 'routines';
 type TodoFilterKey =
@@ -69,7 +78,7 @@ const SEARCH_SETTLE_MS = 250;
 interface SavedTasksUiState {
   category: TaskCenterCategory;
   todoFilter: TodoFilterKey;
-  routineFilter: RoutineFilterKey;
+  routineFilter: LiveRoutineFilter;
   viewMode: TodoViewMode;
   search: string;
 }
@@ -180,9 +189,7 @@ function TasksWorkspace({
   const [todoFilter, setTodoFilter] = useState<TodoFilterKey>(
     initialUi.todoFilter,
   );
-  const [routineFilter, setRoutineFilter] = useState<RoutineFilterKey>(
-    initialUi.routineFilter,
-  );
+  const [routineFilter, setRoutineFilter] = useState<LiveRoutineFilter>(initialUi.routineFilter);
   const [viewMode, setViewMode] = useState<TodoViewMode>(initialUi.viewMode);
   const [search, setSearch] = useState<string>(initialUi.search);
   const [serverSearch, setServerSearch] = useState(() => initialUi.search.trim());
@@ -232,8 +239,13 @@ function TasksWorkspace({
   const [initialDraft, setInitialDraft] =
     useState<TaskEditorInitialDraft | null>(null);
 
-  // Routines isolated preview state
-  const routines = useRoutinePreview(isEmptyMode);
+  const liveRoutines = useRoutines(liveMode);
+  const cacheScope = getMemoryCacheScope();
+  const routines = useRoutinePreview(liveMode || isEmptyMode);
+  const routineCounts = liveMode ? liveRoutines.counts : routines.counts;
+  const [historyTarget, setHistoryTarget] = useState<HistoryTarget>();
+  const [studio, setStudio] = useState<{ creating: boolean; rule?: RoutineRecord }>();
+  const openStudio = (rule?: RoutineRecord) => setStudio({ creating: !rule, rule });
   const [showRunHistory, setShowRunHistory] = useState(false);
   const [routineEditorOpen, setRoutineEditorOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RoutineRule | null>(null);
@@ -499,6 +511,7 @@ function TasksWorkspace({
       <>
         <TaskDetailView
           task={activeTask}
+          onOpenRoutine={liveMode ? () => setHistoryTarget({ taskId: activeTask.id }) : undefined}
           activities={activeActivities}
           activitiesHasMore={Boolean(liveMode && activitiesQuery.hasNextPage)}
           activitiesLoadingMore={Boolean(activitiesQuery.isFetchingNextPage)}
@@ -562,6 +575,13 @@ function TasksWorkspace({
           onLoadMoreActivities={() => void activitiesQuery.fetchNextPage()}
         />
 
+        {liveMode && historyTarget?.taskId === activeTaskId && (
+          <RoutineHistoryDialog
+            target={historyTarget}
+            onClose={() => setHistoryTarget(undefined)}
+          />
+        )}
+
         <TaskEditor
           open={editorOpen}
           onOpenChange={setEditorOpen}
@@ -578,6 +598,63 @@ function TasksWorkspace({
       </>
     );
   }
+
+  const editor = liveMode && category === 'routines' && studio && (
+    <Suspense
+      fallback={
+        studio.creating ? (
+          <Modal title="新建例行任务" width="wide" close={() => setStudio(undefined)}>
+            <Skeleton className="h-5 w-1/2" />
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              {[1, 2, 3].map((key) => (
+                <Skeleton key={key} className="h-16" />
+              ))}
+            </div>
+          </Modal>
+        ) : (
+          <Skeleton className="h-full w-full" />
+        )
+      }
+    >
+      <div
+        className={
+          studio.creating
+            ? 'contents'
+            : 'workspace-pane-inset flex h-full min-h-0 min-w-0 flex-1 flex-col'
+        }
+      >
+        <RoutineStudio
+          rule={studio.rule}
+          onEnter={() => setStudio({ creating: false })}
+          onClose={() => setStudio(undefined)}
+          onPreview={previewRoutine}
+          onSave={async (name, definition, publish) => {
+            if (cacheScope !== getMemoryCacheScope()) return;
+            const saved = await saveRoutine({
+              id: studio.rule?.id,
+              revision: studio.rule?.revision,
+              name,
+              definition,
+              publish,
+            });
+            if (cacheScope !== getMemoryCacheScope()) return;
+            void refreshRoutines(cacheScope);
+            setStudio(undefined);
+            setRoutineFilter('all');
+            changeSearch('');
+            persistUi({ routineFilter: 'all', search: '' });
+            notify.success({
+              title: !publish
+                ? '已保存草稿'
+                : saved.publishedTrigger?.kind === 'webhook' && !saved.hasKey
+                  ? '已发布，请点击钥匙图标配置 Webhook'
+                  : '例行任务已发布',
+            });
+          }}
+        />
+      </div>
+    </Suspense>
+  );
 
   const visibleRoutineRules = routines.rules.filter((r) => {
     if (routineFilter === 'enabled' && !r.autoRunEnabled) return false;
@@ -604,9 +681,10 @@ function TasksWorkspace({
           { id: 'cancelled' as TodoFilterKey, name: '已取消', count: counts?.cancelledCount ?? 0 },
         ]
       : [
-          { id: 'all' as RoutineFilterKey, name: '全部规则', count: routines.counts.all },
-          { id: 'enabled' as RoutineFilterKey, name: '已开启自动运行', count: routines.counts.enabled },
-          { id: 'disabled' as RoutineFilterKey, name: '已关闭自动运行', count: routines.counts.disabled },
+          { id: 'all', name: '全部例行任务', count: routineCounts.all },
+          { id: 'enabled', name: '已启用', count: routineCounts.enabled },
+          { id: 'disabled', name: '已暂停', count: routineCounts.disabled },
+          ...(liveMode ? [{ id: 'draft', name: '草稿', count: liveRoutines.counts.draft }] : []),
         ];
 
   const mainTitle =
@@ -619,15 +697,17 @@ function TasksWorkspace({
   const resultText =
     category === 'todos'
       ? `${counts?.total ?? visibleTasks.length} 项任务 · ${counts?.openCount ?? 0} 项未完成`
-      : `${routines.counts.all} 条规则 · ${routines.counts.enabled} 条已开启自动运行`;
+      : `${routineCounts.all} 项任务 · ${routineCounts.enabled} 项已启用`;
 
-  return (
+  const directory = (
     <>
       <WorkspaceDirectory
         sidebarLabel="任务导航"
         mainLabel="任务工作区"
         searchLabel="搜索任务"
-        searchPlaceholder="搜索标题、客户、负责人或订单号…"
+        searchPlaceholder={
+          category === 'todos' ? '搜索标题、客户、负责人或订单号…' : '搜索名称、来源或动作…'
+        }
         query={search}
         onQueryChange={changeSearch}
         searchComposition={{
@@ -643,7 +723,7 @@ function TasksWorkspace({
         categoryLabel="任务分类"
         categories={[
           { id: 'todos', name: '待办', count: counts?.openCount ?? 0 },
-          { id: 'routines', name: '例行任务', count: routines.counts.all },
+          { id: 'routines', name: '例行任务', count: routineCounts.all },
         ]}
         category={category}
         onCategoryChange={(nextCat) => {
@@ -652,7 +732,7 @@ function TasksWorkspace({
           selectTab(nextCat === 'routines' ? '例行任务' : '待办');
           persistUi({ category: nextCat });
         }}
-        channelLabel={category === 'todos' ? '待办筛选' : '规则状态'}
+        channelLabel={category === 'todos' ? '待办筛选' : '运行状态'}
         channels={channelItems as never}
         channel={(category === 'todos' ? todoFilter : routineFilter) as never}
         onChannelChange={(nextKey) => {
@@ -661,7 +741,7 @@ function TasksWorkspace({
             setTodoFilter(k);
             persistUi({ todoFilter: k });
           } else {
-            const k = nextKey as RoutineFilterKey;
+            const k = nextKey as LiveRoutineFilter;
             setRoutineFilter(k);
             setShowRunHistory(false);
             persistUi({ routineFilter: k });
@@ -669,6 +749,24 @@ function TasksWorkspace({
         }}
         title={mainTitle}
         resultText={resultText}
+        headerAction={
+          liveMode &&
+          category === 'routines' && (
+            <div className="flex items-center gap-1 md:hidden">
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="查看运行记录"
+                onClick={() => setHistoryTarget({})}
+              >
+                <History aria-hidden="true" />
+              </Button>
+              <Button size="icon-sm" aria-label="添加例行任务" onClick={() => openStudio()}>
+                <Plus aria-hidden="true" />
+              </Button>
+            </div>
+          )
+        }
         filtered={Boolean(
           search.trim() ||
             (category === 'todos' ? todoFilter !== 'all' : routineFilter !== 'all'),
@@ -735,7 +833,7 @@ function TasksWorkspace({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setShowRunHistory((v) => !v)}
+                onClick={() => (liveMode ? setHistoryTarget({}) : setShowRunHistory((v) => !v))}
               >
                 <History className="mr-1.5 size-3.5" aria-hidden="true" />
                 {showRunHistory ? '规则列表' : '运行记录'}
@@ -744,6 +842,10 @@ function TasksWorkspace({
                 type="button"
                 size="sm"
                 onClick={() => {
+                  if (liveMode) {
+                    openStudio();
+                    return;
+                  }
                   setEditingRule(null);
                   setRoutineEditorOpen(true);
                 }}
@@ -802,11 +904,21 @@ function TasksWorkspace({
               onStatusChange={handleStatusChange}
             />
           )
-        ) : showRunHistory ? (
-          <RoutineRunHistory
-            runs={routines.runs}
-            onBack={() => setShowRunHistory(false)}
+        ) : liveMode ? (
+          <RoutineGallery
+            routines={liveRoutines}
+            filter={routineFilter}
+            search={search}
+            onEdit={openStudio}
+            onHistory={setHistoryTarget}
+            onClear={() => {
+              changeSearch('');
+              setRoutineFilter('all');
+              persistUi({ search: '', routineFilter: 'all' });
+            }}
           />
+        ) : showRunHistory ? (
+          <RoutineRunHistory runs={routines.runs} onBack={() => setShowRunHistory(false)} />
         ) : (
           <RoutineList
             rules={visibleRoutineRules}
@@ -841,15 +953,29 @@ function TasksWorkspace({
         onSubmitUpdate={handleUpdateTask}
       />
 
-      <RoutineEditor
-        open={routineEditorOpen}
-        onOpenChange={setRoutineEditorOpen}
-        rule={editingRule}
-        onSave={(draft, editingId) => {
-          routines.saveRule(draft, editingId);
-          notify.success({ title: editingId ? '例行规则已更新（模拟）' : '例行规则已创建（模拟）' });
-        }}
-      />
+      {liveMode && historyTarget && !historyTarget.taskId && (
+        <RoutineHistoryDialog target={historyTarget} onClose={() => setHistoryTarget(undefined)} />
+      )}
+      {!liveMode && (
+        <RoutineEditor
+          open={routineEditorOpen}
+          onOpenChange={setRoutineEditorOpen}
+          rule={editingRule}
+          onSave={(draft, editingId) => {
+            routines.saveRule(draft, editingId);
+            notify.success({
+              title: editingId ? '例行规则已更新（模拟）' : '例行规则已创建（模拟）',
+            });
+          }}
+        />
+      )}
+    </>
+  );
+
+  return (
+    <>
+      {editor}
+      {(!editor || studio?.creating) && directory}
     </>
   );
 }

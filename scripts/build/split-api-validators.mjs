@@ -202,7 +202,7 @@ for (const name of [
 function groupFor(path) {
   const accountPath = path.replace(/^\/api\/account\//, '');
   if (accountPath.startsWith('crm/')) return 'crm';
-  if (accountPath.startsWith('tasks')) return 'tasks';
+  if (accountPath.startsWith('tasks') || accountPath.startsWith('routines')) return 'tasks';
   if (accountPath.startsWith('agent/')) return 'assistant';
   if (accountPath.startsWith('chat/')) return 'chat';
   if (accountPath.startsWith('webdav/')) return 'webdav';

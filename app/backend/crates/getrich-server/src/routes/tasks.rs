@@ -224,6 +224,14 @@ pub async fn create_task(
         Err(resp) => return resp,
     };
 
+    if payload.origin_type == Some(TaskOriginType::Routine)
+        || payload
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|k| k.trim().starts_with("routine:"))
+    {
+        return json_error(StatusCode::BAD_REQUEST, "reserved_task_origin");
+    }
     match store.create_task(&session.email, &payload).await {
         Ok(res) => json_ok(StatusCode::CREATED, &res),
         Err(err) => map_task_error(err),

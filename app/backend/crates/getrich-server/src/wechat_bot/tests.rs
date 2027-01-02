@@ -119,6 +119,12 @@ async fn wechat_accounts_leases_command_fences_and_recovery() {
     let lease = leases.iter().find(|l| l.connection == id).unwrap();
     let second = leases.iter().find(|l| l.connection == id2).unwrap();
     failure(&pool, second, Error::RateLimited).await.unwrap();
+    let node = Uuid::new_v4();
+    let rule=getrich_db::tasks::TaskStore::new(pool.clone()).save_routine(user,
+        serde_json::from_value(serde_json::json!({"name":"微信消息","publish":true,"definition":{
+            "schemaVersion":1,"trigger":{"kind":"chat","channel":"wechat","sourceAccountId":id},
+            "first":node,"nodes":[{"id":node,"kind":"extract","field":"text","output":"body"}]
+        }})).unwrap()).await.unwrap();
     let now = chrono::Utc::now().timestamp_millis() + 100;
     // Force failure after the first insert and queue write. The cursor, messages
     // and jobs must roll back together so a restart can replay this batch.
@@ -155,6 +161,14 @@ async fn wechat_accounts_leases_command_fences_and_recovery() {
         ],
     };
     assert!(commit(&pool, &crypto, &conn, lease, batch).await.unwrap());
+    let staged: Vec<String> = sqlx::query_scalar(
+        "SELECT input->>'text' FROM facai.routine_inbox WHERE rule_id=$1 ORDER BY input->>'text'",
+    )
+    .bind(rule.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(staged, ["/状态", "普通消息"]);
     let thread: Uuid =
         sqlx::query_scalar("SELECT id FROM facai.chat_conversations WHERE connection_id=$1")
             .bind(id)

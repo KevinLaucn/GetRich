@@ -57,7 +57,7 @@ export const TASK_ORIGIN_TYPE_META: Record<
   chat: { label: '社媒消息' },
   customer: { label: '客户' },
   order: { label: '订单' },
-  routine: { label: '例行规则' },
+  routine: { label: '例行任务' },
 };
 
 export const TASK_REMINDER_PRESETS: readonly {

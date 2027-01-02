@@ -2889,7 +2889,7 @@ pub struct MailSendRecipient {
     pub name: Option<String>,
 }
 
-fn is_valid_single_email(raw: &str) -> bool {
+pub(crate) fn is_valid_single_email(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > 320

@@ -341,9 +341,11 @@ impl CodexRuntimeManager {
         existing_thread_id: Option<&str>,
         model_id: &str,
         developer_instructions: Option<&str>,
+        isolated: bool,
     ) -> Result<String, String> {
         let client = self.ensure_client(subject).await?;
-        if let Some(tid) = existing_thread_id
+        if !isolated
+            && let Some(tid) = existing_thread_id
             && !tid.trim().is_empty()
         {
             let resumed = client
@@ -368,18 +370,22 @@ impl CodexRuntimeManager {
             }
         }
 
+        let mut params = json!({
+            "model": model_id,
+            "approvalPolicy": "never",
+            "sandbox": "read-only",
+            "developerInstructions": developer_instructions,
+            "ephemeral": isolated
+        });
+        if isolated {
+            params["config"] = json!({
+                "features": { "shell_tool": false, "multi_agent": false, "apps": false },
+                "web_search": "disabled",
+                "mcp_servers": {}
+            });
+        }
         let started = client
-            .request(
-                "thread/start",
-                Some(json!({
-                    "model": model_id,
-                    "approvalPolicy": "never",
-                    "sandbox": "read-only",
-                    "developerInstructions": developer_instructions,
-                    "ephemeral": false
-                })),
-                Duration::from_secs(15),
-            )
+            .request("thread/start", Some(params), Duration::from_secs(15))
             .await?;
         started
             .get("thread")
@@ -483,6 +489,12 @@ for line in sys.stdin:
     elif method == "model/list":
         print(json.dumps({"id": mid, "result": {"data": [{"id": "gpt-5.3-codex", "displayName": "GPT-5.3 Codex", "isDefault": True, "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}], "inputModalities": ["text", "image"]}]}}), flush=True)
     elif method == "thread/start":
+        if params.get("ephemeral"):
+            assert params["config"]["features"]["shell_tool"] == False
+            assert params["config"]["web_search"] == "disabled"
+            assert params["developerInstructions"] == "text only"
+            print(json.dumps({"id": mid, "result": {"thread": {"id": "temporary"}}}), flush=True)
+            continue
         print(json.dumps({"id": mid, "result": {"thread": {"id": "thr-1"}}}), flush=True)
     elif method == "turn/start":
         print(json.dumps({"id": mid, "result": {"turn": {"id": "turn-1", "status": "inProgress"}}}), flush=True)
@@ -538,10 +550,15 @@ for line in sys.stdin:
         assert_eq!(models[0].model_id, "gpt-5.3-codex");
 
         let thread_id = mgr
-            .ensure_thread("user-a", None, "gpt-5.3-codex", None)
+            .ensure_thread("user-a", None, "gpt-5.3-codex", None, false)
             .await
             .expect("thread start");
         assert_eq!(thread_id, "thr-1");
+        let temporary = mgr
+            .ensure_thread("user-a", None, "gpt-5.3-codex", Some("text only"), true)
+            .await
+            .expect("isolated thread");
+        assert_eq!(temporary, "temporary");
 
         let (turn_id, mut rx) = mgr
             .start_turn(

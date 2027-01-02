@@ -190,6 +190,14 @@ export declare const apiOperationMetadata: {
   readonly "readMailDraftVersion": ApiOperationMetadata;
   readonly "reconcileWhatsappTemplate": ApiOperationMetadata;
   readonly "refreshMetaThreads": ApiOperationMetadata;
+  readonly "routinesHistory": ApiOperationMetadata;
+  readonly "routinesList": ApiOperationMetadata;
+  readonly "routinesPreview": ApiOperationMetadata;
+  readonly "routinesRetry": ApiOperationMetadata;
+  readonly "routinesRotateKey": ApiOperationMetadata;
+  readonly "routinesRun": ApiOperationMetadata;
+  readonly "routinesSave": ApiOperationMetadata;
+  readonly "routinesToggle": ApiOperationMetadata;
   readonly "saveMailDraft": ApiOperationMetadata;
   readonly "sendWhatsappTemplate": ApiOperationMetadata;
   readonly "shippingQuoteRates": ApiOperationMetadata;

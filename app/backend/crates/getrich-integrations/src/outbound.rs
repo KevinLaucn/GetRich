@@ -168,6 +168,25 @@ pub async fn resolve_pinned_https_client(
     raw_origin: &str,
     timeout: Duration,
 ) -> Result<(String, reqwest::Client), OutboundUrlError> {
+    resolve_pinned(raw_origin, timeout, crate::http_client_builder()).await
+}
+
+/// Side-effecting actions must not replay requests, including protocol-level retries.
+pub async fn resolve_pinned_https_client_once(
+    raw_origin: &str,
+    timeout: Duration,
+) -> Result<(String, reqwest::Client), OutboundUrlError> {
+    let builder = crate::http_client_builder()
+        .https_only(true)
+        .retry(reqwest::retry::never());
+    resolve_pinned(raw_origin, timeout, builder).await
+}
+
+async fn resolve_pinned(
+    raw_origin: &str,
+    timeout: Duration,
+    builder: reqwest::ClientBuilder,
+) -> Result<(String, reqwest::Client), OutboundUrlError> {
     let (normalized_origin, host) = normalize_strict_https_origin(raw_origin)?;
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 443))
         .await
@@ -185,7 +204,7 @@ pub async fn resolve_pinned_https_client(
         }
     }
 
-    let client = build_pinned_client(crate::http_client_builder(), &host, addrs[0], timeout)?;
+    let client = build_pinned_client(builder, &host, addrs[0], timeout)?;
 
     Ok((normalized_origin, client))
 }

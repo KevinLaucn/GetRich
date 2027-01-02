@@ -15,6 +15,16 @@ use getrich_integrations::codex::protocol::parse_token_usage_notification;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+// Automated downstream actions must never receive interim commentary.
+fn isolated_reply(item: &serde_json::Value) -> Option<&str> {
+    if item["type"] != "agentMessage"
+        || !(item["phase"].is_null() || item["phase"] == "final_answer")
+    {
+        return None;
+    }
+    item["text"].as_str()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedCodexSettings {
@@ -160,6 +170,7 @@ impl AiProvider for CodexAiProvider {
                 request.provider_session_ref.as_deref(),
                 &request.model_id,
                 dev_instructions,
+                request.isolated,
             )
             .await
             .map_err(AgentError::Upstream)?;
@@ -237,6 +248,10 @@ impl AiProvider for CodexAiProvider {
                                 if let Some(tid) = notif_turn && tid != turn_id {
                                     continue;
                                 }
+                                if request.isolated && (notif_turn.is_none()
+                                    || notif.params["threadId"] != thread_id) {
+                                    continue;
+                                }
 
                                 match notif.method.as_str() {
                                     "turn/started" => {
@@ -250,8 +265,13 @@ impl AiProvider for CodexAiProvider {
                                             label: "正在生成回复…".to_string(),
                                         };
                                     }
-                                    "item/agentMessage/delta" => {
-                                        if let Some(delta) = notif.params.get("delta").and_then(|v| v.as_str())
+                                    "item/agentMessage/delta" | "item/completed" => {
+                                        let delta = match (request.isolated, notif.method.as_str()) {
+                                            (true, "item/completed") => isolated_reply(&notif.params["item"]),
+                                            (false, "item/agentMessage/delta") => notif.params["delta"].as_str(),
+                                            _ => None,
+                                        };
+                                        if let Some(delta) = delta
                                             && !delta.is_empty()
                                         {
                                             seq += 1;
@@ -284,7 +304,7 @@ impl AiProvider for CodexAiProvider {
                                             .get("turn")
                                             .and_then(|t| t.get("status"))
                                             .and_then(|v| v.as_str())
-                                            .unwrap_or("completed");
+                                            .unwrap_or(if request.isolated { "failed" } else { "completed" });
                                         seq += 1;
                                         match turn_status {
                                             "interrupted" => {
@@ -296,7 +316,7 @@ impl AiProvider for CodexAiProvider {
                                                     timestamp: Utc::now(),
                                                 };
                                             }
-                                            "failed" => {
+                                            status if status == "failed" || (request.isolated && status != "completed") => {
                                                 yield AgentEvent::Failed {
                                                     run_id: request.run_id,
                                                     session_id: request.session_id,
@@ -325,8 +345,8 @@ impl AiProvider for CodexAiProvider {
                                     _ => {}
                                 }
                             }
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => {
+                            Err(broadcast::error::RecvError::Lagged(_)) if !request.isolated => continue,
+                            Err(_) => {
                                 seq += 1;
                                 yield AgentEvent::Failed {
                                     run_id: request.run_id,
@@ -350,4 +370,23 @@ impl AiProvider for CodexAiProvider {
 
         Ok(Box::pin(s))
     }
+}
+
+#[test]
+fn routine_only_uses_final_messages() {
+    use serde_json::json;
+    for phase in ["commentary", "partial_answer", "unknown"] {
+        assert_eq!(
+            isolated_reply(&json!({"type":"agentMessage","phase":phase,"text":"draft"})),
+            None
+        );
+    }
+    assert_eq!(
+        isolated_reply(&json!({"type":"agentMessage","phase":"final_answer","text":"ok"})),
+        Some("ok")
+    );
+    assert_eq!(
+        isolated_reply(&json!({"type":"agentMessage","text":"ok"})),
+        Some("ok")
+    );
 }

@@ -135,6 +135,26 @@ impl AgentRuntime {
         &self,
         input: AgentRunInput,
     ) -> Result<ReceiverStream<Result<AgentEvent, AgentError>>, AgentError> {
+        self.stream_inner(input, false).await
+    }
+
+    pub async fn stream_isolated(
+        &self,
+        input: AgentRunInput,
+    ) -> Result<ReceiverStream<Result<AgentEvent, AgentError>>, AgentError> {
+        if input.provider_session_ref.is_some() || !input.history.is_empty() {
+            return Err(AgentError::InvalidRequest(
+                "独立处理不接受会话上下文".into(),
+            ));
+        }
+        self.stream_inner(input, true).await
+    }
+
+    async fn stream_inner(
+        &self,
+        input: AgentRunInput,
+        isolated: bool,
+    ) -> Result<ReceiverStream<Result<AgentEvent, AgentError>>, AgentError> {
         let prompt = validate_prompt(&input.prompt, self.policy)?;
         let provider: Arc<dyn AiProvider> = self.registry.get(&input.provider_id)?;
         let health = provider.health(&input.account_subject).await?;
@@ -173,6 +193,7 @@ impl AgentRuntime {
         };
 
         let request = AiStreamRequest {
+            isolated,
             run_id: input.run_id,
             session_id: input.session_id,
             message_id: input.message_id,

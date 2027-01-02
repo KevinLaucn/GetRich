@@ -2553,6 +2553,149 @@ export type ReplyWindow = {
 
 export type ReplyWindowState = 'unrestricted' | 'unknown' | 'open' | 'closed';
 
+export type RoutineDefinition = {
+    first: string;
+    nodes: Array<RoutineNode>;
+    schemaVersion: number;
+    trigger: RoutineTrigger;
+};
+
+export type RoutineHistory = {
+    runs: Array<RoutineRun>;
+};
+
+export type RoutineKey = {
+    path: string;
+    secret: string;
+};
+
+export type RoutineListResponse = {
+    lastTaskId?: string | null;
+    rules: Array<RoutineRecord>;
+    runs: Array<RoutineRun>;
+};
+
+export type RoutineNode = {
+    actionType?: null | TaskActionType;
+    assignee?: string | null;
+    body?: string | null;
+    code?: string | null;
+    customerLabel?: string | null;
+    customerRef?: string | null;
+    description?: string | null;
+    dueHours?: number | null;
+    field?: string | null;
+    id: string;
+    instruction?: string | null;
+    jsonOutput?: boolean | null;
+    kind: RoutineNodeKind;
+    mailAccountId?: string | null;
+    method?: string | null;
+    minutes?: number | null;
+    next?: string | null;
+    operator?: null | RoutineOperator;
+    otherwise?: string | null;
+    output?: string | null;
+    priority?: null | TaskPriority;
+    remind?: boolean | null;
+    subject?: string | null;
+    title?: string | null;
+    to?: string | null;
+    url?: string | null;
+    value?: string | null;
+    x?: number | null;
+    y?: number | null;
+};
+
+export type RoutineNodeKind = 'ai_agent' | 'send_mail' | 'reply_chat' | 'http' | 'script' | 'html' | 'extract' | 'condition' | 'delay' | 'task';
+
+export type RoutineOperator = 'contains' | 'equals' | 'present';
+
+export type RoutinePreview = {
+    steps: Array<RoutinePreviewStep>;
+};
+
+export type RoutinePreviewRequest = {
+    definition: RoutineDefinition;
+    sample: string;
+};
+
+export type RoutinePreviewStep = {
+    nodeId: string;
+    outputJson?: string | null;
+    summary: string;
+    taskTitle?: string | null;
+};
+
+export type RoutineRecord = {
+    definition: RoutineDefinition;
+    enabled: boolean;
+    hasKey: boolean;
+    id: string;
+    name: string;
+    nextFireAt?: string | null;
+    publishedActions: Array<RoutineNodeKind>;
+    publishedRevision?: number | null;
+    publishedTrigger?: null | RoutineTrigger;
+    revision: number;
+    webhookPath?: string | null;
+};
+
+export type RoutineRun = {
+    createdAt: string;
+    finishedAt?: string | null;
+    id: string;
+    name: string;
+    revision: number;
+    ruleId: string;
+    source: RoutineTriggerKind;
+    status: string;
+    steps: Array<RoutineStepRecord>;
+};
+
+export type RoutineSave = {
+    definition: RoutineDefinition;
+    id?: string | null;
+    name: string;
+    publish: boolean;
+    revision?: number | null;
+};
+
+export type RoutineStart = {
+    /**
+     * Required for real outbound actions. Must match the version shown for confirmation.
+     */
+    publishedRevision?: number | null;
+    requestId: string;
+    sample: string;
+};
+
+export type RoutineStepRecord = {
+    kind: RoutineNodeKind;
+    nodeId: string;
+    retryBlocked: boolean;
+    status: string;
+    summary: string;
+    taskId?: string | null;
+    taskTitle?: string | null;
+};
+
+export type RoutineToggle = {
+    enabled: boolean;
+    revision: number;
+};
+
+export type RoutineTrigger = {
+    channel?: null | ChatChannel;
+    kind: RoutineTriggerKind;
+    sourceAccountId?: string | null;
+    time?: string | null;
+    timezone?: string | null;
+    weekday?: number | null;
+};
+
+export type RoutineTriggerKind = 'manual' | 'schedule' | 'mail' | 'chat' | 'webhook';
+
 export type ScheduledMailItem = {
     fileCount: number;
     jobId: string;
@@ -7742,6 +7885,314 @@ export type NotificationWaitResponses = {
 };
 
 export type NotificationWaitResponse2 = NotificationWaitResponses[keyof NotificationWaitResponses];
+
+export type RoutinesListData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/routines';
+};
+
+export type RoutinesListErrors = {
+    /**
+     * 参数无效
+     */
+    400: ApiErrorResponse;
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+    /**
+     * 版本或运行状态冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type RoutinesListError = RoutinesListErrors[keyof RoutinesListErrors];
+
+export type RoutinesListResponses = {
+    /**
+     * 成功
+     */
+    200: RoutineListResponse;
+};
+
+export type RoutinesListResponse = RoutinesListResponses[keyof RoutinesListResponses];
+
+export type RoutinesSaveData = {
+    body: RoutineSave;
+    path?: never;
+    query?: never;
+    url: '/api/account/routines';
+};
+
+export type RoutinesSaveErrors = {
+    /**
+     * 参数无效
+     */
+    400: ApiErrorResponse;
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+    /**
+     * 版本或运行状态冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type RoutinesSaveError = RoutinesSaveErrors[keyof RoutinesSaveErrors];
+
+export type RoutinesSaveResponses = {
+    /**
+     * 成功
+     */
+    200: RoutineRecord;
+};
+
+export type RoutinesSaveResponse = RoutinesSaveResponses[keyof RoutinesSaveResponses];
+
+export type RoutinesHistoryData = {
+    body?: never;
+    path?: never;
+    query?: {
+        ruleId?: string | null;
+        taskId?: string | null;
+        before?: string | null;
+    };
+    url: '/api/account/routines/history';
+};
+
+export type RoutinesHistoryErrors = {
+    /**
+     * 参数无效
+     */
+    400: ApiErrorResponse;
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+    /**
+     * 版本或运行状态冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type RoutinesHistoryError = RoutinesHistoryErrors[keyof RoutinesHistoryErrors];
+
+export type RoutinesHistoryResponses = {
+    /**
+     * 成功
+     */
+    200: RoutineHistory;
+};
+
+export type RoutinesHistoryResponse = RoutinesHistoryResponses[keyof RoutinesHistoryResponses];
+
+export type RoutinesPreviewData = {
+    body: RoutinePreviewRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/routines/preview';
+};
+
+export type RoutinesPreviewErrors = {
+    /**
+     * 参数无效
+     */
+    400: ApiErrorResponse;
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+    /**
+     * 版本或运行状态冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type RoutinesPreviewError = RoutinesPreviewErrors[keyof RoutinesPreviewErrors];
+
+export type RoutinesPreviewResponses = {
+    /**
+     * 成功
+     */
+    200: RoutinePreview;
+};
+
+export type RoutinesPreviewResponse = RoutinesPreviewResponses[keyof RoutinesPreviewResponses];
+
+export type RoutinesRotateKeyData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/routines/{id}/rotate-key';
+};
+
+export type RoutinesRotateKeyErrors = {
+    /**
+     * 参数无效
+     */
+    400: ApiErrorResponse;
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+    /**
+     * 版本或运行状态冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type RoutinesRotateKeyError = RoutinesRotateKeyErrors[keyof RoutinesRotateKeyErrors];
+
+export type RoutinesRotateKeyResponses = {
+    /**
+     * 成功
+     */
+    200: RoutineKey;
+};
+
+export type RoutinesRotateKeyResponse = RoutinesRotateKeyResponses[keyof RoutinesRotateKeyResponses];
+
+export type RoutinesRunData = {
+    body: RoutineStart;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/routines/{id}/run';
+};
+
+export type RoutinesRunErrors = {
+    /**
+     * 参数无效
+     */
+    400: ApiErrorResponse;
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+    /**
+     * 版本或运行状态冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type RoutinesRunError = RoutinesRunErrors[keyof RoutinesRunErrors];
+
+export type RoutinesRunResponses = {
+    /**
+     * 成功
+     */
+    200: RoutineRun;
+};
+
+export type RoutinesRunResponse = RoutinesRunResponses[keyof RoutinesRunResponses];
+
+export type RoutinesToggleData = {
+    body: RoutineToggle;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/routines/{id}/toggle';
+};
+
+export type RoutinesToggleErrors = {
+    /**
+     * 参数无效
+     */
+    400: ApiErrorResponse;
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+    /**
+     * 版本或运行状态冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type RoutinesToggleError = RoutinesToggleErrors[keyof RoutinesToggleErrors];
+
+export type RoutinesToggleResponses = {
+    /**
+     * 成功
+     */
+    200: RoutineRecord;
+};
+
+export type RoutinesToggleResponse = RoutinesToggleResponses[keyof RoutinesToggleResponses];
+
+export type RoutinesRetryData = {
+    body?: never;
+    path: {
+        runId: string;
+    };
+    query?: never;
+    url: '/api/account/routines/{runId}/retry';
+};
+
+export type RoutinesRetryErrors = {
+    /**
+     * 参数无效
+     */
+    400: ApiErrorResponse;
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+    /**
+     * 版本或运行状态冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type RoutinesRetryError = RoutinesRetryErrors[keyof RoutinesRetryErrors];
+
+export type RoutinesRetryResponses = {
+    /**
+     * 成功
+     */
+    200: RoutineRun;
+};
+
+export type RoutinesRetryResponse = RoutinesRetryResponses[keyof RoutinesRetryResponses];
 
 export type AccountSessionData = {
     body?: never;

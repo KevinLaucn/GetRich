@@ -297,7 +297,7 @@ fn local_id(v: &Value) -> Option<Uuid> {
     Uuid::parse_str(key).ok()
 }
 
-fn text_to_provider(text: &str) -> String {
+pub(crate) fn text_to_provider(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

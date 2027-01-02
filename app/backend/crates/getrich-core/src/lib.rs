@@ -8,6 +8,7 @@ pub mod label_contracts;
 pub mod mail_conversation_contracts;
 pub mod mail_translation_contracts;
 pub mod navigation;
+pub mod routines;
 pub mod task_contracts;
 pub mod validation;
 pub mod webdav_contracts;

@@ -20,6 +20,8 @@ pub struct AgentContextMessage {
 
 #[derive(Debug, Clone)]
 pub struct AiStreamRequest {
+    /// One-off text processing. Do not persist a thread or enable tools.
+    pub isolated: bool,
     pub run_id: Uuid,
     pub session_id: Uuid,
     pub message_id: Uuid,

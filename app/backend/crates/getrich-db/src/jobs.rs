@@ -182,6 +182,30 @@ impl BackgroundJobQueue {
         max_attempts: i16,
         payload: Option<&serde_json::Value>,
     ) -> Result<EnqueueResult, DbError> {
+        let mut connection = self.pool.acquire().await?;
+        self.enqueue_on(
+            &mut connection,
+            kind,
+            subject_ref,
+            dedupe_key,
+            run_at,
+            max_attempts,
+            payload,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn enqueue_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        kind: &str,
+        subject_ref: &str,
+        dedupe_key: &str,
+        run_at: impl Into<JobTime>,
+        max_attempts: i16,
+        payload: Option<&serde_json::Value>,
+    ) -> Result<EnqueueResult, DbError> {
         if !NAME_RE.is_match(kind) {
             return Err(DbError::InvalidInput("kind".to_string()));
         }
@@ -200,7 +224,7 @@ impl BackgroundJobQueue {
             .bind(dedupe_key)
             .bind(max_attempts)
             .bind(payload)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *conn)
             .await?;
 
         if let Some(row) = created {
@@ -220,7 +244,7 @@ impl BackgroundJobQueue {
         .bind(&self.queue)
         .bind(kind)
         .bind(dedupe_key)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *conn)
         .await?;
 
         let Some(row) = existing else {

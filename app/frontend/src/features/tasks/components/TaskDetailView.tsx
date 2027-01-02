@@ -63,6 +63,7 @@ export interface TaskDetailViewProps {
   activitiesLoadingMore: boolean;
   busy?: boolean;
   readOnlyPreview?: boolean;
+  onOpenRoutine?: () => void;
   onBack: () => void;
   onEdit: () => void;
   onStatusChange: (nextStatus: TaskStatus) => Promise<void>;
@@ -79,6 +80,7 @@ export function TaskDetailView({
   activitiesLoadingMore,
   busy = false,
   readOnlyPreview = false,
+  onOpenRoutine,
   onBack,
   onEdit,
   onStatusChange,
@@ -549,9 +551,15 @@ export function TaskDetailView({
 
               <div className="space-y-1">
                 <span className="text-xs text-muted-foreground">任务来源</span>
-                <p className="text-sm">
-                  {TASK_ORIGIN_TYPE_META[task.originType].label}
-                </p>
+                {task.originType === 'routine' && onOpenRoutine ? (
+                  <div>
+                    <Button variant="link" size="sm" onClick={onOpenRoutine}>
+                      由例行任务生成 · 查看运行记录
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="text-sm">{TASK_ORIGIN_TYPE_META[task.originType].label}</p>
+                )}
               </div>
 
               <div className="space-y-1">

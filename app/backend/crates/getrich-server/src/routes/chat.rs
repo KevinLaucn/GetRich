@@ -560,7 +560,7 @@ fn valid_query(cursor: Option<&str>, limit: Option<usize>) -> bool {
         })
 }
 
-pub(super) fn valid_thread_key(value: &str) -> bool {
+pub(crate) fn valid_thread_key(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
 }
 
@@ -568,7 +568,7 @@ fn valid_reply(text: &str, key: &str) -> bool {
     Uuid::parse_str(key).is_ok_and(|id| id.get_version_num() == 4) && valid_reply_text(text)
 }
 
-fn valid_reply_text(text: &str) -> bool {
+pub(crate) fn valid_reply_text(text: &str) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= 4000
         && !text

@@ -7,6 +7,7 @@ use axum::{
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::gmail::{GmailOAuthTokens, PostgresGmailStore};
+use getrich_db::tasks::TaskStore;
 use getrich_integrations::gmail::GmailClient;
 use getrich_server::{
     gmail_auth::GmailTokenManager,
@@ -90,6 +91,42 @@ async fn gmail_incoming_batches_fair_scheduler_and_notice_e2e() {
     );
     let (ws_a, acct_a) = bind(&store, A, "incoming-sub-a", "slow-token").await;
     let (ws_b, acct_b) = bind(&store, B, "incoming-sub-b", "fast-token").await;
+    let node = Uuid::new_v4();
+    let rule = TaskStore::new(pool.clone())
+        .save_routine(
+            OWNER.strip_prefix("local-preview:").unwrap(),
+            serde_json::from_value(json!({
+                "name": "Follow up on inbound mail",
+                "publish": true,
+                "definition": {
+                    "schemaVersion": 1,
+                    "trigger": {
+                        "kind": "mail",
+                        "sourceAccountId": store.mail_notification_account_id(&format!("gmail:{B}"))
+                    },
+                    "first": node,
+                    "nodes": [{"id": node, "kind": "task", "title": "Follow up {{subject}}"}]
+                }
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    // A simultaneous list scan can archive a message before messagesAdded arrives.
+    store
+        .upsert_archived_message(
+            ws_b,
+            acct_b,
+            &json!({
+                "id":"incoming-replay", "thread_id":"thread-incoming-replay",
+                "date": chrono::Utc::now().timestamp(), "gmail_history_id":"100",
+                "direction":"inbound", "label_ids":["INBOX"], "subject":"incoming-replay",
+                "body_text":"test"
+            }),
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
     let (_, old_c) = bind(&store, C, "old-sub-c", "old-c-token").await;
     assert_eq!(
         store
@@ -125,7 +162,7 @@ async fn gmail_incoming_batches_fair_scheduler_and_notice_e2e() {
             if token=="Bearer fast-token" && m.b_ready.load(Ordering::SeqCst) {
                 m.b_history_calls.fetch_add(1,Ordering::SeqCst);
                 return Json(json!({"historyId":"105","history":[{"id":"105",
-                    "messagesAdded":(["incoming-live","incoming-repair","incoming-old","incoming-self"].into_iter().map(|id|json!({"message":{"id":id,"threadId":format!("thread-{id}")}})).collect::<Vec<_>>()),
+                    "messagesAdded":(["incoming-live","incoming-read","incoming-repair","incoming-old","incoming-self","incoming-draft","incoming-replay","incoming-dsn"].into_iter().map(|id|json!({"message":{"id":id,"threadId":format!("thread-{id}")}})).collect::<Vec<_>>()),
                     "labelsAdded":[{"message":{"id":"incoming-label-only","threadId":"thread-label-only"},"labelIds":["INBOX"]}]
                 }]}));
             }
@@ -137,12 +174,15 @@ async fn gmail_incoming_batches_fair_scheduler_and_notice_e2e() {
             }
             let (labels,from,ms)=match id.as_str(){
                 "incoming-old"=>(vec!["INBOX"],"sender@example.test",1700000000000),
-                "incoming-self"=>(vec!["INBOX","SENT"],B,chrono::Utc::now().timestamp_millis()-1000),
-                _=>(vec!["INBOX","UNREAD"],"sender@example.test",chrono::Utc::now().timestamp_millis()-1000),
+                "incoming-self"=>(vec!["INBOX","SENT"],B,chrono::Utc::now().timestamp_millis()),
+                "incoming-draft"=>(vec!["INBOX","DRAFT","UNREAD"],"sender@example.test",chrono::Utc::now().timestamp_millis()),
+                "incoming-read"|"incoming-replay"|"incoming-dsn"=>(vec!["INBOX"],"sender@example.test",chrono::Utc::now().timestamp_millis()),
+                _=>(vec!["INBOX","UNREAD"],"sender@example.test",chrono::Utc::now().timestamp_millis()),
             };
+            let mime=if id=="incoming-dsn" {"message/delivery-status"} else {"text/plain"};
             (StatusCode::OK,Json(json!({
                 "id":id,"threadId":format!("thread-{id}"),"historyId":"105","labelIds":labels,"internalDate":ms.to_string(),
-                "snippet":"fixture","payload":{"mimeType":"text/plain","headers":[{"name":"From","value":from},{"name":"To","value":B},{"name":"Subject","value":id}],"body":{"data":"dGVzdA"}}
+                "snippet":"询".repeat(300),"payload":{"mimeType":mime,"headers":[{"name":"From","value":from},{"name":"To","value":B},{"name":"Subject","value":id}],"body":{"data":"dGVzdA"}}
             })))
         }))
         .with_state(mock.clone());
@@ -262,6 +302,60 @@ async fn gmail_incoming_batches_fair_scheduler_and_notice_e2e() {
     );
     let jobs:i64=sqlx::query_scalar("SELECT count(*) FROM facai.background_jobs j JOIN facai.notification_events e ON j.payload->>'eventId'=e.id::text WHERE j.queue='notifications' AND e.recipient_subject=$1 AND e.target_payload->>'threadId' IS NOT NULL AND e.source_account_id=$2").bind(OWNER).bind(store.mail_notification_account_id(&format!("gmail:{B}"))).fetch_one(&pool).await.unwrap();
     assert_eq!(jobs, 2);
+    let arrivals: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT input FROM facai.routine_inbox
+          WHERE rule_id=$1 AND revision=$2 AND source='mail'
+          ORDER BY input->>'subject'",
+    )
+    .bind(rule.id)
+    .bind(rule.revision)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(arrivals.len(), 2);
+    assert_eq!(arrivals[0]["subject"], "incoming-live");
+    assert_eq!(arrivals[1]["subject"], "incoming-read");
+    for event in arrivals {
+        assert_eq!(
+            event["sourceAccountId"],
+            store.mail_notification_account_id(&format!("gmail:{B}"))
+        );
+        assert_eq!(event["senderEmail"], "sender@example.test");
+        assert_eq!(event["text"], "询".repeat(240));
+    }
+    // Consume the same durable events with the Tasks worker. No notification
+    // delivery or real mailbox credentials are needed to produce either link.
+    let sessions = getrich_server::auth::AccountSessionStore::new(
+        Some(format!("{}:{}", "a".repeat(32), "b".repeat(64))),
+        Some(OWNER.strip_prefix("local-preview:").unwrap().into()),
+        true,
+        4180,
+    );
+    getrich_server::routines::tick(&TaskStore::new(pool.clone()), &sessions, |_| async {
+        panic!("unexpected external action")
+    })
+    .await
+    .unwrap();
+    let linked: Vec<(String, String)> = sqlx::query_as(
+        "SELECT t.title,l.source_account_ref
+        FROM facai.routine_runs r JOIN facai.routine_step_runs s ON s.run_id=r.id
+        JOIN facai.tasks t ON t.id=s.task_id JOIN facai.task_links l ON l.task_id=t.id
+        WHERE r.rule_id=$1 AND r.source='mail' AND r.status='succeeded' AND r.context='{}'
+          AND l.entity_type='mail_thread' AND l.entity_ref=r.source_target->>'threadId'
+        ORDER BY t.title",
+    )
+    .bind(rule.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let account_ref = store.mail_notification_account_id(&format!("gmail:{B}"));
+    assert_eq!(
+        linked,
+        vec![
+            ("Follow up incoming-live".into(), account_ref.clone()),
+            ("Follow up incoming-read".into(), account_ref)
+        ]
+    );
 
     tokio::time::timeout(Duration::from_secs(15),async {
         loop {

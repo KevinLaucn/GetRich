@@ -17,6 +17,7 @@ mod mail_scheduled;
 mod mail_translation;
 pub mod meta_auth;
 mod meta_webhook;
+mod routines;
 pub mod shipping_integrations;
 mod social_inbox;
 mod social_webhook;
@@ -294,6 +295,17 @@ pub fn build_openapi_router(
             .routes(routes!(account::post_notification_claim))
             .routes(routes!(account::get_push_foreground))
             .routes(routes!(tasks::list_tasks, tasks::create_task))
+            .merge(
+                OpenApiRouter::new()
+                    .routes(routes!(routines::list, routines::save))
+                    .routes(routes!(routines::history))
+                    .routes(routes!(routines::preview))
+                    .routes(routes!(routines::toggle))
+                    .routes(routes!(routines::run))
+                    .routes(routes!(routines::retry))
+                    .routes(routes!(routines::rotate_key))
+                    .layer(DefaultBodyLimit::max(256 * 1024)),
+            )
             .routes(routes!(tasks::get_tasks_summary))
             .routes(routes!(tasks::batch_lookup_task_links))
             .routes(routes!(tasks::get_task, tasks::update_task))
@@ -519,6 +531,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .merge(social_webhook::router())
         .merge(meta_webhook::router())
+        .merge(routines::webhooks())
         .merge(whatsapp::router())
         // Fallback: API 404 or SPA/Static
         .fallback(static_spa::handle_request)

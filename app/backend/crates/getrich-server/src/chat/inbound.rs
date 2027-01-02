@@ -318,7 +318,7 @@ pub(crate) async fn apply_received_event(
             .await
             .map_err(|_| InboundEventError)?;
     }
-    if !notify || state.notifications.is_none() {
+    if !notify || (state.notifications.is_none() && state.tasks.is_none()) {
         return Ok(());
     }
     let Some(admin_email) = state
@@ -339,6 +339,10 @@ pub(crate) async fn apply_received_event(
         "chat_inbox"
     }
     .to_owned();
+    let workspace = match &source {
+        InboundSource::Connection(conn) => Some(conn.workspace_id),
+        InboundSource::Zernio { projection, .. } => projection.map(|p| p.0),
+    };
     let (key, source_account_id, title, channel_str, target_payload) = match source {
         InboundSource::Connection(conn) => {
             let channel = conn.channel.as_str();
@@ -364,9 +368,8 @@ pub(crate) async fn apply_received_event(
             revision,
             projection,
         } => {
-            let mut target = serde_json::json!({"channel":channel});
+            let mut target = serde_json::json!({"channel":channel,"accountId":account.id});
             if let Some(thread) = thread {
-                target["accountId"] = serde_json::json!(account.id);
                 target["conversationId"] = serde_json::json!(thread);
             }
             target["zernioFence"] = match projection {
@@ -410,6 +413,31 @@ pub(crate) async fn apply_received_event(
             .map(|text| text.chars().filter(|c| *c != '\0').take(240).collect())
             .or_else(|| (!event.attachments.is_empty()).then(|| "[附件]".into())),
     };
+    if state.tasks.is_some() && event.kind == NormalizedWebhookEventKind::MessageReceived {
+        let received = event
+            .event_ms
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .unwrap_or_else(chrono::Utc::now);
+        let data = serde_json::json!({
+            "name":notif.sender_label.as_deref().unwrap_or_default(),
+            "text":notif.preview_snippet.as_deref().unwrap_or_default(),
+            "sourceAccountId":notif.target_payload["zernioFence"]["connectionId"].as_str().unwrap_or(&notif.source_account_id)
+        });
+        getrich_db::routines::stage_chat(
+            tx,
+            workspace,
+            admin_email,
+            &notif.event_key,
+            received,
+            data,
+            &notif.target_payload,
+        )
+        .await
+        .map_err(|_| InboundEventError)?;
+    }
+    if state.notifications.is_none() {
+        return Ok(());
+    }
     UnifiedNotificationStore::enqueue_event_within_tx(tx, &notif)
         .await
         .map_err(|_| InboundEventError)?;

@@ -16,6 +16,7 @@ pub mod mail_translation;
 pub mod notifications;
 pub mod pool;
 pub mod push;
+pub mod routines;
 pub mod tasks;
 pub mod web_sessions;
 pub mod webdav;
