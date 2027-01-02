@@ -77,6 +77,7 @@ use utoipa::OpenApi;
         CommerceAmazonRegion,
         AmazonMarketplaceInfo,
         AmazonSpApiAuthorization,
+        AmazonSpApiPreset,
         AmazonSpApiConfigurationResponse,
         AmazonSpApiUpdateRequest,
         AmazonSpApiTestRequest,

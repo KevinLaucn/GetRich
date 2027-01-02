@@ -211,7 +211,7 @@ impl<'a> ChatCoreService<'a> {
             // Cloud snapshots its local cursor in the adapter immediately
             // before the HTTP call, then compares it in the write transaction.
             if !cloud {
-                let latest = match adapter
+                let page = match adapter
                     .list_messages(&auth, &connection, external_thread_key, None, 20)
                     .await
                 {
@@ -227,13 +227,17 @@ impl<'a> ChatCoreService<'a> {
                         .await;
                         return Err(error);
                     }
-                }
-                .items
-                .into_iter()
-                .rev()
-                .find(|m| !m.deleted && m.direction == MessageDirection::Inbound)
-                .map(|m| m.external_message_id);
-                if latest.as_deref() != Some(seen_message_id) {
+                };
+                let latest = if instagram::applies(&connection) {
+                    instagram::latest_inbound(&page.items)
+                } else {
+                    page.items
+                        .iter()
+                        .rev()
+                        .find(|m| !m.deleted && m.direction == MessageDirection::Inbound)
+                        .map(|m| m.external_message_id.as_str())
+                };
+                if latest != Some(seen_message_id) {
                     return Err(ChatCoreError::Conflict("chat_read_cursor_changed"));
                 }
             }

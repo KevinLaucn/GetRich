@@ -234,6 +234,7 @@ export type AmazonSpApiAuthorization = {
     lastError?: string | null;
     marketplaces: Array<AmazonMarketplaceInfo>;
     name: string;
+    preset?: null | AmazonSpApiPreset;
     region: CommerceAmazonRegion;
     selectedMarketplaceId?: string | null;
     sellerId?: string | null;
@@ -256,6 +257,11 @@ export type AmazonSpApiConfigurationResponse = {
     selectedMarketplaceId?: string | null;
 };
 
+/**
+ * Optional display slot. The seller authorization ID remains the only identity.
+ */
+export type AmazonSpApiPreset = 'na' | 'eu' | 'jp' | 'au';
+
 export type AmazonSpApiTestRequest = {
     authorizationId?: string | null;
     clientId?: string | null;
@@ -275,6 +281,7 @@ export type AmazonSpApiUpdateRequest = {
     makeDefault?: boolean;
     name?: string | null;
     newAuthorization?: boolean;
+    preset?: null | AmazonSpApiPreset;
     region: CommerceAmazonRegion;
     revision?: string | null;
     selectedMarketplaceId?: string | null;
@@ -3733,6 +3740,7 @@ export type AmazonSpApiUpdateRequestWritable = {
     makeDefault?: boolean;
     name?: string | null;
     newAuthorization?: boolean;
+    preset?: null | AmazonSpApiPreset;
     refreshToken?: string | null;
     region: CommerceAmazonRegion;
     revision?: string | null;

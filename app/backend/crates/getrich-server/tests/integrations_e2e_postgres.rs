@@ -173,6 +173,12 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
                 let mc = Arc::clone(&mc);
                 async move {
                 mc.lwa_calls.fetch_add(1, Ordering::SeqCst);
+                if body.contains("sp-secret-rejected") && body.contains("sp-refresh-jp") {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({"error":"invalid_client"})));
+                }
+                if body.contains("sp-refresh-au") {
+                    return (StatusCode::OK, Json(json!({"access_token":"lwa-access-au"})));
+                }
                 if body.contains("grant_type=authorization_code") {
                     return (
                         StatusCode::OK,
@@ -195,6 +201,12 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
             "/sellers/v1/marketplaceParticipations",
             get(|headers: HeaderMap| async move {
                 let token = headers.get("x-amz-access-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if token == "lwa-access-au" {
+                    return (StatusCode::OK, Json(json!({"payload":[
+                        {"marketplace":{"id":"A1VC38T7YXB528","name":"Amazon.co.jp","countryCode":"JP","defaultCurrencyCode":"JPY"},"participation":{"isParticipating":true}},
+                        {"marketplace":{"id":"A39IBJ37TRP1C6","name":"Amazon.com.au","countryCode":"AU","defaultCurrencyCode":"AUD"},"participation":{"isParticipating":true}}
+                    ]})));
+                }
                 if token == "lwa-access-jp" {
                     return (StatusCode::OK, Json(json!({
                         "payload": [
@@ -1585,7 +1597,7 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
         cookie,
         Some(json!({
             "region": "fe", "clientId": "amzn1.sp.client",
-            "newAuthorization": true, "name": "JP", "refreshToken": "sp-refresh-jp",
+            "newAuthorization": true, "preset": "jp", "name": "JP", "refreshToken": "sp-refresh-jp",
             "sellerId": "SELLER-JP", "revision": sp_res["revision"],
         })),
     )
@@ -1619,6 +1631,8 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
     assert_eq!(edited_sp["defaultAuthorizationId"], second_id);
     assert_eq!(edited_sp["selectedMarketplaceId"], "A1VC38T7YXB528");
     assert_eq!(edited_sp["authorizations"].as_array().unwrap().len(), 2);
+    assert_eq!(edited_sp["authorizations"][1]["preset"], "jp");
+    assert!(edited_sp["authorizations"][0].get("preset").is_none());
     let (st, _, tested_sp) = req_json(
         &app,
         "POST",
@@ -1659,6 +1673,57 @@ async fn translate_commerce_and_shipping_e2e_postgres_inner() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let path = "/api/account/integrations/amazon-sp-api";
+    for (preset, region) in [("jp", "fe"), ("au", "eu")] {
+        let (status, _, _) = req_json(
+            &app,
+            "PUT",
+            path,
+            cookie,
+            Some(json!({
+                "newAuthorization": true, "region":region, "clientId":"amzn1.sp.client",
+                "preset":preset, "refreshToken":"sp-refresh-au", "revision":edited_sp["revision"]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _, third) = req_json(&app, "PUT", path, cookie, Some(json!({
+        "newAuthorization":true, "region":"fe", "clientId":"amzn1.sp.client",
+        "name":"Japan", "preset":"au", "refreshToken":"sp-refresh-au", "revision":edited_sp["revision"]
+    }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let au_id = &third["authorizations"][2]["id"];
+    assert_ne!(au_id, second_id);
+    assert_eq!(
+        third["authorizations"][2]["selectedMarketplaceId"],
+        "A39IBJ37TRP1C6"
+    );
+    assert_eq!(third["authorizations"][1], edited_sp["authorizations"][1]);
+    assert_eq!(third["defaultAuthorizationId"], second_id);
+    let rotate = |secret: &str| {
+        Some(json!({
+            "authorizationId":au_id, "region":"fe", "clientId":"amzn1.sp.client",
+            "clientSecret":secret, "revision":third["revision"]
+        }))
+    };
+    let (status, _, _) = req_json(&app, "PUT", path, cookie, rotate("sp-secret-rejected")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, _, unchanged) = req_json(&app, "GET", path, cookie, None).await;
+    assert_eq!(unchanged, third);
+    let before_rotation = counters.lwa_calls.load(Ordering::SeqCst);
+    let (status, _, rotated) = req_json(&app, "PUT", path, cookie, rotate("sp-secret-new")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        counters.lwa_calls.load(Ordering::SeqCst),
+        before_rotation + 3
+    );
+    assert_eq!(rotated["defaultAuthorizationId"], second_id);
+    assert_eq!(rotated["authorizations"][2]["id"], *au_id);
+    assert_eq!(rotated["authorizations"][2]["preset"], "au");
+    assert!(!rotated.to_string().contains("sp-refresh"));
+    assert!(!rotated.to_string().contains("sp-secret"));
 
     let (st, _, _) = req_json(
         &app,

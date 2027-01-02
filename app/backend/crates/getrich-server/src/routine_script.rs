@@ -32,17 +32,21 @@ const READY: u8 = 1;
 
 fn executable() -> Result<PathBuf, &'static str> {
     let path = std::env::current_exe().map_err(|_| FAILURE)?;
-    // Cargo integration tests are separate programs under target/{profile}/deps.
-    // Accept only the known harness names, with no path override from callers.
+    // Only known Cargo test harnesses may launch a different executable.
     if let Some(dir) = path.parent()
-        && dir.ends_with("deps")
         && let Some(name) = path.file_stem().and_then(|s| s.to_str())
         && let Some(("routine_script" | "routines_postgres", hash)) = name.rsplit_once('-')
         && hash.len() == 16
         && hash.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        let binary = dir
-            .parent()
+        let profile = if dir.ends_with("deps") {
+            dir.parent()
+        } else if dir.ends_with(format!("build/getrich-server/{hash}/out")) {
+            dir.ancestors().nth(4)
+        } else {
+            return Ok(path);
+        };
+        let binary = profile
             .ok_or(FAILURE)?
             .join(format!("getrich-app{}", std::env::consts::EXE_SUFFIX));
         if !binary.symlink_metadata().is_ok_and(|entry| entry.is_file()) {

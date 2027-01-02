@@ -45,14 +45,17 @@ fn sample(raw: &str) -> Result<Value, Error> {
     if raw.len() > 65536 {
         return Err(Error::Validation("样本不能超过 64 KiB".into()));
     }
-    let mut value: Value = serde_json::from_str(raw)
+    let value = serde_json::from_str(raw)
         .map_err(|_| Error::Validation("请填写有效的 JSON 样本".into()))?;
+    with_default_date(value).ok_or_else(|| Error::Validation("样本必须是 JSON 对象".into()))
+}
+
+fn with_default_date(mut value: Value) -> Option<Value> {
     value
-        .as_object_mut()
-        .ok_or_else(|| Error::Validation("样本必须是 JSON 对象".into()))?
+        .as_object_mut()?
         .entry("date")
         .or_insert_with(|| Value::String(Utc::now().date_naive().to_string()));
-    Ok(value)
+    Some(value)
 }
 
 #[utoipa::path(
@@ -399,7 +402,10 @@ async fn receive(
     let Some(event) = verified_event(&headers, &body, &webhook_key(crypto, id, nonce)) else {
         return denied();
     };
-    let Ok(input @ Value::Object(_)) = serde_json::from_slice(&body) else {
+    let Some(input) = serde_json::from_slice(&body)
+        .ok()
+        .and_then(with_default_date)
+    else {
         return json_error(StatusCode::BAD_REQUEST, "invalid_event");
     };
     match store.webhook_routine(id, nonce, event, input).await {

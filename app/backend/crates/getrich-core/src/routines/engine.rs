@@ -490,10 +490,12 @@ pub async fn execute(
 
 pub async fn dry_run(
     def: &RoutineDefinition,
-    mut input: Value,
+    sample_input: Value,
     script: ScriptExecutor,
 ) -> Result<RoutinePreview, String> {
     validate(def)?;
+    // Only the original sample can override a mock response. Steps may reuse an output name.
+    let mut input = sample_input.clone();
     let mut steps = Vec::new();
     let mut now = Utc::now();
     let mut next = Some(def.first);
@@ -509,7 +511,7 @@ pub async fn dry_run(
             .map_err(|e| format!("第 {} 步：{e}", index + 1))?;
         let output_json = if let Some(action) = result.action {
             let name = node.output.as_deref().ok_or("缺少输出字段")?;
-            let sample = action.sample(input.get(name));
+            let sample = action.sample(sample_input.get(name));
             write_output(&mut input, name, sample)?;
             Some(serde_json::to_string(&action).map_err(|_| "无法生成动作预览")?)
         } else {
@@ -535,6 +537,27 @@ mod tests {
 
     fn unexpected_script<'a>(_: &'a str, _: &'a Value) -> ScriptFuture<'a> {
         panic!("non-script nodes cannot run code")
+    }
+
+    #[tokio::test]
+    async fn consecutive_agents_can_reuse_an_output_with_a_different_mode() {
+        let [first, second, task] = [(); 3].map(|_| Uuid::new_v4());
+        let rule: RoutineDefinition = serde_json::from_value(json!({
+            "schemaVersion":1, "first":first, "trigger":{"kind":"manual"},
+            "nodes":[
+                {"id":first,"kind":"ai_agent","instruction":"总结","body":"询价",
+                 "output":"aiResult","next":second},
+                {"id":second,"kind":"ai_agent","instruction":"回复","jsonOutput":true,
+                 "body":"{{aiResult.text}}","output":"aiResult","next":task},
+                {"id":task,"kind":"task","title":"{{aiResult.data.reply}}"}
+            ]
+        }))
+        .unwrap();
+        let preview = dry_run(&rule, json!({}), unexpected_script).await.unwrap();
+        let request: Value =
+            serde_json::from_str(preview.steps[1].output_json.as_deref().unwrap()).unwrap();
+        assert_eq!(request["body"], "模拟回复内容");
+        assert_eq!(preview.steps[2].task_title.as_deref(), Some("模拟回复内容"));
     }
 
     #[tokio::test]

@@ -86,6 +86,50 @@ pub async fn stage_chat(
     Ok(())
 }
 
+/// The inbox consumer deletes its row in the admission transaction. If it
+/// wins the lock, the next statement sees and stops the newly created run.
+pub(crate) async fn withdraw_chat(
+    tx: &mut Tx<'_>,
+    workspace: Uuid,
+    connection: Uuid,
+    keys: &[String],
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM facai.routine_inbox i USING facai.routines r
+         WHERE i.rule_id=r.id AND r.workspace_id=$1 AND i.source='chat'
+           AND i.target->>'connectionId'=$2 AND i.event_key=ANY($3)",
+    )
+    .bind(workspace)
+    .bind(connection.to_string())
+    .bind(keys)
+    .execute(&mut **tx)
+    .await?;
+    let runs = sqlx::query_scalar::<_, Uuid>(
+        "UPDATE facai.routine_runs SET status='failed',finished_at=coalesce(finished_at,now()),
+             context='{}',source_target='{}'
+         WHERE workspace_id=$1 AND source='chat' AND source_target->>'connectionId'=$2
+           AND event_key=ANY($3) AND status<>'succeeded' RETURNING id",
+    )
+    .bind(workspace)
+    .bind(connection.to_string())
+    .bind(keys)
+    .fetch_all(&mut **tx)
+    .await?;
+    if !runs.is_empty() {
+        // A worker can no longer claim this step or publish an in-flight result.
+        sqlx::query(
+            "UPDATE facai.routine_step_runs SET status='failed',
+             summary=CASE WHEN dispatch_state='ready' THEN '来源消息已撤回，已停止执行'
+                          ELSE '来源消息已撤回，外部操作可能已执行，请核实结果' END
+             WHERE run_id=ANY($1) AND status<>'succeeded'",
+        )
+        .bind(runs)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
 fn uuid(target: &Value, key: &str) -> Option<Uuid> {
     target[key].as_str()?.parse().ok()
 }

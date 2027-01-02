@@ -52,6 +52,20 @@ fn sent_ms(value: &str) -> Option<i64> {
         .map(|time| time.timestamp_millis())
 }
 
+/// Graph's order for equal timestamps can differ from the archive's read cursor.
+pub fn latest_inbound(items: &[ChatMessage]) -> Option<&str> {
+    items
+        .iter()
+        .filter(|m| !m.deleted && m.direction == MessageDirection::Inbound)
+        .max_by_key(|m| {
+            (
+                sent_ms(&m.sent_at).unwrap_or(0),
+                key(&m.external_message_id),
+            )
+        })
+        .map(|m| m.external_message_id.as_str())
+}
+
 fn classify(
     conn: &ChannelConnection,
     msg: &ChatMessage,
@@ -67,22 +81,27 @@ fn classify(
     {
         return Err(invalid());
     }
-    // An empty echo, missing sender or unavailable provider payload should
-    // never replace a complete message already stored for the same ID.
-    Ok(
-        if !msg.deleted
-            && (msg.direction == MessageDirection::System
-                || msg.text.trim().is_empty()
-                || matches!(
-                    msg.text.as_str(),
-                    "平台不支持显示此消息内容" | "此消息的内容当前无法从平台读取"
-                ))
-        {
-            Origin::Incomplete
+    if msg.deleted {
+        return Ok(origin);
+    }
+    if msg.direction == MessageDirection::System {
+        return Ok(Origin::Incomplete);
+    }
+    if msg.text.trim().is_empty()
+        || matches!(
+            msg.text.as_str(),
+            "平台不支持显示此消息内容" | "此消息的内容当前无法从平台读取"
+        )
+    {
+        // Verified media can repair a placeholder, but must not displace
+        // a complete webhook or history body.
+        return Ok(if msg.attachments.iter().any(|a| a.source.is_some()) {
+            Origin::Accepted
         } else {
-            origin
-        },
-    )
+            Origin::Incomplete
+        });
+    }
+    Ok(origin)
 }
 
 type MessageKey = (Vec<u8>, Vec<u8>);
@@ -101,14 +120,8 @@ async fn save(
     let mut pending = BTreeMap::<MessageKey, (&ChatMessage, Origin)>::new();
     for msg in items {
         let rank = classify(conn, msg, origin)?;
-        if recent {
-            // A trusted attachment can be the entire message. Persist its position
-            // at low priority so it cannot displace a full webhook or history body.
-            let media_only = msg.direction != MessageDirection::System
-                && msg.attachments.iter().any(|a| a.source.is_some());
-            if msg.deleted || (rank == Origin::Incomplete && !media_only) {
-                continue;
-            }
+        if recent && (msg.deleted || rank == Origin::Incomplete) {
+            continue;
         }
         let id = (key(&msg.external_thread_key), key(&msg.external_message_id));
         if pending.get(&id).is_some_and(|(old, old_rank)| {
@@ -221,13 +234,41 @@ async fn save(
         WHERE NOT h.deleted AND (EXCLUDED.deleted OR EXCLUDED.source_rank>h.source_rank
           OR (EXCLUDED.source_rank=3 AND h.source_rank=3 AND h.content_tag<>EXCLUDED.content_tag))",
     );
-    Ok(query
+    let changed = query
         .build()
         .persistent(items.len() == 1)
         .execute(&mut **tx)
         .await?
         .rows_affected()
-        > 0)
+        > 0;
+    // Both signed unsends and confirmed history deletions write tombstones.
+    // Keep receipt deduplication, but remove pending copies in this transaction.
+    if changed && !recent {
+        let withdrawn: Vec<_> = items
+            .iter()
+            .filter(|m| m.deleted)
+            .map(|m| {
+                super::changes::conversation_notice_id(
+                    conn,
+                    &m.external_thread_key,
+                    &m.external_message_id,
+                )
+            })
+            .collect();
+        if !withdrawn.is_empty() {
+            sqlx::query(
+                "UPDATE facai.notification_events SET preview_snippet=NULL
+                 WHERE event_key=ANY($1) AND kind='chat_message' AND source_account_id=$2",
+            )
+            .bind(&withdrawn)
+            .bind(conn.connection_id.to_string())
+            .execute(&mut **tx)
+            .await?;
+            crate::routines::withdraw_chat(tx, conn.workspace_id, conn.connection_id, &withdrawn)
+                .await?;
+        }
+    }
+    Ok(changed)
 }
 
 /// The caller owns the verified account lock and webhook receipt transaction.

@@ -1,16 +1,18 @@
 //! Disposable Chat Core fixture, using the same application role as the HTTP path.
 use getrich_core::{
     chat::{
-        AuthorizationState, ChannelConnection, ChatChannel, ChatMessage, ChatProviderKind,
-        ConnectionState, MessageDeliveryStatus, MessageDirection, MessageVisibility,
-        NormalizedWebhookEvent, NormalizedWebhookEventKind as Kind,
+        AuthorizationState, ChannelConnection, ChatAttachmentMeta, ChatChannel, ChatMessage,
+        ChatProviderKind, ConnectionState, MediaUrl, MessageDeliveryStatus, MessageDirection,
+        MessageVisibility, NormalizedWebhookEvent, NormalizedWebhookEventKind as Kind,
     },
     crypto::CredentialCrypto,
 };
 use getrich_db::{
     chat::{
         ChatConnectionStore, UpsertChatConnection,
-        instagram::{history, history_epoch, save_event, sync_history, sync_recent},
+        instagram::{
+            history, history_epoch, latest_inbound, save_event, sync_history, sync_recent,
+        },
     },
     pool::open_url_pool,
 };
@@ -71,6 +73,87 @@ fn message(conn: &ChannelConnection, index: usize) -> ChatMessage {
         can_quote: false,
         deleted: false,
         attachments: Vec::new(),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated migrated GETRICH_CHAT_CORE_TEST_DB_URL"]
+async fn read_cursor_matches_archive_for_tied_graph_times() {
+    let pool = connect().await;
+    let key = crypto();
+    let conn = instagram_account(&pool, ConnectionState::Connected).await;
+    let mut graph = [message(&conn, 1), message(&conn, 2)];
+    graph[0].external_message_id = "m1".into();
+    graph[1].external_message_id = "m2".into();
+    sync_history(&pool, &key, &conn, PEER, &graph)
+        .await
+        .unwrap();
+    let page = history(&pool, &key, &conn, PEER, None, 20).await.unwrap();
+    let displayed = page.items.last().unwrap().external_message_id.as_str();
+    assert_eq!(latest_inbound(&graph), Some(displayed));
+    graph.reverse();
+    assert_eq!(latest_inbound(&graph), Some(displayed));
+    graph[0].sent_at = "2026-01-01T00:00:01Z".into();
+    assert_eq!(latest_inbound(&graph), Some("m2"));
+    graph[0].direction = MessageDirection::Outbound;
+    assert_eq!(latest_inbound(&graph), Some("m1"));
+    graph[1].deleted = true;
+    assert_eq!(latest_inbound(&graph), None);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated migrated GETRICH_CHAT_CORE_TEST_DB_URL"]
+async fn trusted_media_restores_sender_without_replacing_complete_history() {
+    let pool = connect().await;
+    let key = crypto();
+    let conn = instagram_account(&pool, ConnectionState::Connected).await;
+    let mut placeholder = message(&conn, 1);
+    placeholder.direction = MessageDirection::System;
+    placeholder.delivery_status = MessageDeliveryStatus::Unknown;
+    let full = message(&conn, 2);
+    sync_history(
+        &pool,
+        &key,
+        &conn,
+        PEER,
+        &[placeholder.clone(), full.clone()],
+    )
+    .await
+    .unwrap();
+    let media = |id| {
+        let mut row = message(&conn, id);
+        row.text.clear();
+        row.attachments.push(ChatAttachmentMeta {
+            id: "photo".into(),
+            media_type: "image/jpeg".into(),
+            filename: "photo.jpg".into(),
+            byte_size: None,
+            width: None,
+            height: None,
+            url: None,
+            thumbnail_url: None,
+            source: Some(MediaUrl("https://scontent.fbcdn.net/photo.jpg".into())),
+            external_only: false,
+        });
+        row
+    };
+    sync_history(&pool, &key, &conn, PEER, &[media(1), media(2)])
+        .await
+        .unwrap();
+    sync_history(&pool, &key, &conn, PEER, &[placeholder])
+        .await
+        .unwrap();
+    let page = history(&pool, &key, &conn, PEER, None, 20).await.unwrap();
+    assert_eq!(page.items.len(), 2);
+    for row in page.items {
+        assert_eq!(row.direction, MessageDirection::Inbound);
+        assert_eq!(row.delivery_status, MessageDeliveryStatus::Sent);
+        assert!(row.attachments.is_empty());
+        if row.external_message_id == "mid-1" {
+            assert!(row.text.is_empty());
+        } else {
+            assert_eq!(row.text, full.text);
+        }
     }
 }
 

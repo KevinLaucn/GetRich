@@ -13,6 +13,17 @@ pub(crate) fn key(id: &str) -> Vec<u8> {
     Sha256::digest(id.as_bytes()).to_vec()
 }
 
+pub fn notice_id(raw: &str) -> String {
+    hex::encode(&key(raw)[..16])
+}
+
+pub fn conversation_notice_id(conn: &ChannelConnection, thread: &str, mid: &str) -> String {
+    notice_id(&format!(
+        "chat:{}:{}:{thread}:{mid}",
+        conn.workspace_id, conn.connection_id
+    ))
+}
+
 /// Overlay operator metadata after the provider page cache. Never write it to that cache.
 pub async fn apply_stars(
     pool: &PgPool,

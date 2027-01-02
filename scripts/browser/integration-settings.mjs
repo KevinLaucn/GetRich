@@ -222,6 +222,14 @@ integrationAudit: try {
       const euAuth={id:'22222222-2222-4222-8222-222222222222',name:'欧洲 fixture',region:'eu',sellerId:'seller-eu',hasRefreshToken:true,health:'healthy',marketplaces:euMarketplaces,selectedMarketplaceId:'DE-fixture'};
       window.amazonSp={configured:true,enabled:true,clientId:'fixture-lwa-client',hasClientSecret:true,hasRefreshToken:true,authorizations:[naAuth,euAuth],region:'na',selectedMarketplaceId:'US-fixture',defaultAuthorizationId:naAuth.id,marketplaces:naMarketplaces,health:'healthy',revision:'amazon-revision1'};
       window.amazonWrites=[];
+      window.amazonMarkets=input=>{
+        const grant=window.amazonSp.authorizations.find(a=>a.id===input.authorizationId);
+        if (input.region==='na') return naMarketplaces;
+        if (input.region==='eu') return euMarketplaces;
+        if (input.refreshToken==='synthetic-au-token' || grant?.preset==='au')
+          return [{marketplaceId:'AU-fixture',name:'Australia',countryCode:'AU',isParticipating:true}];
+        return feMarketplaces;
+      };
       const amazonAds={configured:true,enabled:true,authorized:true,hasClientSecret:true,
         health:'healthy',region:'na',clientId:'fixture-ads-client',profiles:[],revision:'fixture-ads-revision',
         callbackUrl:'https://test.example.test/api/integrations/amazon-ads/callback'};
@@ -427,12 +435,17 @@ integrationAudit: try {
         }
         if(pathname==='/api/account/integrations/credentials/reveal'){
           if(method!=='POST' || req.cache!=='no-store') throw Error('Unsafe reveal request');
-          const {credential,revision,account_password}=await readBody();
+          const {credential,revision,account_password,authorization_id}=await readBody();
           if(!account_password) throw Error('Missing explicit password verification');
           window.revealCalls.push(credential);
           if(account_password==='fixture-wrong-password') return Response.json({error:'credential_reauthentication_failed'},{status:403});
           if(account_password==='fixture-rate-limited-password') return Response.json({error:'too_many_attempts'},{status:429,headers:{'Retry-After':'60'}});
           if(account_password!=='fixture-account-password') throw Error('Unexpected fixture password');
+          if (credential==='amazon_sp_refresh_token') {
+            const grant=window.amazonSp.authorizations.find(a=>a.id===authorization_id);
+            if (!grant || revision!==window.amazonSp.revision) return Response.json({error:'integration_changed'},{status:409});
+            return Response.json({value:'synthetic-'+grant.preset+'-token'});
+          }
           const keys={gmail_client_secret:'fixture-gmail-key',zernio_api_key:'fixture-zernio-key'};
           const expected=credential==='zernio_api_key'?window.zernio.revision:window.gmail.revision;
           if(revision!==expected || !(credential in keys)) return Response.json({error:'integration_changed'},{status:409});
@@ -684,16 +697,28 @@ integrationAudit: try {
           const input=await readBody();
           window.amazonWrites.push({kind:'test',authorizationId:input.authorizationId||null,newAuthorization:input.newAuthorization,region:input.region,hasToken:!!input.refreshToken,hasSecret:!!input.clientSecret});
           if(input.newAuthorization && !input.refreshToken) throw Error('New authorization reused saved token');
-          return Response.json({state:'verified',message:'验证通过',marketplaces:input.region==='na'?naMarketplaces:input.region==='eu'?euMarketplaces:feMarketplaces});
+          if (window.holdAmazon) await new Promise(resolve=>{window.finishAmazon=resolve;});
+          if (window.failAmazon) return Response.json({state:'invalid_credentials',message:'授权失效，请更新令牌。',marketplaces:[]});
+          return Response.json({state:'verified',message:'验证通过',marketplaces:window.amazonMarkets(input)});
         }
         if(pathname==='/api/account/integrations/amazon-sp-api'){
           if(method==='PUT'){
             const input=await readBody();
+            if (window.rejectAmazonWrite) return Response.json({error:'invalid_credentials'},{status:400});
             window.amazonWrites.push({kind:'save',authorizationId:input.authorizationId||null,newAuthorization:input.newAuthorization,region:input.region,hasToken:!!input.refreshToken,hasSecret:!!input.clientSecret,name:input.name});
             if(input.revision!==window.amazonSp.revision || (input.newAuthorization && !input.refreshToken)) return Response.json({error:'invalid_request'},{status:400});
-            if(input.newAuthorization){
-              window.amazonSp={...window.amazonSp,revision:'amazon-revision2',authorizations:[...window.amazonSp.authorizations,{id:'33333333-3333-4333-8333-333333333333',name:input.name,region:input.region,hasRefreshToken:true,health:'healthy',marketplaces:feMarketplaces,selectedMarketplaceId:input.selectedMarketplaceId||'JP-fixture'}]};
-            }
+            const cfg=window.amazonSp;
+            const old=cfg.authorizations.find(a=>a.id===input.authorizationId);
+            if (!old && !input.newAuthorization) throw Error('Missing authorization identity');
+            const marketplaces=window.amazonMarkets(input);
+            const grant={id:old?.id||crypto.randomUUID(),preset:old?.preset||input.preset,name:input.name,
+              region:input.region,sellerId:input.sellerId,hasRefreshToken:true,health:'healthy',marketplaces,
+              lastCheckedAt:now,selectedMarketplaceId:input.selectedMarketplaceId||marketplaces[0].marketplaceId};
+            const authorizations=old?cfg.authorizations.map(a=>a.id===old.id?grant:a):[...cfg.authorizations,grant];
+            const primary=input.makeDefault||!cfg.configured ? grant : authorizations.find(a=>a.id===cfg.defaultAuthorizationId);
+            window.amazonSp={...cfg,configured:true,enabled:true,clientId:input.clientId,hasClientSecret:true,hasRefreshToken:true,
+              defaultAuthorizationId:primary.id,marketplaces:primary.marketplaces,region:primary.region,
+              health:primary.health,selectedMarketplaceId:primary.selectedMarketplaceId,revision:crypto.randomUUID(),authorizations};
           }
           return Response.json(window.amazonSp);
         }
@@ -2169,27 +2194,157 @@ integrationAudit: try {
       await check('!!'+option);
       await evaluate(option+'.click()');
     };
-    await choose('sp-authorization','欧洲 fixture');
+    const tab = (label) => `[...document.querySelectorAll('[role=dialog] [role=tab]')].find(el=>el.textContent.startsWith(${JSON.stringify(label)}))`;
+    const click = async (selector) => {
+      await check('!!'+selector+' && !'+selector+'.disabled');
+      await evaluate(selector+'.click()');
+    };
+    const select = async (label) => {
+      await click(tab(label));
+      await check(tab(label)+".getAttribute('aria-selected')==='true'");
+    };
+    const close = async () => {
+      await click(buttonByText('关闭'));
+      await check("!document.querySelector('[role=dialog][data-open]')");
+    };
+    const save = async () => {
+      const revision=await evaluate("window.amazonSp.revision");
+      await click(saveButton);
+      await check("window.amazonSp.revision!=="+JSON.stringify(revision)+" && document.querySelector('#sp-refresh-token')?.value==='' && !"+saveButton+".disabled");
+    };
+    const snapshot = async (name) => {
+      if (!process.env.GETRICH_SP_PREVIEW) return;
+      await check("!document.body.innerText.includes('Amazon SP-API 配置已保存。')");
+      await evaluate('document.fonts.ready.then(()=>true)');
+      await evaluate('Promise.all(document.querySelector("[role=dialog]").getAnimations({subtree:true}).filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))).then(()=>true)');
+      const clip = await evaluate(`(() => {
+        const {x,y,width,height}=document.querySelector('[role=dialog]').getBoundingClientRect();
+        return {x:x-8,y:y-8,width:width+16,height:height+16,scale:1};
+      })()`);
+      const { data } = await call('Page.captureScreenshot',{format:'png',clip});
+      const {writeFile} = await import('node:fs/promises');
+      await writeFile(process.env.GETRICH_SP_PREVIEW+'/'+name+'.png', Buffer.from(data,'base64'));
+    };
+    await select('欧洲 fixture');
     await check("document.querySelector('[role=dialog]').textContent.includes('Germany') && !document.querySelector('[role=dialog]').textContent.includes('United States')");
     assert.equal(await evaluate("document.querySelector('#sp-refresh-token').value"),'');
-    await choose('sp-authorization','新增卖家授权');
+    await click(buttonByText('新增授权'));
     await check(saveButton+'.disabled');
     await enter('#sp-authorization-name','日本 fixture');
-    await enter('#sp-refresh-token','synthetic-jp-token');
     await choose('sp-region','远东');
+    await enter('#sp-refresh-token','synthetic-jp-token');
     const verify=buttonByText('验证连接');
-    await check('!'+verify+'.disabled');
-    await evaluate(verify+'.click()');
+    await click(verify);
     await check("document.querySelector('[role=dialog]').textContent.includes('Japan')");
-    await evaluate(saveButton+'.click()');
+    await save();
     await check("window.amazonSp.authorizations.length===3");
     assert.deepEqual(await evaluate('window.amazonWrites'),[
       {kind:'test',authorizationId:null,newAuthorization:true,region:'fe',hasToken:true,hasSecret:false},
       {kind:'save',authorizationId:null,newAuthorization:true,region:'fe',hasToken:true,hasSecret:false,name:'日本 fixture'},
     ]);
-    assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-jp-token')"),false);
-    await evaluate("document.querySelector('[role=dialog] [aria-label=关闭]').click()");
-    await check("!document.querySelector('[role=dialog][data-open]')");
+    await close();
+    await evaluate("window.amazonSp={configured:false,enabled:false,hasClientSecret:false,hasRefreshToken:false,authorizations:[],region:'na',marketplaces:[],health:'not_connected',revision:null}");
+    await open('Amazon SP-API');
+    await check("document.querySelectorAll('[role=dialog] [role=tab]').length===4");
+    await snapshot('amazon-sp-empty');
+    await enter('#sp-client-id','amzn1.application-oa2-client.demo');
+    await enter('#sp-client-secret','synthetic-secret');
+    const grants=[['北美','na','United States'],['欧洲 / 中东','eu','Germany'],['日本','jp','Japan'],['澳大利亚','au','Australia']];
+    for (const [label,preset,market] of grants) {
+      await select(label);
+      await check(saveButton+'.disabled');
+      await enter('#sp-seller','SELLER-'+preset.toUpperCase());
+      await enter('#sp-refresh-token','synthetic-'+preset+'-token');
+      await check("!"+tab(label)+".textContent.includes('已验证')");
+      await click(verify);
+      await check("document.querySelector('#sp-marketplace').textContent.includes("+JSON.stringify(market)+")");
+      await save();
+      await check(tab(label)+".textContent.includes('已验证')");
+    }
+    const original=await evaluate('window.amazonSp.authorizations');
+    assert.deepEqual(original.map(a=>a.preset),['na','eu','jp','au']);
+    assert.equal(new Set(original.map(a=>a.id)).size,4);
+    assert.equal(await evaluate('window.amazonSp.defaultAuthorizationId'),original[0].id);
+    await select('日本');
+    await click("document.querySelector('[role=dialog] [role=checkbox]')");
+    await enter('#sp-authorization-name','日本直营店');
+    await save();
+    assert.equal(await evaluate('window.amazonSp.defaultAuthorizationId'),original[2].id);
+    assert.deepEqual(await evaluate('window.amazonSp.authorizations[3]'),original[3]);
+    await close();
+    await open('Amazon SP-API');
+    await check("document.querySelector('#sp-authorization-name')?.value==='日本直营店'");
+    await check("document.querySelector('#sp-client-id').disabled");
+    await check("document.querySelector('#sp-seller').value==='SELLER-JP'");
+    await click(`document.querySelector('[aria-label="显示Refresh Token"]')`);
+    await confirmCredentialPassword();
+    await check("document.querySelector('#sp-refresh-token').value==='synthetic-jp-token'");
+    await select('澳大利亚');
+    await check("document.querySelector('#sp-refresh-token').value==='' && document.querySelector('#sp-refresh-token').type==='password' && document.querySelector('#sp-seller').value==='SELLER-AU'");
+    await enter('#sp-seller','UNSAVED');
+    const confirm = (label) => `[...document.querySelectorAll('[role=alertdialog] button')].find(x=>x.textContent===${JSON.stringify(label)})`;
+    await click(tab('日本'));
+    await click(confirm('保留并继续编辑'));
+    await check("document.querySelector('#sp-seller').value==='UNSAVED'");
+    await click(tab('日本'));
+    await click(confirm('放弃并切换'));
+    await check("document.querySelector('#sp-seller').value==='SELLER-JP'");
+    await select('澳大利亚');
+    await check("document.querySelector('#sp-seller').value==='SELLER-AU'");
+    await evaluate('window.holdAmazon=true');
+    await click(verify);
+    await check('!!window.finishAmazon');
+    await select('日本');
+    await evaluate('window.holdAmazon=false;window.finishAmazon()');
+    await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))');
+    await check("document.querySelector('#sp-marketplace').textContent.includes('Japan') && !document.querySelector('[role=dialog]').textContent.includes('Australia')");
+    await call('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
+    await check("document.querySelector('[role=dialog] [data-slot=tabs]').dataset.orientation==='vertical'");
+    await snapshot('amazon-sp-sellers');
+    await evaluate('window.failAmazon=true');
+    await click(verify);
+    await check(tab('日本')+".textContent.includes('验证失败')");
+    await evaluate('window.failAmazon=false');
+    await enter('#sp-refresh-token','synthetic-invalid');
+    await evaluate('window.rejectAmazonWrite=true');
+    const unchanged = await evaluate('window.amazonSp');
+    await click(saveButton);
+    await check(tab('日本')+".textContent.includes('验证失败')");
+    assert.deepEqual(await evaluate('window.amazonSp'),unchanged);
+    await evaluate('window.rejectAmazonWrite=false');
+    await click(tab('北美'));
+    await click(confirm('放弃并切换'));
+    await select('北美');
+    await choose('sp-marketplace','Canada');
+    await save();
+    assert.equal(await evaluate('window.amazonSp.authorizations[0].selectedMarketplaceId'),'CA-fixture');
+    assert.equal(await evaluate('window.amazonSp.defaultAuthorizationId'),original[2].id);
+    await enter('#sp-client-secret','synthetic-rotation');
+    await click(`document.querySelector('[aria-label="显示Client Secret"]')`);
+    await check("document.querySelector('#sp-client-secret').type==='text'");
+    await click(tab('日本'));
+    await click(confirm('保留并切换'));
+    await check("document.querySelector('#sp-client-secret').type==='password' && document.querySelector('#sp-seller').value==='SELLER-JP'");
+    await save();
+    assert.equal(await evaluate('window.amazonWrites.at(-1).hasSecret'),true);
+    assert.equal(await evaluate("JSON.stringify([localStorage,sessionStorage]).includes('synthetic-')"),false);
+    await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await check("document.querySelector('[role=dialog] [data-slot=tabs]').dataset.orientation==='horizontal'");
+    await select('澳大利亚');
+    await check("[...document.querySelectorAll('[role=dialog],.business-dialog,[role=tabpanel]')].every(el=>el.scrollWidth<=el.clientWidth+1)");
+    await snapshot('amazon-sp-mobile');
+    await close();
+    await call('Emulation.clearDeviceMetricsOverride');
+    await evaluate(`window.amazonSp.authorizations[1].health='unverified';
+      window.amazonSp.authorizations[3].health='auth_expired';
+      window.amazonSp.authorizations[3].lastError='请更新 Refresh Token 后重新验证。'`);
+    await open('Amazon SP-API');
+    await check(tab('欧洲 / 中东')+".textContent.includes('已保存待验证')");
+    await check(tab('澳大利亚')+".textContent.includes('授权失效')");
+    await select('澳大利亚');
+    await check("document.querySelector('[role=dialog] [role=tabpanel]').textContent.includes('重新验证')");
+    await snapshot('amazon-sp-status');
+    await close();
     await call('Page.navigate',{url:base+'/app/settings/connections?category=shipping'});
     await check("document.body.textContent.includes('FedEx') && document.body.textContent.includes('UPS')");
     assert.equal(await evaluate("[...document.querySelectorAll('[role=article] button')].some(x=>x.textContent.includes('试算'))"),false);

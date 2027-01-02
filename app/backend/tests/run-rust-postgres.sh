@@ -68,6 +68,10 @@ start_fixture() {
 
 start_fixture provider_settings_fixture
 provider_address="$fixture_address"
+# Routine actions leave an active Gmail account and queued sends. Provider
+# verification must start without any authorized mailboxes.
+start_fixture routines_fixture
+routines_address="$fixture_address"
 start_fixture reconciliation_fixture
 reconciliation_address="$fixture_address"
 docker exec -i "$name-reconciliation_fixture" psql -X -U facai_owner \
@@ -119,6 +123,7 @@ GETRICH_WEBSITE_CHAT_HTTP_TEST_DB_URL="postgres://getrich_mail_app:$app_password
 GETRICH_PROVIDER_SETTINGS_SYNC_DB_URL="postgres://getrich_mail_sync:$sync_password@$provider_address/provider_settings_fixture" \
 GETRICH_PROVIDER_SETTINGS_WEBHOOK_DB_URL="postgres://getrich_mail_webhook:$webhook_password@$provider_address/provider_settings_fixture" \
 GETRICH_PROVIDER_SETTINGS_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$provider_address/provider_settings_fixture" \
+GETRICH_ROUTINES_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$routines_address/routines_fixture" \
 GETRICH_PROVIDER_SETTINGS_OWNER_DB_URL="postgres://facai_owner:$owner_password@$provider_address/provider_settings_fixture" \
   GETRICH_INTEGRATIONS_E2E_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$e2e_address/integrations_e2e_fixture" \
   GETRICH_INTEGRATIONS_E2E_OWNER_DB_URL="postgres://facai_owner:$owner_password@$e2e_address/integrations_e2e_fixture" \

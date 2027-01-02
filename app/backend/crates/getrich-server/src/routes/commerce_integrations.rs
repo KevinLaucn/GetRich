@@ -26,10 +26,10 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use getrich_core::contracts::{
     AmazonAdsConfigurationResponse, AmazonAdsOAuthStartResponse, AmazonAdsProfileInfo,
     AmazonAdsUpdateRequest, AmazonAdsVerifyResponse, AmazonMarketplaceInfo,
-    AmazonSpApiAuthorization, AmazonSpApiConfigurationResponse, AmazonSpApiTestRequest,
-    AmazonSpApiTestResponse, AmazonSpApiUpdateRequest, ApiErrorResponse, CommerceAmazonRegion,
-    EtsyConfigurationResponse, EtsyOAuthStartResponse, EtsyShopInfo, EtsyUpdateRequest,
-    EtsyVerifyResponse, IntegrationCapabilities, IntegrationDisconnectResponse,
+    AmazonSpApiAuthorization, AmazonSpApiConfigurationResponse, AmazonSpApiPreset,
+    AmazonSpApiTestRequest, AmazonSpApiTestResponse, AmazonSpApiUpdateRequest, ApiErrorResponse,
+    CommerceAmazonRegion, EtsyConfigurationResponse, EtsyOAuthStartResponse, EtsyShopInfo,
+    EtsyUpdateRequest, EtsyVerifyResponse, IntegrationCapabilities, IntegrationDisconnectResponse,
     IntegrationLifecycleSummary, MedusaConfigurationResponse, MedusaStoreInfo, MedusaTestRequest,
     MedusaTestResponse, MedusaUpdateRequest,
 };
@@ -358,6 +358,7 @@ fn sp_to_public(
                     .iter()
                     .map(|a| AmazonSpApiAuthorization {
                         id: a.id.clone(),
+                        preset: a.preset,
                         name: a.name.clone(),
                         region: a.region,
                         seller_id: a.seller_id.clone(),
@@ -435,6 +436,18 @@ async fn verify_sp_authorization(
                 .marketplaces
                 .iter()
                 .any(|m| m.is_participating && &m.marketplace_id == id)
+        })
+        .or_else(|| {
+            let country = match authorization.preset? {
+                AmazonSpApiPreset::Jp => "JP",
+                AmazonSpApiPreset::Au => "AU",
+                _ => return None,
+            };
+            authorization
+                .marketplaces
+                .iter()
+                .find(|m| m.is_participating && m.country_code == country)
+                .map(|m| m.marketplace_id.clone())
         })
         .or_else(|| {
             authorization
@@ -547,6 +560,21 @@ pub async fn put_amazon_sp_api(
     if req.authorization_id.is_some() && prev_auth.is_none() {
         return invalid();
     }
+    // A preset may only be claimed on explicit creation. Older clients edit by
+    // ID (or the default grant) without sending a preset. Never infer one.
+    let preset = if let Some(slot) = req.preset {
+        if !req.new_authorization
+            || slot.region() != req.region
+            || prev_cfg.is_some_and(|c| c.authorizations.iter().any(|a| a.preset == Some(slot)))
+        {
+            return invalid();
+        }
+        Some(slot)
+    } else {
+        prev_auth
+            .filter(|a| a.region == req.region)
+            .and_then(|a| a.preset)
+    };
     let same_app = prev_cfg.filter(|c| c.client_id == client_id);
     let Some(client_secret) = normal_text(req.client_secret)
         .or_else(|| same_app.map(|c| c.client_secret.clone()))
@@ -593,6 +621,7 @@ pub async fn put_amazon_sp_api(
     let same_credentials = same_scope.filter(|a| a.refresh_token == refresh_token && !app_changed);
     let mut authorization = SavedAmazonSpApiAuthorization {
         id: id.clone(),
+        preset,
         name,
         seller_id,
         region: req.region,
@@ -606,8 +635,9 @@ pub async fn put_amazon_sp_api(
         last_error: same_credentials.and_then(|a| a.last_error.clone()),
     };
     if authorization.selected_marketplace_id.is_none() {
-        authorization.selected_marketplace_id =
-            same_credentials.and_then(|a| a.selected_marketplace_id.clone());
+        authorization.selected_marketplace_id = same_scope
+            .filter(|a| a.refresh_token == authorization.refresh_token)
+            .and_then(|a| a.selected_marketplace_id.clone());
     }
     if !enabled {
         authorization.selected_marketplace_id =

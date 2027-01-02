@@ -5,26 +5,17 @@ use getrich_core::chat::{
     NormalizedWebhookEventKind,
 };
 use getrich_core::contracts::SocialInboxAccount;
-use getrich_db::chat::ChatWebhookReceiptStore;
+use getrich_db::chat::{
+    ChatWebhookReceiptStore,
+    changes::{conversation_notice_id, notice_id},
+};
 use getrich_db::notifications::{NewNotificationEvent, UnifiedNotificationStore};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("chat inbound event could not be committed")]
 pub struct InboundEventError;
-
-fn conversation_notice(conn: &ChannelConnection, thread: &str, mid: &str) -> String {
-    format!(
-        "chat:{}:{}:{thread}:{mid}",
-        conn.workspace_id, conn.connection_id
-    )
-}
-
-fn notice_id(key: &str) -> String {
-    hex::encode(Sha256::digest(key.as_bytes()))[..32].to_owned()
-}
 
 /// 统一 Webhook 规范化事件处理器。
 ///
@@ -201,22 +192,6 @@ async fn process_event_within_tx(
             if !current {
                 return Ok(());
             }
-            if event.kind == NormalizedWebhookEventKind::MessageDeleted
-                && let (Some(thread), Some(mid)) =
-                    (&event.external_thread_key, &event.external_message_id)
-            {
-                // Keep delivery deduplication, but never serve the withdrawn
-                // text from a still-pending notification.
-                sqlx::query(
-                    "UPDATE facai.notification_events SET preview_snippet=NULL
-                    WHERE event_key=$1 AND kind='chat_message' AND source_account_id=$2",
-                )
-                .bind(notice_id(&conversation_notice(conn, thread, mid)))
-                .bind(conn.connection_id.to_string())
-                .execute(&mut **tx)
-                .await
-                .map_err(|_| InboundEventError)?;
-            }
         }
         if super::whatsapp::is_cloud(conn)
             && event.kind == NormalizedWebhookEventKind::MessageReceived
@@ -343,7 +318,7 @@ pub(crate) async fn apply_received_event(
         InboundSource::Connection(conn) => Some(conn.workspace_id),
         InboundSource::Zernio { projection, .. } => projection.map(|p| p.0),
     };
-    let (key, source_account_id, title, channel_str, target_payload) = match source {
+    let (event_key, source_account_id, title, channel_str, target_payload) = match source {
         InboundSource::Connection(conn) => {
             let channel = conn.channel.as_str();
             let mut target = serde_json::json!({
@@ -355,7 +330,7 @@ pub(crate) async fn apply_received_event(
                 target["provider"] = serde_json::json!(conn.provider.as_str());
             }
             (
-                conversation_notice(conn, thread.unwrap_or(""), mid),
+                conversation_notice_id(conn, thread.unwrap_or(""), mid),
                 conn.connection_id.to_string(),
                 &conn.display_name,
                 channel,
@@ -379,7 +354,7 @@ pub(crate) async fn apply_received_event(
                 None => serde_json::json!({"revision":revision}),
             };
             (
-                format!("chat:{}:{mid}", account.id),
+                notice_id(&format!("chat:{}:{mid}", account.id)),
                 account.id.clone(),
                 &account.label,
                 channel,
@@ -387,7 +362,6 @@ pub(crate) async fn apply_received_event(
             )
         }
     };
-    let event_key = notice_id(&key);
     let notif = NewNotificationEvent {
         event_key,
         kind: "chat_message".to_owned(),

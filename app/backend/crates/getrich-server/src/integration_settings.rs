@@ -405,6 +405,7 @@ impl From<AmazonSpApiStored> for SavedAmazonSpApiSettings {
                     default_authorization_id: "legacy".to_owned(),
                     authorizations: vec![SavedAmazonSpApiAuthorization {
                         id: "legacy".to_owned(),
+                        preset: None,
                         name: "默认授权".to_owned(),
                         seller_id: None,
                         region: c.region,
@@ -430,6 +431,8 @@ impl SavedAmazonSpApiSettings {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedAmazonSpApiAuthorization {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<getrich_core::contracts::AmazonSpApiPreset>,
     pub name: String,
     pub seller_id: Option<String>,
     pub region: CommerceAmazonRegion,

@@ -33,7 +33,13 @@ import { connectionPrecondition, fetchChatConnections, fetchConnectionConversati
 import { broadcastChatDirectoryChange, chatPollingInterval, chatTransportOpen, chatTransportVersion,
   refreshChatConnection, refreshChatKeys, requestChatSync, subscribeChatTransport } from '@/services/chat/cache';
 import { chatCapabilities, chatProviderLabel } from '@/services/chat/capabilities';
-import { initialChatPage, readChatPage, type ChatPageProgress, type ChatPageResult } from '@/services/chat/pagination';
+import {
+  canAppendHistory,
+  initialChatPage,
+  readChatPage,
+  type ChatPageProgress,
+  type ChatPageResult,
+} from '@/services/chat/pagination';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 
 const EMPTY_CONNECTIONS: ChannelConnection[] = [];
@@ -963,7 +969,7 @@ export function useSocialInboxMessages(
         if (controller.signal.aborted || inFlight.current !== pending || getMemoryCacheScope() !== scope) return;
         const previous = queryClient.getQueryState<MessagePageState>(queryKey);
         // A replacement head can reuse the same token for a different page.
-        if (previous?.data === base) {
+        if (previous && canAppendHistory(base, previous)) {
           if (base.historyEpoch !== fresh.first.historyEpoch || base.historyEpoch !== fresh.page.historyEpoch) {
             // A retraction raced this continuation. Clear the scoped snapshot
             // before refetching; the old cursor can no longer extend it.

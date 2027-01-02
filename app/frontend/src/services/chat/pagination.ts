@@ -7,6 +7,14 @@ export interface ChatPageProgress {
 
 export const initialChatPage: ChatPageProgress = { cursor: null, seenCursors: [], loadedOlder: false };
 
+export function canAppendHistory<T extends ChatPageProgress>(
+  base: T,
+  state: { data: T | undefined; isInvalidated: boolean },
+) {
+  // setQueryData clears isInvalidated even if a newer head is still loading.
+  return state.data === base && !state.isInvalidated;
+}
+
 export interface ChatPageResult<T> {
   first: T;
   page: T;

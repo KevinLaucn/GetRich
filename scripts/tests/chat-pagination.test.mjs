@@ -1,10 +1,35 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readChatPage } from '../../app/frontend/src/services/chat/pagination.ts';
+import { QueryClient } from '@tanstack/react-query';
+import { canAppendHistory, readChatPage } from '../../app/frontend/src/services/chat/pagination.ts';
 
 const pageChanged = { code: 'inbox_page_changed', status: 409 };
 const conversations = (nextCursor, items = ['thread']) => ({ items, hasMore: !!nextCursor, nextCursor });
 const messages = (nextCursor, messages = ['message']) => ({ messages, nextCursor });
+
+test('a late history page cannot clear an invalidation while the withdrawn message is still in the head', async () => {
+  const client = new QueryClient();
+  const key = ['social', 'connectionMessages', 'instagram', 'thread'];
+  const base = client.setQueryData(key, {
+    messages: ['withdrawn'],
+    cursor: 'A',
+    historyEpoch: 'old',
+  });
+  assert.ok(canAppendHistory(base, client.getQueryState(key)));
+  const pending = readChatPage(
+    async () => ({ ...messages(null, ['older']), historyEpoch: 'old' }),
+    base,
+  );
+  await client.invalidateQueries({ queryKey: key, refetchType: 'none' });
+  const { page } = await pending;
+  if (canAppendHistory(base, client.getQueryState(key))) {
+    client.setQueryData(key, { ...base, messages: [...page.messages, ...base.messages] });
+  }
+  assert.equal(client.getQueryState(key).isInvalidated, true);
+  client.setQueryData(key, { ...base, messages: [], historyEpoch: 'new' });
+  assert.equal(canAppendHistory(base, client.getQueryState(key)), false);
+  client.clear();
+});
 
 for (const [label, envelope] of [['conversations', conversations], ['history', messages]]) {
   test(`chat ${label} catches non-adjacent repeated cursors without poisoning a retry or fresh chain`, async () => {

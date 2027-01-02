@@ -15145,6 +15145,16 @@
           "name": {
             "type": "string"
           },
+          "preset": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AmazonSpApiPreset"
+              }
+            ]
+          },
           "region": {
             "$ref": "#/components/schemas/CommerceAmazonRegion"
           },
@@ -15242,6 +15252,16 @@
             ]
           }
         }
+      },
+      "AmazonSpApiPreset": {
+        "type": "string",
+        "description": "Optional display slot. The seller authorization ID remains the only identity.",
+        "enum": [
+          "na",
+          "eu",
+          "jp",
+          "au"
+        ]
       },
       "AmazonSpApiTestRequest": {
         "type": "object",
@@ -15342,6 +15362,16 @@
           },
           "newAuthorization": {
             "type": "boolean"
+          },
+          "preset": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AmazonSpApiPreset"
+              }
+            ]
           },
           "refreshToken": {
             "type": [

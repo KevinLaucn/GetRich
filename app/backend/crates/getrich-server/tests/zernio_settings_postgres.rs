@@ -1661,7 +1661,7 @@ async fn assert_chat_interactions(
     assert_eq!(error["error"], "inbox_reply_window_closed");
 }
 
-async fn assert_chat_sync(app: &Router, cookie: Option<&str>, directory: &Value) {
+async fn assert_chat_sync(app: &Router, cookie: Option<&str>, directory: &Value) -> String {
     let rows = directory["connections"].as_array().unwrap();
     let target = |provider: &str| {
         let row = rows.iter().find(|c| c["provider"] == provider).unwrap();
@@ -1868,6 +1868,41 @@ async fn assert_chat_sync(app: &Router, cookie: Option<&str>, directory: &Value)
         target("zernio"),
     ))
     .await;
+    token.to_owned()
+}
+
+async fn legacy_attachments(
+    pool: &sqlx::PgPool,
+    stored: &Mutex<HashMap<String, bytes::Bytes>>,
+) -> uuid::Uuid {
+    // Model the rows left by an upgrade: a bound visitor file and an
+    // expired, retired social object. No new PUT may use the old layout.
+    let (id, key) = sqlx::query_as::<_, (uuid::Uuid, String)>(
+        "UPDATE facai.chat_attachments SET object_key =
+           concat('chat/v1/',workspace_id,'/',connection_id,'/',auth_generation,'/',id,'.txt')
+         WHERE visitor_hash IS NOT NULL AND message_id IS NOT NULL RETURNING id,object_key",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let retired = sqlx::query_scalar::<_, String>(
+        "INSERT INTO facai.chat_attachments(workspace_id,connection_id,auth_generation,id,
+              thread_key,filename,media_type,object_key,expires_at,retiring)
+         SELECT workspace_id,connection_id,auth_generation,$1,thread_key,filename,media_type,
+                concat('chat/v1/',workspace_id,'/',connection_id,'/',auth_generation,'/',$1::uuid,'.media'),now(),true
+         FROM facai.chat_attachments WHERE send_request IS NOT NULL RETURNING object_key",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let mut objects = stored.lock().await;
+    let body = objects
+        .remove(&format!("chat/website/attachments/{}.txt", id.simple()))
+        .unwrap();
+    objects.insert(key, body);
+    objects.insert(retired, bytes::Bytes::from_static(b"old media"));
+    id
 }
 
 #[test]
@@ -1915,10 +1950,15 @@ async fn run_provider_fixture() {
             let objects=objects.clone();
             async move{
                 let parts:Vec<_>=key.split('/').collect();
-                assert_eq!(parts.len(),4);
                 assert_eq!(parts[0],"chat");
-                assert!(matches!(parts[1],"website"|"whatsapp"|"instagram"|"facebook"));
-                assert!(matches!(parts[2],"attachments"|"media"|"avatars"));
+                if parts[1]=="v1" {
+                    assert_eq!(parts.len(),6);
+                    assert!(matches!(method, axum::http::Method::GET | axum::http::Method::DELETE));
+                } else {
+                    assert_eq!(parts.len(),4);
+                    assert!(matches!(parts[1],"website"|"whatsapp"|"instagram"|"facebook"));
+                    assert!(matches!(parts[2],"attachments"|"media"|"avatars"));
+                }
                 assert!(headers[header::AUTHORIZATION].to_str().unwrap().starts_with("AWS4-HMAC-SHA256 "));
                 let mut objects=objects.lock().await;
                 match method {
@@ -2824,9 +2864,10 @@ async fn run_provider_fixture() {
         before, unchanged,
         "failed provider read must not retire its binding"
     );
-    Box::pin(assert_chat_sync(&app, cookie, &directory)).await;
+    let visitor_token = Box::pin(assert_chat_sync(&app, cookie, &directory)).await;
     // An accepted social send survives normal cleanup. Simulate retirement.
     assert_eq!(stored.lock().await.len(), 3);
+    let legacy_id = legacy_attachments(&pool, &stored).await;
     assert!(
         sqlx::query_scalar::<_, bool>(
             "SELECT expires_at='infinity' FROM facai.chat_attachments
@@ -2840,6 +2881,13 @@ async fn run_provider_fixture() {
         .execute(&pool).await.unwrap().rows_affected(),1);
     getrich_server::chat::media::cleanup(&state).await.unwrap();
     assert_eq!(stored.lock().await.len(), 2);
+    let legacy_path = format!("/api/public/website-chat/attachments?id={legacy_id}");
+    assert_eq!(
+        binary(&app, &legacy_path, None, Some(&visitor_token), None)
+            .await
+            .1,
+        "hello visitor"
+    );
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM facai.chat_attachments WHERE message_id IS NOT NULL AND expires_at IS NULL").fetch_one(&pool).await.unwrap(),2);
     let (code, inbox) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
     assert_eq!(code, StatusCode::OK);

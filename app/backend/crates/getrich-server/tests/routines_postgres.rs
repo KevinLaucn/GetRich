@@ -171,8 +171,7 @@ fn delivery(key: &Value, id: Uuid, body: &str, skew_seconds: i64) -> Request<Bod
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL via app/backend/tests/run-rust-postgres.sh"]
 async fn authenticated_routines_and_signed_webhooks_create_tasks_once() {
-    let url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL")
-        .expect("disposable PostgreSQL fixture");
+    let url = std::env::var("GETRICH_ROUTINES_TEST_DB_URL").expect("disposable PostgreSQL fixture");
     let pool = open_url_pool(&url, 8).await.unwrap();
     let store = TaskStore::new(pool.clone());
     // Same synthetic account fixtures as the CRM / Tasks HTTP regression.
@@ -239,7 +238,7 @@ async fn authenticated_routines_and_signed_webhooks_create_tasks_once() {
 
     // Edit the definition while the old version has already been queued.
     definition["trigger"]["kind"] = json!("webhook");
-    definition["nodes"][2]["title"] = json!("网站 {{name}}");
+    definition["nodes"][2]["title"] = json!("网站 {{name}} {{date}}");
     let publish = json!({
         "id":id,"revision":rule["revision"],"name":"网页询盘","definition":definition,"publish":true
     });
@@ -282,20 +281,40 @@ async fn authenticated_routines_and_signed_webhooks_create_tasks_once() {
         let response = owner.app.clone().oneshot(invalid).await.unwrap();
         assert!(response.status().is_client_error());
     }
+    let before = Utc::now().date_naive();
     let (delivery_a, delivery_b) = tokio::join!(
         owner.send(signed(), StatusCode::ACCEPTED),
         owner.send(signed(), StatusCode::ACCEPTED),
     );
+    let after = Utc::now().date_naive();
     assert!(delivery_a["runId"].is_string());
     assert_eq!(delivery_a["runId"], delivery_b["runId"]);
     tick(&store, &owner.sessions).await.unwrap();
     let items = owner.get(&tasks).await;
     let items = items["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
-    assert!(
+    assert!([before, after].iter().any(|date| {
         items
             .iter()
-            .any(|task| task["title"] == format!("网站 {marker}"))
+            .any(|task| task["title"] == format!("网站 {marker} {date}"))
+    }));
+    let supplied = Uuid::new_v4();
+    let body = json!({"name":supplied,"date":"2025-03-09","html":"报价"}).to_string();
+    owner
+        .send(
+            delivery(&key, Uuid::new_v4(), &body, 0),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+    tick(&store, &owner.sessions).await.unwrap();
+    let explicit = owner
+        .get(&format!(
+            "/api/account/tasks?originType=routine&search={supplied}"
+        ))
+        .await;
+    assert_eq!(
+        explicit["items"][0]["title"],
+        format!("网站 {supplied} 2025-03-09")
     );
     let stopped = owner
         .post(
@@ -333,7 +352,7 @@ async fn authenticated_routines_and_signed_webhooks_create_tasks_once() {
         owner.get(&tasks).await["items"].as_array().unwrap().len(),
         2
     );
-    verify_delivery(owner, &pool).await;
+    Box::pin(verify_delivery(owner, &pool)).await;
 }
 
 #[path = "support/routine_actions.rs"]

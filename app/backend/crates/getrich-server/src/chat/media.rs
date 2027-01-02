@@ -88,6 +88,26 @@ fn valid_key(key: &str) -> bool {
         )
 }
 
+fn valid_request_key(method: &reqwest::Method, key: &str, legacy: Option<(Scope, Uuid)>) -> bool {
+    if valid_key(key) {
+        return true;
+    }
+    // Legacy objects are never written again. Resolve their full path from
+    // the authorized attachment row, including its original generation.
+    let Some(((ws, conn, generation), id)) = legacy else {
+        return false;
+    };
+    let Some((path, ext)) = key.rsplit_once('.') else {
+        return false;
+    };
+    matches!(*method, reqwest::Method::GET | reqwest::Method::DELETE)
+        && path == format!("chat/v1/{ws}/{conn}/{generation}/{id}")
+        && (matches!(
+            ext,
+            "jpg" | "png" | "webp" | "mp4" | "m4a" | "mp3" | "wav" | "ogg" | "txt" | "pdf" | "zip"
+        ) || (ext == "media" && *method == reqwest::Method::DELETE))
+}
+
 impl MediaStore {
     pub fn new(storage: SharedR2Config) -> Self {
         Self {
@@ -103,8 +123,9 @@ impl MediaStore {
         key: &str,
         data: Bytes,
         mime: Option<&str>,
+        legacy: Option<(Scope, Uuid)>,
     ) -> Result<reqwest::Response, Error> {
-        if !valid_key(key) {
+        if !valid_request_key(&method, key, legacy) {
             return Err(Error::InvalidTarget);
         }
         let headers = self.storage.sign_s3_v4_request(
@@ -149,8 +170,14 @@ impl MediaStore {
     ) -> Result<(), Error> {
         let id = Uuid::parse_str(&meta.id).map_err(unavailable)?;
         let sha = sha256_hex(&data);
-        self.object(reqwest::Method::PUT, key, data, Some(&meta.media_type))
-            .await?;
+        self.object(
+            reqwest::Method::PUT,
+            key,
+            data,
+            Some(&meta.media_type),
+            None,
+        )
+        .await?;
         db::ready(pool, c, id, meta, &sha, lease)
             .await
             .map_err(storage_error)
@@ -760,7 +787,13 @@ pub(crate) async fn download(
         if let Some(sha) = file.sha {
             let bytes = bounded(
                 storage
-                    .object(reqwest::Method::GET, &file.key, Bytes::new(), None)
+                    .object(
+                        reqwest::Method::GET,
+                        &file.key,
+                        Bytes::new(),
+                        None,
+                        (c.provider == Provider::NativeWebsite).then_some((scope(c), id)),
+                    )
                     .await?,
             )
             .await?;
@@ -852,20 +885,27 @@ pub async fn cleanup(state: &AppState) -> Result<(), Error> {
     }
     // A staged upload has no fetch lease. Keep its pointer until the PUT
     // publishes a digest or the stage expires, including across a rebind.
-    let rows=sqlx::query_as::<_,(Uuid,Uuid,String)>("UPDATE facai.chat_attachments a SET retiring=true,sealed_source=NULL WHERE (workspace_id,id) IN (
+    let rows=sqlx::query_as::<_,(Uuid,Uuid,Uuid,Uuid,String)>("UPDATE facai.chat_attachments a SET retiring=true,sealed_source=NULL WHERE (workspace_id,id) IN (
         SELECT f.workspace_id,f.id FROM facai.chat_attachments f JOIN facai.chat_connections c USING(workspace_id,connection_id)
         WHERE f.expires_at IS NOT NULL AND (f.expires_at<=now()
           OR (f.archive_scope IS NULL AND f.auth_generation<>c.auth_generation
               AND (f.remote_mid_hash IS NOT NULL OR f.content_sha IS NOT NULL))
           OR f.archive_scope<>c.media_scope)
-          AND (f.object_key='' OR f.object_key ~ '^chat/[^/]+/(media|attachments)/[^/]+$')
+          AND (f.object_key='' OR f.object_key ~ '^chat/[^/]+/(media|attachments)/[^/]+$'
+              OR f.object_key LIKE 'chat/v1/%')
           AND (f.fetch_lease IS NULL OR f.next_fetch_at<=now())
         ORDER BY f.expires_at LIMIT 50 FOR UPDATE OF f SKIP LOCKED) AND a.expires_at IS NOT NULL
-        RETURNING workspace_id,id,object_key").fetch_all(db).await.map_err(storage_error)?;
-    for (ws, id, key) in rows {
+        RETURNING workspace_id,connection_id,auth_generation,id,object_key").fetch_all(db).await.map_err(storage_error)?;
+    for (ws, conn, generation, id, key) in rows {
         if !key.is_empty()
             && storage
-                .object(reqwest::Method::DELETE, &key, Bytes::new(), None)
+                .object(
+                    reqwest::Method::DELETE,
+                    &key,
+                    Bytes::new(),
+                    None,
+                    Some(((ws, conn, generation), id)),
+                )
                 .await
                 .is_err()
         {
@@ -880,6 +920,36 @@ pub async fn cleanup(state: &AppState) -> Result<(), Error> {
 
 #[cfg(test)]
 mod key_tests {
+    #[test]
+    fn legacy_keys_require_the_exact_attachment_and_cannot_be_written() {
+        use reqwest::Method;
+        use uuid::Uuid;
+
+        let [ws, conn, generation, id] = [(); 4].map(|_| Uuid::new_v4());
+        let row = Some(((ws, conn, generation), id));
+        let path = format!("chat/v1/{ws}/{conn}/{generation}/{id}");
+        let key = format!("{path}.txt");
+        assert!(super::valid_request_key(&Method::GET, &key, row));
+        assert!(super::valid_request_key(&Method::DELETE, &key, row));
+        assert!(super::valid_request_key(
+            &Method::DELETE,
+            &format!("{path}.media"),
+            row
+        ));
+        assert!(!super::valid_request_key(&Method::GET, &key, None));
+        assert!(!super::valid_request_key(&Method::PUT, &key, row));
+        assert!(!super::valid_request_key(
+            &Method::GET,
+            &format!("{path}.txt/../x"),
+            row
+        ));
+        assert!(!super::valid_request_key(
+            &Method::DELETE,
+            &key,
+            Some(((ws, conn, id), generation))
+        ));
+    }
+
     #[test]
     fn keys_have_only_channel_kind_and_opaque_file() {
         let id = uuid::Uuid::new_v4().simple();

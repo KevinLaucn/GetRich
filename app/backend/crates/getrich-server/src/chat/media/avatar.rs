@@ -99,7 +99,13 @@ impl Avatars<'_> {
     async fn read_bytes(&self, id: Uuid, sha: &str) -> Result<Vec<u8>, Error> {
         let mut response = self
             .storage
-            .object(Method::GET, &key(self.channel, id), Bytes::new(), None)
+            .object(
+                Method::GET,
+                &key(self.channel, id),
+                Bytes::new(),
+                None,
+                None,
+            )
             .await?;
         if response
             .content_length()
@@ -157,6 +163,7 @@ impl Avatars<'_> {
                 &key(self.channel, id),
                 Bytes::copy_from_slice(bytes),
                 Some("image/webp"),
+                None,
             )
             .await?;
         sqlx::query(
@@ -212,7 +219,7 @@ pub(super) async fn cleanup(state: &AppState) -> Result<(), Error> {
     .map_err(storage_error)?;
     for (ws, id, object_key) in rows {
         if storage
-            .object(Method::DELETE, &object_key, Bytes::new(), None)
+            .object(Method::DELETE, &object_key, Bytes::new(), None, None)
             .await
             .is_err()
         {

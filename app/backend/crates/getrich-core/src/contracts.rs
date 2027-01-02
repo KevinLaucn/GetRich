@@ -913,6 +913,26 @@ pub enum CommerceAmazonRegion {
     Fe,
 }
 
+/// Optional display slot. The seller authorization ID remains the only identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AmazonSpApiPreset {
+    Na,
+    Eu,
+    Jp,
+    Au,
+}
+
+impl AmazonSpApiPreset {
+    pub fn region(self) -> CommerceAmazonRegion {
+        match self {
+            Self::Na => CommerceAmazonRegion::Na,
+            Self::Eu => CommerceAmazonRegion::Eu,
+            Self::Jp | Self::Au => CommerceAmazonRegion::Fe,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AmazonMarketplaceInfo {
@@ -927,6 +947,8 @@ pub struct AmazonMarketplaceInfo {
 #[serde(rename_all = "camelCase")]
 pub struct AmazonSpApiAuthorization {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<AmazonSpApiPreset>,
     pub name: String,
     pub region: CommerceAmazonRegion,
     pub seller_id: Option<String>,
@@ -961,6 +983,7 @@ pub struct AmazonSpApiConfigurationResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AmazonSpApiUpdateRequest {
     pub authorization_id: Option<String>,
+    pub preset: Option<AmazonSpApiPreset>,
     #[serde(default)]
     pub new_authorization: bool,
     pub name: Option<String>,

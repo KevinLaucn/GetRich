@@ -2,6 +2,7 @@
 mod execution;
 mod inbound;
 pub use execution::{ROUTINE_JOB, ROUTINE_QUEUE};
+pub(crate) use inbound::withdraw_chat;
 pub use inbound::{stage_chat, stage_mail};
 
 use crate::tasks::{TaskStore, TaskStoreError as Error};
@@ -203,7 +204,8 @@ impl TaskStore {
             ORDER BY created_at DESC,id DESC LIMIT 50)
             SELECT a.id,a.rule_id,a.revision,a.source,a.status,a.created_at,a.finished_at,v.name,
                 s.node_id,s.status AS step_status,s.summary,s.task_id,t.title,n.node->'kind' AS kind,
-                s.status='failed' AND s.dispatch_state<>'ready' AS retry_blocked
+                s.status='failed' AND (s.dispatch_state<>'ready'
+                    OR (a.source='chat' AND a.source_target='{}')) AS retry_blocked
             FROM recent a JOIN facai.routine_versions v ON v.rule_id=a.rule_id AND v.revision=a.revision
             JOIN facai.routine_step_runs s ON s.run_id=a.id
             JOIN LATERAL jsonb_array_elements(v.definition->'nodes') AS n(node) ON n.node->>'id'=s.node_id::text

@@ -219,10 +219,12 @@ impl TaskStore {
         let ws = self.resolve_workspace_id(account).await?;
         let mut tx = self.pool().begin().await?;
         let (step, generation): (Uuid, i32) = sqlx::query_as(
-            "UPDATE facai.routine_step_runs s SET
-            generation=generation+1,status='pending',summary='' FROM facai.routine_runs a
-            WHERE a.workspace_id=$1 AND a.account_subject=$2 AND a.id=$3 AND a.status='failed'
-            AND s.run_id=a.id AND s.status='failed' AND s.dispatch_state='ready' RETURNING s.id,s.generation",
+            "WITH retryable AS (
+                SELECT id FROM facai.routine_runs WHERE workspace_id=$1 AND account_subject=$2
+                AND id=$3 AND status='failed' AND source_target IS DISTINCT FROM '{}'::jsonb FOR UPDATE)
+            UPDATE facai.routine_step_runs s SET
+            generation=generation+1,status='pending',summary='' FROM retryable a
+            WHERE s.run_id=a.id AND s.status='failed' AND s.dispatch_state='ready' RETURNING s.id,s.generation",
         )
         .bind(ws)
         .bind(account)
@@ -248,12 +250,16 @@ impl TaskStore {
 
     pub async fn routine_workspaces(&self) -> Result<Vec<Uuid>> {
         // A lease expiring on the last allowed attempt can be finalized by another worker.
-        sqlx::query("WITH missed AS (
+        // Lock the run before its step, as in withdrawal and manual retry.
+        sqlx::query("WITH expired AS (
+            SELECT s.id FROM facai.background_jobs j JOIN facai.routine_step_runs s ON s.job_id=j.id
+            JOIN facai.routine_runs a ON a.id=s.run_id
+            WHERE s.status='pending' AND j.status IN ('failed','blocked','cancelled')
+            FOR UPDATE OF a SKIP LOCKED), missed AS (
             UPDATE facai.routine_step_runs s SET status='failed',
                 summary=CASE WHEN s.dispatch_state='sending' THEN '发送结果未知，请在目标服务核实' ELSE '执行中断，请重试' END,
                 dispatch_state=CASE WHEN s.dispatch_state='sending' THEN 'uncertain' ELSE s.dispatch_state END
-            FROM facai.background_jobs j WHERE s.job_id=j.id AND s.status='pending'
-            AND j.status IN ('failed','blocked','cancelled') RETURNING s.run_id)
+            FROM expired WHERE s.id=expired.id AND s.status='pending' RETURNING s.run_id)
             UPDATE facai.routine_runs SET status='failed',finished_at=now() WHERE id IN (SELECT run_id FROM missed)")
             .execute(self.pool()).await?;
         Ok(sqlx::query_scalar("SELECT DISTINCT workspace_id FROM facai.background_jobs
@@ -362,11 +368,12 @@ impl TaskStore {
         // worker must discard its result before publishing any side effects.
         let mut tx = self.pool().begin().await?;
         let current=sqlx::query("SELECT j.id FROM facai.background_jobs j
+            JOIN facai.routine_runs a ON a.id=$4 AND a.workspace_id=j.workspace_id
             JOIN facai.routine_step_runs s ON s.job_id=j.id AND s.workspace_id=j.workspace_id
-            JOIN facai.routine_runs a ON a.id=s.run_id
+              AND s.run_id=a.id
             WHERE j.workspace_id=$1 AND j.id=$2 AND j.lease_token=$3 AND j.lease_until>clock_timestamp()
-              AND j.status='running' AND s.status='pending' FOR UPDATE OF j,s,a")
-            .bind(ws).bind(job.id).bind(job.lease_token).fetch_optional(&mut *tx).await?;
+              AND j.status='running' AND s.status='pending' FOR UPDATE OF j,a,s")
+            .bind(ws).bind(job.id).bind(job.lease_token).bind(run).fetch_optional(&mut *tx).await?;
         if current.is_none() {
             return Ok(());
         }

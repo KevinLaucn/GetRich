@@ -349,6 +349,128 @@ pub(super) async fn verify_delivery(owner: Client, pool: &sqlx::PgPool) {
         &format!("检查邮件 {job}")
     );
     Box::pin(verify_ai_text(&owner, &calls)).await;
+    Box::pin(verify_instagram_withdrawal(&owner, pool)).await;
+}
+
+async fn verify_instagram_withdrawal(owner: &Client, pool: &sqlx::PgPool) {
+    use NormalizedWebhookEventKind::{MessageDeleted, MessageReceived};
+    use getrich_db::chat::instagram;
+    use getrich_server::chat::inbound::process_normalized_events;
+
+    let chat = ChatConnectionStore::new(pool.clone());
+    let conn = chat
+        .upsert(&UpsertChatConnection {
+            workspace_id: chat.studio_workspace_id().await.unwrap().unwrap(),
+            account_subject: None,
+            channel: ChatChannel::Instagram,
+            provider: ChatProviderKind::Meta,
+            provider_integration_ref: "meta-instagram",
+            provider_account_id: "123456789",
+            native_account_ref: Some("123456789"),
+            display_name: "Instagram fixture",
+            avatar_url: None,
+            enabled: true,
+            authorization_state: AuthorizationState::Authorized,
+            connection_state: ConnectionState::Connected,
+        })
+        .await
+        .unwrap();
+    let [ai, reply] = [(); 2].map(|_| Uuid::new_v4());
+    let saved = owner.post(ROUTINES, &json!({"name":"撤回测试","publish":true,"definition":{
+        "schemaVersion":1,"first":ai,"trigger":{"kind":"chat","sourceAccountId":conn.connection_id},
+        "nodes":[
+            {"id":ai,"kind":"ai_agent","instruction":"分析","body":"{{text}}","output":"result","next":reply},
+            {"id":reply,"kind":"reply_chat","body":"{{result.text}}","output":"receipt"}
+        ]}})).await;
+    let generation = Uuid::new_v4();
+    let event = |mid: &str, kind: NormalizedWebhookEventKind| {
+        let msg = NormalizedWebhookEvent {
+            event_ms: Some(Utc::now().timestamp_millis() + 1),
+            provider: conn.provider,
+            channel: Some(conn.channel),
+            event_id: Uuid::new_v4().to_string(),
+            provider_account_id: Some(conn.provider_account_id.clone()),
+            external_thread_key: Some("987654321".into()),
+            external_message_id: Some(mid.into()),
+            message_preview: (kind == MessageReceived).then(|| mid.into()),
+            interaction: None,
+            sender_name: None,
+            attachments: vec![],
+            kind,
+        };
+        process_normalized_events(
+            &owner.state,
+            "meta-instagram",
+            generation,
+            None,
+            false,
+            std::slice::from_ref(&conn),
+            vec![msg],
+        )
+    };
+    let store = owner.state.tasks.as_ref().unwrap();
+    event("inbox", MessageReceived).await.unwrap();
+    event("inbox", MessageDeleted).await.unwrap();
+    event("inbox", MessageReceived).await.unwrap();
+    for mid in ["queued", "inflight", "keep"] {
+        event(mid, MessageReceived).await.unwrap();
+    }
+    store.dispatch_routine_inbox(|_| true).await.unwrap();
+    // Polling may confirm deletion before a signed unsend arrives.
+    let crypto = owner.state.crypto.as_ref().unwrap();
+    let mut deleted = instagram::history(pool, crypto, &conn, "987654321", None, 20)
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|m| m.external_message_id == "queued")
+        .unwrap();
+    deleted.deleted = true;
+    instagram::sync_history(pool, crypto, &conn, "987654321", &[deleted])
+        .await
+        .unwrap();
+    run(store, &owner.sessions, |req| async {
+        match req.action {
+            RoutineAction::AiAgent { body, .. } => {
+                if body == "inflight" {
+                    event("inflight", MessageDeleted).await.unwrap();
+                } else {
+                    assert_eq!(body, "keep");
+                }
+                Ok(json!({"text":body}))
+            }
+            RoutineAction::ReplyChat { body, .. } => {
+                assert_eq!(body, "keep");
+                Ok(json!({"messageId":"fixture"}))
+            }
+            _ => panic!("unexpected action"),
+        }
+    })
+    .await
+    .unwrap();
+    let rule = saved["id"].as_str().unwrap();
+    let history = owner
+        .get(&format!("{ROUTINES}/history?ruleId={rule}"))
+        .await;
+    let runs = history["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    assert_eq!(
+        runs.iter().filter(|r| r["status"] == "succeeded").count(),
+        1
+    );
+    for failed in runs.iter().filter(|r| r["status"] == "failed") {
+        assert_eq!(failed["steps"][0]["retryBlocked"], true);
+        let path = format!("{ROUTINES}/{}/retry", failed["id"].as_str().unwrap());
+        owner
+            .send(
+                owner.request("POST", &path, &Value::Null),
+                StatusCode::CONFLICT,
+            )
+            .await;
+    }
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT bool_and(context='{}' AND status IN ('succeeded','failed')) FROM facai.routine_runs WHERE rule_id=$1"
+    ).bind(rule.parse::<Uuid>().unwrap()).fetch_one(pool).await.unwrap());
 }
 
 async fn verify_ai_text(owner: &Client, calls: &AtomicUsize) {

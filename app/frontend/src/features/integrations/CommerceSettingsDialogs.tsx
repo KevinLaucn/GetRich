@@ -1,6 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, CircleCheck, Copy, ExternalLink, Link2Off, RefreshCw } from 'lucide-react';
+import { Check, Circle, CircleAlert, CircleCheck, Clock3, Copy, ExternalLink, Link2Off, Plus, RefreshCw } from 'lucide-react';
+import { WorkspaceTabs, WorkspaceTabList, WorkspaceTab, WorkspaceTabPanel } from '@/components/common/WorkspaceTabs';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { Modal } from '@/components/common/Modal';
+import { DateTimeText } from '@/components/common/datetime';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { notify } from '@/components/common/notifications';
 import { Alert, AlertDescription } from '@/components/reui/alert';
@@ -24,6 +31,8 @@ import {
   type AmazonAdsConfigurationResponse,
   type AmazonAdsVerifyResponse,
   type AmazonSpApiConfigurationResponse,
+  type AmazonSpApiAuthorization,
+  type AmazonSpApiPreset,
   type AmazonSpApiTestResponse,
   type ApiContractError,
   type CommerceAmazonRegion,
@@ -80,6 +89,67 @@ function statusBadge(configured?: boolean, enabled?: boolean, health?: string, a
 // Amazon SP-API
 // ============================================================================
 
+type SellerTab = {
+  key: string;
+  label: string;
+  region: CommerceAmazonRegion;
+  preset?: AmazonSpApiPreset;
+  grant?: AmazonSpApiAuthorization;
+};
+
+const presets: SellerTab[] = [
+  { key: 'preset-na', label: '北美', region: 'na', preset: 'na' },
+  { key: 'preset-eu', label: '欧洲 / 中东', region: 'eu', preset: 'eu' },
+  { key: 'preset-jp', label: '日本', region: 'fe', preset: 'jp' },
+  { key: 'preset-au', label: '澳大利亚', region: 'fe', preset: 'au' },
+];
+const newSeller: SellerTab = { key: 'new', label: '新增授权', region: 'na' };
+
+function sellerTabs(config: AmazonSpApiConfigurationResponse) {
+  const tabs = presets.map((preset) => {
+    const grant = config.authorizations.find((a) => a.preset === preset.preset);
+    return grant ? { ...preset, key: grant.id, grant } : preset;
+  });
+  // Unassigned grants, including pre-upgrade records, keep their own identity.
+  for (const grant of config.authorizations) {
+    if (!tabs.some((tab) => tab.grant?.id === grant.id)) {
+      tabs.push({ key: grant.id, label: grant.name, region: grant.region, grant });
+    }
+  }
+  return tabs;
+}
+
+function sellerDraft(tab: SellerTab, config: AmazonSpApiConfigurationResponse) {
+  const grant = tab.grant;
+  return {
+    name: grant?.name ?? (tab.preset ? tab.label : ''),
+    sellerId: grant?.sellerId ?? '',
+    region: tab.region,
+    refreshToken: '',
+    marketplace: grant?.selectedMarketplaceId ?? '',
+    makeDefault: !config.configured || grant?.id === config.defaultAuthorizationId,
+  };
+}
+
+function SellerStatus({ grant, test, changed }: {
+  grant?: AmazonSpApiAuthorization;
+  test?: AmazonSpApiTestResponse | null;
+  changed: boolean;
+}) {
+  if (test?.state === 'verified') {
+    return <Badge variant="success-light"><CircleCheck />验证通过</Badge>;
+  }
+  if (test || (!changed && ['error', 'auth_expired'].includes(grant?.health ?? ''))) {
+    return <Badge variant="destructive-light"><CircleAlert />
+      {!test && grant?.health === 'auth_expired' ? '授权失效' : '验证失败'}
+    </Badge>;
+  }
+  if (changed) return <Badge variant="warning-light"><Clock3 />待验证</Badge>;
+  if (!grant?.hasRefreshToken) return <Badge variant="outline"><Circle />未配置</Badge>;
+  if (grant.health === 'healthy') return <Badge variant="success-light"><CircleCheck />已验证</Badge>;
+  return <Badge variant="warning-light"><Clock3 />已保存待验证</Badge>;
+}
+
 export function AmazonSpApiSettingsDialog({
   app,
   canManage,
@@ -92,245 +162,198 @@ export function AmazonSpApiSettingsDialog({
   initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(canManage && initiallyOpen);
-  const [loading, setLoading] = useState(false);
   const [loadedScope, setLoadedScope] = useState<string | null>(null);
   const [loadError, setLoadError] = useState('');
   const [config, setConfig] = useState<AmazonSpApiConfigurationResponse | null>(null);
-  const [authorizationId, setAuthorizationId] = useState('');
-  const [authorizationName, setAuthorizationName] = useState('');
-  const [sellerId, setSellerId] = useState('');
-  const [makeDefault, setMakeDefault] = useState(false);
-  const selectedAuthorization = config?.authorizations.find((a) => a.id === authorizationId);
-  const [region, setRegion] = useState<CommerceAmazonRegion>('na');
+  const [tabKey, setTabKey] = useState(presets[0].key);
+  const [draft, setDraft] = useState<ReturnType<typeof sellerDraft> | null>(null);
+  const [leave, setLeave] = useState<string | null>(null);
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
-  const [refreshToken, setRefreshToken] = useState('');
-  const [selectedMarketplaceId, setSelectedMarketplaceId] = useState('');
   const [testResult, setTestResult] = useState<AmazonSpApiTestResponse | null>(null);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [error, setError] = useState('');
-
+  const mobile = useIsMobile();
   const configRead = useRef<AbortController | null>(null);
-  const secretReveal = useCredentialReveal('amazon_sp_client_secret', config?.revision, open && canManage && !loading);
+  const attempt = useRef(0);
+  const tabs = config ? sellerTabs(config) : [...presets];
+  if (tabKey === newSeller.key) tabs.push(newSeller);
+  const tab = tabs.find((entry) => entry.key === tabKey) ?? tabs[0];
+  const selected = tab.grant;
+  const clientChanged = clientId.trim() !== (config?.clientId ?? '');
+  const secretChanged = clientChanged || !!clientSecret.trim();
+  const needsSecret = !config?.hasClientSecret || clientChanged;
+  const needsToken = !selected?.hasRefreshToken || selected.region !== draft?.region || clientChanged;
+  const allowReveal = open && active && canManage && !!config && !busy;
+  const secretReveal = useCredentialReveal('amazon_sp_client_secret', config?.revision, allowReveal && !needsSecret);
+  const tokenReveal = useCredentialReveal('amazon_sp_refresh_token', config?.revision,
+    allowReveal && !needsToken && !secretChanged, selected?.id);
   const dialogReady = loadedScope !== null && loadedScope === secretReveal.accountScope;
-  const tokenReveal = useCredentialReveal('amazon_sp_refresh_token', config?.revision, open && canManage && !loading && selectedAuthorization?.region === region && config?.clientId === clientId, authorizationId || undefined);
+
+  function loadSelection(data: AmazonSpApiConfigurationResponse, key: string) {
+    ++attempt.current;
+    const next = key === newSeller.key ? newSeller : sellerTabs(data).find((item) => item.key === key) ?? presets[0];
+    setTabKey(next.key);
+    setDraft(sellerDraft(next, data));
+    setTestResult(null);
+    setBusy(null);
+    setError('');
+    tokenReveal.clear();
+    secretReveal.clear();
+  }
 
   useLayoutEffect(() => {
-    if (!open || !canManage || !active) {
-      if (open && !active) setOpen(false);
-      setLoadedScope(null);
-      return undefined;
-    }
-    const controller = new AbortController();
-    configRead.current = controller;
+    setLoadedScope(null);
     setConfig(null);
+    setDraft(null);
+    setClientSecret('');
     setBusy(null);
-    setLoading(true);
+    setLeave(null);
     setLoadError('');
     setError('');
     setTestResult(null);
-    setClientSecret('');
-    setRefreshToken('');
-    secretReveal.clear();
-    tokenReveal.clear();
-    void commerceIntegrationsApi
-      .getAmazonSpApi(controller.signal)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        setConfig(data);
-        const selected = data.authorizations.find((a) => a.id === data.defaultAuthorizationId);
-        setAuthorizationId(selected?.id ?? '');
-        setAuthorizationName(selected?.name ?? '默认授权');
-        setSellerId(selected?.sellerId ?? '');
-        setMakeDefault(true);
-        setRegion(selected?.region ?? data.region);
-        setClientId(data.clientId ?? '');
-        setSelectedMarketplaceId(data.selectedMarketplaceId ?? '');
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setLoadError('暂时无法读取 Amazon SP-API 配置。');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-          setLoadedScope(secretReveal.accountScope);
-        }
-      });
+    if (!open || !canManage || !active) {
+      if (open) setOpen(false);
+      return;
+    }
+    const controller = new AbortController();
+    configRead.current = controller;
+    void commerceIntegrationsApi.getAmazonSpApi(controller.signal).then((data) => {
+      if (controller.signal.aborted) return;
+      setConfig(data);
+      setClientId(data.clientId ?? '');
+      loadSelection(data, data.defaultAuthorizationId ?? presets[0].key);
+    }).catch(() => {
+      if (!controller.signal.aborted) setLoadError('暂时无法读取 Amazon SP-API 配置。');
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadedScope(secretReveal.accountScope);
+    });
     return () => controller.abort();
   }, [open, canManage, active, secretReveal.accountScope]);
 
-  const marketplaces = testResult
-    ? testResult.marketplaces
-    : selectedAuthorization?.region === region && config?.clientId === clientId.trim() && !clientSecret.trim() && !refreshToken.trim()
-      ? selectedAuthorization.marketplaces : [];
+  const baseline = config && sellerDraft(tab, config);
+  const dirty = draft && baseline && (Object.keys(baseline) as (keyof typeof draft)[]).some(
+    (field) => draft[field] !== baseline[field],
+  );
+  const tokenChanged = !!draft?.refreshToken.trim() || draft?.region !== tab.region;
+  const markets = (testResult?.marketplaces ?? (!secretChanged && !tokenChanged ? selected?.marketplaces : []) ?? [])
+    .filter((m) => m.isParticipating);
+  const canSubmit = !!(config && draft && !busy && clientId.trim() &&
+    (!needsSecret || clientSecret.trim()) && (!needsToken || draft.refreshToken.trim()));
+  const lockClientId = !!config?.configured && (config.authorizations.length > 1 || !selected);
+  const replacingApp = config?.configured && clientChanged;
+  const sharedDraftOnly = !!leave && secretChanged && !replacingApp && !dirty;
 
-  const appCredentialChanged = clientId.trim() !== (config?.clientId ?? '');
-  const needsClientSecret = !config?.hasClientSecret || appCredentialChanged;
-  const needsRefreshToken = !selectedAuthorization?.hasRefreshToken || selectedAuthorization.region !== region || appCredentialChanged;
-  const canSubmit = Boolean(config && !loadError && !loading && busy === null && clientId.trim() && (!needsClientSecret || clientSecret.trim()) && (!needsRefreshToken || refreshToken.trim()));
-  const participatingMarketplaces = marketplaces.filter((marketplace) => marketplace.isParticipating);
-  const authorizationOptions = [
-    ...(config?.authorizations ?? []).map(({ id, name, region }) => ({
-      value: id,
-      label: `${name} · ${region.toUpperCase()}${id === config?.defaultAuthorizationId ? '（默认）' : ''}`,
-    })),
-    { value: 'new', label: '新增卖家授权' },
-  ];
-  const marketplaceOptions = participatingMarketplaces.map(({ marketplaceId, name }) => ({
-    value: marketplaceId,
-    label: name,
-  }));
-  const authorizationBadge = testResult
-    ? testResult.state === 'verified' ? '验证通过' : '验证未通过'
-    : selectedAuthorization && !needsRefreshToken && !clientSecret.trim() && !refreshToken.trim()
-      ? statusBadge(true, config?.enabled, selectedAuthorization.health)
-      : '未验证';
-
-  function close() {
-    secretReveal.clear();
-    tokenReveal.clear();
-    setOpen(false);
-  }
-
-  function selectAuthorization(id: string) {
-    const selected = config?.authorizations.find((a) => a.id === id);
-    setAuthorizationId(selected?.id ?? '');
-    setAuthorizationName(selected?.name ?? '');
-    setSellerId(selected?.sellerId ?? '');
-    setRegion(selected?.region ?? 'na');
-    setSelectedMarketplaceId(selected?.selectedMarketplaceId ?? '');
-    setMakeDefault(!config?.configured || id === config?.defaultAuthorizationId);
-    setRefreshToken('');
-    setTestResult(null);
-    tokenReveal.clear();
-  }
-
-  async function handleTest() {
-    const action = commerceAction(configRead.current, secretReveal.accountScope);
-    if (!action) return;
-    setBusy('test');
-    setError('');
-    setTestResult(null);
-    try {
-      const res = await commerceIntegrationsApi.testAmazonSpApi({
-        region,
-        authorizationId: authorizationId || undefined,
-        newAuthorization: !authorizationId,
-        clientId: clientId.trim() || undefined,
-        clientSecret: clientSecret.trim() || undefined,
-        refreshToken: refreshToken.trim() || undefined,
-      });
-      if (!action.current()) return;
-      setTestResult(res);
-      if (!res.marketplaces.some((mp) => mp.isParticipating && mp.marketplaceId === selectedMarketplaceId)) {
-        setSelectedMarketplaceId(res.marketplaces.find((mp) => mp.isParticipating)?.marketplaceId ?? '');
-      }
-    } catch (err) {
-      const code = (err as ApiContractError)?.code ?? '';
-      if (action.current()) setError(commerceErrorMessages[code] ?? 'SP-API 只读验证失败。');
-    } finally {
-      if (action.current()) setBusy(null);
-    }
-  }
-
-  async function handleSave() {
-    const action = commerceAction(configRead.current, secretReveal.accountScope);
-    if (!action) return;
-    if (!authorizationName.trim()) {
-      setError('请输入授权名称。');
-      return;
-    }
-    if (!authorizationId && !refreshToken.trim()) {
-      setError('新授权需要填写 Refresh Token。');
-      return;
-    }
-    if (!clientId.trim()) {
-      setError('请填写 LWA Client ID。');
-      return;
-    }
-    if (!config?.configured && (!clientSecret.trim() || !refreshToken.trim())) {
-      setError('首次配置请填写 LWA Client Secret 与 Refresh Token。');
-      return;
-    }
-    setBusy('save');
-    setError('');
-    try {
-      const updated = await commerceIntegrationsApi.saveAmazonSpApi({
-        region,
-        authorizationId: authorizationId || undefined,
-        newAuthorization: !authorizationId,
-        name: authorizationName.trim(),
-        sellerId: sellerId.trim(),
-        makeDefault,
-        clientId: clientId.trim(),
-        clientSecret: clientSecret.trim() || undefined,
-        refreshToken: refreshToken.trim() || undefined,
-        selectedMarketplaceId: participatingMarketplaces.find((mp) => mp.marketplaceId === selectedMarketplaceId)?.marketplaceId,
-        revision: config?.revision ?? null,
-      });
-      if (action.current()) {
-        setConfig(updated);
-        const selected = updated.authorizations.find((a) => a.id === authorizationId)
-          ?? updated.authorizations[updated.authorizations.length - 1];
-        setAuthorizationId(selected?.id ?? '');
-        setAuthorizationName(selected?.name ?? '');
-        setSellerId(selected?.sellerId ?? '');
-        setMakeDefault(selected?.id === updated.defaultAuthorizationId);
+  function switchTo(key: string, discardShared = false) {
+    setLeave(null);
+    if (!key) {
+      configRead.current?.abort();
+      setOpen(false);
+    } else if (config) {
+      if (replacingApp || discardShared) {
+        setClientId(config.clientId ?? '');
         setClientSecret('');
-        setRefreshToken('');
-        setTestResult(null);
-        secretReveal.clear();
-        tokenReveal.clear();
-        setSelectedMarketplaceId(selected?.selectedMarketplaceId ?? '');
+      }
+      loadSelection(config, key);
+    }
+  }
+
+  function requestSwitch(key: string) {
+    if (busy === 'save' || key === tabKey) return;
+    if (dirty || secretChanged) setLeave(key);
+    else switchTo(key);
+  }
+
+  function credentialsEdited() {
+    setTestResult(null);
+    setError('');
+    tokenReveal.clear();
+  }
+
+  async function submit(mode: 'test' | 'save') {
+    const action = commerceAction(configRead.current, secretReveal.accountScope);
+    if (!action || !config || !draft || !canSubmit) return;
+    const version = ++attempt.current;
+    const current = () => action.current() && version === attempt.current;
+    const credentials = {
+      authorizationId: selected?.id,
+      newAuthorization: !selected,
+      region: draft.region,
+      clientId: clientId.trim(),
+      clientSecret: clientSecret.trim() || undefined,
+      refreshToken: draft.refreshToken.trim() || undefined,
+    };
+    setBusy(mode);
+    setError('');
+    try {
+      if (mode === 'test') {
+        const result = await commerceIntegrationsApi.testAmazonSpApi(credentials);
+        if (!current()) return;
+        setTestResult(result);
+        if (result.state === 'verified') {
+          const sites = result.marketplaces.filter((site) => site.isParticipating);
+          const preferred = sites.find((site) => site.marketplaceId === draft.marketplace)
+            ?? sites.find((site) => site.countryCode.toLowerCase() === tab.preset) ?? sites[0];
+          setDraft({ ...draft, marketplace: preferred?.marketplaceId ?? '' });
+        }
+        return;
+      }
+      const updated = await commerceIntegrationsApi.saveAmazonSpApi({
+        ...credentials,
+        preset: selected ? undefined : tab.preset,
+        name: draft.name.trim(),
+        sellerId: draft.sellerId.trim(),
+        makeDefault: draft.makeDefault,
+        selectedMarketplaceId: markets.find((site) => site.marketplaceId === draft.marketplace)?.marketplaceId,
+        revision: config.revision ?? null,
+      });
+      if (current()) {
+        const savedId = selected?.id ?? updated.authorizations.find(
+          (grant) => !config.authorizations.some((old) => old.id === grant.id),
+        )?.id;
+        setConfig(updated);
+        setClientId(updated.clientId ?? '');
+        setClientSecret('');
+        loadSelection(updated, savedId ?? updated.defaultAuthorizationId ?? presets[0].key);
         notify.success({ title: 'Amazon SP-API 配置已保存。', scopeKey: secretReveal.accountScope });
       }
       await action.refreshLifecycle();
     } catch (err) {
+      if (!current()) return;
       const code = (err as ApiContractError)?.code ?? '';
-      if (action.current()) setError(commerceErrorMessages[code] ?? '保存配置失败，请检查凭据与区域设置。');
+      const message = commerceErrorMessages[code] ?? (mode === 'test' ? '只读验证失败。' : '保存配置失败。');
+      const recheckingOthers = secretChanged && config.authorizations.some((a) => a.id !== selected?.id);
+      if (mode === 'test' || (!recheckingOthers && ['invalid_credentials', 'insufficient_access'].includes(code))) {
+        setTestResult({ state: code || 'error', message, marketplaces: [] });
+      } else {
+        setTestResult(null);
+        setError(message);
+      }
     } finally {
-      if (action.current()) setBusy(null);
+      if (current()) setBusy(null);
     }
   }
-
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={!canManage}
-        aria-busy={open && !dialogReady || undefined}
-        onClick={() => {
-          setLoadedScope(null);
-          setOpen(!open);
-        }}
-      >
-        {open && !dialogReady ? <><Spinner className="size-3.5" /> 取消读取</> : '配置'}
+      <Button type="button" variant="outline" size="sm" disabled={!canManage}
+        aria-busy={open && !dialogReady || undefined} onClick={() => setOpen(!open)}>
+        {open && !dialogReady ? <><Spinner className="size-3.5" />取消读取</> : '配置'}
       </Button>
-      {canManage && open && active && dialogReady ? (
-        <Modal
-          close={close}
-          bodyLayout="flush"
-          width="wide"
-          title={
-            <IntegrationDialogIdentity
-              id={app.id}
-              name={app.name ?? 'Amazon SP-API'}
-              badge={config && !loadError ? statusBadge(config.configured, config.enabled, config.health) : undefined}
-              connected={config?.configured && config.enabled && config.health === 'healthy'}
-            />
-          }
+      {canManage && open && active && dialogReady && (
+        <Modal close={() => requestSwitch('')} dismissDisabled={busy === 'save'}
+          bodyLayout="flush" width="wide"
+          title={<IntegrationDialogIdentity id={app.id} name={app.name ?? 'Amazon SP-API'}
+            badge={config?.configured && !config.enabled ? '已停用' : undefined} />}
           footer={
             <DialogFooter className={integrationDialogFooter}>
-              <Button type="button" size="sm" variant="outline" disabled={!canSubmit} onClick={handleTest}>
-                {busy === 'test' ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
-                验证连接
-              </Button>
+              <Button type="button" variant="ghost" size="sm" disabled={busy === 'save'} onClick={() => requestSwitch('')}>关闭</Button>
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <Button type="button" variant="ghost" size="sm" onClick={close}>关闭</Button>
-                <Button type="button" size="sm" disabled={!canSubmit || !authorizationName.trim()} onClick={handleSave}>
-                  {busy === 'save' ? <Spinner className="size-3.5" /> : null}
+                <Button type="button" size="sm" variant="outline" disabled={!canSubmit} onClick={() => submit('test')}>
+                  {busy === 'test' ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
+                  验证连接
+                </Button>
+                <Button type="button" size="sm" disabled={!canSubmit || !draft?.name.trim()} onClick={() => submit('save')}>
+                  {busy === 'save' && <Spinner className="size-3.5" />}
                   保存配置
                 </Button>
               </div>
@@ -338,188 +361,184 @@ export function AmazonSpApiSettingsDialog({
           }
         >
           <div className="integration-form">
-            {loadError ? (
-              <Alert variant="destructive"><CircleAlert className="size-4" /><AlertDescription>{loadError}</AlertDescription></Alert>
-            ) : config ? (
-              <>
-                <Frame spacing="sm" className="min-w-0">
-                  <FrameHeader>
-                    <FrameTitle>连接配置</FrameTitle>
-                  </FrameHeader>
-                  <FramePanel className="grid min-w-0 gap-3">
+            <Frame spacing="sm">
+              <FrameHeader><FrameTitle>连接配置</FrameTitle></FrameHeader>
+              <FramePanel className="grid min-w-0 gap-3">
+                {loadError ? (
+                  <Alert variant="destructive"><CircleAlert /><AlertDescription>{loadError}</AlertDescription></Alert>
+                ) : (
+                  <>
                     <div className="integration-form-row">
                       <label htmlFor="sp-client-id">LWA Client ID</label>
-                      <WorkspaceInput
-                        appearance="surface" className="h-8 px-2.5"
+                      <WorkspaceInput appearance="surface" className="h-8 px-2.5"
                         id="sp-client-id" name="sp-client-id" autoComplete="off" data-lpignore="true" data-1p-ignore="true"
-                        value={clientId} disabled={busy !== null} placeholder="输入 LWA Client ID"
+                        value={clientId} disabled={!!busy || lockClientId} placeholder="输入 LWA Client ID"
                         onChange={(e) => {
                           setClientId(e.target.value);
-                          setTestResult(null);
                           secretReveal.clear();
-                          tokenReveal.clear();
-                        }}
-                      />
+                          credentialsEdited();
+                        }} />
                     </div>
                     <div className="integration-form-row">
                       <label htmlFor="sp-client-secret">LWA Client Secret</label>
-                      <IntegrationSecretInput
-                        appearance="surface" id="sp-client-secret" label="Client Secret" value={clientSecret}
-                        saved={!needsClientSecret} revealed={secretReveal.revealed} revealBusy={secretReveal.busy}
-                        required={needsClientSecret} disabled={busy !== null}
-                        placeholder={needsClientSecret ? '输入 LWA Client Secret' : '已保存，留空保留'}
+                      <IntegrationSecretInput key={tab.key} appearance="surface" id="sp-client-secret" label="Client Secret"
+                        value={clientSecret} saved={!needsSecret} revealed={secretReveal.revealed}
+                        revealBusy={secretReveal.busy} required={needsSecret} disabled={!!busy}
+                        placeholder={needsSecret ? '输入 LWA Client Secret' : '已保存，留空保留'}
                         onToggleReveal={secretReveal.toggle} onClearReveal={secretReveal.clear}
-                        onChange={(value) => { setClientSecret(value); setTestResult(null); }}
-                      />
+                        onChange={(value) => { setClientSecret(value); credentialsEdited(); }} />
+                      {secretChanged && config?.configured && (
+                        <small className="text-muted-foreground">
+                          {config.enabled ? '保存时将重新验证全部卖家授权，任一失败则不更新。' : '服务已停用，更新后需重新验证授权。'}
+                        </small>
+                      )}
                     </div>
-                  </FramePanel>
-                </Frame>
-                <Frame spacing="sm" className="min-w-0">
-                  <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
-                    <FrameTitle>卖家授权</FrameTitle>
-                    <Badge variant="outline">{authorizationBadge}</Badge>
-                  </FrameHeader>
-                  <FramePanel className="grid min-w-0 gap-3">
-                    {config.authorizations.length > 0 ? (
-                      <div className="integration-form-row">
-                        <label htmlFor="sp-authorization">授权记录</label>
-                        <Select
-                          items={authorizationOptions} value={authorizationId || 'new'} disabled={busy !== null}
-                          onValueChange={(value: string | null) => { if (value) selectAuthorization(value); }}
-                        >
-                          <SelectTrigger id="sp-authorization" className={integrationSelectTrigger}>
-                            <SelectValue className="min-w-0 truncate" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {authorizationOptions.map(({ value, label }) => (
-                              <SelectItem key={value} value={value}>{label}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    ) : null}
-                    <div className="integration-form-row">
-                      <label htmlFor="sp-authorization-name">授权名称</label>
-                      <WorkspaceInput
-                        appearance="surface" className="h-8 px-2.5" id="sp-authorization-name"
-                        value={authorizationName} disabled={busy !== null} placeholder="例如：北美、日本"
-                        onChange={(e) => setAuthorizationName(e.target.value)}
-                      />
-                    </div>
-                    <div className="integration-form-row">
-                      <label htmlFor="sp-region">区域</label>
-                      <Select
-                        items={amazonRegionOptions} value={region} disabled={busy !== null}
-                        onValueChange={(value: string | null) => {
-                          if (!value) return;
-                          setRegion(value as CommerceAmazonRegion);
-                          setSelectedMarketplaceId('');
-                          tokenReveal.clear();
-                          setTestResult(null);
-                        }}
-                      >
-                        <SelectTrigger id="sp-region" className={integrationSelectTrigger}>
-                          <SelectValue className="min-w-0 truncate" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {amazonRegionOptions.map(({ value, label }) => (
-                            <SelectItem key={value} value={value}>{label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="integration-form-row">
-                      <label htmlFor="sp-seller">Seller ID <span className="text-xs font-normal text-muted-foreground">可选</span></label>
-                      <WorkspaceInput
-                        appearance="surface" className="h-8 px-2.5" id="sp-seller"
-                        value={sellerId} disabled={busy !== null} onChange={(e) => setSellerId(e.target.value)}
-                      />
-                    </div>
-                    <div className="integration-form-row">
-                      <label htmlFor="sp-refresh-token">Refresh Token</label>
-                      <IntegrationSecretInput
-                        appearance="surface" id="sp-refresh-token" label="Refresh Token" value={refreshToken}
-                        saved={!needsRefreshToken} revealed={tokenReveal.revealed} revealBusy={tokenReveal.busy}
-                        required={needsRefreshToken} disabled={busy !== null}
-                        placeholder={needsRefreshToken ? '输入卖家自授权令牌' : '已保存，留空保留'}
-                        onToggleReveal={tokenReveal.toggle} onClearReveal={tokenReveal.clear}
-                        onChange={(value) => { setRefreshToken(value); setTestResult(null); }}
-                      />
-                      {needsRefreshToken && <small className="text-muted-foreground">在 Seller Central 完成私有应用自授权后填入。</small>}
-                    </div>
-                    <label className="flex min-w-0 items-center justify-between gap-3 text-sm">
-                      设为默认授权
-                      <Checkbox
-                        checked={makeDefault}
-                        disabled={busy !== null || authorizationId === config.defaultAuthorizationId || !config.configured}
-                        onCheckedChange={(value: boolean) => setMakeDefault(value === true)}
-                      />
-                    </label>
-                  </FramePanel>
-                </Frame>
-                <Frame spacing="sm" className="min-w-0">
-                  <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
-                    <FrameTitle>已参与站点</FrameTitle>
-                    <Badge variant="secondary">{participatingMarketplaces.length} 个</Badge>
-                  </FrameHeader>
-                  <FramePanel className="grid min-w-0 gap-3">
-                    {participatingMarketplaces.length > 0 ? (
-                      <>
-                        <div className="flex min-w-0 flex-wrap gap-2">
-                          {participatingMarketplaces.map((mp) => (
-                            <Badge key={mp.marketplaceId} variant="success-light">
-                              <Check />{mp.name} · {mp.countryCode}
-                            </Badge>
-                          ))}
+                  </>
+                )}
+              </FramePanel>
+            </Frame>
+            {config && draft && (
+              <Frame spacing="sm">
+                <FrameHeader className="flex-row items-center justify-between gap-2">
+                  <FrameTitle>卖家授权</FrameTitle>
+                  <Button size="sm" type="button" variant="ghost" disabled={busy === 'save' || tab === newSeller}
+                    onClick={() => requestSwitch(newSeller.key)}><Plus />新增授权</Button>
+                </FrameHeader>
+                <FramePanel>
+                  <WorkspaceTabs value={tab.key} onValueChange={requestSwitch}
+                    orientation={mobile ? 'horizontal' : 'vertical'} className="min-w-0 gap-4">
+                    <WorkspaceTabList aria-label="卖家授权" density="comfortable"
+                      className="grid w-full min-w-0 grid-cols-2 md:flex md:w-48 md:shrink-0">
+                      {tabs.map((item) => (
+                        <WorkspaceTab key={item.key} value={item.key} disabled={busy === 'save'}
+                          className="min-w-0 flex-col items-start gap-1.5 text-start">
+                          <span className="flex w-full min-w-0 items-center gap-1.5">
+                            <span className="truncate" title={item.label}>{item.label}</span>
+                            {item !== newSeller && <span className="text-xs text-muted-foreground">{item.region.toUpperCase()}</span>}
+                          </span>
+                          <span className="flex flex-wrap items-center gap-1">
+                            <SellerStatus grant={item.grant} test={item === tab ? testResult : null}
+                              changed={!!(item.grant && secretChanged) || (item === tab && tokenChanged)} />
+                            {item.grant && item.grant.id === config.defaultAuthorizationId && <Badge variant="secondary">默认</Badge>}
+                          </span>
+                        </WorkspaceTab>
+                      ))}
+                    </WorkspaceTabList>
+                    <WorkspaceTabPanel value={tab.key} key={tab.key} className="grid min-w-0 content-start gap-3">
+                      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                        <div className="grid min-w-0 gap-1.5">
+                          <label className="font-medium" htmlFor="sp-authorization-name">授权名称</label>
+                          <WorkspaceInput appearance="surface" className="h-8 px-2.5" id="sp-authorization-name"
+                            value={draft.name} disabled={!!busy} placeholder="输入授权名称" maxLength={80}
+                            onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
                         </div>
-                        <div className="integration-form-row">
-                          <label htmlFor="sp-marketplace">默认站点</label>
-                          <Select
-                            items={marketplaceOptions} value={selectedMarketplaceId || null} disabled={busy !== null}
-                            onValueChange={(value: string | null) => { if (value) setSelectedMarketplaceId(value); }}
-                          >
-                            <SelectTrigger id="sp-marketplace" className={integrationSelectTrigger}>
-                              <SelectValue className="min-w-0 truncate" placeholder="选择卖家站点" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {participatingMarketplaces.map((mp) => (
-                                <SelectItem key={mp.marketplaceId} value={mp.marketplaceId}>
-                                  {mp.name} ({mp.countryCode} · {mp.marketplaceId})
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
+                        <div className="grid min-w-0 gap-1.5">
+                          <label className="font-medium" htmlFor="sp-seller">Seller ID <span className="text-xs font-normal text-muted-foreground">可选</span></label>
+                          <WorkspaceInput appearance="surface" className="h-8 px-2.5" id="sp-seller" placeholder="输入卖家 ID"
+                            value={draft.sellerId} disabled={!!busy} maxLength={64}
+                            onChange={(e) => setDraft({ ...draft, sellerId: e.target.value })} />
+                        </div>
+                      </div>
+                      {!tab.preset && (
+                        <div className="grid gap-1.5">
+                          <label className="font-medium" htmlFor="sp-region">区域</label>
+                          <Select items={amazonRegionOptions} value={draft.region} disabled={!!busy}
+                            onValueChange={(region: CommerceAmazonRegion | null) => {
+                              if (!region || region === draft.region) return;
+                              setDraft({ ...draft, region, marketplace: '', refreshToken: '' });
+                              credentialsEdited();
+                            }}>
+                            <SelectTrigger id="sp-region" className={integrationSelectTrigger}><SelectValue /></SelectTrigger>
+                            <SelectContent>{amazonRegionOptions.map(({value,label}) => (
+                              <SelectItem key={value} value={value}>{label}</SelectItem>
+                            ))}</SelectContent>
                           </Select>
                         </div>
-                      </>
-                    ) : <small className="text-muted-foreground">验证连接后显示 Amazon 返回的实际站点。</small>}
-                  </FramePanel>
-                </Frame>
-                  {secretReveal.revealError || tokenReveal.revealError ? (
-                    <Alert variant="destructive">
-                      <CircleAlert className="size-4" />
-                      <AlertDescription>{secretReveal.revealError || tokenReveal.revealError}</AlertDescription>
-                    </Alert>
-                  ) : null}
-
-                  {testResult ? (
-                    <Alert variant={testResult.state === 'verified' ? 'success' : 'destructive'}>
-                      {testResult.state === 'verified' ? <CircleCheck className="size-4" /> : <CircleAlert className="size-4" />}
-                      <AlertDescription>{testResult.message}</AlertDescription>
-                    </Alert>
-                  ) : null}
-
-
-                  {error ? (
-                    <Alert variant="destructive">
-                      <CircleAlert className="size-4" />
-                      <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                  ) : null}
-              </>
-            ) : null}
+                      )}
+                      <div className="grid min-w-0 gap-1.5">
+                        <label className="font-medium" htmlFor="sp-refresh-token">Refresh Token</label>
+                        <IntegrationSecretInput appearance="surface" id="sp-refresh-token" label="Refresh Token"
+                          value={draft.refreshToken} saved={!needsToken} revealed={tokenReveal.revealed}
+                          revealBusy={tokenReveal.busy} required={needsToken} disabled={!!busy}
+                          placeholder={needsToken ? '输入卖家自授权令牌' : '已保存，留空保留'}
+                          onToggleReveal={!secretChanged ? tokenReveal.toggle : undefined} onClearReveal={tokenReveal.clear}
+                          onChange={(refreshToken) => { setDraft({ ...draft, refreshToken }); credentialsEdited(); }} />
+                      </div>
+                      <div className="grid min-w-0 gap-1.5">
+                        <label className="font-medium" htmlFor="sp-marketplace">默认站点</label>
+                        <Select items={markets.map((m) => ({ value:m.marketplaceId, label:m.name }))}
+                          value={markets.some((m) => m.marketplaceId === draft.marketplace) ? draft.marketplace : null}
+                          disabled={!!busy || !markets.length}
+                          onValueChange={(marketplace: string | null) => {
+                            if (marketplace) setDraft({ ...draft, marketplace });
+                          }}>
+                          <SelectTrigger id="sp-marketplace" className={integrationSelectTrigger}>
+                            <SelectValue className="min-w-0 truncate" placeholder="验证连接后选择已参与站点" />
+                          </SelectTrigger>
+                          <SelectContent>{markets.map((mp) => (
+                            <SelectItem key={mp.marketplaceId} value={mp.marketplaceId}>
+                              {mp.name} ({mp.countryCode} · {mp.marketplaceId})
+                            </SelectItem>
+                          ))}</SelectContent>
+                        </Select>
+                        {markets.length > 0 && <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground">已参与</span>
+                          {markets.map((mp) => <Badge key={mp.marketplaceId} variant="secondary">{mp.name} · {mp.countryCode}</Badge>)}
+                        </div>}
+                      </div>
+                      <label className="flex min-w-0 items-center gap-2">
+                        <Checkbox checked={draft.makeDefault}
+                          disabled={!!busy || selected?.id === config.defaultAuthorizationId || !config.configured}
+                          onCheckedChange={(value: boolean) => setDraft({ ...draft, makeDefault: value })} />
+                        设为默认授权
+                      </label>
+                      {testResult ? (
+                        <Alert variant={testResult.state === 'verified' ? 'success' : 'destructive'}>
+                          {testResult.state === 'verified' ? <CircleCheck /> : <CircleAlert />}
+                          <AlertDescription>{testResult.message || (testResult.state === 'verified' ? '验证通过' : '验证失败')}</AlertDescription>
+                        </Alert>
+                      ) : selected && !secretChanged && !tokenChanged && (
+                        <p className="text-xs text-muted-foreground">
+                          {selected.lastError || (selected.lastCheckedAt
+                            ? <>上次验证 <DateTimeText value={selected.lastCheckedAt} mode="full" /></>
+                            : '暂无验证记录')}
+                        </p>
+                      )}
+                    </WorkspaceTabPanel>
+                  </WorkspaceTabs>
+                </FramePanel>
+              </Frame>
+            )}
+            {(error || secretReveal.revealError || tokenReveal.revealError) && (
+              <Alert variant="destructive"><CircleAlert /><AlertDescription>
+                {error || secretReveal.revealError || tokenReveal.revealError}
+              </AlertDescription></Alert>
+            )}
           </div>
+          <AlertDialog open={leave !== null} onOpenChange={(value: boolean) => { if (!value) setLeave(null); }}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>有未保存的更改</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {!leave ? '关闭后会放弃本次所有未保存的更改。'
+                    : replacingApp ? '切换后会放弃新的 LWA 应用凭据和当前授权的更改。'
+                    : sharedDraftOnly ? '共享连接配置尚未保存。切换授权时是否保留本次修改？'
+                    : '切换后会放弃当前授权的更改，共享连接配置将保留。'}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel
+                  onClick={() => { if (sharedDraftOnly && leave) switchTo(leave); }}>
+                  {sharedDraftOnly ? '保留并切换' : '保留并继续编辑'}
+                </AlertDialogCancel>
+                <AlertDialogAction variant="destructive" onClick={() => switchTo(leave ?? '', sharedDraftOnly)}>
+                  {leave ? '放弃并切换' : '放弃并关闭'}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </Modal>
-      ) : null}
+      )}
     </>
   );
 }

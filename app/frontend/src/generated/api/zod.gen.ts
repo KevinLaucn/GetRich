@@ -58,6 +58,16 @@ export const zAmazonMarketplaceInfo = z.object({
     name: z.string()
 });
 
+/**
+ * Optional display slot. The seller authorization ID remains the only identity.
+ */
+export const zAmazonSpApiPreset = z.enum([
+    'na',
+    'eu',
+    'jp',
+    'au'
+]);
+
 export const zAmazonSpApiTestResponse = z.object({
     marketplaces: z.array(zAmazonMarketplaceInfo),
     message: z.string().nullish(),
@@ -336,6 +346,7 @@ export const zAmazonSpApiAuthorization = z.object({
     lastError: z.string().nullish(),
     marketplaces: z.array(zAmazonMarketplaceInfo),
     name: z.string(),
+    preset: zAmazonSpApiPreset.nullish(),
     region: zCommerceAmazonRegion,
     selectedMarketplaceId: z.string().nullish(),
     sellerId: z.string().nullish()
@@ -371,6 +382,7 @@ export const zAmazonSpApiUpdateRequest = z.object({
     makeDefault: z.boolean().optional(),
     name: z.string().nullish(),
     newAuthorization: z.boolean().optional(),
+    preset: zAmazonSpApiPreset.nullish(),
     region: zCommerceAmazonRegion,
     revision: z.string().nullish(),
     selectedMarketplaceId: z.string().nullish(),
@@ -3921,6 +3933,7 @@ export const zAmazonSpApiUpdateRequestWritable = z.object({
     makeDefault: z.boolean().optional(),
     name: z.string().nullish(),
     newAuthorization: z.boolean().optional(),
+    preset: zAmazonSpApiPreset.nullish(),
     refreshToken: z.string().nullish(),
     region: zCommerceAmazonRegion,
     revision: z.string().nullish(),
