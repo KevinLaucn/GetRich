@@ -44,3 +44,10 @@ test('gross weight and net weight check handles lb; invalid number fields reject
   assert.ok(parseCustomsDeclaration({ ...complete, declaredValue: '0' }, 2).error);
   assert.ok(parseCustomsDeclaration({ ...complete, description: 'x'.repeat(451) }, 2).error);
 });
+
+test('quantity respects the shared quote API limit', () => {
+  assert.equal(parseCustomsDeclaration({ ...complete, quantity: '1000000' }, 2).declaration?.quantity, 1_000_000);
+  const overflow = parseCustomsDeclaration({ ...complete, quantity: '1000001' }, 2);
+  assert.equal(overflow.declaration, undefined);
+  assert.match(overflow.error, /1,000,000/);
+});

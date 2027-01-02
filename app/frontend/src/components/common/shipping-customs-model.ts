@@ -51,6 +51,9 @@ export function parseCustomsDeclaration(
     return { error: '请填写完整的跨境货品申报，或全部清空。' };
   }
   const quantity = Number(fields.quantity);
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1_000_000) {
+    return { error: '商品数量必须为 1 至 1,000,000 的整数。' };
+  }
   const netWeightKg = Number(fields.netWeightKg);
   const declaredValue = Number(fields.declaredValue);
   const grossKg = weightUnit === 'lb' ? grossWeight * 0.45359237 : grossWeight;
@@ -61,9 +64,6 @@ export function parseCustomsDeclaration(
     /[\x00-\x1f\x7f]/.test(fields.description.trim()) ||
     !/^[A-Z]{2}$/.test(fields.countryOfManufacture) ||
     !/^[A-Z]{3}$/.test(declaredCurrency) ||
-    !Number.isSafeInteger(quantity) ||
-    quantity <= 0 ||
-    quantity > 4294967295 ||
     !Number.isFinite(netWeightKg) ||
     netWeightKg <= 0 ||
     !Number.isFinite(declaredValue) ||
